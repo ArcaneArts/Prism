@@ -179,6 +179,21 @@ pub async fn list_annotations(
     .map_err(db_err("list_annotations"))
 }
 
+/// Every live annotation the user has, grouped by item (most recently annotated item first).
+pub async fn list_all_annotations(pool: &PgPool, user_id: Uuid) -> Result<Vec<AnnotationRow>> {
+    sqlx::query_as::<_, AnnotationRow>(&format!(
+        "SELECT {ANNOTATION_COLS} FROM annotations a
+         WHERE user_id = $1 AND deleted_at IS NULL
+         ORDER BY (SELECT MAX(b.updated_at) FROM annotations b
+                   WHERE b.user_id = a.user_id AND b.item_id = a.item_id AND b.deleted_at IS NULL) DESC,
+                  item_id, created_at"
+    ))
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list_all_annotations"))
+}
+
 // ---- Bookshelves -------------------------------------------------------------------------------
 
 const SHELF_SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, b.sort_order, b.created_at, b.updated_at,

@@ -1,3 +1,4 @@
+pub mod annotations_md;
 pub mod dto;
 pub mod events;
 pub mod openapi;

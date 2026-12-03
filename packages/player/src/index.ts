@@ -70,3 +70,5 @@ export function clearCachedFileKeys(): void {
     // ignore
   }
 }
+export * from "./epubCfi";
+export * from "./annotationsMarkdown";

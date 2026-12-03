@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
+  Bookmark,
   ChevronLeft,
+  NotebookPen,
   ChevronRight,
   Columns2,
   Moon,
@@ -10,10 +12,14 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { MediaItemSummaryDto } from "@prism/api-client";
+import type { AnnotationDto, MediaItemSummaryDto, PdfRectDto } from "@prism/api-client";
 import { cacheFileDecryptionKey, EncryptedS3RangeReader } from "@prism/player";
 import { Badge, Button } from "@prism/ui";
 import { prismClient, useAuthStore } from "../lib/store";
+import { HIGHLIGHT_CSS, useAnnotations, type HighlightColor } from "../lib/useAnnotations";
+import { useReadingSession } from "../lib/useReadingSession";
+import { AnnotationsPanel } from "./AnnotationsPanel";
+import { SelectionToolbar } from "./SelectionToolbar";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/legacy/build/pdf.worker.min.mjs",
@@ -44,8 +50,6 @@ class PrismPdfEncryptedRangeTransport extends pdfjsLib.PDFDataRangeTransport {
 
 export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
   const { accessToken, workerId } = useAuthStore();
-  const canvasLeftRef = useRef<HTMLCanvasElement | null>(null);
-  const canvasRightRef = useRef<HTMLCanvasElement | null>(null);
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageNumber, setPageNumber] = useState<number>(
     Math.max(1, book.progress?.ebook_locator?.page_number ?? 1)
@@ -57,6 +61,18 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
   const [rangeStats, setRangeStats] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
+  const [showAnnotations, setShowAnnotations] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{
+    page: number;
+    rects: PdfRectDto[];
+    text: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const annotations = useAnnotations(book.id);
+  const session = useReadingSession(book.id);
+  const visitedPages = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -156,28 +172,22 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
     };
   }, [book.id, accessToken, workerId]);
 
-  // Render active page(s) to canvas
+  // Reading-session accounting: each newly visited page counts once; the last page completes.
+  useEffect(() => {
+    if (numPages === 0) return;
+    const shown = twoPageSpread ? [pageNumber, pageNumber + 1] : [pageNumber];
+    const first = visitedPages.current.size === 0;
+    for (const p of shown) {
+      if (p > numPages || visitedPages.current.has(p)) continue;
+      visitedPages.current.add(p);
+      if (!first) session.addPages(1);
+    }
+    if (!first && shown.some((p) => p >= numPages)) session.markCompleted();
+  }, [pageNumber, numPages, twoPageSpread, session]);
+
+  // Persist page progress
   useEffect(() => {
     if (!pdfDoc || numPages === 0) return;
-    let cancelled = false;
-
-    async function renderPage(pageNum: number, canvas: HTMLCanvasElement | null) {
-      if (!canvas || pageNum < 1 || pageNum > numPages || !pdfDoc) return;
-      const page = await pdfDoc.getPage(pageNum);
-      if (cancelled) return;
-      const viewport = page.getViewport({ scale });
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-    }
-
-    void renderPage(pageNumber, canvasLeftRef.current);
-    if (twoPageSpread && pageNumber + 1 <= numPages) {
-      void renderPage(pageNumber + 1, canvasRightRef.current);
-    }
-
     const pct = pageNumber / numPages;
     void prismClient.updateProgress(book.id, {
       position_ms: 0,
@@ -193,11 +203,87 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
         scroll_pct: pct,
       },
     });
+  }, [pdfDoc, pageNumber, numPages, book.id]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [pdfDoc, pageNumber, numPages, scale, twoPageSpread, book.id]);
+  const pageBookmark = annotations.annotations.find(
+    (a) => a.kind === "bookmark" && a.locator.type === "pdf_page" && a.locator.page_number === pageNumber
+  );
+
+  const captureSelection = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelection(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const pageOf = (n: Node) =>
+      (n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement)?.closest<HTMLElement>("[data-pdf-page]") ?? null;
+    const pageEl = pageOf(range.startContainer);
+    const text = range.toString().replace(/\s+\n/g, "\n").trim();
+    if (!pageEl || pageEl !== pageOf(range.endContainer) || !text) {
+      setSelection(null);
+      return;
+    }
+    const box = pageEl.getBoundingClientRect();
+    const clamp = (v: number) => Math.min(1, Math.max(0, v));
+    const rects = Array.from(range.getClientRects())
+      .filter((r) => r.width > 1 && r.height > 1)
+      .map((r) => {
+        const x = clamp((r.left - box.left) / box.width);
+        const y = clamp((r.top - box.top) / box.height);
+        return {
+          x: Math.round(x * 10_000) / 10_000,
+          y: Math.round(y * 10_000) / 10_000,
+          width: Math.round(Math.min(1 - x, r.width / box.width) * 10_000) / 10_000,
+          height: Math.round(Math.min(1 - y, r.height / box.height) * 10_000) / 10_000,
+        };
+      })
+      .filter((r) => r.width > 0 && r.height > 0)
+      .slice(0, 200);
+    if (rects.length === 0) {
+      setSelection(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    setSelection({ page: Number(pageEl.dataset.pdfPage), rects, text, x: rect.left + rect.width / 2, y: rect.top });
+  }, []);
+
+  const saveHighlight = async (color: HighlightColor, withNote: boolean) => {
+    if (!selection) return;
+    const created = await annotations.create({
+      kind: "highlight",
+      locator: { type: "pdf_page", page_number: selection.page, rects: selection.rects },
+      chapter_title: null,
+      selected_text: selection.text,
+      note_markdown: null,
+      color,
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+    if (withNote) {
+      setShowAnnotations(true);
+      setEditId(created.id);
+    }
+  };
+
+  const togglePageBookmark = async () => {
+    if (pageBookmark) {
+      await annotations.remove(pageBookmark.id);
+      return;
+    }
+    await annotations.create({
+      kind: "bookmark",
+      locator: { type: "pdf_page", page_number: pageNumber, rects: [] },
+      chapter_title: null,
+      selected_text: null,
+      note_markdown: null,
+      color: null,
+    });
+  };
+
+  const jumpTo = (a: AnnotationDto) => {
+    if (a.locator.type === "pdf_page") setPageNumber(Math.min(Math.max(1, a.locator.page_number), numPages || 1));
+  };
 
   return (
     <div
@@ -249,6 +335,25 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
           </Button>
           <Button
             size="icon"
+            variant={pageBookmark ? "secondary" : "ghost"}
+            onClick={() => void togglePageBookmark()}
+            title={pageBookmark ? "Remove page bookmark" : "Bookmark this page"}
+            data-testid="pdf-bookmark-btn"
+            data-bookmarked={pageBookmark ? "true" : "false"}
+          >
+            <Bookmark className={`h-4 w-4 ${pageBookmark ? "fill-current" : ""}`} />
+          </Button>
+          <Button
+            size="icon"
+            variant={showAnnotations ? "secondary" : "ghost"}
+            onClick={() => setShowAnnotations(!showAnnotations)}
+            title="Notes & highlights"
+            data-testid="pdf-annotations-btn"
+          >
+            <NotebookPen className="h-4 w-4" />
+          </Button>
+          <Button
+            size="icon"
             variant={invertDark ? "secondary" : "ghost"}
             onClick={() => setInvertDark(!invertDark)}
             title="Dark / Invert Mode"
@@ -261,7 +366,14 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto bg-zinc-900 p-6 flex items-start justify-center gap-4">
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div
+        className="flex-1 overflow-auto bg-zinc-900 p-6 flex items-start justify-center gap-4"
+        onMouseUp={captureSelection}
+        onKeyUp={captureSelection}
+        onTouchEnd={captureSelection}
+        onScroll={() => selection && setSelection(null)}
+      >
         {error ? (
           <div className="rounded border border-red-800 bg-red-950/60 p-4 text-sm text-red-200">
             {error}
@@ -275,17 +387,46 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
             className={`flex gap-4 ${invertDark ? "invert hue-rotate-180" : ""}`}
             data-testid="pdf-canvas-container"
           >
-            <canvas
-              ref={canvasLeftRef}
-              className="rounded shadow-2xl bg-white"
-              data-testid="pdf-canvas-left"
+            <PdfPageView
+              doc={pdfDoc}
+              pageNumber={pageNumber}
+              scale={scale}
+              annotations={annotations.annotations}
+              canvasTestId="pdf-canvas-left"
             />
             {twoPageSpread && pageNumber + 1 <= numPages && (
-              <canvas ref={canvasRightRef} className="rounded shadow-2xl bg-white" />
+              <PdfPageView
+                doc={pdfDoc}
+                pageNumber={pageNumber + 1}
+                scale={scale}
+                annotations={annotations.annotations}
+              />
             )}
           </div>
         )}
       </div>
+      {showAnnotations && (
+        <AnnotationsPanel
+          title={book.title}
+          author={book.author_or_artist}
+          api={annotations}
+          onJump={jumpTo}
+          onClose={() => setShowAnnotations(false)}
+          editId={editId}
+          onEditDone={() => setEditId(null)}
+        />
+      )}
+      </div>
+
+      {selection && (
+        <SelectionToolbar
+          x={selection.x}
+          y={selection.y}
+          testIdPrefix="pdf"
+          onHighlight={(c) => void saveHighlight(c, false)}
+          onNote={() => void saveHighlight("yellow", true)}
+        />
+      )}
 
       {numPages > 0 && (
         <div className="flex items-center justify-between px-4 h-12 border-t border-zinc-800 bg-zinc-950 shrink-0 text-xs">
@@ -312,6 +453,103 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * One PDF page: canvas render, a pdf.js text layer (for real text selection) and highlight
+ * rectangles stored in normalized 0..1 page coordinates, so they survive zoom changes.
+ */
+function PdfPageView({
+  doc,
+  pageNumber,
+  scale,
+  annotations,
+  canvasTestId,
+}: {
+  doc: pdfjsLib.PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  annotations: AnnotationDto[];
+  canvasTestId?: string;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textRef = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let textLayer: pdfjsLib.TextLayer | null = null;
+    let renderTask: pdfjsLib.RenderTask | null = null;
+    void (async () => {
+      const page = await doc.getPage(pageNumber);
+      const canvas = canvasRef.current;
+      const textDiv = textRef.current;
+      if (cancelled || !canvas || !textDiv) return;
+      const viewport = page.getViewport({ scale });
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      setSize({ w: canvas.width, h: canvas.height });
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+      try {
+        await renderTask.promise;
+      } catch {
+        return; // cancelled by a newer render
+      }
+      if (cancelled) return;
+      textDiv.replaceChildren();
+      textLayer = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent(), container: textDiv, viewport });
+      await textLayer.render().catch(() => undefined);
+    })();
+    return () => {
+      cancelled = true;
+      renderTask?.cancel();
+      textLayer?.cancel();
+    };
+  }, [doc, pageNumber, scale]);
+
+  const highlights = annotations.filter(
+    (a) => a.kind !== "bookmark" && a.locator.type === "pdf_page" && a.locator.page_number === pageNumber
+  );
+
+  return (
+    <div
+      className="relative rounded shadow-2xl bg-white"
+      data-pdf-page={pageNumber}
+      style={{
+        width: size?.w,
+        height: size?.h,
+        ["--scale-factor" as string]: scale,
+        ["--total-scale-factor" as string]: scale,
+      }}
+    >
+      <canvas ref={canvasRef} className="block rounded" data-testid={canvasTestId} />
+      <div className="pointer-events-none absolute inset-0 z-[1]" aria-hidden>
+        {highlights.map((a) =>
+          a.locator.type === "pdf_page" ? (
+            <div key={a.id} data-testid={`pdf-highlight-${a.id}`} data-color={a.color ?? "yellow"} data-rects={a.locator.rects.length}>
+              {a.locator.rects.map((r, i) => (
+                <div
+                  key={i}
+                  className="absolute rounded-[2px]"
+                  style={{
+                    left: `${r.x * 100}%`,
+                    top: `${r.y * 100}%`,
+                    width: `${r.width * 100}%`,
+                    height: `${r.height * 100}%`,
+                    background: HIGHLIGHT_CSS[a.color ?? "yellow"] ?? HIGHLIGHT_CSS.yellow,
+                    mixBlendMode: "multiply",
+                  }}
+                />
+              ))}
+            </div>
+          ) : null
+        )}
+      </div>
+      <div ref={textRef} className="textLayer z-[2]" data-testid={canvasTestId ? "pdf-text-layer" : undefined} />
     </div>
   );
 }

@@ -28,6 +28,17 @@ type NavTab = "watch" | "listen" | "read" | "pending" | "import" | "admin";
 
 export function App() {
   const qc = useQueryClient();
+  // Closing a reader flushes its reading session; refresh goals / series / shelves once it lands.
+  const closeReader = () => {
+    setActiveBook(null);
+    const refresh = () => {
+      for (const key of ["read-home", "reading-goals", "series-progress", "bookshelf"]) {
+        void qc.invalidateQueries({ queryKey: [key] });
+      }
+    };
+    refresh();
+    window.setTimeout(refresh, 800);
+  };
   const { accessToken, user, clearAuth } = useAuthStore();
   const [tab, setTab] = useState<NavTab>("watch");
   const [activePlayback, setActivePlayback] = useState<{
@@ -162,9 +173,9 @@ export function App() {
 
       {activeBook &&
         ((activeBook.ebook_format ?? "epub").toLowerCase() === "pdf" ? (
-          <PdfReaderModal book={activeBook} onClose={() => setActiveBook(null)} />
+          <PdfReaderModal book={activeBook} onClose={closeReader} />
         ) : (
-          <EpubReaderModal book={activeBook} onClose={() => setActiveBook(null)} />
+          <EpubReaderModal book={activeBook} onClose={closeReader} />
         ))}
 
       <MiniPlayer />

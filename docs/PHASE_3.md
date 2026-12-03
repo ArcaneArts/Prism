@@ -153,6 +153,44 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - EPUB CFI-range highlights, PDF page/rect highlights, audiobook bookmarks, and a notes editor.
 - Markdown export, bookshelves, reading goals, and series progress.
 - **Verification:** Rust tests, Vitest for CFI serialization and Markdown export, and Playwright cross-context sync.
+- **Delivered:**
+  - `prism-protocol/src/annotations_md.rs`: canonical reading order for annotations (EPUB by numeric CFI key, PDF by page then top-left, audio by timestamp) and the Markdown export, covering one title or the whole library.
+    - The TypeScript twin, `packages/player/src/annotationsMarkdown.ts`, is pinned to the same golden fixture (`tests/fixtures/annotations/`), so a client-side export matches the worker's byte for byte.
+  - `prism-worker-lib/src/routes/reading.rs`:
+    - Annotation CRUD with locator validation per item kind:
+      - CFI structure checks.
+      - PDF rects normalized to 0..1.
+      - Timestamp ranges on audio/video only.
+      - Colors limited to safe tokens.
+    - Annotations are private per user, and items are hidden without library access.
+    - Incremental sync with `since` returns edits and tombstones; the cursor overlaps by 2 s so late commits aren't missed. `AnnotationsChanged` events are emitted.
+    - Markdown export as a `text/markdown` attachment, per item and per library.
+    - Private bookshelves: CRUD, case-insensitive duplicate names return 409, and shelf items are filtered by visibility.
+    - Reading goals (books/pages/minutes per day/week/month/year) with live progress.
+    - Series progress (completed and in-progress counts, plus the next unread entry by series index).
+    - Reading-session logging, capped at 15 min / 500 pages per report and merged into play history.
+  - `packages/player/src/epubCfi.ts`: range CFIs generated from a DOM selection and resolved back onto the rendered `<body>`.
+    - It follows EPUB step rules (elements even, text slots odd) and spans split text nodes.
+    - It is DOM-agnostic, so Vitest can test it with fake trees.
+  - `apps/web`:
+    - **EPUB reader:** selection toolbar (four colors, plus "Note"); highlights drawn as an overlay that never mutates the chapter DOM, so other CFIs stay valid; chapter bookmarks; and a synced notes panel with a Markdown editor, jump-to, delete and `.md` download.
+    - **PDF reader:** a pdf.js text layer for real selection, highlights stored as normalized page rects, page bookmarks and the same panel.
+    - **Now Playing:** timestamp bookmarks and notes for audiobooks and podcasts.
+    - **Read tab:** goals with progress bars, series progress with "Next: …", bookshelves (create, add from book cards, filter, remove, delete), and "Export all notes".
+    - **Readers:** visible reading time, pages and completion are reported so goals update.
+  - **Tests:**
+    - `reading_annotations_test.rs` covers:
+      - Validation matrix, per-user isolation, CFI ordering.
+      - `since` deltas with tombstones; export equals the shared renderer.
+      - Shelves (409, privacy), goals driven by sessions, series progress per user.
+      - Unchanged source inodes.
+    - Vitest covers CFI round-trips (inline elements, split text, element-container boundaries, assertions) and golden Markdown parity.
+    - `run_phase3_web_e2e.py` section D uses two browser contexts for one user (two devices):
+      - A highlight made on one device appears on the other; the note, edit, delete and bookmark changes sync both ways.
+      - The in-browser Markdown download equals the worker export.
+      - A PDF text-layer highlight lands on the expected rect and syncs.
+      - An audiobook bookmark is placed at the playback time.
+      - Shelves, goals (books 1, pages 2), series 1/3 with "Next" opening the sequel, and the library export are checked through the UI.
 
 ### Cycle 6: Intro/credits skip
 - Synthetic season fixtures: a shared intro at varying offsets, a shared credits tail, and a chaptered file.
@@ -193,7 +231,7 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - [x] **Cycle 2:** Watch Together engine + property tests + 3-member WS latency integration tests.
 - [x] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
 - [x] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
-- [ ] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
+- [x] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
 - [ ] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
 - [ ] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
 - [ ] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.

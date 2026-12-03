@@ -64,6 +64,21 @@ export type ListeningStatsResponse = Schemas["ListeningStatsResponse"];
 export type LoudnessDto = Schemas["LoudnessDto"];
 export type PlaybackPreferencesDto = Schemas["PlaybackPreferencesDto"];
 export type CreateWatchPartyRequest = Schemas["CreateWatchPartyRequest"];
+export type AnnotationKind = Schemas["AnnotationKind"];
+export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
+export type PdfRectDto = Schemas["PdfRectDto"];
+export type AnnotationDto = Schemas["AnnotationDto"];
+export type CreateAnnotationRequest = Schemas["CreateAnnotationRequest"];
+export type UpdateAnnotationRequest = Schemas["UpdateAnnotationRequest"];
+export type AnnotationListResponse = Schemas["AnnotationListResponse"];
+export type BookshelfDto = Schemas["BookshelfDto"];
+export type BookshelfDetailResponse = Schemas["BookshelfDetailResponse"];
+export type GoalMetric = Schemas["GoalMetric"];
+export type GoalPeriod = Schemas["GoalPeriod"];
+export type ReadingGoalDto = Schemas["ReadingGoalDto"];
+export type UpsertReadingGoalRequest = Schemas["UpsertReadingGoalRequest"];
+export type SeriesProgressDto = Schemas["SeriesProgressDto"];
+export type RecordReadingSessionRequest = Schemas["RecordReadingSessionRequest"];
 
 export interface PrismClientConfig {
   baseUrl: string;
@@ -280,6 +295,19 @@ export class PrismClient {
     }
 
     return (await res.json()) as T;
+  }
+
+  /** GET returning the raw response text (e.g. Markdown exports), with the same auth/relay handling. */
+  async requestText(path: string, retryOnAuth = true): Promise<string> {
+    const headers: Record<string, string> = {};
+    const token = this.config.getAccessToken?.();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await this.fetchWithDirectOrRelay(path, { method: "GET", headers });
+    if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
+      if (await this.config.onUnauthorized()) return this.requestText(path, false);
+    }
+    if (!res.ok) throw new PrismApiError(res.status, "http_error", `Request failed with status ${res.status}`);
+    return res.text();
   }
 
   // Auth & Info
@@ -566,6 +594,68 @@ export class PrismClient {
   }
   analyzeMissingLoudness(): Promise<{ enqueued: number }> {
     return this.request("POST", "/api/v1/admin/loudness/analyze");
+  }
+
+  // Highlights, bookmarks & notes
+  listAnnotations(itemId: string, since?: string | null): Promise<AnnotationListResponse> {
+    const q = since ? `?since=${encodeURIComponent(since)}` : "";
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/annotations${q}`);
+  }
+  createAnnotation(itemId: string, req: CreateAnnotationRequest): Promise<AnnotationDto> {
+    return this.request("POST", `/api/v1/items/${encodeURIComponent(itemId)}/annotations`, req);
+  }
+  updateAnnotation(annotationId: string, req: UpdateAnnotationRequest): Promise<AnnotationDto> {
+    return this.request("PATCH", `/api/v1/annotations/${encodeURIComponent(annotationId)}`, req);
+  }
+  deleteAnnotation(annotationId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/annotations/${encodeURIComponent(annotationId)}`);
+  }
+  exportItemAnnotations(itemId: string): Promise<string> {
+    return this.requestText(`/api/v1/items/${encodeURIComponent(itemId)}/annotations/export`);
+  }
+  exportAllAnnotations(): Promise<string> {
+    return this.requestText("/api/v1/me/annotations/export");
+  }
+
+  // Bookshelves, goals & series
+  listBookshelves(): Promise<BookshelfDto[]> {
+    return this.request("GET", "/api/v1/bookshelves");
+  }
+  createBookshelf(name: string, description: string | null = null): Promise<BookshelfDto> {
+    return this.request("POST", "/api/v1/bookshelves", { name, description });
+  }
+  getBookshelf(shelfId: string): Promise<BookshelfDetailResponse> {
+    return this.request("GET", `/api/v1/bookshelves/${encodeURIComponent(shelfId)}`);
+  }
+  updateBookshelf(shelfId: string, name: string, description: string | null = null): Promise<BookshelfDto> {
+    return this.request("PATCH", `/api/v1/bookshelves/${encodeURIComponent(shelfId)}`, { name, description });
+  }
+  deleteBookshelf(shelfId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/bookshelves/${encodeURIComponent(shelfId)}`);
+  }
+  addToBookshelf(shelfId: string, itemId: string): Promise<BookshelfDto> {
+    return this.request("POST", `/api/v1/bookshelves/${encodeURIComponent(shelfId)}/items`, { item_id: itemId });
+  }
+  removeFromBookshelf(shelfId: string, itemId: string): Promise<void> {
+    return this.request(
+      "DELETE",
+      `/api/v1/bookshelves/${encodeURIComponent(shelfId)}/items/${encodeURIComponent(itemId)}`
+    );
+  }
+  listReadingGoals(): Promise<ReadingGoalDto[]> {
+    return this.request("GET", "/api/v1/me/reading-goals");
+  }
+  upsertReadingGoal(req: UpsertReadingGoalRequest): Promise<ReadingGoalDto> {
+    return this.request("PUT", "/api/v1/me/reading-goals", req);
+  }
+  deleteReadingGoal(goalId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/me/reading-goals/${encodeURIComponent(goalId)}`);
+  }
+  getSeriesProgress(): Promise<SeriesProgressDto[]> {
+    return this.request("GET", "/api/v1/me/series-progress");
+  }
+  recordReadingSession(req: RecordReadingSessionRequest): Promise<void> {
+    return this.request("POST", "/api/v1/me/reading-sessions", req);
   }
 
   // Watch Together

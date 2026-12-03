@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  Bookmark,
   ChevronLeft,
+  NotebookPen,
   ChevronRight,
   List,
   Search,
@@ -8,15 +10,24 @@ import {
   Type,
   X,
 } from "lucide-react";
-import type { MediaItemSummaryDto } from "@prism/api-client";
+import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
 import {
   cacheFileDecryptionKey,
+  cfiRangeFromSelection,
+  cfiSpineStep,
   decryptAllWebCrypto,
   parseEpubArchive,
+  resolveCfiRange,
+  type CfiNode,
+  type EpubChapter,
   type ParsedEpubBook,
 } from "@prism/player";
 import { Badge, Button, Input } from "@prism/ui";
 import { prismClient, useAuthStore } from "../lib/store";
+import { HIGHLIGHT_CSS, useAnnotations, type HighlightColor } from "../lib/useAnnotations";
+import { useReadingSession } from "../lib/useReadingSession";
+import { AnnotationsPanel } from "./AnnotationsPanel";
+import { SelectionToolbar } from "./SelectionToolbar";
 
 type ReaderTheme = "light" | "sepia" | "dark" | "oled";
 type FontFamily = "serif" | "sans" | "mono";
@@ -56,6 +67,19 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [deliveryLabel, setDeliveryLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [showAnnotations, setShowAnnotations] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{
+    cfi: string;
+    text: string;
+    chapterTitle: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const annotations = useAnnotations(book.id);
+  const session = useReadingSession(book.id);
+  const prevChapterRef = useRef<number | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -133,6 +157,24 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
     };
   }, [book.id, book.progress?.ebook_locator?.cfi, accessToken, workerId]);
 
+  // Reading-session accounting: finishing a chapter counts its estimated pages (~1800 chars/page).
+  useEffect(() => {
+    if (!parsed || parsed.chapters.length === 0) return;
+    const prev = prevChapterRef.current;
+    prevChapterRef.current = chapterIdx;
+    if (prev !== null && chapterIdx > prev) {
+      let pages = 0;
+      for (let i = prev; i < chapterIdx; i++) {
+        pages += Math.max(1, Math.round((parsed.chapters[i]?.plainText.length ?? 0) / 1800));
+      }
+      session.addPages(pages);
+    }
+    if (prev !== null && chapterIdx + 1 >= parsed.chapters.length) {
+      session.addPages(Math.max(1, Math.round((parsed.chapters[chapterIdx]?.plainText.length ?? 0) / 1800)));
+      session.markCompleted();
+    }
+  }, [chapterIdx, parsed, session]);
+
   // Persist CFI & percentage progress whenever chapter changes
   useEffect(() => {
     if (!parsed || parsed.chapters.length === 0) return;
@@ -168,6 +210,85 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
   }, [parsed, searchQuery]);
 
   const currentChapter = parsed?.chapters[chapterIdx] ?? null;
+  const currentSpine = currentChapter ? cfiSpineStep(currentChapter.cfi) : null;
+  const chapterBookmark = annotations.annotations.find(
+    (a) => a.kind === "bookmark" && a.locator.type === "epub_cfi" && cfiSpineStep(a.locator.cfi_range) === currentSpine
+  );
+
+  const captureSelection = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelection(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const articleOf = (n: Node) =>
+      (n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement)?.closest<HTMLElement>("article[data-spine-step]") ?? null;
+    const article = articleOf(range.startContainer);
+    const text = range.toString().trim();
+    if (!article || article !== articleOf(range.endContainer) || !text) {
+      setSelection(null);
+      return;
+    }
+    try {
+      const cfi = cfiRangeFromSelection(article as unknown as CfiNode, Number(article.dataset.spineStep), {
+        startContainer: range.startContainer as unknown as CfiNode,
+        startOffset: range.startOffset,
+        endContainer: range.endContainer as unknown as CfiNode,
+        endOffset: range.endOffset,
+      });
+      const rect = range.getBoundingClientRect();
+      setSelection({ cfi, text, chapterTitle: article.dataset.chapterTitle ?? "", x: rect.left + rect.width / 2, y: rect.top });
+    } catch {
+      setSelection(null);
+    }
+  }, []);
+
+  const saveHighlight = async (color: HighlightColor, withNote: boolean) => {
+    if (!selection) return;
+    const created = await annotations.create({
+      kind: "highlight",
+      locator: { type: "epub_cfi", cfi_range: selection.cfi },
+      chapter_title: selection.chapterTitle || null,
+      selected_text: selection.text,
+      note_markdown: null,
+      color,
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelection(null);
+    if (withNote) {
+      setShowAnnotations(true);
+      setEditId(created.id);
+    }
+  };
+
+  const toggleChapterBookmark = async () => {
+    if (!currentChapter) return;
+    if (chapterBookmark) {
+      await annotations.remove(chapterBookmark.id);
+      return;
+    }
+    await annotations.create({
+      kind: "bookmark",
+      locator: { type: "epub_cfi", cfi_range: currentChapter.cfi },
+      chapter_title: currentChapter.title,
+      selected_text: null,
+      note_markdown: null,
+      color: null,
+    });
+  };
+
+  const jumpTo = (a: AnnotationDto) => {
+    if (!parsed || a.locator.type !== "epub_cfi") return;
+    const spine = cfiSpineStep(a.locator.cfi_range);
+    const idx = parsed.chapters.findIndex((c) => cfiSpineStep(c.cfi) === spine);
+    if (idx >= 0) setChapterIdx(idx);
+    window.setTimeout(() => {
+      document
+        .querySelector(`[data-testid="epub-highlight-${a.id}"] > div`)
+        ?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 80);
+  };
 
   return (
     <div
@@ -199,6 +320,30 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <Button
+            size="icon"
+            variant={chapterBookmark ? "secondary" : "ghost"}
+            onClick={() => void toggleChapterBookmark()}
+            title={chapterBookmark ? "Remove chapter bookmark" : "Bookmark this chapter"}
+            data-testid="epub-bookmark-btn"
+            data-bookmarked={chapterBookmark ? "true" : "false"}
+          >
+            <Bookmark className={`h-4 w-4 ${chapterBookmark ? "fill-current" : ""}`} />
+          </Button>
+          <Button
+            size="icon"
+            variant={showAnnotations ? "secondary" : "ghost"}
+            onClick={() => setShowAnnotations(!showAnnotations)}
+            title="Notes & highlights"
+            data-testid="epub-annotations-btn"
+          >
+            <NotebookPen className="h-4 w-4" />
+            {annotations.annotations.length > 0 && (
+              <span className="ml-0.5 text-[10px] tabular-nums" data-testid="epub-annotation-count">
+                {annotations.annotations.length}
+              </span>
+            )}
+          </Button>
           <Button
             size="icon"
             variant={showSearch ? "secondary" : "ghost"}
@@ -335,8 +480,13 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
         )}
 
         <div
+          ref={viewportRef}
           className={`flex-1 overflow-y-auto p-6 md:p-10 ${THEME_CLASSES[theme]} ${FONT_CLASSES[fontFamily]}`}
           data-testid="epub-content-viewport"
+          onMouseUp={captureSelection}
+          onKeyUp={captureSelection}
+          onTouchEnd={captureSelection}
+          onScroll={() => selection && setSelection(null)}
         >
           {error ? (
             <div className="max-w-lg mx-auto rounded border border-red-800 bg-red-950/60 p-4 text-sm text-red-200">
@@ -352,22 +502,50 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
               style={{ fontSize: `${fontSizePx}px` }}
             >
               {parsed.chapters.map((ch) => (
-                <article
+                <ChapterArticle
                   key={ch.index}
+                  chapter={ch}
+                  annotations={annotations.annotations}
+                  layoutKey={`${fontSizePx}-${fontFamily}-${layout}`}
                   className="prose prose-invert max-w-none"
-                  dangerouslySetInnerHTML={{ __html: ch.html }}
                 />
               ))}
             </div>
           ) : currentChapter ? (
-            <article
-              className="mx-auto max-w-2xl leading-relaxed space-y-4"
-              style={{ fontSize: `${fontSizePx}px` }}
-              dangerouslySetInnerHTML={{ __html: currentChapter.html }}
-            />
+            <div className="mx-auto max-w-2xl" style={{ fontSize: `${fontSizePx}px` }}>
+              <ChapterArticle
+                key={currentChapter.index}
+                chapter={currentChapter}
+                annotations={annotations.annotations}
+                layoutKey={`${fontSizePx}-${fontFamily}-${layout}`}
+                className="leading-relaxed space-y-4"
+              />
+            </div>
           ) : null}
         </div>
+
+        {showAnnotations && (
+          <AnnotationsPanel
+            title={book.title}
+            author={book.author_or_artist}
+            api={annotations}
+            onJump={jumpTo}
+            onClose={() => setShowAnnotations(false)}
+            editId={editId}
+            onEditDone={() => setEditId(null)}
+          />
+        )}
       </div>
+
+      {selection && (
+        <SelectionToolbar
+          x={selection.x}
+          y={selection.y}
+          testIdPrefix="epub"
+          onHighlight={(c) => void saveHighlight(c, false)}
+          onNote={() => void saveHighlight("yellow", true)}
+        />
+      )}
 
       {/* Bottom Pagination Footer */}
       {parsed && (
@@ -396,6 +574,104 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+interface HighlightBox {
+  id: string;
+  color: string;
+  hasNote: boolean;
+  rects: { l: number; t: number; w: number; h: number }[];
+}
+
+/**
+ * One rendered spine item (`<body>` contents) plus a non-mutating highlight overlay: CFI ranges
+ * are resolved against the live DOM and painted as rectangles behind the text, so the chapter's
+ * DOM (and therefore every other CFI) is never altered.
+ */
+function ChapterArticle({
+  chapter,
+  annotations,
+  layoutKey,
+  className,
+}: {
+  chapter: EpubChapter;
+  annotations: AnnotationDto[];
+  layoutKey: string;
+  className: string;
+}) {
+  const ref = useRef<HTMLElement | null>(null);
+  const spineStep = cfiSpineStep(chapter.cfi);
+  const [boxes, setBoxes] = useState<HighlightBox[]>([]);
+  const html = useMemo(() => ({ __html: chapter.html }), [chapter.html]);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const compute = () => {
+      const base = el.getBoundingClientRect();
+      const out: HighlightBox[] = [];
+      for (const a of annotations) {
+        if (a.locator.type !== "epub_cfi" || a.kind === "bookmark") continue;
+        if (cfiSpineStep(a.locator.cfi_range) !== spineStep) continue;
+        const r = resolveCfiRange(el as unknown as CfiNode, a.locator.cfi_range);
+        if (!r) continue;
+        const range = document.createRange();
+        try {
+          range.setStart(r.startNode as unknown as Node, r.startOffset);
+          range.setEnd(r.endNode as unknown as Node, r.endOffset);
+        } catch {
+          continue;
+        }
+        const rects = Array.from(range.getClientRects())
+          .filter((x) => x.width > 0.5 && x.height > 0.5)
+          .map((x) => ({ l: x.left - base.left, t: x.top - base.top, w: x.width, h: x.height }));
+        out.push({ id: a.id, color: a.color ?? "yellow", hasNote: Boolean(a.note_markdown), rects });
+      }
+      setBoxes(out);
+    };
+    compute();
+    const ro = new ResizeObserver(compute);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [annotations, spineStep, html, layoutKey]);
+
+  return (
+    <div className="relative">
+      <div className="pointer-events-none absolute inset-0" aria-hidden>
+        {boxes.map((b) => (
+          <div
+            key={b.id}
+            data-testid={`epub-highlight-${b.id}`}
+            data-color={b.color}
+            data-has-note={b.hasNote ? "true" : "false"}
+            data-rects={b.rects.length}
+          >
+            {b.rects.map((r, i) => (
+              <div
+                key={i}
+                className="absolute rounded-[3px]"
+                style={{
+                  left: r.l,
+                  top: r.t,
+                  width: r.w,
+                  height: r.h,
+                  background: HIGHLIGHT_CSS[b.color] ?? HIGHLIGHT_CSS.yellow,
+                  borderBottom: b.hasNote ? "2px dotted rgba(167, 139, 250, 0.9)" : undefined,
+                }}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+      <article
+        ref={ref}
+        className={`relative ${className}`}
+        data-spine-step={spineStep ?? undefined}
+        data-chapter-title={chapter.title}
+        dangerouslySetInnerHTML={html}
+      />
     </div>
   );
 }

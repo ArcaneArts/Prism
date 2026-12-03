@@ -149,6 +149,71 @@ def make_tone_flac(path: Path, peak_dbfs: float, title: str, seconds: int = 20, 
     subprocess.run(cmd + [str(path)], check=True)
 
 
+def make_epub(path: Path, title: str, series: tuple[str, float] | None, chapters: list[tuple[str, str]]):
+    """Minimal valid EPUB 3 (calibre series metadata optional)."""
+    import zipfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    series_meta = (
+        f'<meta name="calibre:series" content="{series[0]}"/><meta name="calibre:series_index" content="{series[1]}"/>'
+        if series else ""
+    )
+    manifest = "".join(f'<item id="ch{i}" href="ch{i}.xhtml" media-type="application/xhtml+xml"/>' for i in range(1, len(chapters) + 1))
+    spine = "".join(f'<itemref idref="ch{i}"/>' for i in range(1, len(chapters) + 1))
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        zf.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        zf.writestr("OEBPS/content.opf", f'<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">urn:prism:{title}</dc:identifier><dc:title>{title}</dc:title><dc:creator>Ada Lovelace</dc:creator><dc:language>en</dc:language>{series_meta}</metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>')
+        for i, (heading, body) in enumerate(chapters, 1):
+            zf.writestr(f"OEBPS/ch{i}.xhtml", f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{heading}</title></head><body><h1>{heading}</h1><p>{body}</p></body></html>')
+
+
+def make_pdf(path: Path, title: str, pages: int):
+    """Minimal text PDF (Helvetica) with one line per page."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    objs = ["1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+            f"2 0 obj << /Type /Pages /Kids [{' '.join(f'{3 + i * 2} 0 R' for i in range(pages))}] /Count {pages} >> endobj\n"]
+    font = 3 + pages * 2
+    for i in range(pages):
+        content = f"BT /F1 18 Tf 72 720 Td ({title} - Page {i + 1}) Tj ET"
+        objs.append(f"{3 + i * 2} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {4 + i * 2} 0 R >> endobj\n")
+        objs.append(f"{4 + i * 2} 0 obj << /Length {len(content)} >> stream\n{content}\nendstream endobj\n")
+    objs.append(f"{font} 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+    objs.append(f"{font + 1} 0 obj << /Title ({title}) /Author (Prism Authors) >> endobj\n")
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for o in objs:
+        offsets.append(len(pdf))
+        pdf.extend(o.encode("ascii"))
+    xref = len(pdf)
+    pdf.extend(f"xref\n0 {len(offsets) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets:
+        pdf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    pdf.extend(f"trailer << /Size {len(offsets) + 1} /Root 1 0 R /Info {font + 1} 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii"))
+    path.write_bytes(bytes(pdf))
+
+
+SELECT_TEXT_JS = """([rootSel, phrase]) => {
+  const root = document.querySelector(rootSel);
+  if (!root) return false;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = walker.nextNode())) {
+    const i = n.nodeValue.indexOf(phrase);
+    if (i < 0) continue;
+    const r = document.createRange();
+    r.setStart(n, i);
+    r.setEnd(n, i + phrase.length);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    n.parentElement.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    return true;
+  }
+  return false;
+}"""
+
+
 def wait_until(fn, timeout_s: float, what: str, interval_s: float = 0.1):
     deadline = time.time() + timeout_s
     last = None
@@ -196,6 +261,22 @@ def main():
         make_tone_flac(tones / "01 - Loud Tone.flac", -14.0, "Loud Tone")
         make_tone_flac(tones / "02 - Quiet Tone.flac", -30.0, "Quiet Tone")
         make_tone_flac(tones / "03 - Tagged Tone.flac", -20.0, "Tagged Tone", replaygain_db="-3.50 dB")
+        books = media_dir / "Books"
+        make_epub(books / "Saga One.epub", "Saga One", ("Prism Saga", 1), [
+            ("Chapter 1: Ownership", "Prism keeps your books encrypted on S3 and readable everywhere."),
+            ("Chapter 2: Direct Encryption", "Every file uses a unique AES-256-GCM key with chunk-level random access."),
+        ])
+        make_epub(books / "Saga Two.epub", "Saga Two", ("Prism Saga", 2), [("Chapter 1: Sequel", "The sequel begins.")])
+        make_epub(books / "Saga Three.epub", "Saga Three", ("Prism Saga", 3), [("Chapter 1: Finale", "The finale.")])
+        make_pdf(books / "Field Guide.pdf", "Field Guide", 3)
+        audiobook_dir = media_dir / "Audiobooks" / "The Long Listen"
+        audiobook_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=330:duration=40",
+            "-c:a", "flac", "-metadata", "title=Opening", "-metadata", "artist=Prism Narrator",
+            "-metadata", "album=The Long Listen", "-metadata", "genre=Audiobook", "-metadata", "track=1",
+            str(audiobook_dir / "01 - Opening.flac"),
+        ], check=True)
         source_snapshot = snapshot_tree(media_dir)
         print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
 
@@ -684,6 +765,182 @@ def main():
             )
             assert "Quiet Tone" in alice.get_by_test_id("stats-top-track-0").inner_text()
             print("[ok] Listening history + stats recorded from real playback progress")
+            alice.get_by_test_id("mini-player-toggle").click()  # pause the tone before reading
+
+            # ---- D. Highlights / notes / bookmarks synced across two devices, export, shelves, goals, series ----
+            home = wait_until(
+                lambda: (h := api("GET", "/api/v1/read/home")) and len(h["all_books"]) >= 4 and h, 60, "books scanned"
+            )
+            book_ids = {b["title"]: b["id"] for b in home["all_books"]}
+            assert {"Saga One", "Saga Two", "Saga Three", "Field Guide"} <= set(book_ids), book_ids
+
+            # Goals first, so the reading below counts toward them.
+            alice.get_by_test_id("nav-read").click()
+            alice.get_by_test_id("reading-goals").wait_for(timeout=10_000)
+            for target, metric, period in (("5", "books", "year"), ("20", "pages", "week")):
+                alice.get_by_test_id("goal-target").fill(target)
+                alice.get_by_test_id("goal-metric").select_option(metric)
+                alice.get_by_test_id("goal-period").select_option(period)
+                alice.get_by_test_id("goal-save-btn").click()
+                alice.get_by_test_id(f"goal-{metric}-{period}").wait_for(timeout=10_000)
+
+            _, tablet = login("alice-tablet", "alice")  # Alice's second device
+            for pg in (alice, tablet):
+                pg.get_by_test_id("nav-read").click()
+                pg.get_by_test_id("book-card-Saga One").last.click()
+                pg.wait_for_function(
+                    "() => document.querySelector('[data-testid=\"epub-content-viewport\"]')?.innerText.includes('Prism keeps your books')",
+                    timeout=15_000,
+                )
+            tablet.get_by_test_id("epub-annotations-btn").click()
+            tablet.get_by_test_id("annotations-panel").wait_for(timeout=5_000)
+
+            viewport = '[data-testid="epub-content-viewport"]'
+            assert alice.evaluate(SELECT_TEXT_JS, [viewport, "keeps your books"]), "select text on device 1"
+            alice.get_by_test_id("epub-highlight-color-green").click()
+            hl = alice.locator('[data-testid^="epub-highlight-"][data-color="green"]')
+            hl.wait_for(state="attached", timeout=10_000)
+            hl_id = hl.get_attribute("data-testid").removeprefix("epub-highlight-")
+            assert int(hl.get_attribute("data-rects")) >= 1, "highlight painted over the selected text"
+            synced = tablet.locator(f'[data-testid="epub-highlight-{hl_id}"]')
+            synced.wait_for(state="attached", timeout=15_000)
+            assert synced.get_attribute("data-color") == "green" and int(synced.get_attribute("data-rects")) >= 1
+            assert "keeps your books" in tablet.get_by_test_id(f"annotation-{hl_id}").inner_text()
+            print("[ok] EPUB highlight (CFI range) created on device 1 rendered on device 2 within the sync interval")
+
+            assert alice.evaluate(SELECT_TEXT_JS, [viewport, "readable everywhere"])
+            alice.get_by_test_id("epub-add-note-btn").click()
+            alice.get_by_test_id("annotation-note-input").fill("Cross-device **note** from device 1")
+            alice.get_by_test_id("annotation-note-save").click()
+            note_item = tablet.locator('[data-testid^="annotation-"][data-note*="Cross-device"]')
+            note_item.wait_for(timeout=15_000)
+            note_id = note_item.get_attribute("data-testid").removeprefix("annotation-")
+            tablet.locator(f'[data-testid="epub-highlight-{note_id}"][data-has-note="true"]').wait_for(state="attached", timeout=10_000)
+            # Device 2 edits the note and deletes the first highlight; device 1 converges.
+            note_item.get_by_test_id("annotation-edit").click()
+            tablet.get_by_test_id("annotation-note-input").fill("Edited on the tablet")
+            tablet.get_by_test_id("annotation-note-save").click()
+            tablet.get_by_test_id(f"annotation-{hl_id}").get_by_test_id("annotation-delete").click()
+            alice.wait_for_function(
+                f"() => !document.querySelector('[data-testid=\"epub-highlight-{hl_id}\"]')", timeout=15_000
+            )
+            alice.get_by_test_id("epub-annotations-btn").click() if not alice.get_by_test_id("annotations-panel").count() else None
+            alice.locator(f'[data-testid="annotation-{note_id}"][data-note="Edited on the tablet"]').wait_for(timeout=15_000)
+            alice.get_by_test_id("epub-bookmark-btn").click()
+            tablet.locator('[data-testid="epub-bookmark-btn"][data-bookmarked="true"]').wait_for(timeout=15_000)
+            print("[ok] Notes editor + edits/deletes/bookmarks sync both ways between devices (incremental since + tombstones)")
+
+            with alice.expect_download() as dl:
+                alice.get_by_test_id("annotations-export-md").click()
+            client_md = Path(dl.value.path()).read_text()
+            server_md = urllib.request.urlopen(urllib.request.Request(
+                f"{base_url}/api/v1/items/{book_ids['Saga One']}/annotations/export",
+                headers={"Authorization": f"Bearer {token}"},
+            ), timeout=15).read().decode()
+            assert client_md == server_md, f"client/worker Markdown differ:\n{client_md}\n---\n{server_md}"
+            assert client_md.startswith("# Saga One\n\n_Ada Lovelace · 2 annotations_\n\n## Chapter 1: Ownership\n"), client_md
+            assert "> readable everywhere\n\nEdited on the tablet\n\n<sub>Highlight · yellow · " in client_md, client_md
+            print("[ok] Markdown export: in-browser download is byte-identical to the worker's export")
+
+            # Finish the book on device 1 (chapter turn + last chapter) -> pages + completion for goals/series.
+            alice.get_by_test_id("epub-next-btn").click()
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=\"epub-content-viewport\"]')?.innerText.includes('AES-256-GCM')",
+                timeout=10_000,
+            )
+            for pg in (alice, tablet):
+                pg.get_by_test_id("close-epub-btn").click()
+
+            # PDF: select in the pdf.js text layer -> page/rect highlight, visible on the other device.
+            alice.get_by_test_id("book-card-Field Guide").last.click()
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=\"pdf-text-layer\"]')?.innerText.includes('Field Guide - Page 1')",
+                timeout=20_000,
+            )
+            assert alice.evaluate(SELECT_TEXT_JS, ['[data-testid="pdf-text-layer"]', "Field Guide"])
+            alice.get_by_test_id("pdf-highlight-color-blue").click()
+            phl = alice.locator('[data-testid^="pdf-highlight-"][data-rects]')
+            phl.wait_for(state="attached", timeout=10_000)
+            pid = phl.get_attribute("data-testid").removeprefix("pdf-highlight-")
+            rect = alice.evaluate(
+                "(id) => { const b = document.querySelector(`[data-testid=\"pdf-highlight-${id}\"] > div`).getBoundingClientRect();"
+                " const p = document.querySelector('[data-pdf-page]').getBoundingClientRect();"
+                " return [(b.left - p.left) / p.width, (b.top - p.top) / p.height, b.width / p.width]; }",
+                pid,
+            )
+            assert 0.05 < rect[0] < 0.2 and 0.05 < rect[1] < 0.15 and rect[2] > 0.05, f"highlight rect off target: {rect}"
+            alice.get_by_test_id("pdf-bookmark-btn").click()
+            tablet.get_by_test_id("book-card-Field Guide").last.click()
+            tablet.locator(f'[data-testid="pdf-highlight-{pid}"]').wait_for(state="attached", timeout=20_000)
+            tablet.locator('[data-testid="pdf-bookmark-btn"][data-bookmarked="true"]').wait_for(timeout=15_000)
+            for pg in (alice, tablet):
+                pg.get_by_test_id("close-pdf-btn").click()
+            print(f"[ok] PDF text-layer highlight stored as normalized page rect {[round(v, 3) for v in rect]} and synced")
+
+            # Audiobook timestamp bookmark from the persistent player.
+            alice.get_by_test_id("nav-listen").click()
+            alice.get_by_test_id("listen-sub-audiobooks").click()
+            alice.get_by_test_id("audio-card-The Long Listen").click()
+            alice.get_by_test_id("play-audiobook-btn").click()
+            wait_until(lambda: alice.evaluate(
+                "() => { const a = document.querySelector('[data-testid=\"prism-audio-element\"]'); return a && !a.paused && a.currentTime > 2; }"
+            ), 20, "audiobook playing")
+            alice.get_by_test_id("mini-player-expand").click()
+            at_click_ms = alice.evaluate("() => document.querySelector('[data-testid=\"prism-audio-element\"]').currentTime * 1000")
+            alice.get_by_test_id("audio-bookmark-btn").click()
+            bm = alice.get_by_test_id("audio-bookmarks").locator('[data-testid^="annotation-"][data-kind="bookmark"]')
+            bm.wait_for(timeout=10_000)
+            alice.get_by_test_id("mini-player-expand").click()
+            audiobook_id = api("GET", "/api/v1/listen/home")["recent_audiobooks"][0]["id"]
+            marks = api("GET", f"/api/v1/items/{audiobook_id}/annotations")["annotations"]
+            assert len(marks) == 1 and marks[0]["locator"]["type"] == "audio_time", marks
+            assert abs(marks[0]["locator"]["position_ms"] - at_click_ms) < 1500, (marks, at_click_ms)
+            print(f"[ok] Audiobook timestamp bookmark at {marks[0]['locator']['position_ms']} ms")
+
+            # Bookshelves, goals and series progress in the Read tab.
+            alice.get_by_test_id("nav-read").click()
+            alice.get_by_test_id("new-shelf-name").fill("Favorites")
+            alice.get_by_test_id("create-shelf-btn").click()
+            alice.get_by_test_id("shelf-empty").wait_for(timeout=10_000)
+            alice.get_by_test_id("shelf-chip-all").click()
+            for title in ("Saga One", "Field Guide"):
+                alice.get_by_test_id(f"shelf-menu-{title}").click()
+                alice.get_by_test_id("shelf-option-Favorites").click()
+            alice.locator('[data-testid="shelf-chip-Favorites"][data-count="2"]').wait_for(timeout=10_000)
+            alice.get_by_test_id("shelf-chip-Favorites").click()
+            alice.get_by_test_id("book-card-Field Guide").wait_for(timeout=10_000)
+            assert alice.get_by_test_id("book-card-Saga Two").count() == 0
+            alice.get_by_test_id("shelf-remove-Field Guide").click()
+            alice.locator('[data-testid="shelf-chip-Favorites"][data-count="1"]').wait_for(timeout=10_000)
+            alice.get_by_test_id("new-shelf-name").fill("favorites")
+            alice.get_by_test_id("create-shelf-btn").click()
+            alice.get_by_test_id("shelf-error").wait_for(timeout=10_000)
+            alice.get_by_test_id("shelf-chip-all").click()
+            print("[ok] Bookshelves: create, add from book cards, filter, remove, duplicate-name rejection")
+
+            alice.wait_for_function(
+                "() => Number(document.querySelector('[data-testid=\"goal-books-year\"]')?.dataset.current) >= 1"
+                " && Number(document.querySelector('[data-testid=\"goal-pages-week\"]')?.dataset.current) >= 2",
+                timeout=15_000,
+            )
+            saga = alice.get_by_test_id("series-Prism Saga")
+            alice.locator('[data-testid="series-Prism Saga"][data-completed="1"][data-total="3"]').wait_for(timeout=15_000)
+            assert "Saga Two" in alice.get_by_test_id("series-next-Prism Saga").inner_text(), saga.inner_text()
+            alice.get_by_test_id("series-next-Prism Saga").click()
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=\"epub-content-viewport\"]')?.innerText.includes('The sequel begins')",
+                timeout=15_000,
+            )
+            alice.get_by_test_id("close-epub-btn").click()
+            goals = {f"{g['metric']}-{g['period']}": g["current"] for g in api("GET", "/api/v1/me/reading-goals")}
+            print(f"[ok] Reading goals from real reading sessions {goals}; series 1/3 read with 'Next: Saga Two' opening the sequel")
+
+            with alice.expect_download() as dl:
+                alice.get_by_test_id("export-all-annotations-btn").click()
+            library_md = Path(dl.value.path()).read_text()
+            for needle in ("# Prism annotations\n", "\n## Saga One\n", "\n## Field Guide\n", "\n### Page 1\n", "\n## The Long Listen\n", "Bookmark · 0:00:"):
+                assert needle in library_md, f"missing {needle!r} in library export:\n{library_md}"
+            print("[ok] Library-wide Markdown export covers EPUB, PDF and audiobook annotations")
 
             browser.close()
 

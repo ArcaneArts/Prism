@@ -36,3 +36,4 @@ uuid.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 reqwest.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }

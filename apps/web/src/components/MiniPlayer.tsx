@@ -27,6 +27,7 @@ import {
   type NormalizationMode,
 } from "@prism/player";
 import { Badge, Button, Card } from "@prism/ui";
+import { AudioBookmarks } from "./AudioBookmarks";
 import { useAudioStore } from "../lib/audioStore";
 import { AudioNormalizer } from "../lib/normalizer";
 import { prismClient, useAuthStore } from "../lib/store";
@@ -445,6 +446,16 @@ export function MiniPlayer() {
             </div>
 
             <div className="space-y-5">
+              {(currentItem.itemKind === "audiobook" || currentItem.itemKind === "podcast_episode") && (
+                <AudioBookmarks
+                  itemId={currentItem.id}
+                  title={currentItem.title}
+                  author={currentItem.authorOrArtist}
+                  positionMs={positionMs}
+                  chapterTitle={activeChapter?.title ?? null}
+                  onSeek={requestSeekMs}
+                />
+              )}
               {/* Chapters list */}
               {chapters.length > 0 && (
                 <Card className="p-4 space-y-2 bg-zinc-900/60">

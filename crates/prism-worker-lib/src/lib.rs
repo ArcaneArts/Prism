@@ -141,6 +141,38 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::playlists::get_playback_preferences).put(routes::playlists::set_playback_preferences),
         )
         .route("/api/v1/admin/loudness/analyze", post(routes::playlists::analyze_missing_loudness))
+        .route(
+            "/api/v1/items/{item_id}/annotations",
+            get(routes::reading::list_annotations).post(routes::reading::create_annotation),
+        )
+        .route("/api/v1/items/{item_id}/annotations/export", get(routes::reading::export_item_annotations))
+        .route(
+            "/api/v1/annotations/{annotation_id}",
+            patch(routes::reading::update_annotation).delete(routes::reading::delete_annotation),
+        )
+        .route("/api/v1/me/annotations/export", get(routes::reading::export_all_annotations))
+        .route(
+            "/api/v1/bookshelves",
+            get(routes::reading::list_bookshelves).post(routes::reading::create_bookshelf),
+        )
+        .route(
+            "/api/v1/bookshelves/{shelf_id}",
+            get(routes::reading::get_bookshelf)
+                .patch(routes::reading::update_bookshelf)
+                .delete(routes::reading::delete_bookshelf),
+        )
+        .route("/api/v1/bookshelves/{shelf_id}/items", post(routes::reading::add_bookshelf_item))
+        .route(
+            "/api/v1/bookshelves/{shelf_id}/items/{item_id}",
+            delete(routes::reading::remove_bookshelf_item),
+        )
+        .route(
+            "/api/v1/me/reading-goals",
+            get(routes::reading::list_goals).put(routes::reading::upsert_goal),
+        )
+        .route("/api/v1/me/reading-goals/{goal_id}", delete(routes::reading::delete_goal))
+        .route("/api/v1/me/series-progress", get(routes::reading::series_progress))
+        .route("/api/v1/me/reading-sessions", post(routes::reading::record_reading_session))
         // Watch Together
         .route(
             "/api/v1/watch-party",

@@ -29,14 +29,14 @@ const LISTEN_KINDS: [&str; 3] = ["track", "audiobook", "podcast_episode"];
 const MAX_MANUAL_ITEMS_PER_REQUEST: usize = 500;
 
 /// Viewer context for filtering playlist contents: accessible libraries + content restrictions.
-struct Viewer {
-    user_id: Uuid,
-    libraries: Vec<Uuid>,
-    restrictions: ContentRestrictions,
+pub(crate) struct Viewer {
+    pub(crate) user_id: Uuid,
+    pub(crate) libraries: Vec<Uuid>,
+    pub(crate) restrictions: ContentRestrictions,
 }
 
 impl Viewer {
-    async fn load(state: &WorkerState, auth: &AuthUser) -> AppResult<Self> {
+    pub(crate) async fn load(state: &WorkerState, auth: &AuthUser) -> AppResult<Self> {
         Ok(Self {
             user_id: auth.user.id,
             libraries: state.accessible_library_ids(&auth.user).await?,
@@ -44,7 +44,7 @@ impl Viewer {
         })
     }
 
-    async fn can_see(&self, state: &WorkerState, item: &catalog_repo::MediaItemRow) -> AppResult<bool> {
+    pub(crate) async fn can_see(&self, state: &WorkerState, item: &catalog_repo::MediaItemRow) -> AppResult<bool> {
         Ok(self.libraries.contains(&item.library_id)
             && profiles_repo::item_allowed(state.db.pool(), item.id, &self.restrictions).await?)
     }
@@ -130,7 +130,7 @@ async fn load_playlist(state: &WorkerState, auth: &AuthUser, playlist_id: Uuid) 
     Ok((row, access))
 }
 
-async fn summaries(state: &WorkerState, viewer: &Viewer, ids: &[Uuid]) -> AppResult<Vec<(Uuid, MediaItemSummaryDto)>> {
+pub(crate) async fn summaries(state: &WorkerState, viewer: &Viewer, ids: &[Uuid]) -> AppResult<Vec<(Uuid, MediaItemSummaryDto)>> {
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(item) = catalog_repo::get_media_item(state.db.pool(), *id).await? else {
@@ -437,7 +437,7 @@ pub async fn remove_playlist_collaborator(
 
 // ---- Ratings ---------------------------------------------------------------------------------
 
-async fn visible_item(state: &WorkerState, auth: &AuthUser, item_id: Uuid) -> AppResult<catalog_repo::MediaItemRow> {
+pub(crate) async fn visible_item(state: &WorkerState, auth: &AuthUser, item_id: Uuid) -> AppResult<catalog_repo::MediaItemRow> {
     let item = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
