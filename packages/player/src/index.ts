@@ -12,6 +12,16 @@ export interface PlatformAdapter {
     params: S3DecryptionParamsDto,
     mimeType?: string
   ): Promise<string>;
+  downloadOfflineDecrypted?(
+    presignedUrl: string,
+    params: S3DecryptionParamsDto
+  ): Promise<string>;
+  pickLocalFolder?(): Promise<string | null>;
+  updateNowPlaying?(
+    title: string,
+    artist: string | null,
+    playing: boolean
+  ): Promise<void>;
 }
 
 const KEY_CACHE_PREFIX = "prism_file_key:";

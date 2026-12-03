@@ -1,0 +1,10 @@
+{
+  "name": "@prism/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "typecheck": "echo 'desktop uses @prism/web frontend'",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "build": "pnpm --filter @prism/web build && cargo check --manifest-path src-tauri/Cargo.toml"
+  }
+}

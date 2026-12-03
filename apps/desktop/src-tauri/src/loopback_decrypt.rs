@@ -1,0 +1,367 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use prism_crypto::{
+    decrypt_all, decrypt_chunk, map_plaintext_range_to_ciphertext, PrismCryptFileKey,
+    PRISM_CRYPT_TAG_LEN,
+};
+use prism_protocol::S3DecryptionParamsDto;
+use rand::RngCore;
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::net::TcpListener;
+use tokio::sync::{watch, RwLock};
+use tower_http::cors::{Any, CorsLayer};
+
+#[derive(Debug, Clone)]
+pub struct RegisteredEncryptedStream {
+    pub presigned_url: String,
+    pub decryption: S3DecryptionParamsDto,
+    pub content_type: String,
+}
+
+#[derive(Clone)]
+struct LoopbackState {
+    streams: Arc<RwLock<HashMap<String, RegisteredEncryptedStream>>>,
+    cache_dir: PathBuf,
+    http: reqwest::Client,
+}
+
+pub struct LoopbackDecryptorServer {
+    pub local_addr: SocketAddr,
+    state: LoopbackState,
+    shutdown_tx: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LoopbackDecryptorServer {
+    pub async fn start(cache_dir: PathBuf) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(&cache_dir)?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let local_addr = listener.local_addr()?;
+        let state = LoopbackState {
+            streams: Arc::new(RwLock::new(HashMap::new())),
+            cache_dir,
+            http: reqwest::Client::new(),
+        };
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+
+        let router = Router::new()
+            .route("/stream/{token}", get(serve_decrypted_stream))
+            .layer(
+                CorsLayer::new()
+                    .allow_origin(Any)
+                    .allow_methods(Any)
+                    .allow_headers(Any),
+            )
+            .with_state(state.clone());
+
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    loop {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                        if shutdown_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+        });
+
+        Ok(Self {
+            local_addr,
+            state,
+            shutdown_tx,
+            task,
+        })
+    }
+
+    /// Registers a presigned S3 URL + per-file AES-256-GCM parameters and returns a local
+    /// loopback HTTP URL (`http://127.0.0.1:<port>/stream/<token>`) supporting full RFC 9110 Range seeking.
+    pub async fn register_stream(
+        &self,
+        presigned_url: String,
+        decryption: S3DecryptionParamsDto,
+        content_type: String,
+    ) -> String {
+        let mut raw = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let token = hex::encode(raw);
+        self.state.streams.write().await.insert(
+            token.clone(),
+            RegisteredEncryptedStream {
+                presigned_url,
+                decryption,
+                content_type,
+            },
+        );
+        format!("http://{}/stream/{token}", self.local_addr)
+    }
+
+    pub fn offline_cache_path(&self, source_object_id: uuid::Uuid) -> PathBuf {
+        cache_path_for(&self.state.cache_dir, source_object_id)
+    }
+
+    /// Downloads an encrypted object directly from S3, decrypts it in native Rust (AES-256-GCM),
+    /// and caches the decrypted plaintext on local disk for offline / zero-latency playback.
+    pub async fn download_offline_decrypted(
+        &self,
+        presigned_url: &str,
+        decryption: &S3DecryptionParamsDto,
+    ) -> anyhow::Result<PathBuf> {
+        let file_key = parse_file_key(decryption)?;
+
+        let resp = self
+            .state
+            .http
+            .get(presigned_url)
+            .send()
+            .await?
+            .error_for_status()?;
+        let ciphertext = resp.bytes().await?;
+        let plaintext = decrypt_all(&file_key, &ciphertext)
+            .map_err(|e| anyhow::anyhow!("AES-256-GCM decrypt failed: {e}"))?;
+
+        let target = cache_path_for(&self.state.cache_dir, decryption.source_object_id);
+        let tmp = target.with_extension("bin.part");
+        tokio::fs::write(&tmp, &plaintext).await?;
+        tokio::fs::rename(&tmp, &target).await?;
+        Ok(target)
+    }
+
+    pub async fn shutdown(self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = self.task.await;
+    }
+}
+
+fn cache_path_for(cache_dir: &Path, source_object_id: uuid::Uuid) -> PathBuf {
+    cache_dir.join(format!("{source_object_id}.bin"))
+}
+
+async fn serve_decrypted_stream(
+    State(state): State<LoopbackState>,
+    AxumPath(token): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    let entry = {
+        let map = state.streams.read().await;
+        map.get(&token).cloned()
+    };
+    let Some(entry) = entry else {
+        return (StatusCode::NOT_FOUND, "unknown loopback stream token").into_response();
+    };
+
+    let total_size = entry.decryption.plaintext_size_bytes;
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (start, end, is_partial) = match parse_byte_range(range_hdr, total_size) {
+        Ok(r) => r,
+        Err(status) => {
+            return Response::builder()
+                .status(status)
+                .header(header::CONTENT_RANGE, format!("bytes */{total_size}"))
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+        }
+    };
+
+    // 1. Prefer decrypted local offline cache when available (zero S3 egress!)
+    let cached_path = cache_path_for(&state.cache_dir, entry.decryption.source_object_id);
+    if cached_path.exists()
+        && let Ok(bytes) = read_file_slice(&cached_path, start, end).await
+    {
+        return build_range_response(bytes, start, end, total_size, is_partial, &entry.content_type);
+    }
+
+    // 2. Otherwise fetch only the aligned ciphertext chunks directly from S3 and decrypt in Rust!
+    match fetch_and_decrypt_range(&state.http, &entry, start, end).await {
+        Ok(bytes) => build_range_response(bytes, start, end, total_size, is_partial, &entry.content_type),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            format!("loopback S3 decrypt failed: {err}"),
+        )
+            .into_response(),
+    }
+}
+
+async fn read_file_slice(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(path).await?;
+    let len = if end >= start { (end - start + 1) as usize } else { 0 };
+    file.seek(std::io::SeekFrom::Start(start)).await?;
+    let mut buf = vec![0u8; len];
+    file.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+fn parse_file_key(dec: &S3DecryptionParamsDto) -> anyhow::Result<PrismCryptFileKey> {
+    let key_vec = STANDARD.decode(&dec.file_key_b64)?;
+    let key: [u8; 32] = key_vec
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid 32-byte AES-256 file key"))?;
+    let salt_vec = STANDARD.decode(&dec.file_salt_b64)?;
+    let salt: [u8; 32] = salt_vec
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid 32-byte PrismCrypt file salt"))?;
+    PrismCryptFileKey::from_parts(key, salt, dec.chunk_size_bytes)
+        .map_err(|e| anyhow::anyhow!("invalid PrismCrypt file key: {e}"))
+}
+
+async fn fetch_and_decrypt_range(
+    http: &reqwest::Client,
+    entry: &RegisteredEncryptedStream,
+    start: u64,
+    end: u64,
+) -> anyhow::Result<Vec<u8>> {
+    let dec = &entry.decryption;
+    if dec.plaintext_size_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let file_key = parse_file_key(dec)?;
+    let header = file_key.header();
+
+    let plan = map_plaintext_range_to_ciphertext(
+        start..(end + 1),
+        dec.chunk_size_bytes,
+        dec.ciphertext_size_bytes,
+    )
+    .map_err(|e| anyhow::anyhow!("range plan error: {e}"))?;
+
+    let s3_range = format!(
+        "bytes={}-{}",
+        plan.ciphertext_range.start,
+        plan.ciphertext_range.end.saturating_sub(1)
+    );
+    let resp = http
+        .get(&entry.presigned_url)
+        .header(header::RANGE, s3_range)
+        .send()
+        .await?
+        .error_for_status()?;
+    let ct_slice = resp.bytes().await?;
+
+    let chunk_size = dec.chunk_size_bytes as usize;
+    let encrypted_chunk_stride = chunk_size + PRISM_CRYPT_TAG_LEN;
+
+    let mut decrypted_chunks = Vec::with_capacity(plan.expected_plaintext_len + chunk_size);
+    let mut cursor = 0usize;
+
+    for chunk_idx in plan.first_chunk..=plan.last_chunk {
+        let is_final = chunk_idx + 1 == plan.total_chunks;
+        let expected_plain_len = if is_final {
+            let rem = (dec.plaintext_size_bytes % dec.chunk_size_bytes as u64) as usize;
+            if rem == 0 {
+                chunk_size
+            } else {
+                rem
+            }
+        } else {
+            chunk_size
+        };
+        let expected_ct_len = expected_plain_len + PRISM_CRYPT_TAG_LEN;
+        if cursor + expected_ct_len > ct_slice.len() {
+            anyhow::bail!(
+                "short S3 ciphertext slice at chunk {chunk_idx}: need {}, have {}",
+                cursor + expected_ct_len,
+                ct_slice.len()
+            );
+        }
+        let chunk_ct = &ct_slice[cursor..cursor + expected_ct_len];
+        let pt = decrypt_chunk(&file_key, &header, chunk_idx, is_final, chunk_ct)
+            .map_err(|e| anyhow::anyhow!("chunk {chunk_idx} decrypt failed: {e}"))?;
+        decrypted_chunks.extend_from_slice(&pt);
+        cursor += encrypted_chunk_stride.min(expected_ct_len);
+    }
+
+    let slice_start = plan.leading_plaintext_offset;
+    let slice_end = slice_start + plan.expected_plaintext_len;
+    if slice_end > decrypted_chunks.len() {
+        anyhow::bail!("decrypted buffer shorter than requested range");
+    }
+    Ok(decrypted_chunks[slice_start..slice_end].to_vec())
+}
+
+fn build_range_response(
+    bytes: Vec<u8>,
+    start: u64,
+    end: u64,
+    total_size: u64,
+    is_partial: bool,
+    content_type: &str,
+) -> Response {
+    let mut builder = Response::builder()
+        .status(if is_partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, bytes.len());
+    if is_partial {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{total_size}"),
+        );
+    }
+    builder
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn parse_byte_range(
+    range_hdr: Option<&str>,
+    total_size: u64,
+) -> Result<(u64, u64, bool), StatusCode> {
+    if total_size == 0 {
+        return Ok((0, 0, false));
+    }
+    let Some(raw) = range_hdr else {
+        return Ok((0, total_size - 1, false));
+    };
+    let Some(spec) = raw.trim().strip_prefix("bytes=") else {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    };
+    let first_range = spec.split(',').next().unwrap_or("").trim();
+    let Some((start_str, end_str)) = first_range.split_once('-') else {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    };
+    let (start, end) = if start_str.is_empty() {
+        let suffix: u64 = end_str
+            .parse()
+            .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+        if suffix == 0 {
+            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        (total_size.saturating_sub(suffix), total_size - 1)
+    } else {
+        let s: u64 = start_str
+            .parse()
+            .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?;
+        let e: u64 = if end_str.is_empty() {
+            total_size - 1
+        } else {
+            end_str
+                .parse::<u64>()
+                .map_err(|_| StatusCode::RANGE_NOT_SATISFIABLE)?
+                .min(total_size - 1)
+        };
+        (s, e)
+    };
+    if start > end || start >= total_size {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    Ok((start, end, true))
+}

@@ -18,6 +18,8 @@ importers:
         specifier: ^3.0.6
         version: 3.2.7(@types/node@22.20.7)(jiti@2.7.0)(lightningcss@1.33.0)(supports-color@10.2.2)
 
+  apps/desktop: {}
+
   apps/web:
     dependencies:
       '@prism/api-client':

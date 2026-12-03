@@ -23,7 +23,7 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(res.worker_id).toBe("w1");
     expect(client.isUsingRelay).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe("http://192.168.1.50:8420/api/v1/info");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("http://192.168.1.50:8420/api/v1/info");
   });
 
   it("falls back to 1:1 relay with WebCrypto HMAC-SHA256 proof when direct is unreachable", async () => {

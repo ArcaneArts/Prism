@@ -12,6 +12,7 @@ members = [
     "crates/prism-worker-lib",
     "crates/prism-worker",
 ]
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
