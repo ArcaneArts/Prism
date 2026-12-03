@@ -82,6 +82,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
   clearAuth: () => {
     clearCachedFileKeys();
+    // Desktop/Mobile: wipe decrypted offline vault, lock-screen state and secure storage.
+    void window.__PRISM_PLATFORM__?.onLogout?.().catch(() => {});
     const next: PersistedSession = {
       serverUrl: get().serverUrl,
       accessToken: null,

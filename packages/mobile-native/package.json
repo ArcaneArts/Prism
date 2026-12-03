@@ -1,0 +1,46 @@
+{
+  "name": "@prism/mobile-native",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "First-party Capacitor plugin for Prism: native PrismCrypt v1 loopback S3 decryptor, background audio, offline vault, and secure storage.",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "files": [
+    "src",
+    "ios/Sources",
+    "ios/PrismNativeCore/Package.swift",
+    "ios/PrismNativeCore/Sources",
+    "android/src/main",
+    "android/build.gradle",
+    "Package.swift",
+    "PrismMobileNative.podspec"
+  ],
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    },
+    "android": {
+      "src": "android"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit",
+    "test": "vitest run",
+    "test:swift": "swift test --package-path ios/PrismNativeCore",
+    "test:android": "sh ../../apps/mobile/scripts/build-android.sh test"
+  },
+  "dependencies": {
+    "@prism/api-client": "workspace:*",
+    "@prism/player": "workspace:*"
+  },
+  "peerDependencies": {
+    "@capacitor/core": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/core": "^7.6.11",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.6"
+  }
+}

@@ -1,0 +1,340 @@
+import Foundation
+import Network
+
+/// Something that can produce plaintext bytes `[start, endExclusive)` of a media object.
+public protocol PlaintextRangeReader: Sendable {
+    func read(start: UInt64, endExclusive: UInt64) async throws -> [UInt8]
+}
+
+/// Fetches only the chunk-aligned ciphertext bytes from an S3 presigned URL and decrypts them
+/// natively with CryptoKit. No plaintext or keys ever leave the device.
+public struct EncryptedS3RangeReader: PlaintextRangeReader {
+    public let presignedUrl: URL
+    public let params: PrismDecryptionParams
+    let fileKey: PrismCryptFileKey
+    let header: PrismCryptHeader
+    let session: URLSession
+
+    public init(presignedUrl: URL, params: PrismDecryptionParams, session: URLSession = .shared) throws {
+        self.presignedUrl = presignedUrl
+        self.params = params
+        self.fileKey = try params.fileKey()
+        self.header = fileKey.header()
+        self.session = session
+    }
+
+    public func read(start: UInt64, endExclusive: UInt64) async throws -> [UInt8] {
+        let plan = try PrismCrypt.planRange(
+            plaintextStart: start, plaintextEnd: endExclusive, chunkSize: params.chunkSize,
+            ciphertextSize: params.ciphertextSize)
+        if plan.expectedPlaintextLength == 0 { return [] }
+        var request = URLRequest(url: presignedUrl)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("bytes=\(plan.ciphertextStart)-\(plan.ciphertextEnd - 1)", forHTTPHeaderField: "Range")
+        let (data, response) = try await session.prismData(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let ciphertext: [UInt8]
+        switch status {
+        case 206:
+            ciphertext = [UInt8](data)
+        case 200 where UInt64(data.count) == params.ciphertextSize:
+            // Origin ignored the Range header; slice locally.
+            ciphertext = [UInt8](data[Int(plan.ciphertextStart)..<Int(plan.ciphertextEnd)])
+        default:
+            throw PrismCryptError.io("S3 range fetch returned HTTP \(status) (\(data.count) bytes)")
+        }
+        return try PrismCrypt.decryptRange(fileKey: fileKey, header: header, plan: plan, ciphertextChunks: ciphertext)
+    }
+}
+
+/// Serves plaintext slices of an already-decrypted offline vault file.
+public struct PlaintextFileReader: PlaintextRangeReader {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    public func read(start: UInt64, endExclusive: UInt64) async throws -> [UInt8] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: start)
+        let data = try handle.read(upToCount: Int(endExclusive - start)) ?? Data()
+        guard UInt64(data.count) == endExclusive - start else {
+            throw PrismCryptError.io("vault file shorter than expected")
+        }
+        return [UInt8](data)
+    }
+}
+
+/// `127.0.0.1:<ephemeral>` HTTP/1.1 server that turns encrypted S3 objects into seekable plaintext
+/// URLs for `<audio>`, `<video>`, AVPlayer and pdf.js (RFC 9110 `Range` → `206 Partial Content`).
+/// Large responses are streamed window-by-window so a `bytes=0-` request for a multi-GB movie never
+/// buffers more than `windowChunks` chunks in memory.
+public final class LoopbackDecryptServer: @unchecked Sendable {
+    struct Registration {
+        let presignedUrl: URL
+        let params: PrismDecryptionParams
+        let contentType: String
+    }
+
+    private let queue = DispatchQueue(label: "art.arcane.prism.loopback")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var registrations: [String: Registration] = [:]
+    private let session: URLSession
+    private let windowChunks: UInt64
+    private let vaultLookup: @Sendable (PrismDecryptionParams) -> URL?
+    public private(set) var port: UInt16 = 0
+
+    public init(
+        session: URLSession = .shared,
+        windowChunks: UInt64 = 16,
+        vaultLookup: @escaping @Sendable (PrismDecryptionParams) -> URL? = { _ in nil }
+    ) {
+        self.session = session
+        self.windowChunks = max(1, windowChunks)
+        self.vaultLookup = vaultLookup
+    }
+
+    /// Starts listening (idempotent) and returns the bound loopback port.
+    @discardableResult
+    public func start() async throws -> UInt16 {
+        if let existing = lock.sync({ listener }), existing.state == .ready { return port }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        params.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: params)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            connection.start(queue: self.queue)
+            Task { await self.handle(connection) }
+        }
+        let bound: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let once = OnceFlag()
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if once.claim() { cont.resume(returning: listener.port?.rawValue ?? 0) }
+                case .failed(let error):
+                    if once.claim() { cont.resume(throwing: error) }
+                case .cancelled:
+                    if once.claim() { cont.resume(throwing: PrismCryptError.io("loopback listener cancelled")) }
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        lock.sync {
+            self.listener = listener
+            self.port = bound
+        }
+        return bound
+    }
+
+    public func stop() {
+        lock.sync {
+            listener?.cancel()
+            listener = nil
+            registrations.removeAll()
+            port = 0
+        }
+    }
+
+    /// Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`.
+    public func register(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) throws -> URL {
+        _ = try params.fileKey() // validate before handing out a URL
+        var raw = [UInt8](repeating: 0, count: 16)
+        var rng = SystemRandomNumberGenerator()
+        for i in raw.indices { raw[i] = UInt8.random(in: 0...255, using: &rng) }
+        let token = raw.map { String(format: "%02x", $0) }.joined()
+        let port = lock.sync { () -> UInt16 in
+            registrations[token] = Registration(presignedUrl: presignedUrl, params: params, contentType: contentType)
+            return self.port
+        }
+        guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/stream/\(token)") else {
+            throw PrismCryptError.io("loopback server is not running")
+        }
+        return url
+    }
+
+    // MARK: - HTTP handling
+
+    struct Request {
+        let method: String
+        let path: String
+        let headers: [String: String]
+    }
+
+    private func handle(_ connection: NWConnection) async {
+        defer { connection.cancel() }
+        guard let request = await readRequest(connection) else { return }
+        do {
+            try await route(request, connection)
+        } catch {
+            // Connection-level failure mid-response: closing the socket is all we can do.
+        }
+    }
+
+    private func route(_ request: Request, _ connection: NWConnection) async throws {
+        if request.method == "OPTIONS" {
+            try await sendHead(connection, status: 204, reason: "No Content", headers: [:])
+            return
+        }
+        guard request.method == "GET" || request.method == "HEAD" else {
+            try await sendText(connection, status: 405, reason: "Method Not Allowed", body: "method not allowed")
+            return
+        }
+        let parts = request.path.split(separator: "?", maxSplits: 1)[0].split(separator: "/")
+        guard parts.count == 2, parts[0] == "stream" else {
+            try await sendText(connection, status: 404, reason: "Not Found", body: "not found")
+            return
+        }
+        guard let reg = lock.sync({ registrations[String(parts[1])] }) else {
+            try await sendText(connection, status: 404, reason: "Not Found", body: "unknown loopback stream token")
+            return
+        }
+        let total = reg.params.plaintextSize
+        switch parseByteRange(request.headers["range"], totalSize: total) {
+        case .notSatisfiable:
+            try await sendHead(
+                connection, status: 416, reason: "Range Not Satisfiable",
+                headers: ["Content-Range": "bytes */\(total)", "Content-Length": "0"])
+        case .empty:
+            try await sendHead(
+                connection, status: 200, reason: "OK",
+                headers: ["Content-Type": reg.contentType, "Content-Length": "0", "Accept-Ranges": "bytes"])
+        case .satisfiable(let start, let end, let partial):
+            let reader: PlaintextRangeReader
+            if let vaultFile = vaultLookup(reg.params) {
+                reader = PlaintextFileReader(url: vaultFile)
+            } else {
+                reader = try EncryptedS3RangeReader(presignedUrl: reg.presignedUrl, params: reg.params, session: session)
+            }
+            // Fetch + decrypt the first window before committing to a 2xx status line, so S3/auth
+            // failures surface as a clean 502 instead of a truncated body.
+            let firstEnd = windowEnd(after: start, end: end, chunkSize: UInt64(reg.params.chunkSize))
+            let firstWindow: [UInt8]
+            do {
+                firstWindow = try await reader.read(start: start, endExclusive: firstEnd + 1)
+            } catch {
+                try await sendText(connection, status: 502, reason: "Bad Gateway", body: "loopback S3 decrypt failed: \(error)")
+                return
+            }
+            var headers = [
+                "Content-Type": reg.contentType,
+                "Content-Length": String(end - start + 1),
+                "Accept-Ranges": "bytes",
+            ]
+            if partial { headers["Content-Range"] = "bytes \(start)-\(end)/\(total)" }
+            try await sendHead(
+                connection, status: partial ? 206 : 200, reason: partial ? "Partial Content" : "OK", headers: headers)
+            if request.method == "HEAD" { return }
+            try await send(connection, Data(firstWindow))
+            var pos = firstEnd + 1
+            while pos <= end {
+                let wEnd = windowEnd(after: pos, end: end, chunkSize: UInt64(reg.params.chunkSize))
+                let bytes = try await reader.read(start: pos, endExclusive: wEnd + 1)
+                try await send(connection, Data(bytes))
+                pos = wEnd + 1
+            }
+        }
+    }
+
+    /// Inclusive end of the streaming window that starts at `pos`, aligned to chunk boundaries.
+    func windowEnd(after pos: UInt64, end: UInt64, chunkSize: UInt64) -> UInt64 {
+        let boundary = (pos / chunkSize + windowChunks) * chunkSize - 1
+        return min(end, boundary)
+    }
+
+    private func readRequest(_ connection: NWConnection) async -> Request? {
+        var buffer = Data()
+        let terminator = Data("\r\n\r\n".utf8)
+        while buffer.range(of: terminator) == nil {
+            guard buffer.count < 32 * 1024, let chunk = try? await receive(connection) else { return nil }
+            if chunk.isEmpty { return nil }
+            buffer.append(chunk)
+        }
+        guard let headEnd = buffer.range(of: terminator),
+              let head = String(data: buffer[buffer.startIndex..<headEnd.lowerBound], encoding: .utf8)
+        else { return nil }
+        let lines = head.components(separatedBy: "\r\n")
+        let requestLine = lines[0].split(separator: " ")
+        guard requestLine.count >= 2 else { return nil }
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = line[line.startIndex..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            headers[name] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        }
+        return Request(method: String(requestLine[0]).uppercased(), path: String(requestLine[1]), headers: headers)
+    }
+
+    private func receive(_ connection: NWConnection) async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                if let error {
+                    cont.resume(throwing: error)
+                } else if let data, !data.isEmpty {
+                    cont.resume(returning: data)
+                } else {
+                    cont.resume(returning: Data())
+                    _ = isComplete
+                }
+            }
+        }
+    }
+
+    private func send(_ connection: NWConnection, _ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error { cont.resume(throwing: error) } else { cont.resume() }
+            })
+        }
+    }
+
+    private func sendHead(_ connection: NWConnection, status: Int, reason: String, headers: [String: String]) async throws {
+        var lines = ["HTTP/1.1 \(status) \(reason)"]
+        var all = headers
+        all["Access-Control-Allow-Origin"] = "*"
+        all["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+        all["Access-Control-Allow-Headers"] = "Range"
+        all["Access-Control-Expose-Headers"] = "Content-Range, Content-Length, Accept-Ranges"
+        all["Cache-Control"] = "no-store"
+        all["Connection"] = "close"
+        for (k, v) in all.sorted(by: { $0.key < $1.key }) { lines.append("\(k): \(v)") }
+        try await send(connection, Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8))
+    }
+
+    private func sendText(_ connection: NWConnection, status: Int, reason: String, body: String) async throws {
+        let bytes = Data(body.utf8)
+        try await sendHead(
+            connection, status: status, reason: reason,
+            headers: ["Content-Type": "text/plain; charset=utf-8", "Content-Length": String(bytes.count)])
+        try await send(connection, bytes)
+    }
+}
+
+/// Thread-safe one-shot flag for resuming a continuation exactly once.
+final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool {
+        lock.sync {
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+}
+
+extension NSLock {
+    /// `withLock` equivalent that is available on iOS 14 / macOS 12.
+    @discardableResult
+    func sync<T>(_ body: () throws -> T) rethrows -> T {
+        lock()
+        defer { unlock() }
+        return try body()
+    }
+}

@@ -31,6 +31,20 @@ test-results/
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/gen/
 
+# Capacitor Mobile build caches & synced web copies
+**/.build/
+**/DerivedData/
+apps/mobile/ios/App/Pods/
+apps/mobile/ios/App/App/public/
+apps/mobile/ios/App/build/
+apps/mobile/android/.gradle/
+apps/mobile/android/build/
+apps/mobile/android/app/build/
+apps/mobile/android/app/src/main/assets/public/
+apps/mobile/android/local.properties
+packages/mobile-native/android/build/
+packages/mobile-native/android/.gradle/
+
 # OS & editor files
 .DS_Store
 Thumbs.db

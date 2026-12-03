@@ -28,6 +28,19 @@ import { prismClient, useAuthStore } from "../lib/store";
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
+const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
+
+/** Lock-screen / OS media metadata for the current item (15s/30s skip for spoken word). */
+function nowPlayingExtras(itemKind: string, fallbackDurationMs: number | null | undefined) {
+  const s = useAudioStore.getState();
+  return {
+    durationMs: s.durationMs > 0 ? s.durationMs : fallbackDurationMs ?? null,
+    positionMs: s.positionMs,
+    playbackRate: s.playbackRate,
+    spokenWord: SPOKEN_WORD_KINDS.has(itemKind),
+  };
+}
+
 export function MiniPlayer() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const { accessToken, workerId } = useAuthStore();
@@ -174,7 +187,8 @@ export function MiniPlayer() {
         void window.__PRISM_PLATFORM__?.updateNowPlaying?.(
           currentItem.title,
           currentItem.authorOrArtist ?? null,
-          true
+          true,
+          nowPlayingExtras(currentItem.itemKind, detail.summary.duration_ms ?? currentItem.durationMs)
         );
       } catch (err) {
         if (!cancelled) {
@@ -203,7 +217,8 @@ export function MiniPlayer() {
     void window.__PRISM_PLATFORM__?.updateNowPlaying?.(
       currentItem.title,
       currentItem.authorOrArtist ?? null,
-      isPlaying
+      isPlaying,
+      nowPlayingExtras(currentItem.itemKind, currentItem.durationMs)
     );
   }, [isPlaying, currentItem]);
 

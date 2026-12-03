@@ -10,7 +10,9 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@capacitor/core": "^7.6.11",
     "@prism/api-client": "workspace:*",
+    "@prism/mobile-native": "workspace:*",
     "@prism/player": "workspace:*",
     "@prism/ui": "workspace:*",
     "@tanstack/react-query": "^5.66.0",

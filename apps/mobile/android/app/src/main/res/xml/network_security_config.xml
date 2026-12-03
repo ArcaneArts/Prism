@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Prism is self-hosted: workers are commonly reached over plain HTTP on a home LAN, and encrypted
+  S3 media is decrypted on-device by the prism-native loopback server at http://127.0.0.1:<port>.
+  Media is end-to-end AES-256-GCM encrypted (PrismCrypt v1) regardless of transport. Only the
+  system CA store is trusted for TLS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

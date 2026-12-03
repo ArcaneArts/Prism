@@ -1,0 +1,260 @@
+import Capacitor
+import Foundation
+
+#if canImport(PrismNativeCore)
+import PrismNativeCore
+#endif
+
+/// Capacitor bridge for Prism Mobile (iOS). JS name: `PrismNative`.
+@objc(PrismNativePlugin)
+public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "PrismNativePlugin"
+    public let jsName = "PrismNative"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "startLoopback", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "registerEncryptedStream", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadOfflineDecrypted", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "hasOfflineCopy", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "removeOfflineCopy", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "wipeOfflineVault", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "offlineVaultUsage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "secureGet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "secureSet", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "secureDelete", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "secureClear", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "updateNowPlaying", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearNowPlaying", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "enqueueBackgroundUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getBackgroundUpload", returnType: CAPPluginReturnPromise),
+    ]
+
+    /// Set from `AppDelegate.application(_:handleEventsForBackgroundURLSession:completionHandler:)`.
+    public static var backgroundSessionCompletionHandler: (() -> Void)? {
+        get { BackgroundUploadManager.backgroundSessionCompletionHandler }
+        set { BackgroundUploadManager.backgroundSessionCompletionHandler = newValue }
+    }
+
+    private var vault: OfflineVault!
+    private var loopback: LoopbackDecryptServer!
+    private let keychain = KeychainStore()
+    private var audio: BackgroundAudioManager!
+    private var uploads: BackgroundUploadManager!
+
+    override public func load() {
+        let vaultDir = (try? OfflineVault.defaultDirectory())
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("PrismOfflineVault")
+        let vault = OfflineVault(directory: vaultDir)
+        self.vault = vault
+        loopback = LoopbackDecryptServer(vaultLookup: { vault.existingCopy(for: $0) })
+        audio = BackgroundAudioManager { [weak self] action, interval, position in
+            var data: [String: Any] = ["action": action]
+            if let interval { data["intervalSeconds"] = interval }
+            if let position { data["positionMs"] = position }
+            self?.notifyListeners("remoteCommand", data: data)
+        }
+        uploads = BackgroundUploadManager { [weak self] status in
+            self?.notifyListeners("backgroundUpload", data: status.json)
+        }
+    }
+
+    // MARK: - Loopback decryptor
+
+    @objc func startLoopback(_ call: CAPPluginCall) {
+        Task {
+            do {
+                let port = try await loopback.start()
+                call.resolve(["port": Int(port)])
+            } catch {
+                call.reject("Failed to start loopback decryptor: \(error)", "LOOPBACK_START", error)
+            }
+        }
+    }
+
+    @objc func registerEncryptedStream(_ call: CAPPluginCall) {
+        guard let urlString = call.getString("presignedUrl"), let url = URL(string: urlString) else {
+            return call.reject("presignedUrl is required", "INVALID_ARGUMENT")
+        }
+        guard let params = decryptionParams(call) else { return }
+        let contentType = call.getString("contentType") ?? "application/octet-stream"
+        Task {
+            do {
+                try await loopback.start()
+                let local = try loopback.register(presignedUrl: url, params: params, contentType: contentType)
+                call.resolve(["url": local.absoluteString])
+            } catch {
+                call.reject("Failed to register encrypted stream: \(error)", "LOOPBACK_REGISTER", error)
+            }
+        }
+    }
+
+    // MARK: - Offline vault
+
+    @objc func downloadOfflineDecrypted(_ call: CAPPluginCall) {
+        guard let urlString = call.getString("presignedUrl"), let url = URL(string: urlString) else {
+            return call.reject("presignedUrl is required", "INVALID_ARGUMENT")
+        }
+        guard let params = decryptionParams(call) else { return }
+        Task {
+            do {
+                let path = try await vault.download(presignedUrl: url, params: params)
+                call.resolve(["path": path.path, "sizeBytes": params.plaintextSize])
+            } catch {
+                call.reject("Offline download failed: \(error)", "OFFLINE_DOWNLOAD", error)
+            }
+        }
+    }
+
+    @objc func hasOfflineCopy(_ call: CAPPluginCall) {
+        guard let id = call.getString("sourceObjectId") else {
+            return call.reject("sourceObjectId is required", "INVALID_ARGUMENT")
+        }
+        let url = vault.fileURL(forSourceObjectId: id)
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        call.resolve(["available": exists, "path": exists ? url.path : NSNull()])
+    }
+
+    @objc func removeOfflineCopy(_ call: CAPPluginCall) {
+        guard let id = call.getString("sourceObjectId") else {
+            return call.reject("sourceObjectId is required", "INVALID_ARGUMENT")
+        }
+        do {
+            try vault.remove(sourceObjectId: id)
+            call.resolve()
+        } catch {
+            call.reject("Failed to remove offline copy: \(error)", "OFFLINE_REMOVE", error)
+        }
+    }
+
+    @objc func wipeOfflineVault(_ call: CAPPluginCall) {
+        do {
+            call.resolve(["removedFiles": try vault.wipe()])
+        } catch {
+            call.reject("Failed to wipe offline vault: \(error)", "OFFLINE_WIPE", error)
+        }
+    }
+
+    @objc func offlineVaultUsage(_ call: CAPPluginCall) {
+        do {
+            let usage = try vault.usage()
+            call.resolve(["files": usage.files, "bytes": usage.bytes])
+        } catch {
+            call.reject("Failed to read offline vault usage: \(error)", "OFFLINE_USAGE", error)
+        }
+    }
+
+    // MARK: - Keychain
+
+    @objc func secureGet(_ call: CAPPluginCall) {
+        guard let key = call.getString("key") else { return call.reject("key is required", "INVALID_ARGUMENT") }
+        do {
+            call.resolve(["value": try keychain.get(key) ?? NSNull()])
+        } catch {
+            call.reject("\(error)", "KEYCHAIN", error)
+        }
+    }
+
+    @objc func secureSet(_ call: CAPPluginCall) {
+        guard let key = call.getString("key"), let value = call.getString("value") else {
+            return call.reject("key and value are required", "INVALID_ARGUMENT")
+        }
+        do {
+            try keychain.set(key, value: value)
+            call.resolve()
+        } catch {
+            call.reject("\(error)", "KEYCHAIN", error)
+        }
+    }
+
+    @objc func secureDelete(_ call: CAPPluginCall) {
+        guard let key = call.getString("key") else { return call.reject("key is required", "INVALID_ARGUMENT") }
+        do {
+            try keychain.delete(key)
+            call.resolve()
+        } catch {
+            call.reject("\(error)", "KEYCHAIN", error)
+        }
+    }
+
+    @objc func secureClear(_ call: CAPPluginCall) {
+        do {
+            try keychain.clear()
+            call.resolve()
+        } catch {
+            call.reject("\(error)", "KEYCHAIN", error)
+        }
+    }
+
+    // MARK: - Background audio / Now Playing
+
+    @objc func updateNowPlaying(_ call: CAPPluginCall) {
+        guard let title = call.getString("title") else { return call.reject("title is required", "INVALID_ARGUMENT") }
+        let info = BackgroundAudioManager.NowPlaying(
+            title: title,
+            artist: call.getString("artist"),
+            album: call.getString("album"),
+            artworkUrl: call.getString("artworkUrl").flatMap(URL.init(string:)),
+            durationMs: call.getDouble("durationMs"),
+            positionMs: call.getDouble("positionMs"),
+            playbackRate: call.getDouble("playbackRate"),
+            playing: call.getBool("playing") ?? false,
+            spokenWord: call.getBool("spokenWord") ?? false)
+        DispatchQueue.main.async {
+            do {
+                try self.audio.update(info)
+                call.resolve()
+            } catch {
+                call.reject("Failed to update Now Playing: \(error)", "NOW_PLAYING", error)
+            }
+        }
+    }
+
+    @objc func clearNowPlaying(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            self.audio.clear()
+            call.resolve()
+        }
+    }
+
+    // MARK: - Background uploads
+
+    @objc func enqueueBackgroundUpload(_ call: CAPPluginCall) {
+        guard let urlString = call.getString("url"), let url = URL(string: urlString),
+              let filePath = call.getString("filePath")
+        else { return call.reject("url and filePath are required", "INVALID_ARGUMENT") }
+        let fileURL = filePath.hasPrefix("file://") ? (URL(string: filePath) ?? URL(fileURLWithPath: filePath))
+            : URL(fileURLWithPath: filePath)
+        var headers: [String: String] = [:]
+        for (k, v) in call.getObject("headers") ?? [:] {
+            if let s = v as? String { headers[k] = s }
+        }
+        do {
+            let id = try uploads.enqueue(url: url, method: call.getString("method") ?? "PUT", headers: headers, fileURL: fileURL)
+            call.resolve(["id": id])
+        } catch {
+            call.reject("Failed to enqueue upload: \(error)", "UPLOAD_ENQUEUE", error)
+        }
+    }
+
+    @objc func getBackgroundUpload(_ call: CAPPluginCall) {
+        guard let id = call.getString("id") else { return call.reject("id is required", "INVALID_ARGUMENT") }
+        guard let status = uploads.status(id) else { return call.reject("unknown upload \(id)", "NOT_FOUND") }
+        call.resolve(status.json)
+    }
+
+    // MARK: - Helpers
+
+    private func decryptionParams(_ call: CAPPluginCall) -> PrismDecryptionParams? {
+        guard let obj = call.getObject("decryption") else {
+            call.reject("decryption params are required", "INVALID_ARGUMENT")
+            return nil
+        }
+        var json: [String: Any] = [:]
+        for (k, v) in obj { json[k] = v }
+        do {
+            return try PrismDecryptionParams(json: json)
+        } catch {
+            call.reject("Invalid decryption params: \(error)", "INVALID_ARGUMENT", error)
+            return nil
+        }
+    }
+}

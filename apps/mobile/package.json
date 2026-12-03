@@ -1,0 +1,25 @@
+{
+  "name": "@prism/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "cap sync",
+    "sync": "cap sync",
+    "build:ios": "sh scripts/build-ios-simulator.sh",
+    "build:android": "sh scripts/build-android.sh",
+    "test:android": "sh scripts/build-android.sh test"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
+    "@prism/mobile-native": "workspace:*",
+    "@prism/web": "workspace:*"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.6.11",
+    "typescript": "^5.7.3"
+  }
+}

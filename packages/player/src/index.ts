@@ -4,6 +4,17 @@ export * from "./audioQueue";
 export * from "./prismcrypt";
 export * from "./readerTransport";
 
+/** Optional extended Now Playing metadata used by native lock-screen / OS media controls. */
+export interface NowPlayingExtras {
+  durationMs?: number | null;
+  positionMs?: number | null;
+  playbackRate?: number | null;
+  artworkUrl?: string | null;
+  album?: string | null;
+  /** Audiobooks & podcasts: expose 15s/30s skip instead of next/previous track. */
+  spokenWord?: boolean;
+}
+
 export interface PlatformAdapter {
   readonly runtime: "web" | "desktop" | "mobile";
   getSecret(key: string): Promise<string | null>;
@@ -22,8 +33,11 @@ export interface PlatformAdapter {
   updateNowPlaying?(
     title: string,
     artist: string | null,
-    playing: boolean
+    playing: boolean,
+    extras?: NowPlayingExtras
   ): Promise<void>;
+  /** Called on sign-out: wipe decrypted offline caches, cached file keys, and secure tokens. */
+  onLogout?(): Promise<void>;
 }
 
 const KEY_CACHE_PREFIX = "prism_file_key:";

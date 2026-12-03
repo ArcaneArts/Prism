@@ -1,0 +1,1 @@
+-keep class art.arcane.prism.mobilenative.** { *; }
