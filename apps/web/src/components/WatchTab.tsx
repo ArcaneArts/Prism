@@ -207,6 +207,29 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
         </section>
       )}
 
+      {/* Video Podcasts Swimlane (Owned media — minimize to background audio supported!) */}
+      {home && home.recent_video_podcasts && home.recent_video_podcasts.length > 0 && (
+        <section className="space-y-3" data-testid="watch-video-podcasts-section">
+          <h2 className="text-lg font-semibold">Video Podcasts</h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
+            {home.recent_video_podcasts.map((pod) => (
+              <MediaPosterCard
+                key={pod.id}
+                item={pod}
+                poster={posterUrl(pod)}
+                onClick={() =>
+                  onPlayItem({
+                    id: pod.id,
+                    title: pod.title,
+                    startPositionMs: pod.progress?.position_ms,
+                  })
+                }
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Series Season/Episode Drawer Modal */}
       {selectedSeries && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">

@@ -13,6 +13,8 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@prism/
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
 import { ImportAllTab } from "./components/ImportAllTab";
+import { ListenTab } from "./components/ListenTab";
+import { MiniPlayer } from "./components/MiniPlayer";
 import { PendingTab } from "./components/PendingTab";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
@@ -39,10 +41,14 @@ export function App() {
         evt.type === "scan_progress"
       ) {
         void qc.invalidateQueries({ queryKey: ["watch-home"] });
+        void qc.invalidateQueries({ queryKey: ["listen-home"] });
+        void qc.invalidateQueries({ queryKey: ["read-home"] });
         void qc.invalidateQueries({ queryKey: ["pending"] });
       }
       if (evt.type === "progress_synced") {
         void qc.invalidateQueries({ queryKey: ["watch-home"] });
+        void qc.invalidateQueries({ queryKey: ["listen-home"] });
+        void qc.invalidateQueries({ queryKey: ["read-home"] });
       }
     });
     return disconnect;
@@ -60,8 +66,8 @@ export function App() {
     adminOnly?: boolean;
   }[] = [
     { id: "watch", label: "Watch", icon: Film },
-    { id: "listen", label: "Listen", icon: Headphones, badge: "Phase 2" },
-    { id: "read", label: "Read", icon: BookOpen, badge: "Phase 2" },
+    { id: "listen", label: "Listen", icon: Headphones },
+    { id: "read", label: "Read", icon: BookOpen, badge: "Next" },
     { id: "pending", label: "Pending", icon: Inbox },
     { id: "import", label: "Import All", icon: Upload },
     { id: "admin", label: "Admin", icon: Settings, adminOnly: true },
@@ -125,22 +131,7 @@ export function App() {
             onGoPending={() => setTab("pending")}
           />
         )}
-        {tab === "listen" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Listen — Music, Audiobooks & Audio Podcasts (Phase 2)</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm text-muted-foreground">
-              <p>
-                The dedicated music/audiobook/podcast player experience arrives in Phase 2. Any
-                audio files already in your sources are visible immediately in Pending.
-              </p>
-              <Button size="sm" variant="outline" onClick={() => setTab("pending")}>
-                View Pending Files
-              </Button>
-            </CardContent>
-          </Card>
-        )}
+        {tab === "listen" && <ListenTab onGoPending={() => setTab("pending")} />}
         {tab === "read" && (
           <Card>
             <CardHeader>
@@ -170,6 +161,8 @@ export function App() {
           onClose={() => setActivePlayback(null)}
         />
       )}
+
+      <MiniPlayer />
     </div>
   );
 }

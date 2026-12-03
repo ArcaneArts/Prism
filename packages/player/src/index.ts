@@ -1,5 +1,6 @@
 import type { S3DecryptionParamsDto } from "@prism/api-client";
 
+export * from "./audioQueue";
 export * from "./prismcrypt";
 
 export interface PlatformAdapter {

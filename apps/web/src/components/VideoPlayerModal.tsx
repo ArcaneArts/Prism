@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
-import { ShieldCheck, X } from "lucide-react";
+import { Headphones, ShieldCheck, X } from "lucide-react";
 import type { PlaybackSessionResponse } from "@prism/api-client";
 import {
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
 } from "@prism/player";
 import { Badge, Button } from "@prism/ui";
+import { useAudioStore } from "../lib/audioStore";
 import { prismClient, useAuthStore } from "../lib/store";
 
 interface VideoPlayerModalProps {
@@ -179,9 +180,24 @@ export function VideoPlayerModal({
           )}
           <span className="text-xs text-muted-foreground hidden sm:inline">{statusMsg}</span>
         </div>
-        <Button variant="ghost" size="icon" onClick={onClose} data-testid="close-player-btn">
-          <X className="h-5 w-5" />
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const posMs = Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
+              useAudioStore.getState().playFromVideoHandoff(itemId, title, posMs);
+              onClose();
+            }}
+            data-testid="minimize-to-audio-btn"
+          >
+            <Headphones className="h-4 w-4" />
+            <span className="hidden sm:inline">Minimize to Audio</span>
+          </Button>
+          <Button variant="ghost" size="icon" onClick={onClose} data-testid="close-player-btn">
+            <X className="h-5 w-5" />
+          </Button>
+        </div>
       </div>
 
       <div className="flex-1 flex items-center justify-center p-4 relative">
