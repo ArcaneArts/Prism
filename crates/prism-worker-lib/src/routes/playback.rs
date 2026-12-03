@@ -1,0 +1,378 @@
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::Response;
+use axum::Json;
+use chrono::{Duration as ChronoDuration, Utc};
+use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
+use prism_crypto::PrismCryptFileKey;
+use prism_db::repos::{catalog as catalog_repo, storage as storage_repo, users as users_repo};
+use prism_protocol::{
+    CreatePlaybackSessionRequest, PlaybackSessionResponse, S3DecryptionParamsDto, SubtitleTrackDto,
+};
+use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
+use prism_transcode::{
+    decide_playback, detect_hwaccel_backends, MediaStreamProfile, PlaybackDecision,
+    TranscodeRequest,
+};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::auth::{AdminUser, AuthUser};
+use crate::error::AppResult;
+use crate::routes::catalog::guess_mime_from_filename;
+use crate::state::{ResolvedDriver, WorkerState};
+
+const PRESIGN_PLAYBACK_TTL_SECS: u64 = 7200; // 2 hours
+
+pub async fn create_playback_session(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Json(req): Json<CreatePlaybackSessionRequest>,
+) -> AppResult<Json<PlaybackSessionResponse>> {
+    let item = catalog_repo::get_media_item(state.db.pool(), req.item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+
+    let files = catalog_repo::list_media_files_for_item(state.db.pool(), item.id).await?;
+    let primary_file = if let Some(fid) = req.media_file_id {
+        files.iter().find(|f| f.id == fid)
+    } else {
+        files
+            .iter()
+            .find(|f| f.role == "primary" || f.role == "version")
+    }
+    .ok_or_else(|| PrismError::NotFound("no playable media file attached to item".into()))?;
+
+    let source = storage_repo::get_source(state.db.pool(), primary_file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+
+    let driver_kind = if source.driver_kind == "s3" {
+        DriverKind::S3
+    } else {
+        DriverKind::LocalFs
+    };
+
+    // Enforce optional user bitrate cap
+    let mut effective_caps = req.capabilities.clone();
+    if let Some(user_cap) = auth.user.max_bitrate_bps {
+        effective_caps.max_bitrate_bps = Some(match effective_caps.max_bitrate_bps {
+            Some(client_cap) => client_cap.min(user_cap),
+            None => user_cap,
+        });
+    }
+
+    let profile = MediaStreamProfile {
+        driver_kind,
+        is_encrypted_s3: primary_file.is_encrypted_s3,
+        container: primary_file.container.clone(),
+        video_codec: primary_file.video_codec.clone(),
+        audio_codec: primary_file.audio_codec.clone(),
+        bitrate_bps: primary_file.bitrate_bps,
+        filename: primary_file.filename.clone(),
+    };
+
+    let decision = decide_playback(&profile, &effective_caps);
+    let session_id = prism_core::new_id();
+
+    // Collect external sidecar subtitle tracks attached to this item
+    let subtitles: Vec<SubtitleTrackDto> = files
+        .iter()
+        .filter(|f| f.role == "subtitle")
+        .map(|sub| {
+            let ext = sub
+                .filename
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_else(|| "vtt".into());
+            SubtitleTrackDto {
+                id: sub.id,
+                label: sub
+                    .language
+                    .clone()
+                    .unwrap_or_else(|| sub.filename.clone()),
+                language: sub.language.clone(),
+                format: ext.clone(),
+                url: if ext == "srt" {
+                    format!("/api/v1/subtitles/{}?format=vtt", sub.id)
+                } else {
+                    format!("/api/v1/subtitles/{}", sub.id)
+                },
+                is_default: sub.is_default,
+                is_forced: sub.is_forced,
+            }
+        })
+        .collect();
+
+    let rel_key = RelPath::parse(&primary_file.storage_key)?;
+    let driver = state.resolve_source_driver(&source).await?;
+
+    match decision {
+        PlaybackDecision::DirectS3 { reason } => {
+            let ResolvedDriver::S3(s3) = driver else {
+                return Err(PrismError::Internal("DirectS3 decision on non-S3 driver".into()).into());
+            };
+            let ttl = Duration::from_secs(PRESIGN_PLAYBACK_TTL_SECS);
+            let expires_at = Utc::now() + ChronoDuration::seconds(PRESIGN_PLAYBACK_TTL_SECS as i64);
+
+            if primary_file.is_encrypted_s3 {
+                let fk = load_file_key(&state, primary_file.source_object_id).await?;
+                let enc = EncryptedS3Driver::new(s3);
+                let ct_size = primary_file
+                    .ciphertext_size_bytes
+                    .unwrap_or(primary_file.size_bytes) as u64;
+                let presigned = enc
+                    .presign_direct_encrypted(
+                        primary_file.source_object_id,
+                        &rel_key,
+                        &fk,
+                        ct_size,
+                        ttl,
+                    )
+                    .await?;
+                Ok(Json(PlaybackSessionResponse {
+                    session_id,
+                    media_file_id: primary_file.id,
+                    delivery: DeliveryMode::S3Direct,
+                    stream_url: presigned.url.to_string(),
+                    expires_at: Some(expires_at),
+                    decryption: Some(S3DecryptionParamsDto {
+                        source_object_id: presigned.source_object_id,
+                        cipher_suite: presigned.cipher_suite,
+                        chunk_size_bytes: presigned.chunk_size_bytes,
+                        plaintext_size_bytes: presigned.plaintext_size_bytes,
+                        ciphertext_size_bytes: presigned.ciphertext_size_bytes,
+                        file_salt_b64: presigned.file_salt_b64,
+                        file_key_b64: presigned.file_key_b64,
+                    }),
+                    subtitles,
+                    duration_ms: item.duration_ms,
+                    decision_reason: reason,
+                }))
+            } else {
+                let url = s3
+                    .presign_get(
+                        &rel_key,
+                        ttl,
+                        PresignHeaders {
+                            content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
+                            content_disposition: None,
+                        },
+                    )
+                    .await?
+                    .ok_or_else(|| PrismError::Storage("failed to presign S3 GET".into()))?;
+                Ok(Json(PlaybackSessionResponse {
+                    session_id,
+                    media_file_id: primary_file.id,
+                    delivery: DeliveryMode::S3Direct,
+                    stream_url: url.to_string(),
+                    expires_at: Some(expires_at),
+                    decryption: None,
+                    subtitles,
+                    duration_ms: item.duration_ms,
+                    decision_reason: reason,
+                }))
+            }
+        }
+        PlaybackDecision::WorkerDirectStream { reason } => Ok(Json(PlaybackSessionResponse {
+            session_id,
+            media_file_id: primary_file.id,
+            delivery: DeliveryMode::WorkerStream,
+            stream_url: format!("/api/v1/stream/{}", primary_file.id),
+            expires_at: None,
+            decryption: None,
+            subtitles,
+            duration_ms: item.duration_ms,
+            decision_reason: reason,
+        })),
+        PlaybackDecision::WorkerHls { mode, reason } => {
+            let (input_path, cleanup_input) = match driver {
+                ResolvedDriver::Local(local) => (local.resolve_existing(&rel_key)?, false),
+                ResolvedDriver::S3(s3) => {
+                    // Materialize decrypted temp input for FFmpeg transcode (cleaned on session stop!)
+                    let tmp_path = state
+                        .transcode_dir
+                        .join(format!("input_{session_id}_{}", primary_file.filename));
+                    let bytes = if primary_file.is_encrypted_s3 {
+                        let fk = load_file_key(&state, primary_file.source_object_id).await?;
+                        let enc = EncryptedS3Driver::new(s3);
+                        let ct_size = primary_file
+                            .ciphertext_size_bytes
+                            .unwrap_or(primary_file.size_bytes) as u64;
+                        enc.read_decrypted_range(
+                            &rel_key,
+                            &fk,
+                            ct_size,
+                            0..primary_file.size_bytes as u64,
+                        )
+                        .await?
+                    } else {
+                        s3.read_range(&rel_key, 0..primary_file.size_bytes as u64)
+                            .await?
+                    };
+                    tokio::fs::write(&tmp_path, &bytes)
+                        .await
+                        .map_err(|e| PrismError::Transcode(format!("write temp input failed: {e}")))?;
+                    (tmp_path, true)
+                }
+            };
+
+            state
+                .transcoder
+                .start_session(TranscodeRequest {
+                    session_id,
+                    input_path,
+                    cleanup_input_on_stop: cleanup_input,
+                    mode,
+                    start_position_ms: req.start_position_ms,
+                    max_bitrate_bps: effective_caps.max_bitrate_bps,
+                })
+                .await?;
+
+            Ok(Json(PlaybackSessionResponse {
+                session_id,
+                media_file_id: primary_file.id,
+                delivery: DeliveryMode::WorkerHls,
+                stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
+                expires_at: None,
+                decryption: None,
+                subtitles,
+                duration_ms: item.duration_ms,
+                decision_reason: reason,
+            }))
+        }
+    }
+}
+
+pub async fn serve_transcode_asset(
+    State(state): State<WorkerState>,
+    _auth: AuthUser,
+    Path((session_id, filename)): Path<(Uuid, String)>,
+) -> AppResult<Response> {
+    let path = state
+        .transcoder
+        .resolve_segment_path(session_id, &filename)
+        .await?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|e| PrismError::NotFound(format!("failed to read HLS asset: {e}")))?;
+
+    let content_type = if filename.ends_with(".m3u8") {
+        "application/vnd.apple.mpegurl"
+    } else if filename.ends_with(".m4s") {
+        "video/iso.segment"
+    } else {
+        "video/mp4"
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .map_err(|e| PrismError::Internal(format!("build HLS response failed: {e}")).into())
+}
+
+pub async fn stop_transcode_session(
+    State(state): State<WorkerState>,
+    _auth: AuthUser,
+    Path(session_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    state.transcoder.stop_session(session_id).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SubtitleQuery {
+    pub format: Option<String>,
+}
+
+pub async fn serve_subtitle(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(file_id): Path<Uuid>,
+    Query(q): Query<SubtitleQuery>,
+) -> AppResult<Response> {
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("subtitle file not found".into()))?;
+    let item = catalog_repo::get_media_item(state.db.pool(), file.item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    let source = storage_repo::get_source(state.db.pool(), file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let driver = state.resolve_source_driver(&source).await?;
+    let rel_key = RelPath::parse(&file.storage_key)?;
+    let raw = match driver {
+        ResolvedDriver::Local(d) => d.read_range(&rel_key, 0..file.size_bytes as u64).await?,
+        ResolvedDriver::S3(d) => d.read_range(&rel_key, 0..file.size_bytes as u64).await?,
+    };
+
+    if q.format.as_deref() == Some("vtt") && file.filename.to_ascii_lowercase().ends_with(".srt") {
+        let srt = String::from_utf8_lossy(&raw);
+        let vtt = srt_to_vtt(&srt);
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+            .body(Body::from(vtt))
+            .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into());
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            guess_mime_from_filename(&file.filename),
+        )
+        .body(Body::from(raw))
+        .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into())
+}
+
+pub async fn get_hwaccel_info(_admin: AdminUser) -> Json<serde_json::Value> {
+    let backends = detect_hwaccel_backends().await;
+    Json(serde_json::json!({ "backends": backends }))
+}
+
+async fn load_file_key(
+    state: &WorkerState,
+    source_object_id: Uuid,
+) -> prism_core::Result<PrismCryptFileKey> {
+    let key_row = catalog_repo::get_file_encryption_key(state.db.pool(), source_object_id)
+        .await?
+        .ok_or_else(|| PrismError::Crypto("missing per-file encryption key".into()))?;
+    let raw_key = state.kek.unwrap(&key_row.wrapped_file_key)?;
+    let key_arr: [u8; 32] = raw_key
+        .try_into()
+        .map_err(|_| PrismError::Crypto("invalid file key length".into()))?;
+    let salt_arr: [u8; 32] = key_row
+        .file_salt
+        .try_into()
+        .map_err(|_| PrismError::Crypto("invalid file salt length".into()))?;
+    PrismCryptFileKey::from_parts(key_arr, salt_arr, key_row.chunk_size_bytes as u32)
+}
+
+fn srt_to_vtt(srt: &str) -> String {
+    let mut out = String::from("WEBVTT\n\n");
+    for line in srt.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.contains("-->") {
+            out.push_str(&trimmed.replace(',', "."));
+        } else {
+            out.push_str(trimmed);
+        }
+        out.push('\n');
+    }
+    out
+}

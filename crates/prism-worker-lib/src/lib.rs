@@ -52,6 +52,22 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route("/api/v1/stream/{file_id}", get(routes::catalog::stream_file))
         .route(
+            "/api/v1/playback/session",
+            post(routes::playback::create_playback_session),
+        )
+        .route(
+            "/api/v1/transcode/{session_id}/{filename}",
+            get(routes::playback::serve_transcode_asset),
+        )
+        .route(
+            "/api/v1/transcode/{session_id}",
+            delete(routes::playback::stop_transcode_session),
+        )
+        .route(
+            "/api/v1/subtitles/{file_id}",
+            get(routes::playback::serve_subtitle),
+        )
+        .route(
             "/api/v1/artifacts/{artifact_id}",
             get(routes::catalog::get_artifact),
         )
@@ -133,6 +149,10 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route("/api/v1/admin/jobs", get(routes::admin::list_jobs))
         .route(
+            "/api/v1/admin/system/hwaccel",
+            get(routes::playback::get_hwaccel_info),
+        )
+        .route(
             "/api/v1/admin/health",
             delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED })
                 .get(|| async { "ok" }),
@@ -195,6 +215,7 @@ impl PrismWorkerHandle {
         let _ = self.shutdown_tx.send(true);
         let _ = self.server_task.await;
         let _ = self.job_task.await;
+        self.state.transcoder.shutdown_all().await;
         self.state.db.shutdown().await;
     }
 }

@@ -7,6 +7,7 @@ use prism_db::repos::{storage as storage_repo, users as users_repo, worker as wo
 use prism_db::PrismDb;
 use prism_protocol::ServerEvent;
 use prism_storage::{LocalFsDriver, S3Config, S3Credentials, S3Driver};
+use prism_transcode::TranscodeManager;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -28,6 +29,7 @@ pub struct WorkerState {
     pub kek: KeyWrapper,
     pub config: Arc<WorkerRuntimeConfig>,
     pub events: broadcast::Sender<ServerEvent>,
+    pub transcoder: Arc<TranscodeManager>,
     pub artifacts_dir: PathBuf,
     pub transcode_dir: PathBuf,
     pub setup_token: Option<String>,
@@ -71,6 +73,7 @@ impl WorkerState {
         };
 
         let (events, _) = broadcast::channel(512);
+        let transcoder = Arc::new(TranscodeManager::new(transcode_dir.clone()));
 
         Ok(Self {
             db,
@@ -78,6 +81,7 @@ impl WorkerState {
             kek,
             config: Arc::new(config),
             events,
+            transcoder,
             artifacts_dir,
             transcode_dir,
             setup_token,

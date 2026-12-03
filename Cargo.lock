@@ -2612,6 +2612,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-transcode"
+version = "0.1.0"
+dependencies = [
+ "prism-core",
+ "prism-protocol",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "prism-worker"
 version = "0.1.0"
 dependencies = [
@@ -2640,6 +2653,7 @@ dependencies = [
  "prism-media",
  "prism-protocol",
  "prism-storage",
+ "prism-transcode",
  "reqwest",
  "serde",
  "serde_json",

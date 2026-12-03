@@ -7,6 +7,7 @@ members = [
     "crates/prism-media",
     "crates/prism-protocol",
     "crates/prism-storage",
+    "crates/prism-transcode",
     "crates/prism-worker-lib",
     "crates/prism-worker",
 ]
@@ -26,6 +27,7 @@ prism-db = { path = "crates/prism-db" }
 prism-media = { path = "crates/prism-media" }
 prism-protocol = { path = "crates/prism-protocol" }
 prism-storage = { path = "crates/prism-storage" }
+prism-transcode = { path = "crates/prism-transcode" }
 prism-worker-lib = { path = "crates/prism-worker-lib" }
 
 aes-gcm = "0.10"

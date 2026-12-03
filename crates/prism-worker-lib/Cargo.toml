@@ -17,6 +17,7 @@ prism-db.workspace = true
 prism-media.workspace = true
 prism-protocol.workspace = true
 prism-storage.workspace = true
+prism-transcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
