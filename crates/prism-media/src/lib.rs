@@ -1,12 +1,22 @@
+pub mod audio;
 pub mod hashes;
+pub mod musicbrainz;
 pub mod nfo;
+pub mod openlibrary;
 pub mod parser;
 pub mod probe;
 pub mod tmdb;
 pub mod trickplay;
 
+pub use audio::{
+    build_virtual_audiobook_timeline, classify_owned_media, parse_audiobook_sidecar,
+    parse_opf_metadata, scan_audio_file, AudioScanResult, AudiobookSidecarMeta,
+    OwnedMediaClassification, ScannedChapter, VirtualAudiobookPart, VirtualAudiobookTimeline,
+};
 pub use hashes::{compute_opensubtitles_hash, compute_opensubtitles_hash_from_file};
+pub use musicbrainz::MusicBrainzClient;
 pub use nfo::{parse_nfo_xml, NfoMetadata};
+pub use openlibrary::{AudnexusBook, OpenLibraryClient};
 pub use parser::{parse_video_filename, ParsedVideoName};
 pub use probe::{probe_local_file, MediaProbeResult, SubtitleStreamInfo};
 pub use tmdb::{TmdbClient, TmdbEpisodeDetails, TmdbMovieDetails, TmdbTvDetails};
