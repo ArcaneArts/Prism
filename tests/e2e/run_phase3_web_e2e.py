@@ -133,6 +133,22 @@ def make_sync_movie(path: Path, seconds: int = 90):
     )
 
 
+def make_tone_flac(path: Path, peak_dbfs: float, title: str, seconds: int = 20, replaygain_db: str | None = None):
+    """Stereo 1 kHz tone at an exact peak level (AES17 dBFS); optional ReplayGain tag."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    amp = 10 ** (peak_dbfs / 20)
+    expr = f"{amp:.6f}*sin(2*PI*1000*t)"
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", f"aevalsrc={expr}|{expr}:s=48000:d={seconds}",
+        "-c:a", "flac",
+        "-metadata", f"title={title}", "-metadata", "artist=Prism Tones", "-metadata", "album=Calibration",
+    ]
+    if replaygain_db:
+        cmd += ["-metadata", f"REPLAYGAIN_TRACK_GAIN={replaygain_db}"]
+    subprocess.run(cmd + [str(path)], check=True)
+
+
 def wait_until(fn, timeout_s: float, what: str, interval_s: float = 0.1):
     deadline = time.time() + timeout_s
     last = None
@@ -176,6 +192,10 @@ def main():
         make_sync_movie(local_movie)
         upload_movie = upload_dir / "Cipher Party (2024).webm"
         shutil.copy2(local_movie, upload_movie)
+        tones = media_dir / "Music" / "Prism Tones" / "Calibration"
+        make_tone_flac(tones / "01 - Loud Tone.flac", -14.0, "Loud Tone")
+        make_tone_flac(tones / "02 - Quiet Tone.flac", -30.0, "Quiet Tone")
+        make_tone_flac(tones / "03 - Tagged Tone.flac", -20.0, "Tagged Tone", replaygain_db="-3.50 dB")
         source_snapshot = snapshot_tree(media_dir)
         print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
 
@@ -558,6 +578,112 @@ def main():
                     f"{label}: worker proxied media bytes during an encrypted-S3 watch party: {traffic[label]['worker_media']}"
                 )
             print("[ok] Encrypted-S3 watch party: both members decrypt directly from MinIO, 0 worker media requests")
+            for pg in duo:
+                pg.get_by_test_id("close-player-btn").click()
+
+            # ---- C. Playlists (manual / collaborative / smart), loudness normalization, stats -----
+            listen = api("GET", "/api/v1/listen/home")
+            tone_ids = {t["title"]: t["id"] for t in listen["recent_tracks"] if t["title"].endswith("Tone")}
+            assert set(tone_ids) == {"Loud Tone", "Quiet Tone", "Tagged Tone"}, tone_ids
+
+            def loudness(title):
+                return api("GET", f"/api/v1/items/{tone_ids[title]}/loudness")
+
+            for title, level in (("Loud Tone", -14.0), ("Quiet Tone", -30.0)):
+                l = wait_until(lambda t=title: (x := loudness(t)) and x.get("track_gain_db") is not None and x, 90, f"R128 for {title}")
+                assert l["method"] == "r128", l
+                assert abs(l["integrated_lufs"] - level) <= 0.5, (title, l)
+            tagged = loudness("Tagged Tone")
+            assert tagged["method"] == "tags" and abs(tagged["track_gain_db"] - -3.5) < 0.01, tagged
+            print("[ok] R128 (pure Rust) measured untagged tones within ±0.5 LU; ReplayGain tags preferred when present")
+
+            alice.get_by_test_id("nav-listen").click()
+            alice.get_by_test_id("listen-sub-playlists").click()
+            alice.get_by_test_id("new-playlist-btn").click()
+            alice.get_by_test_id("new-playlist-name").fill("Road Trip")
+            alice.get_by_test_id("create-playlist-btn").click()
+            alice.get_by_test_id("playlist-detail").wait_for(timeout=10_000)
+            alice.get_by_test_id("playlist-back-btn").click()
+            alice.get_by_test_id("listen-sub-music").click()
+            for title in ("Loud Tone", "Quiet Tone"):
+                alice.get_by_test_id(f"add-to-playlist-{title}").click()
+                alice.get_by_test_id("add-to-playlist-option-Road Trip").click()
+                alice.get_by_test_id(f"added-to-playlist-{title}").wait_for(state="attached", timeout=10_000)
+            alice.get_by_test_id("listen-sub-playlists").click()
+            alice.get_by_test_id("playlist-card-Road Trip").click()
+            alice.get_by_test_id("playlist-entry-Quiet Tone").wait_for(timeout=10_000)
+            alice.get_by_test_id("playlist-move-down-0").click()
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=\"playlist-entry-Quiet Tone\"]')?.dataset.position === '0'",
+                timeout=10_000,
+            )
+            alice.get_by_test_id("share-username").fill("bob")
+            alice.get_by_test_id("share-btn").click()
+            alice.get_by_test_id("playlist-collaborator-bob").wait_for(timeout=10_000)
+            print("[ok] Manual playlist built via add-to-playlist, reordered, and shared with Bob (can edit)")
+
+            bob.get_by_test_id("nav-listen").click()
+            bob.get_by_test_id("listen-sub-playlists").click()
+            bob.get_by_test_id("playlist-card-Road Trip").click()
+            bob.get_by_test_id("playlist-entry-Loud Tone").wait_for(timeout=10_000)
+            assert bob.get_by_test_id("delete-playlist-btn").count() == 0, "collaborators cannot delete"
+            bob.get_by_test_id("playlist-remove-1").click()
+            bob.wait_for_function(
+                "() => !document.querySelector('[data-testid=\"playlist-entry-Loud Tone\"]')", timeout=10_000
+            )
+            alice.get_by_test_id("playlist-back-btn").click()
+            alice.get_by_test_id("playlist-card-Road Trip").click()
+            alice.get_by_test_id("playlist-entry-Quiet Tone").wait_for(timeout=10_000)
+            alice.wait_for_function(
+                "() => !document.querySelector('[data-testid=\"playlist-entry-Loud Tone\"]')", timeout=10_000
+            )  # Bob's collaborative edit becomes visible to Alice after refetch
+            alice.get_by_test_id("playlist-back-btn").click()
+            print("[ok] Collaborative edit: Bob removed a track; Alice sees the change")
+
+            alice.get_by_test_id("new-playlist-btn").click()
+            alice.get_by_test_id("new-playlist-name").fill("Quiet Ones")
+            alice.get_by_test_id("new-playlist-kind").select_option("smart")
+            alice.get_by_test_id("smart-rule-field-0").select_option("title")
+            alice.get_by_test_id("smart-rule-op-0").select_option("contains")
+            alice.get_by_test_id("smart-rule-value-0").fill("quiet")
+            alice.get_by_test_id("smart-preview-btn").click()
+            alice.get_by_test_id("smart-preview-item-Quiet Tone").wait_for(timeout=10_000)
+            assert alice.get_by_test_id("smart-preview-item-Loud Tone").count() == 0
+            alice.get_by_test_id("create-playlist-btn").click()
+            alice.get_by_test_id("playlist-entry-Quiet Tone").wait_for(timeout=10_000)
+            assert "1 items" in alice.get_by_test_id("playlist-count").inner_text()
+            print("[ok] Smart playlist (title contains 'quiet') evaluated server-side in Postgres")
+
+            # Normalization: play the quiet tone from the smart playlist -> +12 dB Web Audio gain.
+            alice.get_by_test_id("playlist-play-0").click()
+
+            def norm_attr():
+                return alice.evaluate(
+                    "() => { const a = document.querySelector('[data-testid=\"prism-audio-element\"]');"
+                    " return a ? [a.dataset.normalizationGainDb, a.dataset.normalizationPath, a.dataset.normalizationLinear, !a.paused] : null; }"
+                )
+
+            got = wait_until(lambda: (v := norm_attr()) and v[0] not in (None, "0") and v, 20, "normalization gain applied")
+            assert abs(float(got[0]) - 12.0) <= 0.5 and got[1] == "webaudio", got
+            assert abs(float(got[2]) - 10 ** (float(got[0]) / 20)) < 0.01, got
+            alice.get_by_test_id("mini-player-expand").click()
+            alice.get_by_test_id("normalization-select").select_option("off")
+            wait_until(lambda: norm_attr()[0] == "0", 10, "normalization off")
+            alice.get_by_test_id("normalization-select").select_option("track")
+            wait_until(lambda: abs(float(norm_attr()[0]) - 12.0) <= 0.5, 10, "normalization back on")
+            alice.get_by_test_id("mini-player-expand").click()
+            print(f"[ok] Web Audio normalization: quiet tone boosted {got[0]} dB (linear {float(got[2]):.2f}); off/track toggle persisted")
+
+            # Let the persistent player report progress (5 s cadence) so history/stats fill in.
+            wait_until(lambda: norm_attr()[3], 10, "audio playing")
+            time.sleep(11)
+            alice.get_by_test_id("listen-sub-stats").click()
+            alice.get_by_test_id("history-entry-Quiet Tone").wait_for(timeout=15_000)
+            alice.wait_for_function(
+                "() => Number(document.querySelector('[data-testid=\"stats-tracks-played\"]')?.innerText) >= 1", timeout=15_000
+            )
+            assert "Quiet Tone" in alice.get_by_test_id("stats-top-track-0").inner_text()
+            print("[ok] Listening history + stats recorded from real playback progress")
 
             browser.close()
 

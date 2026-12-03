@@ -1,3 +1,4 @@
+pub mod analysis;
 pub mod auth;
 pub mod error;
 pub mod identifier;
@@ -102,6 +103,44 @@ pub fn build_router(state: WorkerState) -> Router {
             post(routes::uploads::complete_upload),
         )
         .route("/api/v1/ws", get(routes::ws::ws_handler))
+        // Playlists, ratings, history & stats, loudness, playback preferences
+        .route(
+            "/api/v1/playlists",
+            get(routes::playlists::list_playlists).post(routes::playlists::create_playlist),
+        )
+        .route("/api/v1/playlists/smart/preview", post(routes::playlists::preview_smart_playlist))
+        .route(
+            "/api/v1/playlists/{playlist_id}",
+            get(routes::playlists::get_playlist)
+                .patch(routes::playlists::update_playlist)
+                .delete(routes::playlists::delete_playlist),
+        )
+        .route("/api/v1/playlists/{playlist_id}/items", post(routes::playlists::add_playlist_items))
+        .route(
+            "/api/v1/playlists/{playlist_id}/items/{entry_id}",
+            delete(routes::playlists::remove_playlist_entry),
+        )
+        .route("/api/v1/playlists/{playlist_id}/order", put(routes::playlists::reorder_playlist))
+        .route(
+            "/api/v1/playlists/{playlist_id}/collaborators",
+            put(routes::playlists::set_playlist_collaborator),
+        )
+        .route(
+            "/api/v1/playlists/{playlist_id}/collaborators/{user_id}",
+            delete(routes::playlists::remove_playlist_collaborator),
+        )
+        .route(
+            "/api/v1/items/{item_id}/rating",
+            get(routes::playlists::get_item_rating).put(routes::playlists::set_item_rating),
+        )
+        .route("/api/v1/items/{item_id}/loudness", get(routes::playlists::get_item_loudness))
+        .route("/api/v1/me/history", get(routes::playlists::list_history))
+        .route("/api/v1/me/stats/listening", get(routes::playlists::listening_stats))
+        .route(
+            "/api/v1/me/preferences/playback",
+            get(routes::playlists::get_playback_preferences).put(routes::playlists::set_playback_preferences),
+        )
+        .route("/api/v1/admin/loudness/analyze", post(routes::playlists::analyze_missing_loudness))
         // Watch Together
         .route(
             "/api/v1/watch-party",

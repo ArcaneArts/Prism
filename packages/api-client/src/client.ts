@@ -47,6 +47,22 @@ export type ProgressDto = Schemas["ProgressDto"];
 export type JobDto = Schemas["JobDto"];
 export type ServerEvent = Schemas["ServerEvent"];
 export type WatchPartyRoomDto = Schemas["WatchPartyRoomDto"];
+export type PlaylistDto = Schemas["PlaylistDto"];
+export type PlaylistDetailResponse = Schemas["PlaylistDetailResponse"];
+export type PlaylistEntryDto = Schemas["PlaylistEntryDto"];
+export type CreatePlaylistRequest = Schemas["CreatePlaylistRequest"];
+export type UpdatePlaylistRequest = Schemas["UpdatePlaylistRequest"];
+export type SmartRuleGroup = Schemas["SmartRuleGroup"];
+export type SmartRule = Schemas["SmartRule"];
+export type SmartField = Schemas["SmartField"];
+export type SmartOperator = Schemas["SmartOperator"];
+export type SmartSort = Schemas["SmartSort"];
+export type SmartPlaylistPreviewRequest = Schemas["SmartPlaylistPreviewRequest"];
+export type ItemRatingDto = Schemas["ItemRatingDto"];
+export type PlayHistoryEntryDto = Schemas["PlayHistoryEntryDto"];
+export type ListeningStatsResponse = Schemas["ListeningStatsResponse"];
+export type LoudnessDto = Schemas["LoudnessDto"];
+export type PlaybackPreferencesDto = Schemas["PlaybackPreferencesDto"];
 export type CreateWatchPartyRequest = Schemas["CreateWatchPartyRequest"];
 
 export interface PrismClientConfig {
@@ -480,6 +496,76 @@ export class PrismClient {
   }
   listJobs(): Promise<JobDto[]> {
     return this.request("GET", "/api/v1/admin/jobs");
+  }
+
+  // Playlists, ratings, history & stats
+  listPlaylists(): Promise<PlaylistDto[]> {
+    return this.request("GET", "/api/v1/playlists");
+  }
+  createPlaylist(req: CreatePlaylistRequest): Promise<PlaylistDetailResponse> {
+    return this.request("POST", "/api/v1/playlists", req);
+  }
+  getPlaylist(id: string): Promise<PlaylistDetailResponse> {
+    return this.request("GET", `/api/v1/playlists/${encodeURIComponent(id)}`);
+  }
+  updatePlaylist(id: string, req: UpdatePlaylistRequest): Promise<PlaylistDetailResponse> {
+    return this.request("PATCH", `/api/v1/playlists/${encodeURIComponent(id)}`, req);
+  }
+  deletePlaylist(id: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/playlists/${encodeURIComponent(id)}`);
+  }
+  previewSmartPlaylist(req: SmartPlaylistPreviewRequest): Promise<MediaItemSummaryDto[]> {
+    return this.request("POST", "/api/v1/playlists/smart/preview", req);
+  }
+  addPlaylistItems(id: string, itemIds: string[]): Promise<PlaylistDetailResponse> {
+    return this.request("POST", `/api/v1/playlists/${encodeURIComponent(id)}/items`, { item_ids: itemIds });
+  }
+  removePlaylistEntry(id: string, entryId: string): Promise<PlaylistDetailResponse> {
+    return this.request(
+      "DELETE",
+      `/api/v1/playlists/${encodeURIComponent(id)}/items/${encodeURIComponent(entryId)}`
+    );
+  }
+  reorderPlaylist(id: string, entryIds: string[]): Promise<PlaylistDetailResponse> {
+    return this.request("PUT", `/api/v1/playlists/${encodeURIComponent(id)}/order`, { entry_ids: entryIds });
+  }
+  setPlaylistCollaborator(id: string, username: string, canEdit: boolean): Promise<PlaylistDetailResponse> {
+    return this.request("PUT", `/api/v1/playlists/${encodeURIComponent(id)}/collaborators`, {
+      username,
+      can_edit: canEdit,
+    });
+  }
+  removePlaylistCollaborator(id: string, userId: string): Promise<void> {
+    return this.request(
+      "DELETE",
+      `/api/v1/playlists/${encodeURIComponent(id)}/collaborators/${encodeURIComponent(userId)}`
+    );
+  }
+  getItemRating(itemId: string): Promise<ItemRatingDto> {
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/rating`);
+  }
+  setItemRating(itemId: string, rating: number | null, favorite: boolean | null): Promise<ItemRatingDto> {
+    return this.request("PUT", `/api/v1/items/${encodeURIComponent(itemId)}/rating`, { rating, favorite });
+  }
+  getItemLoudness(itemId: string): Promise<LoudnessDto | null> {
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/loudness`);
+  }
+  listHistory(kind?: string, limit = 50): Promise<PlayHistoryEntryDto[]> {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (kind) q.set("kind", kind);
+    return this.request("GET", `/api/v1/me/history?${q.toString()}`);
+  }
+  getListeningStats(range: "week" | "month" | "year" | "all"): Promise<ListeningStatsResponse> {
+    return this.request("GET", `/api/v1/me/stats/listening?range=${range}`);
+  }
+  getPlaybackPreferences(): Promise<PlaybackPreferencesDto> {
+    return this.request("GET", "/api/v1/me/preferences/playback");
+  }
+  setPlaybackPreferences(req: PlaybackPreferencesDto): Promise<PlaybackPreferencesDto> {
+    return this.request("PUT", "/api/v1/me/preferences/playback", req);
+  }
+  analyzeMissingLoudness(): Promise<{ enqueued: number }> {
+    return this.request("POST", "/api/v1/admin/loudness/analyze");
   }
 
   // Watch Together

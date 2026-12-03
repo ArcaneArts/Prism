@@ -102,3 +102,31 @@ pub async fn list_recent_jobs(pool: &PgPool, limit: i64) -> Result<Vec<JobRow>> 
     .await
     .map_err(|e| PrismError::Database(format!("list_recent_jobs failed: {e}")))
 }
+
+/// Enqueues a job unless an identical (`job_type` + `payload->>key = value`) job is already
+/// queued or running. Returns `true` when a new job was enqueued.
+pub async fn enqueue_job_unless_pending(
+    pool: &PgPool,
+    job_type: JobType,
+    payload: serde_json::Value,
+    dedupe_key: &str,
+) -> Result<bool> {
+    let value = payload.get(dedupe_key).and_then(|v| v.as_str()).map(str::to_string);
+    if let Some(value) = value.as_deref() {
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE job_type = $1 AND state IN ('queued', 'running')
+                            AND payload->>$2 = $3)",
+        )
+        .bind(job_type.as_str())
+        .bind(dedupe_key)
+        .bind(value)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("enqueue_job_unless_pending failed: {e}")))?;
+        if pending {
+            return Ok(false);
+        }
+    }
+    enqueue_job(pool, job_type, payload).await?;
+    Ok(true)
+}

@@ -115,6 +115,39 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - A pure-Rust R128 background job and the ReplayGain preference (track/album/off).
 - Listen UI: playlists, rule builder, add-to-playlist, stats, and Web Audio gain normalization. Lyrics keep working.
 - **Verification:** rule SQL on fixtures, R128 within ±0.5 LU on synthetic tones, Vitest, and Playwright.
+- **Delivered:**
+  - `prism-db`:
+    - `repos/smart.rs` compiles a nested AND/OR rule tree into parameterized SQL. Fields cover title/artist/album/genre (own or parent tags), kind, year, added and last-played age, play count, per-user rating, duration and favorite, with ten sort orders and a limit. User libraries and rating restrictions are always applied.
+    - `enqueue_job_unless_pending` dedupes background jobs.
+    - User preferences are merged as JSONB.
+  - `prism-media/src/loudness.rs`: EBU R128 integrated loudness, loudness range and true peak via the pure-Rust `ebur128` crate on symphonia-decoded PCM. ReplayGain 2.0 gain is -18 LUFS minus integrated loudness.
+  - `prism-worker-lib`:
+    - `analysis.rs` adds an `analyze_loudness` job, queued after music ingest and by an admin "analyze missing" sweep.
+      - Encrypted-S3 sources are decrypted chunk by chunk into a worker-local temp file that is deleted on drop. Plaintext never goes back to S3, and local sources are only opened read-only.
+      - `read_file_range` is now shared with `stream_file`.
+    - `routes/playlists.rs`:
+      - Playlist CRUD for manual and smart playlists, plus smart preview, add/remove/reorder, and collaborators (view or edit). Only the owner can rename, change visibility or delete.
+      - Per-user item ratings.
+      - Play history: progress deltas of 120 s or less count as listening (seeks don't), and sessions within 10 min merge.
+      - Listening stats (week/month/year/all).
+      - Item loudness, with ReplayGain tags preferred over R128.
+      - Playback normalization preference (track/album/off).
+  - `packages/player/src/loudness.ts`: `normalizationGainDb` (album falls back to track; boosts are capped at +15 dB and limited so true peak stays at or below -1 dBTP), with Vitest coverage.
+  - `apps/web`:
+    - The Listen tab gains a **Playlists** view (create manual/smart, `SmartRuleBuilder` with live preview, play all, reorder, remove, share with a user, visibility, delete), an add-to-playlist menu on track rows, and a **Stats** view (minutes, plays, top artists and tracks, recent history).
+    - `AudioNormalizer` routes the persistent `<audio>` through a Web Audio `GainNode`. When the source can't be CORS-tapped (the native loopback decryptor), it falls back to element volume, which can only attenuate.
+    - The Now Playing sheet has a Normalization (track/album/off) selector.
+  - **Tests:**
+    - The db integration suite checks smart-rule SQL on fixtures: genre via parent, AND/OR/nested/negation, last played, added, rating, duration with limit, kind, restrictions and library scoping. It passes on embedded PG and Docker PG16.
+    - `playlists_loudness_test.rs` measures -14 and -30 dBFS tones within ±0.5 LU with unchanged source inodes, and covers collaboration permissions, smart playlists over ratings, history merge, stats and preferences.
+    - Its MinIO branch measures an encrypted upload at -20 LUFS and checks that the bucket holds only ciphertext, the temp dir is emptied, and the job is deduped.
+  - `tests/e2e/run_phase3_web_e2e.py` (section C) checks:
+    - R128 on untagged FLAC tones within ±0.5 LU, with ReplayGain tags taking precedence.
+    - A manual playlist built through add-to-playlist, reordered and shared; Bob's collaborative removal shows up for Alice.
+    - A smart playlist built in the rule builder with preview.
+    - The quiet tone is boosted +12 dB through the Web Audio path, and toggling off/track persists.
+    - History and stats are recorded from real playback.
+    - The Phase 2 web E2E (synced `.lrc` lyrics, encrypted FLAC) still passes.
 
 ### Cycle 5: Highlights, bookmarks, notes, bookshelves, goals & series
 - EPUB CFI-range highlights, PDF page/rect highlights, audiobook bookmarks, and a notes editor.
@@ -159,7 +192,7 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - [x] **Cycle 1:** PHASE_3.md, migration 0003, Phase 3 repos, protocol DTOs + Watch Party WS messages, OpenAPI/TS regenerated; embedded + Docker PG16 parity.
 - [x] **Cycle 2:** Watch Together engine + property tests + 3-member WS latency integration tests.
 - [x] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
-- [ ] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
+- [x] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
 - [ ] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
 - [ ] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
 - [ ] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.

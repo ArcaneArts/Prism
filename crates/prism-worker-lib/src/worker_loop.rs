@@ -65,6 +65,12 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
             }
             Ok(())
         }
+        "analyze_loudness" => {
+            if let Some(so_id) = job.payload.get("source_object_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+                crate::analysis::run_loudness_job(state, so_id).await?;
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

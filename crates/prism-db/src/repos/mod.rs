@@ -8,6 +8,7 @@ pub mod playlists;
 pub mod profiles;
 pub mod reading;
 pub mod sessions;
+pub mod smart;
 pub mod storage;
 pub mod users;
 pub mod watch_party;

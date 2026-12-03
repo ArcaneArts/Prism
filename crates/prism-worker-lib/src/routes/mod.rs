@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod identify;
 pub mod info_auth;
 pub mod playback;
+pub mod playlists;
 pub mod static_web;
 pub mod uploads;
 pub mod watch_party;

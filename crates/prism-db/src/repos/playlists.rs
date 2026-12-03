@@ -507,3 +507,29 @@ pub async fn top_artists(pool: &PgPool, user_id: Uuid, since: DateTime<Utc>, lim
     .await
     .map_err(db_err("top_artists"))
 }
+
+/// Number of play sessions (history rows) since `since` for item kinds `kinds`.
+pub async fn count_plays_since(pool: &PgPool, user_id: Uuid, kinds: &[String], since: DateTime<Utc>) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM play_history WHERE user_id = $1 AND started_at >= $3
+           AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))",
+    )
+    .bind(user_id)
+    .bind(kinds)
+    .bind(since)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err("count_plays_since"))
+}
+
+/// Item count and total duration of a manual playlist.
+pub async fn manual_totals(pool: &PgPool, playlist_id: Uuid) -> Result<(i64, i64)> {
+    sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT, COALESCE(SUM(i.duration_ms), 0)::BIGINT
+         FROM playlist_items pi JOIN media_items i ON i.id = pi.item_id WHERE pi.playlist_id = $1",
+    )
+    .bind(playlist_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err("manual_totals"))
+}

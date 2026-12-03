@@ -5,9 +5,8 @@ use axum::response::Response;
 use axum::Json;
 use prism_core::{
     ClientTab, DetectedKind, IdentificationState, ItemKind, LibraryAccessLevel, MediaFileRole,
-    PrismError, ProcessingState, RelPath,
+    PrismError, ProcessingState,
 };
-use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
 };
@@ -17,14 +16,13 @@ use prism_protocol::{
     PodcastEpisodeMetaDto, ProgressDto, ReadHomeResponse, ServerEvent, TocEntryDto,
     UpdateProgressRequest, WatchHomeResponse,
 };
-use prism_storage::{EncryptedS3Driver, StorageDriver};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::routes::admin::build_library_dto;
-use crate::state::{ResolvedDriver, WorkerState};
+use crate::state::WorkerState;
 
 fn parse_item_kind(s: &str) -> ItemKind {
     match s {
@@ -357,7 +355,7 @@ pub async fn watch_home(
     }))
 }
 
-async fn enrich_summary(
+pub(crate) async fn enrich_summary(
     state: &WorkerState,
     user_id: Uuid,
     row: &catalog_repo::MediaItemRow,
@@ -849,6 +847,9 @@ pub async fn update_progress(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     let completed = req.completed.unwrap_or(req.percent_complete >= 0.92);
+    let previous_position = catalog_repo::get_progress(state.db.pool(), auth.user.id, item_id)
+        .await?
+        .map(|p| p.position_ms);
     let locator_json = req
         .ebook_locator
         .as_ref()
@@ -864,6 +865,17 @@ pub async fn update_progress(
         req.selected_audio_stream,
         req.selected_subtitle_stream,
         locator_json.as_ref(),
+    )
+    .await?;
+
+    crate::routes::playlists::record_progress_history(
+        &state,
+        &auth,
+        &item,
+        previous_position,
+        row.position_ms,
+        req.playback_rate.unwrap_or(1.0),
+        completed,
     )
     .await?;
 
@@ -901,44 +913,12 @@ pub async fn stream_file(
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
     let driver = state.resolve_source_driver(&source).await?;
-    let rel_key = RelPath::parse(&file.storage_key)?;
     let total_size = file.size_bytes as u64;
 
     let (start, end, is_partial) = parse_range_header(&headers, total_size)?;
     let content_type = guess_mime_from_filename(&file.filename);
 
-    let data = match driver {
-        ResolvedDriver::Local(d) => d.read_range(&rel_key, start..end).await?,
-        ResolvedDriver::S3(d) => {
-            if file.is_encrypted_s3 {
-                let key_row = catalog_repo::get_file_encryption_key(
-                    state.db.pool(),
-                    file.source_object_id,
-                )
-                .await?
-                .ok_or_else(|| PrismError::Crypto("missing per-file encryption key".into()))?;
-                let raw_key = state.kek.unwrap(&key_row.wrapped_file_key)?;
-                let key_arr: [u8; 32] = raw_key
-                    .try_into()
-                    .map_err(|_| PrismError::Crypto("invalid file key length".into()))?;
-                let salt_arr: [u8; 32] = key_row
-                    .file_salt
-                    .try_into()
-                    .map_err(|_| PrismError::Crypto("invalid file salt length".into()))?;
-                let fk = PrismCryptFileKey::from_parts(
-                    key_arr,
-                    salt_arr,
-                    key_row.chunk_size_bytes as u32,
-                )?;
-                let enc = EncryptedS3Driver::new(d);
-                let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
-                enc.read_decrypted_range(&rel_key, &fk, ct_size, start..end)
-                    .await?
-            } else {
-                d.read_range(&rel_key, start..end).await?
-            }
-        }
-    };
+    let data = crate::analysis::read_file_range(&state, &file, &driver, start..end).await?;
 
     let mut builder = Response::builder()
         .status(if is_partial {

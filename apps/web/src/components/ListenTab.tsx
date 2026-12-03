@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
+  BarChart3,
   BookHeadphones,
   Disc3,
   Headphones,
   ListMusic,
+  ListPlus,
   Mic,
   Play,
   Plus,
@@ -15,8 +17,10 @@ import { formatDurationMs, type AudioQueueItem } from "@prism/player";
 import { Badge, Button, Card } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient } from "../lib/store";
+import { AddToPlaylistButton, PlaylistsView } from "./PlaylistsView";
+import { StatsView } from "./StatsView";
 
-type ListenSubView = "music" | "audiobooks" | "podcasts" | "queue";
+type ListenSubView = "music" | "audiobooks" | "podcasts" | "playlists" | "stats" | "queue";
 
 interface ListenTabProps {
   onGoPending: () => void;
@@ -83,6 +87,8 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
               { id: "music", label: "Music", icon: Disc3 },
               { id: "audiobooks", label: "Audiobooks", icon: BookHeadphones },
               { id: "podcasts", label: "Audio Podcasts", icon: Mic },
+              { id: "playlists", label: "Playlists", icon: ListPlus },
+              { id: "stats", label: "Stats", icon: BarChart3 },
               { id: "queue", label: `Queue (${queue.length})`, icon: ListMusic },
             ] as const
           ).map((sv) => {
@@ -129,7 +135,10 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
       </div>
 
       {/* Continue Listening Shelf */}
-      {home && home.continue_listening.length > 0 && subView !== "queue" && (
+      {subView === "playlists" && <PlaylistsView />}
+      {subView === "stats" && <StatsView />}
+
+      {home && home.continue_listening.length > 0 && (subView === "music" || subView === "audiobooks" || subView === "podcasts") && (
         <section className="space-y-3">
           <h2 className="text-lg font-semibold">Continue Listening</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
@@ -219,6 +228,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
                           {formatDurationMs(track.duration_ms)}
                         </span>
                       ) : null}
+                      <AddToPlaylistButton item={track} />
                       <Button
                         size="icon"
                         variant="ghost"

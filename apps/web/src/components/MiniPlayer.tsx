@@ -14,16 +14,21 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { LoudnessDto } from "@prism/api-client";
 import {
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
   findActiveChapter,
   findActiveLyricIndex,
   formatDurationMs,
+  normalizationGainDb,
   parseLrcLyrics,
+  type NormalizationMode,
 } from "@prism/player";
 import { Badge, Button, Card } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
+import { AudioNormalizer } from "../lib/normalizer";
 import { prismClient, useAuthStore } from "../lib/store";
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -81,6 +86,16 @@ export function MiniPlayer() {
 
   const currentItem = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
+  const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
+  const normalizerRef = useRef<AudioNormalizer | null>(null);
+  const qc = useQueryClient();
+  const prefsQuery = useQuery({
+    queryKey: ["playback-preferences"],
+    queryFn: () => prismClient.getPlaybackPreferences(),
+    enabled: Boolean(accessToken),
+  });
+  const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
+  const gainDb = normalizationGainDb(loudness, normalizationMode);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const lrcLines = useMemo(
@@ -106,8 +121,13 @@ export function MiniPlayer() {
       if (!currentItem) return;
       setErrorMsg(null);
       try {
-        const detail = await prismClient.getItemDetail(currentItem.id);
+        setLoudness(null);
+        const [detail, itemLoudness] = await Promise.all([
+          prismClient.getItemDetail(currentItem.id),
+          prismClient.getItemLoudness(currentItem.id).catch(() => null),
+        ]);
         if (cancelled) return;
+        setLoudness(itemLoudness);
         const chs = detail.chapters ?? [];
         const lrc = detail.track_meta?.lyrics_lrc ?? null;
         setItemMetadata(chs, lrc);
@@ -167,6 +187,8 @@ export function MiniPlayer() {
         if (cancelled) return;
         const audio = audioRef.current;
         if (!audio) return;
+        normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
+        normalizerRef.current.prepareSource(resolvedUrl);
         audio.src = resolvedUrl;
         audio.playbackRate = useAudioStore.getState().playbackRate;
         const startOffsetMs =
@@ -205,11 +227,20 @@ export function MiniPlayer() {
     };
   }, [currentItem?.id, activeChapterFileId, accessToken, workerId]);
 
+  // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentItem) return;
+    normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
+    normalizerRef.current.apply(gainDb);
+  }, [gainDb, currentItem]);
+
   // Sync play/pause state with <audio> element
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentItem) return;
     if (isPlaying) {
+      normalizerRef.current?.resume();
       audio.play().catch(() => {});
     } else {
       audio.pause();
@@ -356,6 +387,29 @@ export function MiniPlayer() {
 
               {/* Speed & Sleep Timer Controls */}
               <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                <select
+                  aria-label="Loudness normalization"
+                  value={normalizationMode}
+                  onChange={async (e) => {
+                    const prefs = prefsQuery.data ?? {
+                      auto_skip_intro: false,
+                      auto_skip_credits: false,
+                      normalization: "track",
+                    };
+                    const saved = await prismClient.setPlaybackPreferences({
+                      ...prefs,
+                      normalization: e.target.value,
+                    });
+                    qc.setQueryData(["playback-preferences"], saved);
+                  }}
+                  className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                  data-testid="normalization-select"
+                  title={loudness ? `${loudness.method === "r128" ? "EBU R128" : "ReplayGain"}: ${gainDb} dB` : "No loudness data"}
+                >
+                  <option value="track">Normalize: Track</option>
+                  <option value="album">Normalize: Album</option>
+                  <option value="off">Normalize: Off</option>
+                </select>
                 <select
                   aria-label="Playback Speed"
                   value={playbackRate}

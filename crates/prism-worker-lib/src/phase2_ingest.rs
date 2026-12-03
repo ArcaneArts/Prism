@@ -231,6 +231,7 @@ pub async fn ingest_local_audio_object(
                     scan.channels,
                 )
                 .await?;
+                crate::analysis::enqueue_loudness_for_item(state, item_id).await?;
 
                 state.emit(ServerEvent::ItemIdentified {
                     item_id,
@@ -942,6 +943,7 @@ pub async fn apply_phase2_identification(
                 None,
             )
             .await?;
+            crate::analysis::enqueue_loudness_for_item(state, item.id).await?;
         }
         ItemKind::Album => {
             phase2_repo::upsert_music_album_details(

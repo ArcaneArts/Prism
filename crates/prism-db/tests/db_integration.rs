@@ -4,8 +4,9 @@ use prism_core::{
 };
 use prism_crypto::{hash_password, verify_password, KeyWrapper, WorkerIdentity};
 use prism_core::{rating, DetectedKind, PrismError};
+use prism_core::smart::{SmartField, SmartMatch, SmartOperator, SmartRange, SmartRule, SmartRuleGroup, SmartSort, SmartValue};
 use prism_db::repos::{
-    catalog, collections, fingerprints, jobs, markers, phase2, playlists, profiles, reading, sessions, storage,
+    catalog, collections, fingerprints, jobs, markers, phase2, playlists, profiles, reading, sessions, smart, storage,
     users, watch_party, worker,
 };
 use prism_db::PrismDb;
@@ -742,6 +743,156 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     // Deleting a profile detaches (not deletes) history and session bindings.
     profiles::delete_profile(pool, kids.id).await.unwrap();
     assert_eq!(profiles::get_session_profile(pool, rotated.id).await.unwrap(), None);
+
+    run_smart_playlist_suite(pool, f.admin, f.lib1).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn smart_track(
+    pool: &sqlx::PgPool,
+    lib: Uuid,
+    parent: Option<Uuid>,
+    kind: ItemKind,
+    title: &str,
+    artist: &str,
+    year: i32,
+    duration_ms: i64,
+    added_days_ago: i64,
+    genre: Option<&str>,
+) -> Uuid {
+    let item = catalog::create_media_item(pool, lib, parent, kind, ClientTab::Listen, IdentificationState::Matched, title, None, Some(year), Some(duration_ms), &serde_json::json!({}))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE media_items SET added_at = NOW() - make_interval(days => $2) WHERE id = $1")
+        .bind(item.id)
+        .bind(added_days_ago as i32)
+        .execute(pool)
+        .await
+        .unwrap();
+    if kind == ItemKind::Track {
+        phase2::upsert_music_track_details(pool, item.id, Some(artist), Some(artist), Some("Album"), Some(1), Some(1), None, None, None, None, None, None, None)
+            .await
+            .unwrap();
+    } else {
+        phase2::upsert_audiobook_details(pool, item.id, Some(artist), None, None, None, None, None, None, false, 0, 1.0)
+            .await
+            .unwrap();
+    }
+    if let Some(g) = genre {
+        tag_genre(pool, item.id, g).await;
+    }
+    item.id
+}
+
+async fn tag_genre(pool: &sqlx::PgPool, item: Uuid, genre: &str) {
+    sqlx::query("INSERT INTO genres (id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+        .bind(prism_core::new_id())
+        .bind(genre)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO media_tags (item_id, genre_id) SELECT $1, id FROM genres WHERE LOWER(name) = LOWER($2) ON CONFLICT DO NOTHING")
+        .bind(item)
+        .bind(genre)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Smart Playlist rules compiled to SQL and evaluated by PostgreSQL against known fixtures.
+async fn run_smart_playlist_suite(pool: &sqlx::PgPool, user: Uuid, other_lib: Uuid) {
+    let lib = storage::create_library(pool, "Smart Music", ContentType::Music, None, None, None).await.unwrap().id;
+    let album = smart_track(pool, lib, None, ItemKind::Album, "Blue Train (Album)", "John Coltrane", 1957, 0, 400, Some("Jazz")).await;
+    let a = smart_track(pool, lib, Some(album), ItemKind::Track, "Blue Train", "John Coltrane", 1957, 640_000, 400, None).await;
+    let b = smart_track(pool, lib, None, ItemKind::Track, "So What", "Miles Davis", 1959, 545_000, 100, Some("jazz")).await;
+    let c = smart_track(pool, lib, None, ItemKind::Track, "Bohemian Rhapsody", "Queen", 1975, 354_000, 2, Some("Rock")).await;
+    let d = smart_track(pool, lib, None, ItemKind::Track, "Clair de Lune", "Claude Debussy", 1905, 300_000, 50, Some("Classical")).await;
+    let e = smart_track(pool, lib, None, ItemKind::Audiobook, "The Time Machine", "H. G. Wells", 1895, 9_000_000, 10, None).await;
+    let x = smart_track(pool, lib, None, ItemKind::Track, "Explicit Cut", "MC Test", 2021, 200_000, 1, None).await;
+    sqlx::query("UPDATE media_items SET content_rating = 'TV-MA' WHERE id = $1").bind(x).execute(pool).await.unwrap();
+    // The album row itself is not playable and must never appear.
+    for _ in 0..5 {
+        playlists::record_play(pool, user, None, a, "track", "direct", chrono::Utc::now(), 60_000, 0, true).await.unwrap();
+    }
+    playlists::record_play(pool, user, None, b, "track", "direct", chrono::Utc::now(), 60_000, 0, false).await.unwrap();
+    for _ in 0..3 {
+        playlists::record_play(pool, user, None, d, "track", "direct", chrono::Utc::now(), 60_000, 0, true).await.unwrap();
+    }
+    sqlx::query("UPDATE play_history SET started_at = NOW() - INTERVAL '40 days', ended_at = NOW() - INTERVAL '40 days' WHERE item_id = $1")
+        .bind(d)
+        .execute(pool)
+        .await
+        .unwrap();
+    playlists::set_item_rating(pool, user, a, Some(5), Some(true)).await.unwrap();
+    playlists::set_item_rating(pool, user, b, Some(4), None).await.unwrap();
+    playlists::set_item_rating(pool, user, d, Some(2), Some(true)).await.unwrap();
+
+    let rule = |field, operator, value| SmartRule { field, operator, value };
+    let text = |s: &str| SmartValue::Text(s.into());
+    let all = |rules: Vec<SmartRule>| SmartRuleGroup { match_mode: SmartMatch::All, rules, groups: vec![] };
+    let open = profiles::ContentRestrictions::unrestricted();
+    let eval = |rules: SmartRuleGroup, sort: SmartSort, limit: Option<u32>, r: profiles::ContentRestrictions, libs: Vec<Uuid>| async move {
+        smart::evaluate(pool, user, &libs, &r, &rules, sort, limit).await.unwrap()
+    };
+
+    // Genre matches the track's own tags or its album's, case-insensitively.
+    let jazz = all(vec![rule(SmartField::Genre, SmartOperator::Is, text("JAZZ"))]);
+    assert_eq!(eval(jazz.clone(), SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![a, b]);
+    // AND: a 1950s favourite.
+    let fifties_fav = all(vec![
+        rule(SmartField::Year, SmartOperator::Between, SmartValue::Range(SmartRange { min: 1950.0, max: 1959.0 })),
+        rule(SmartField::Favorite, SmartOperator::Is, SmartValue::Bool(true)),
+    ]);
+    assert_eq!(eval(fifties_fav, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![a]);
+    // OR + play-count sort.
+    let rock_or_played = SmartRuleGroup {
+        match_mode: SmartMatch::Any,
+        rules: vec![
+            rule(SmartField::Genre, SmartOperator::Is, text("rock")),
+            rule(SmartField::PlayCount, SmartOperator::Gte, SmartValue::Number(3.0)),
+        ],
+        groups: vec![],
+    };
+    assert_eq!(eval(rock_or_played, SmartSort::PlayCountDesc, None, open.clone(), vec![lib]).await, vec![a, d, c]);
+    // Nested: (artist contains "davis" OR title starts with "clair") AND rating >= 2.
+    let nested = SmartRuleGroup {
+        match_mode: SmartMatch::All,
+        rules: vec![rule(SmartField::Rating, SmartOperator::Gte, SmartValue::Number(2.0))],
+        groups: vec![SmartRuleGroup {
+            match_mode: SmartMatch::Any,
+            rules: vec![
+                rule(SmartField::Artist, SmartOperator::Contains, text("davis")),
+                rule(SmartField::Title, SmartOperator::StartsWith, text("clair")),
+            ],
+            groups: vec![],
+        }],
+    };
+    assert_eq!(eval(nested, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![d, b]);
+    // Negation keeps untagged items; dates and recency.
+    let not_jazz = all(vec![rule(SmartField::Genre, SmartOperator::IsNot, text("jazz"))]);
+    assert_eq!(eval(not_jazz.clone(), SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![c, d, x]);
+    let stale = all(vec![rule(SmartField::LastPlayedDaysAgo, SmartOperator::Gt, SmartValue::Number(30.0))]);
+    assert_eq!(eval(stale, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![d]);
+    let old_adds = all(vec![rule(SmartField::AddedDaysAgo, SmartOperator::Gt, SmartValue::Number(365.0))]);
+    assert_eq!(eval(old_adds, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![a]);
+    let rated = all(vec![rule(SmartField::Rating, SmartOperator::Gte, SmartValue::Number(4.0))]);
+    assert_eq!(eval(rated, SmartSort::RatingDesc, None, open.clone(), vec![lib]).await, vec![a, b]);
+    // Sort + limit.
+    let short = all(vec![rule(SmartField::DurationMs, SmartOperator::Lt, SmartValue::Number(400_000.0))]);
+    assert_eq!(eval(short, SmartSort::DurationAsc, Some(2), open.clone(), vec![lib]).await, vec![x, d]);
+    // `kind` lifts the implicit tracks-only filter.
+    let books = all(vec![rule(SmartField::Kind, SmartOperator::Is, text("audiobook"))]);
+    assert_eq!(eval(books, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![e]);
+    let wells = all(vec![rule(SmartField::Artist, SmartOperator::Contains, text("wells"))]);
+    assert!(eval(wells, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await.is_empty(), "audiobooks excluded without a kind rule");
+    // Content restrictions and library access are applied in the same query.
+    let kids = profiles::ContentRestrictions { max_content_rating: Some("TV-PG".into()), allow_unrated: true, ..Default::default() };
+    assert_eq!(eval(not_jazz.clone(), SmartSort::TitleAsc, None, kids, vec![lib]).await, vec![c, d]);
+    let strict = profiles::ContentRestrictions { max_content_rating: Some("TV-PG".into()), allow_unrated: false, ..Default::default() };
+    assert!(eval(not_jazz, SmartSort::TitleAsc, None, strict, vec![lib]).await.is_empty(), "unrated items hidden when not allowed");
+    assert!(eval(jazz.clone(), SmartSort::TitleAsc, None, open.clone(), vec![other_lib]).await.is_empty());
+    assert!(eval(jazz, SmartSort::Random, None, open, vec![]).await.is_empty());
+    let _ = e;
 }
 
 #[tokio::test]

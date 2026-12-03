@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 blake3.workspace = true
+ebur128 = "0.1"
 hex.workspace = true
 lofty = "0.22"
 lopdf = "0.35"

@@ -275,3 +275,26 @@ pub async fn check_library_access(
         }
     })
 }
+
+/// Reads the user's free-form preferences document.
+pub async fn get_user_preferences(pool: &PgPool, user_id: Uuid) -> Result<serde_json::Value> {
+    sqlx::query_scalar::<_, serde_json::Value>("SELECT preferences FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("get_user_preferences failed: {e}")))?
+        .ok_or_else(|| PrismError::NotFound("user not found".into()))
+}
+
+/// Shallow-merges `patch` into the user's preferences document.
+pub async fn merge_user_preferences(pool: &PgPool, user_id: Uuid, patch: &serde_json::Value) -> Result<serde_json::Value> {
+    sqlx::query_scalar::<_, serde_json::Value>(
+        "UPDATE users SET preferences = preferences || $2, updated_at = NOW() WHERE id = $1 RETURNING preferences",
+    )
+    .bind(user_id)
+    .bind(patch)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("merge_user_preferences failed: {e}")))?
+    .ok_or_else(|| PrismError::NotFound("user not found".into()))
+}
