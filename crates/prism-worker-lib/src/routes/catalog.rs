@@ -1,0 +1,687 @@
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::Json;
+use prism_core::{
+    ClientTab, DetectedKind, IdentificationState, ItemKind, LibraryAccessLevel, MediaFileRole,
+    PrismError, ProcessingState, RelPath,
+};
+use prism_crypto::PrismCryptFileKey;
+use prism_db::repos::{catalog as catalog_repo, storage as storage_repo, users as users_repo};
+use prism_protocol::{
+    LibraryDto, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto,
+    ProgressDto, ServerEvent, UpdateProgressRequest, WatchHomeResponse,
+};
+use prism_storage::{EncryptedS3Driver, StorageDriver};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::auth::AuthUser;
+use crate::error::AppResult;
+use crate::routes::admin::build_library_dto;
+use crate::state::{ResolvedDriver, WorkerState};
+
+fn parse_item_kind(s: &str) -> ItemKind {
+    match s {
+        "movie" => ItemKind::Movie,
+        "series" => ItemKind::Series,
+        "season" => ItemKind::Season,
+        "episode" => ItemKind::Episode,
+        "artist" => ItemKind::Artist,
+        "album" => ItemKind::Album,
+        "track" => ItemKind::Track,
+        "audiobook" => ItemKind::Audiobook,
+        "podcast_show" => ItemKind::PodcastShow,
+        "podcast_episode" => ItemKind::PodcastEpisode,
+        "ebook" => ItemKind::Ebook,
+        "unclassified_video" => ItemKind::UnclassifiedVideo,
+        "unclassified_audio" => ItemKind::UnclassifiedAudio,
+        "unclassified_ebook" => ItemKind::UnclassifiedEbook,
+        _ => ItemKind::Unknown,
+    }
+}
+
+fn parse_client_tab(s: &str) -> ClientTab {
+    match s {
+        "watch" => ClientTab::Watch,
+        "listen" => ClientTab::Listen,
+        "read" => ClientTab::Read,
+        _ => ClientTab::Pending,
+    }
+}
+
+fn parse_identification_state(s: &str) -> IdentificationState {
+    match s {
+        "matched" => IdentificationState::Matched,
+        "uncategorized" => IdentificationState::Uncategorized,
+        "manual" => IdentificationState::Manual,
+        _ => IdentificationState::Pending,
+    }
+}
+
+fn parse_detected_kind(s: &str) -> DetectedKind {
+    match s {
+        "video" => DetectedKind::Video,
+        "audio" => DetectedKind::Audio,
+        "ebook" => DetectedKind::Ebook,
+        "subtitle" => DetectedKind::Subtitle,
+        "artwork" => DetectedKind::Artwork,
+        "sidecar" => DetectedKind::Sidecar,
+        _ => DetectedKind::Unknown,
+    }
+}
+
+fn parse_processing_state(s: &str) -> ProcessingState {
+    match s {
+        "probing" => ProcessingState::Probing,
+        "identifying" => ProcessingState::Identifying,
+        "ready" => ProcessingState::Ready,
+        "uncategorized" => ProcessingState::Uncategorized,
+        "failed" => ProcessingState::Failed,
+        _ => ProcessingState::Discovered,
+    }
+}
+
+fn parse_media_file_role(s: &str) -> MediaFileRole {
+    match s {
+        "version" => MediaFileRole::Version,
+        "audiobook_part" => MediaFileRole::AudiobookPart,
+        "subtitle" => MediaFileRole::Subtitle,
+        "artwork" => MediaFileRole::Artwork,
+        "sidecar" => MediaFileRole::Sidecar,
+        _ => MediaFileRole::Primary,
+    }
+}
+
+fn progress_to_dto(p: &catalog_repo::ProgressRow) -> ProgressDto {
+    ProgressDto {
+        position_ms: p.position_ms,
+        percent_complete: p.percent_complete,
+        playback_rate: p.playback_rate,
+        completed: p.completed,
+        play_count: p.play_count,
+        selected_audio_stream: p.selected_audio_stream,
+        selected_subtitle_stream: p.selected_subtitle_stream,
+        last_played_at: Some(p.last_played_at),
+    }
+}
+
+pub fn item_row_to_summary(
+    row: &catalog_repo::MediaItemRow,
+    progress: Option<ProgressDto>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+) -> MediaItemSummaryDto {
+    MediaItemSummaryDto {
+        id: row.id,
+        library_id: row.library_id,
+        parent_id: row.parent_id,
+        item_kind: parse_item_kind(&row.item_kind),
+        client_tab: parse_client_tab(&row.client_tab),
+        identification_state: parse_identification_state(&row.identification_state),
+        title: row.title.clone(),
+        year: row.year,
+        overview: row.overview.clone(),
+        duration_ms: row.duration_ms,
+        rating_community: row.rating_community,
+        poster_artifact_id: row.poster_artifact_id,
+        backdrop_artifact_id: row.backdrop_artifact_id,
+        season_number,
+        episode_number,
+        progress,
+        added_at: row.added_at,
+    }
+}
+
+pub async fn list_libraries(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<LibraryDto>>> {
+    let all_libs = storage_repo::list_all_libraries(state.db.pool()).await?;
+    let perms = users_repo::list_user_library_permissions(state.db.pool(), auth.user.id).await?;
+    let mut out = Vec::new();
+    for lib in all_libs {
+        let access = if auth.user.is_admin || auth.user.is_owner {
+            Some(LibraryAccessLevel::ReadWrite)
+        } else {
+            perms
+                .iter()
+                .find(|p| p.library_id == lib.id)
+                .map(|p| p.parsed_access_level())
+        };
+        if let Some(level) = access {
+            out.push(build_library_dto(&state, &lib, Some(level)).await?);
+        }
+    }
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LibraryItemsQuery {
+    pub tab: Option<String>,
+    pub kind: Option<String>,
+}
+
+pub async fn list_library_items(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(library_id): Path<Uuid>,
+    Query(q): Query<LibraryItemsQuery>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, library_id, false).await? {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    let rows = catalog_repo::list_items_for_library(
+        state.db.pool(),
+        library_id,
+        q.tab.as_deref(),
+        q.kind.as_deref(),
+    )
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, row.id)
+            .await?
+            .map(|p| progress_to_dto(&p));
+        out.push(item_row_to_summary(row, prog, None, None));
+    }
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WatchHomeQuery {
+    pub library_id: Option<Uuid>,
+}
+
+pub async fn watch_home(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<WatchHomeQuery>,
+) -> AppResult<Json<WatchHomeResponse>> {
+    let mut lib_ids = state.accessible_library_ids(&auth.user).await?;
+    if let Some(filter_id) = q.library_id {
+        if !lib_ids.contains(&filter_id) {
+            return Err(PrismError::Forbidden("no access to requested library".into()).into());
+        }
+        lib_ids = vec![filter_id];
+    }
+
+    let pending = catalog_repo::list_pending_objects_for_libraries(state.db.pool(), &lib_ids).await?;
+    let pending_count = pending.len() as i64;
+
+    if lib_ids.is_empty() {
+        return Ok(Json(WatchHomeResponse {
+            featured: None,
+            continue_watching: vec![],
+            up_next: vec![],
+            recent_movies: vec![],
+            recent_series: vec![],
+            pending_count,
+        }));
+    }
+
+    let recent_movies_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE library_id = ANY($1) AND item_kind = 'movie'
+        ORDER BY added_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(&lib_ids)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("watch_home movies failed: {e}")))?;
+
+    let recent_series_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE library_id = ANY($1) AND item_kind = 'series'
+        ORDER BY added_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(&lib_ids)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("watch_home series failed: {e}")))?;
+
+    let continue_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(
+        r#"
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM playback_progress pp
+        JOIN media_items mi ON mi.id = pp.item_id
+        WHERE pp.user_id = $1
+          AND mi.library_id = ANY($2)
+          AND pp.completed = FALSE
+          AND pp.position_ms > 0
+          AND mi.item_kind IN ('movie', 'episode', 'unclassified_video')
+        ORDER BY pp.last_played_at DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(auth.user.id)
+    .bind(&lib_ids)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("watch_home continue failed: {e}")))?;
+
+    let mut continue_watching = Vec::new();
+    for r in &continue_rows {
+        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, r.id)
+            .await?
+            .map(|p| progress_to_dto(&p));
+        continue_watching.push(item_row_to_summary(r, prog, None, None));
+    }
+
+    let mut recent_movies = Vec::new();
+    for r in &recent_movies_rows {
+        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, r.id)
+            .await?
+            .map(|p| progress_to_dto(&p));
+        recent_movies.push(item_row_to_summary(r, prog, None, None));
+    }
+
+    let recent_series: Vec<MediaItemSummaryDto> = recent_series_rows
+        .iter()
+        .map(|r| item_row_to_summary(r, None, None, None))
+        .collect();
+
+    let featured = recent_movies
+        .first()
+        .cloned()
+        .or_else(|| recent_series.first().cloned());
+
+    Ok(Json(WatchHomeResponse {
+        featured,
+        continue_watching,
+        up_next: vec![],
+        recent_movies,
+        recent_series,
+        pending_count,
+    }))
+}
+
+pub async fn list_pending(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<PendingObjectDto>>> {
+    let lib_ids = state.accessible_library_ids(&auth.user).await?;
+    let rows = catalog_repo::list_pending_objects_for_libraries(state.db.pool(), &lib_ids).await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| PendingObjectDto {
+                source_object_id: r.source_object_id,
+                item_id: r.item_id,
+                library_id: r.library_id,
+                source_id: r.source_id,
+                filename: r.filename,
+                relative_path: r.relative_path,
+                size_bytes: r.size_bytes,
+                detected_kind: parse_detected_kind(&r.detected_kind),
+                processing_state: parse_processing_state(&r.processing_state),
+                processing_error: r.processing_error,
+                discovered_at: r.discovered_at,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+    pub tab: Option<String>,
+}
+
+pub async fn search(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(query): Query<SearchQuery>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let lib_ids = state.accessible_library_ids(&auth.user).await?;
+    let rows = catalog_repo::search_items(state.db.pool(), &lib_ids, &query.q, query.tab.as_deref())
+        .await?;
+    Ok(Json(
+        rows.iter()
+            .map(|r| item_row_to_summary(r, None, None, None))
+            .collect(),
+    ))
+}
+
+pub async fn get_item_detail(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<MediaItemDetailDto>> {
+    let row = catalog_repo::get_media_item(state.db.pool(), item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, row.library_id, false).await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, item_id)
+        .await?
+        .map(|p| progress_to_dto(&p));
+    let files = catalog_repo::list_media_files_for_item(state.db.pool(), item_id).await?;
+    let child_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items WHERE parent_id = $1")
+        .bind(item_id)
+        .fetch_one(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("count children failed: {e}")))?;
+
+    let genres: Vec<String> = sqlx::query_scalar(
+        "SELECT g.name FROM genres g JOIN media_tags mt ON mt.genre_id = g.id WHERE mt.item_id = $1 ORDER BY g.name ASC",
+    )
+    .bind(item_id)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("load genres failed: {e}")))?;
+
+    Ok(Json(MediaItemDetailDto {
+        summary: item_row_to_summary(&row, prog, None, None),
+        original_title: row.original_title,
+        release_date: row.release_date,
+        content_rating: row.content_rating,
+        external_ids: row.external_ids,
+        genres,
+        people: vec![],
+        files: files
+            .into_iter()
+            .map(|f| MediaFileDto {
+                id: f.id,
+                source_object_id: f.source_object_id,
+                source_id: f.source_id,
+                relative_path: f.relative_path,
+                filename: f.filename,
+                role: parse_media_file_role(&f.role),
+                version_label: f.version_label,
+                size_bytes: f.size_bytes,
+                is_encrypted_s3: f.is_encrypted_s3,
+                container: f.container,
+                video_codec: f.video_codec,
+                audio_codec: f.audio_codec,
+                width: f.width,
+                height: f.height,
+                hdr_format: f.hdr_format,
+                bitrate_bps: f.bitrate_bps,
+                language: f.language,
+                is_default: f.is_default,
+                is_forced: f.is_forced,
+            })
+            .collect(),
+        trickplay_vtt_artifact_id: row.trickplay_vtt_artifact_id,
+        trickplay_sprite_artifact_id: row.trickplay_sprite_artifact_id,
+        child_count,
+    }))
+}
+
+pub async fn get_item_children(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let parent = catalog_repo::get_media_item(state.db.pool(), item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, parent.library_id, false)
+        .await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    let children = catalog_repo::list_children_items(state.db.pool(), item_id).await?;
+    let mut out = Vec::with_capacity(children.len());
+    for c in &children {
+        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, c.id)
+            .await?
+            .map(|p| progress_to_dto(&p));
+        let ep_nums: Option<(i32, i32)> = sqlx::query_as(
+            "SELECT season_number, episode_number FROM episode_details WHERE item_id = $1",
+        )
+        .bind(c.id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("load episode_details failed: {e}")))?;
+        let season_num: Option<i32> = if ep_nums.is_some() {
+            ep_nums.map(|(s, _)| s)
+        } else {
+            sqlx::query_scalar("SELECT season_number FROM season_details WHERE item_id = $1")
+                .bind(c.id)
+                .fetch_optional(state.db.pool())
+                .await
+                .map_err(|e| PrismError::Database(format!("load season_details failed: {e}")))?
+        };
+        out.push(item_row_to_summary(
+            c,
+            prog,
+            season_num,
+            ep_nums.map(|(_, e)| e),
+        ));
+    }
+    Ok(Json(out))
+}
+
+pub async fn update_progress(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+    Json(req): Json<UpdateProgressRequest>,
+) -> AppResult<Json<ProgressDto>> {
+    let item = catalog_repo::get_media_item(state.db.pool(), item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    let completed = req.completed.unwrap_or(req.percent_complete >= 0.92);
+    let row = catalog_repo::upsert_progress(
+        state.db.pool(),
+        auth.user.id,
+        item_id,
+        req.position_ms,
+        req.percent_complete,
+        req.playback_rate.unwrap_or(1.0),
+        completed,
+        req.selected_audio_stream,
+        req.selected_subtitle_stream,
+    )
+    .await?;
+
+    state.emit(ServerEvent::ProgressSynced {
+        user_id: auth.user.id,
+        item_id,
+        position_ms: row.position_ms,
+        percent_complete: row.percent_complete,
+        completed: row.completed,
+    });
+
+    Ok(Json(progress_to_dto(&row)))
+}
+
+/// Worker HTTP Range stream endpoint (`200 OK` / `206 Partial Content`).
+/// Used for raw local drives and fallback worker-decrypted S3 reads.
+pub async fn stream_file(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(file_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+    let item = catalog_repo::get_media_item(state.db.pool(), file.item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+
+    let source = storage_repo::get_source(state.db.pool(), file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let driver = state.resolve_source_driver(&source).await?;
+    let rel_key = RelPath::parse(&file.storage_key)?;
+    let total_size = file.size_bytes as u64;
+
+    let (start, end, is_partial) = parse_range_header(&headers, total_size)?;
+    let content_type = guess_mime_from_filename(&file.filename);
+
+    let data = match driver {
+        ResolvedDriver::Local(d) => d.read_range(&rel_key, start..end).await?,
+        ResolvedDriver::S3(d) => {
+            if file.is_encrypted_s3 {
+                let key_row = catalog_repo::get_file_encryption_key(
+                    state.db.pool(),
+                    file.source_object_id,
+                )
+                .await?
+                .ok_or_else(|| PrismError::Crypto("missing per-file encryption key".into()))?;
+                let raw_key = state.kek.unwrap(&key_row.wrapped_file_key)?;
+                let key_arr: [u8; 32] = raw_key
+                    .try_into()
+                    .map_err(|_| PrismError::Crypto("invalid file key length".into()))?;
+                let salt_arr: [u8; 32] = key_row
+                    .file_salt
+                    .try_into()
+                    .map_err(|_| PrismError::Crypto("invalid file salt length".into()))?;
+                let fk = PrismCryptFileKey::from_parts(
+                    key_arr,
+                    salt_arr,
+                    key_row.chunk_size_bytes as u32,
+                )?;
+                let enc = EncryptedS3Driver::new(d);
+                let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
+                enc.read_decrypted_range(&rel_key, &fk, ct_size, start..end)
+                    .await?
+            } else {
+                d.read_range(&rel_key, start..end).await?
+            }
+        }
+    };
+
+    let mut builder = Response::builder()
+        .status(if is_partial {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        })
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, data.len().to_string());
+
+    if is_partial {
+        builder = builder.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{}/{total_size}", end.saturating_sub(1)),
+        );
+    }
+
+    builder
+        .body(Body::from(data))
+        .map_err(|e| PrismError::Internal(format!("response build failed: {e}")).into())
+}
+
+pub async fn get_artifact(
+    State(state): State<WorkerState>,
+    Path(artifact_id): Path<Uuid>,
+) -> AppResult<Response> {
+    let row = catalog_repo::get_content_artifact(state.db.pool(), artifact_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("artifact not found".into()))?;
+    let bytes = tokio::fs::read(&row.cache_path)
+        .await
+        .map_err(|e| PrismError::NotFound(format!("artifact file missing: {e}")))?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, row.mime_type)
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(bytes))
+        .map_err(|e| PrismError::Internal(format!("artifact response build failed: {e}")).into())
+}
+
+fn parse_range_header(headers: &HeaderMap, total_size: u64) -> prism_core::Result<(u64, u64, bool)> {
+    const MAX_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+    let Some(range_val) = headers.get(header::RANGE) else {
+        return Ok((0, total_size, false));
+    };
+    let s = range_val
+        .to_str()
+        .map_err(|_| PrismError::BadRequest("invalid Range header".into()))?;
+    let spec = s
+        .strip_prefix("bytes=")
+        .ok_or_else(|| PrismError::BadRequest("Range must start with bytes=".into()))?;
+    let first = spec.split(',').next().unwrap_or("");
+    let (start_str, end_str) = first
+        .split_once('-')
+        .ok_or_else(|| PrismError::BadRequest("invalid Range syntax".into()))?;
+
+    if total_size == 0 {
+        return Ok((0, 0, true));
+    }
+
+    let (start, end) = if start_str.is_empty() {
+        let suffix: u64 = end_str
+            .parse()
+            .map_err(|_| PrismError::BadRequest("invalid suffix range".into()))?;
+        (total_size.saturating_sub(suffix), total_size)
+    } else {
+        let start: u64 = start_str
+            .parse()
+            .map_err(|_| PrismError::BadRequest("invalid range start".into()))?;
+        let end = if end_str.is_empty() {
+            (start + MAX_CHUNK_BYTES).min(total_size)
+        } else {
+            let inclusive_end: u64 = end_str
+                .parse()
+                .map_err(|_| PrismError::BadRequest("invalid range end".into()))?;
+            (inclusive_end + 1).min(total_size)
+        };
+        (start, end)
+    };
+
+    if start >= total_size || start > end {
+        return Err(PrismError::BadRequest("range not satisfiable".into()));
+    }
+    Ok((start, end, true))
+}
+
+pub fn guess_mime_from_filename(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "m4a" | "m4b" => "audio/mp4",
+        "ogg" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "epub" => "application/epub+zip",
+        "pdf" => "application/pdf",
+        "vtt" => "text/vtt; charset=utf-8",
+        "srt" => "application/x-subrip; charset=utf-8",
+        "ass" | "ssa" => "text/x-ssa; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}

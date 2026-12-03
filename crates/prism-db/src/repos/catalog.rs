@@ -1,0 +1,825 @@
+use chrono::{DateTime, Utc};
+use prism_core::{
+    ArtifactKind, CipherSuite, ClientTab, DetectedKind, IdentificationState, ItemKind,
+    MediaFileRole, PrismError, ProcessingState, Result, UploadState,
+};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SourceObjectRow {
+    pub id: Uuid,
+    pub source_id: Uuid,
+    pub relative_path: String,
+    pub storage_key: String,
+    pub filename: String,
+    pub size_bytes: i64,
+    pub ciphertext_size_bytes: Option<i64>,
+    pub etag_or_mtime: Option<String>,
+    pub content_fingerprint: Option<String>,
+    pub media_hashes: serde_json::Value,
+    pub mime_type: Option<String>,
+    pub detected_kind: String,
+    pub processing_state: String,
+    pub processing_error: Option<String>,
+    pub is_missing: bool,
+    pub discovered_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct FileEncryptionKeyRow {
+    pub source_object_id: Uuid,
+    pub cipher_suite: String,
+    pub chunk_size_bytes: i32,
+    pub file_salt: Vec<u8>,
+    pub wrapped_file_key: Vec<u8>,
+    pub kek_version: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MediaItemRow {
+    pub id: Uuid,
+    pub library_id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub item_kind: String,
+    pub client_tab: String,
+    pub identification_state: String,
+    pub title: String,
+    pub sort_title: String,
+    pub original_title: Option<String>,
+    pub overview: Option<String>,
+    pub release_date: Option<String>,
+    pub year: Option<i32>,
+    pub duration_ms: Option<i64>,
+    pub rating_community: Option<f32>,
+    pub content_rating: Option<String>,
+    pub external_ids: serde_json::Value,
+    pub poster_artifact_id: Option<Uuid>,
+    pub backdrop_artifact_id: Option<Uuid>,
+    pub trickplay_vtt_artifact_id: Option<Uuid>,
+    pub trickplay_sprite_artifact_id: Option<Uuid>,
+    pub metadata_locked: bool,
+    pub added_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct MediaFileJoinedRow {
+    pub id: Uuid,
+    pub item_id: Uuid,
+    pub source_object_id: Uuid,
+    pub source_id: Uuid,
+    pub relative_path: String,
+    pub storage_key: String,
+    pub filename: String,
+    pub role: String,
+    pub version_label: Option<String>,
+    pub size_bytes: i64,
+    pub ciphertext_size_bytes: Option<i64>,
+    pub is_encrypted_s3: bool,
+    pub container: Option<String>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub hdr_format: Option<String>,
+    pub bitrate_bps: Option<i64>,
+    pub language: Option<String>,
+    pub is_default: bool,
+    pub is_forced: bool,
+    pub probe_data: serde_json::Value,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ProgressRow {
+    pub user_id: Uuid,
+    pub item_id: Uuid,
+    pub position_ms: i64,
+    pub percent_complete: f32,
+    pub playback_rate: f32,
+    pub completed: bool,
+    pub play_count: i32,
+    pub selected_audio_stream: Option<i32>,
+    pub selected_subtitle_stream: Option<i32>,
+    pub last_played_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct PendingJoinedRow {
+    pub source_object_id: Uuid,
+    pub item_id: Option<Uuid>,
+    pub library_id: Option<Uuid>,
+    pub source_id: Uuid,
+    pub filename: String,
+    pub relative_path: String,
+    pub size_bytes: i64,
+    pub detected_kind: String,
+    pub processing_state: String,
+    pub processing_error: Option<String>,
+    pub discovered_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ContentArtifactRow {
+    pub id: Uuid,
+    pub content_fingerprint: String,
+    pub artifact_kind: String,
+    pub mime_type: String,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub cache_path: String,
+    pub size_bytes: i64,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct UploadSessionRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub target_library_id: Option<Uuid>,
+    pub target_source_id: Uuid,
+    pub relative_path: String,
+    pub storage_key: String,
+    pub plaintext_size_bytes: i64,
+    pub ciphertext_size_bytes: Option<i64>,
+    pub received_bytes: i64,
+    pub chunk_size_bytes: i32,
+    pub conflict_policy: String,
+    pub staging_handle: Option<String>,
+    pub pre_identified_metadata: Option<serde_json::Value>,
+    pub wrapped_file_key: Option<Vec<u8>>,
+    pub file_salt: Option<Vec<u8>>,
+    pub encryption_chunk_size: Option<i32>,
+    pub state: String,
+    pub error_message: Option<String>,
+    pub expires_at: DateTime<Utc>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_discovered_object(
+    pool: &PgPool,
+    source_id: Uuid,
+    relative_path: &str,
+    storage_key: &str,
+    filename: &str,
+    size_bytes: i64,
+    ciphertext_size_bytes: Option<i64>,
+    etag_or_mtime: Option<&str>,
+    detected_kind: DetectedKind,
+) -> Result<(SourceObjectRow, bool)> {
+    let existing = sqlx::query_as::<_, SourceObjectRow>(
+        r#"
+        SELECT id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
+               etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
+               processing_state, processing_error, is_missing, discovered_at, updated_at
+        FROM source_objects
+        WHERE source_id = $1 AND relative_path = $2
+        "#,
+    )
+    .bind(source_id)
+    .bind(relative_path)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("lookup source_object failed: {e}")))?;
+
+    if let Some(row) = existing {
+        let changed = row.etag_or_mtime.as_deref() != etag_or_mtime || row.size_bytes != size_bytes;
+        if changed || row.is_missing {
+            let updated = sqlx::query_as::<_, SourceObjectRow>(
+                r#"
+                UPDATE source_objects
+                SET size_bytes = $2,
+                    ciphertext_size_bytes = COALESCE($3, ciphertext_size_bytes),
+                    etag_or_mtime = $4,
+                    is_missing = FALSE,
+                    updated_at = NOW()
+                WHERE id = $1
+                RETURNING id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
+                          etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
+                          processing_state, processing_error, is_missing, discovered_at, updated_at
+                "#,
+            )
+            .bind(row.id)
+            .bind(size_bytes)
+            .bind(ciphertext_size_bytes)
+            .bind(etag_or_mtime)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| PrismError::Database(format!("update source_object failed: {e}")))?;
+            return Ok((updated, changed));
+        }
+        return Ok((row, false));
+    }
+
+    let id = prism_core::new_id();
+    let inserted = sqlx::query_as::<_, SourceObjectRow>(
+        r#"
+        INSERT INTO source_objects (id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes, etag_or_mtime, detected_kind, processing_state)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'discovered')
+        RETURNING id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
+                  etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
+                  processing_state, processing_error, is_missing, discovered_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(source_id)
+    .bind(relative_path)
+    .bind(storage_key)
+    .bind(filename)
+    .bind(size_bytes)
+    .bind(ciphertext_size_bytes)
+    .bind(etag_or_mtime)
+    .bind(detected_kind.as_str())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert source_object failed: {e}")))?;
+
+    Ok((inserted, true))
+}
+
+pub async fn get_source_object(pool: &PgPool, id: Uuid) -> Result<Option<SourceObjectRow>> {
+    sqlx::query_as::<_, SourceObjectRow>(
+        r#"
+        SELECT id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
+               etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
+               processing_state, processing_error, is_missing, discovered_at, updated_at
+        FROM source_objects
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_source_object failed: {e}")))
+}
+
+pub async fn update_source_object_processing(
+    pool: &PgPool,
+    id: Uuid,
+    state: ProcessingState,
+    fingerprint: Option<&str>,
+    media_hashes: Option<&serde_json::Value>,
+    error: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        UPDATE source_objects
+        SET processing_state = $2,
+            content_fingerprint = COALESCE($3, content_fingerprint),
+            media_hashes = COALESCE($4, media_hashes),
+            processing_error = $5,
+            updated_at = NOW()
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(state.as_str())
+    .bind(fingerprint)
+    .bind(media_hashes)
+    .bind(error)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("update_source_object_processing failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn upsert_file_encryption_key(
+    pool: &PgPool,
+    source_object_id: Uuid,
+    cipher_suite: CipherSuite,
+    chunk_size_bytes: i32,
+    file_salt: &[u8],
+    wrapped_file_key: &[u8],
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO file_encryption_keys (source_object_id, cipher_suite, chunk_size_bytes, file_salt, wrapped_file_key)
+        VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (source_object_id) DO UPDATE
+        SET cipher_suite = EXCLUDED.cipher_suite,
+            chunk_size_bytes = EXCLUDED.chunk_size_bytes,
+            file_salt = EXCLUDED.file_salt,
+            wrapped_file_key = EXCLUDED.wrapped_file_key
+        "#,
+    )
+    .bind(source_object_id)
+    .bind(cipher_suite.as_str())
+    .bind(chunk_size_bytes)
+    .bind(file_salt)
+    .bind(wrapped_file_key)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("upsert_file_encryption_key failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn get_file_encryption_key(
+    pool: &PgPool,
+    source_object_id: Uuid,
+) -> Result<Option<FileEncryptionKeyRow>> {
+    sqlx::query_as::<_, FileEncryptionKeyRow>(
+        r#"
+        SELECT source_object_id, cipher_suite, chunk_size_bytes, file_salt, wrapped_file_key, kek_version, created_at
+        FROM file_encryption_keys
+        WHERE source_object_id = $1
+        "#,
+    )
+    .bind(source_object_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_file_encryption_key failed: {e}")))
+}
+
+/// Ensures a newly discovered `source_object` has an immediately playable `media_item` +
+/// `media_file` entry inside `library_id` (showing by filename in Pending Processing!).
+pub async fn ensure_pending_item_for_object(
+    pool: &PgPool,
+    library_id: Uuid,
+    object: &SourceObjectRow,
+) -> Result<(Uuid, Uuid)> {
+    let existing: Option<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT mf.item_id, mf.id
+        FROM media_files mf
+        JOIN media_items mi ON mi.id = mf.item_id
+        WHERE mf.source_object_id = $1 AND mi.library_id = $2
+        LIMIT 1
+        "#,
+    )
+    .bind(object.id)
+    .bind(library_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("lookup existing media_file failed: {e}")))?;
+
+    if let Some(pair) = existing {
+        return Ok(pair);
+    }
+
+    let item_kind = match object.detected_kind.as_str() {
+        "video" => ItemKind::UnclassifiedVideo,
+        "audio" => ItemKind::UnclassifiedAudio,
+        "ebook" => ItemKind::UnclassifiedEbook,
+        _ => ItemKind::Unknown,
+    };
+    let item_id = prism_core::new_id();
+    let file_id = prism_core::new_id();
+    let sort_title = object.filename.to_ascii_lowercase();
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO media_items (id, library_id, item_kind, client_tab, identification_state, title, sort_title)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "#,
+    )
+    .bind(item_id)
+    .bind(library_id)
+    .bind(item_kind.as_str())
+    .bind(ClientTab::Pending.as_str())
+    .bind(IdentificationState::Pending.as_str())
+    .bind(&object.filename)
+    .bind(&sort_title)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert pending media_item failed: {e}")))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO media_files (id, item_id, source_object_id, role, is_default)
+        VALUES ($1, $2, $3, $4, TRUE)
+        "#,
+    )
+    .bind(file_id)
+    .bind(item_id)
+    .bind(object.id)
+    .bind(MediaFileRole::Primary.as_str())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert media_file failed: {e}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit pending item failed: {e}")))?;
+
+    Ok((item_id, file_id))
+}
+
+pub async fn get_media_item(pool: &PgPool, item_id: Uuid) -> Result<Option<MediaItemRow>> {
+    sqlx::query_as::<_, MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE id = $1
+        "#,
+    )
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_media_item failed: {e}")))
+}
+
+pub async fn list_media_files_for_item(
+    pool: &PgPool,
+    item_id: Uuid,
+) -> Result<Vec<MediaFileJoinedRow>> {
+    sqlx::query_as::<_, MediaFileJoinedRow>(
+        r#"
+        SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
+               so.storage_key, so.filename, mf.role, mf.version_label, so.size_bytes,
+               so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
+               mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
+               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
+               mf.probe_data
+        FROM media_files mf
+        JOIN source_objects so ON so.id = mf.source_object_id
+        JOIN sources s ON s.id = so.source_id
+        WHERE mf.item_id = $1
+        ORDER BY mf.is_default DESC, mf.created_at ASC
+        "#,
+    )
+    .bind(item_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_media_files_for_item failed: {e}")))
+}
+
+pub async fn get_media_file_joined(
+    pool: &PgPool,
+    file_id: Uuid,
+) -> Result<Option<MediaFileJoinedRow>> {
+    sqlx::query_as::<_, MediaFileJoinedRow>(
+        r#"
+        SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
+               so.storage_key, so.filename, mf.role, mf.version_label, so.size_bytes,
+               so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
+               mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
+               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
+               mf.probe_data
+        FROM media_files mf
+        JOIN source_objects so ON so.id = mf.source_object_id
+        JOIN sources s ON s.id = so.source_id
+        WHERE mf.id = $1
+        "#,
+    )
+    .bind(file_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_media_file_joined failed: {e}")))
+}
+
+pub async fn list_pending_objects_for_libraries(
+    pool: &PgPool,
+    library_ids: &[Uuid],
+) -> Result<Vec<PendingJoinedRow>> {
+    if library_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, PendingJoinedRow>(
+        r#"
+        SELECT DISTINCT ON (so.id, ls.library_id)
+               so.id AS source_object_id,
+               m.item_id AS item_id,
+               ls.library_id AS library_id,
+               so.source_id,
+               so.filename,
+               so.relative_path,
+               so.size_bytes,
+               so.detected_kind,
+               so.processing_state,
+               so.processing_error,
+               so.discovered_at
+        FROM source_objects so
+        JOIN library_sources ls ON ls.source_id = so.source_id
+        LEFT JOIN (
+            SELECT mf.source_object_id, mi.id AS item_id, mi.library_id, mi.client_tab
+            FROM media_files mf
+            JOIN media_items mi ON mi.id = mf.item_id
+        ) m ON m.source_object_id = so.id AND m.library_id = ls.library_id
+        WHERE ls.library_id = ANY($1)
+          AND so.is_missing = FALSE
+          AND so.detected_kind IN ('video', 'audio', 'ebook', 'unknown')
+          AND (so.processing_state <> 'ready' OR m.client_tab = 'pending' OR m.item_id IS NULL)
+        ORDER BY so.id, ls.library_id, so.discovered_at DESC
+        "#,
+    )
+    .bind(library_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_pending_objects failed: {e}")))
+}
+
+pub async fn list_items_for_library(
+    pool: &PgPool,
+    library_id: Uuid,
+    tab: Option<&str>,
+    kind: Option<&str>,
+) -> Result<Vec<MediaItemRow>> {
+    sqlx::query_as::<_, MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE library_id = $1
+          AND ($2::text IS NULL OR client_tab = $2)
+          AND ($3::text IS NULL OR item_kind = $3)
+        ORDER BY added_at DESC
+        LIMIT 200
+        "#,
+    )
+    .bind(library_id)
+    .bind(tab)
+    .bind(kind)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_items_for_library failed: {e}")))
+}
+
+pub async fn list_children_items(pool: &PgPool, parent_id: Uuid) -> Result<Vec<MediaItemRow>> {
+    sqlx::query_as::<_, MediaItemRow>(
+        r#"
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM media_items mi
+        LEFT JOIN season_details sd ON sd.item_id = mi.id
+        LEFT JOIN episode_details ed ON ed.item_id = mi.id
+        WHERE mi.parent_id = $1
+        ORDER BY COALESCE(sd.season_number, ed.season_number, 0) ASC,
+                 COALESCE(ed.episode_number, 0) ASC,
+                 mi.sort_title ASC
+        "#,
+    )
+    .bind(parent_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_children_items failed: {e}")))
+}
+
+pub async fn search_items(
+    pool: &PgPool,
+    library_ids: &[Uuid],
+    query: &str,
+    tab: Option<&str>,
+) -> Result<Vec<MediaItemRow>> {
+    if library_ids.is_empty() || query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let pattern = format!("%{}%", query.trim());
+    sqlx::query_as::<_, MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE library_id = ANY($1)
+          AND ($2::text IS NULL OR client_tab = $2)
+          AND (
+              search_tsv @@ plainto_tsquery('simple', $3)
+              OR title ILIKE $4
+          )
+        ORDER BY added_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(library_ids)
+    .bind(tab)
+    .bind(query.trim())
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("search_items failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_progress(
+    pool: &PgPool,
+    user_id: Uuid,
+    item_id: Uuid,
+    position_ms: i64,
+    percent_complete: f32,
+    playback_rate: f32,
+    completed: bool,
+    selected_audio_stream: Option<i32>,
+    selected_subtitle_stream: Option<i32>,
+) -> Result<ProgressRow> {
+    sqlx::query_as::<_, ProgressRow>(
+        r#"
+        INSERT INTO playback_progress (user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count, selected_audio_stream, selected_subtitle_stream, last_played_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN 1 ELSE 0 END, $7, $8, NOW(), NOW())
+        ON CONFLICT (user_id, item_id) DO UPDATE
+        SET position_ms = EXCLUDED.position_ms,
+            percent_complete = EXCLUDED.percent_complete,
+            playback_rate = EXCLUDED.playback_rate,
+            completed = EXCLUDED.completed,
+            play_count = playback_progress.play_count + CASE WHEN EXCLUDED.completed AND NOT playback_progress.completed THEN 1 ELSE 0 END,
+            selected_audio_stream = COALESCE(EXCLUDED.selected_audio_stream, playback_progress.selected_audio_stream),
+            selected_subtitle_stream = COALESCE(EXCLUDED.selected_subtitle_stream, playback_progress.selected_subtitle_stream),
+            last_played_at = NOW(),
+            updated_at = NOW()
+        RETURNING user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
+                  selected_audio_stream, selected_subtitle_stream, last_played_at
+        "#,
+    )
+    .bind(user_id)
+    .bind(item_id)
+    .bind(position_ms)
+    .bind(percent_complete)
+    .bind(playback_rate)
+    .bind(completed)
+    .bind(selected_audio_stream)
+    .bind(selected_subtitle_stream)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("upsert_progress failed: {e}")))
+}
+
+pub async fn get_progress(
+    pool: &PgPool,
+    user_id: Uuid,
+    item_id: Uuid,
+) -> Result<Option<ProgressRow>> {
+    sqlx::query_as::<_, ProgressRow>(
+        r#"
+        SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
+               selected_audio_stream, selected_subtitle_stream, last_played_at
+        FROM playback_progress
+        WHERE user_id = $1 AND item_id = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_progress failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn upsert_content_artifact(
+    pool: &PgPool,
+    content_fingerprint: &str,
+    artifact_kind: ArtifactKind,
+    mime_type: &str,
+    width: Option<i32>,
+    height: Option<i32>,
+    cache_path: &str,
+    size_bytes: i64,
+) -> Result<ContentArtifactRow> {
+    let id = prism_core::new_id();
+    sqlx::query_as::<_, ContentArtifactRow>(
+        r#"
+        INSERT INTO content_artifacts (id, content_fingerprint, artifact_kind, mime_type, width, height, cache_path, size_bytes)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (content_fingerprint, artifact_kind) DO UPDATE
+        SET mime_type = EXCLUDED.mime_type,
+            width = EXCLUDED.width,
+            height = EXCLUDED.height,
+            cache_path = EXCLUDED.cache_path,
+            size_bytes = EXCLUDED.size_bytes
+        RETURNING id, content_fingerprint, artifact_kind, mime_type, width, height, cache_path, size_bytes, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(content_fingerprint)
+    .bind(artifact_kind.as_str())
+    .bind(mime_type)
+    .bind(width)
+    .bind(height)
+    .bind(cache_path)
+    .bind(size_bytes)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("upsert_content_artifact failed: {e}")))
+}
+
+pub async fn get_content_artifact(pool: &PgPool, id: Uuid) -> Result<Option<ContentArtifactRow>> {
+    sqlx::query_as::<_, ContentArtifactRow>(
+        r#"
+        SELECT id, content_fingerprint, artifact_kind, mime_type, width, height, cache_path, size_bytes, created_at
+        FROM content_artifacts
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_content_artifact failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_upload_session(
+    pool: &PgPool,
+    user_id: Uuid,
+    target_library_id: Option<Uuid>,
+    target_source_id: Uuid,
+    relative_path: &str,
+    storage_key: &str,
+    plaintext_size_bytes: i64,
+    ciphertext_size_bytes: Option<i64>,
+    chunk_size_bytes: i32,
+    conflict_policy: &str,
+    staging_handle: Option<&str>,
+    pre_identified_metadata: Option<&serde_json::Value>,
+    wrapped_file_key: Option<&[u8]>,
+    file_salt: Option<&[u8]>,
+    encryption_chunk_size: Option<i32>,
+    expires_at: DateTime<Utc>,
+) -> Result<UploadSessionRow> {
+    let id = prism_core::new_id();
+    sqlx::query_as::<_, UploadSessionRow>(
+        r#"
+        INSERT INTO upload_sessions (
+            id, user_id, target_library_id, target_source_id, relative_path, storage_key,
+            plaintext_size_bytes, ciphertext_size_bytes, chunk_size_bytes, conflict_policy,
+            staging_handle, pre_identified_metadata, wrapped_file_key, file_salt,
+            encryption_chunk_size, state, expires_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'pending', $16)
+        RETURNING id, user_id, target_library_id, target_source_id, relative_path, storage_key,
+                  plaintext_size_bytes, ciphertext_size_bytes, received_bytes, chunk_size_bytes,
+                  conflict_policy, staging_handle, pre_identified_metadata, wrapped_file_key,
+                  file_salt, encryption_chunk_size, state, error_message, expires_at, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(target_library_id)
+    .bind(target_source_id)
+    .bind(relative_path)
+    .bind(storage_key)
+    .bind(plaintext_size_bytes)
+    .bind(ciphertext_size_bytes)
+    .bind(chunk_size_bytes)
+    .bind(conflict_policy)
+    .bind(staging_handle)
+    .bind(pre_identified_metadata)
+    .bind(wrapped_file_key)
+    .bind(file_salt)
+    .bind(encryption_chunk_size)
+    .bind(expires_at)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("create_upload_session failed: {e}")))
+}
+
+pub async fn get_upload_session(pool: &PgPool, id: Uuid) -> Result<Option<UploadSessionRow>> {
+    sqlx::query_as::<_, UploadSessionRow>(
+        r#"
+        SELECT id, user_id, target_library_id, target_source_id, relative_path, storage_key,
+               plaintext_size_bytes, ciphertext_size_bytes, received_bytes, chunk_size_bytes,
+               conflict_policy, staging_handle, pre_identified_metadata, wrapped_file_key,
+               file_salt, encryption_chunk_size, state, error_message, expires_at, created_at
+        FROM upload_sessions
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_upload_session failed: {e}")))
+}
+
+pub async fn update_upload_session_progress(
+    pool: &PgPool,
+    id: Uuid,
+    received_bytes: i64,
+    state: UploadState,
+    error_message: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        UPDATE upload_sessions
+        SET received_bytes = $2,
+            state = $3,
+            error_message = $4,
+            updated_at = NOW()
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .bind(received_bytes)
+    .bind(state.as_str())
+    .bind(error_message)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("update_upload_session_progress failed: {e}")))?;
+    Ok(())
+}

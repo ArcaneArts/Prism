@@ -1,0 +1,122 @@
+use prism_core::{DetectedKind, JobType, PrismError, RelPath, Result};
+use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
+use prism_protocol::ServerEvent;
+use prism_storage::StorageDriver;
+use tracing::info;
+use uuid::Uuid;
+
+use crate::state::{ResolvedDriver, WorkerState};
+
+#[derive(Debug, Clone)]
+pub struct ScanReport {
+    pub source_id: Uuid,
+    pub total_objects: u64,
+    pub newly_discovered: u64,
+}
+
+/// Fast passive source scan:
+/// 1. Lists all files in the source (local FS or S3 prefix) without ever moving or renaming files.
+/// 2. Immediately inserts/updates `source_objects` and links pending `media_items` in every
+///    attached Library so every discovered file is playable by filename right away!
+/// 3. Enqueues background `ProbeObject` jobs for newly discovered media files.
+pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanReport> {
+    let source = storage_repo::get_source(state.db.pool(), source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound(format!("source {source_id} not found")))?;
+
+    let driver = state.resolve_source_driver(&source).await?;
+    let objects = match driver {
+        ResolvedDriver::Local(d) => d.list_prefix(&RelPath::root()).await?,
+        ResolvedDriver::S3(d) => d.list_prefix(&RelPath::root()).await?,
+    };
+
+    let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
+    let mut newly_discovered = 0u64;
+
+    for obj in &objects {
+        let rel_str = obj.relative_path.as_str();
+        let filename = obj
+            .relative_path
+            .file_name()
+            .unwrap_or(rel_str)
+            .to_string();
+        let detected_kind = obj
+            .relative_path
+            .extension()
+            .map(DetectedKind::from_extension)
+            .unwrap_or(DetectedKind::Unknown);
+
+        // Skip PrismCrypt blobs that were not uploaded via Prism's key table only? No: still index
+        // them as discovered so nothing is silently hidden.
+        let (so_row, is_new_or_changed) = catalog_repo::upsert_discovered_object(
+            state.db.pool(),
+            source_id,
+            rel_str,
+            rel_str,
+            &filename,
+            obj.size_bytes as i64,
+            if source.encrypt_s3 {
+                Some(obj.size_bytes as i64)
+            } else {
+                None
+            },
+            obj.etag_or_mtime.as_deref(),
+            detected_kind,
+        )
+        .await?;
+
+        if is_new_or_changed {
+            newly_discovered += 1;
+            state.emit(ServerEvent::SourceFileDiscovered {
+                source_id,
+                source_object_id: so_row.id,
+                filename: so_row.filename.clone(),
+                relative_path: so_row.relative_path.clone(),
+            });
+        }
+
+        // Immediately expose playable media items (video, audio, ebook) in every attached library!
+        if matches!(
+            detected_kind,
+            DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
+        ) {
+            for lib in &attached_libs {
+                let _ = catalog_repo::ensure_pending_item_for_object(
+                    state.db.pool(),
+                    lib.id,
+                    &so_row,
+                )
+                .await?;
+            }
+
+            if is_new_or_changed {
+                let _ = jobs_repo::enqueue_job(
+                    state.db.pool(),
+                    JobType::ProbeObject,
+                    serde_json::json!({ "source_object_id": so_row.id }),
+                )
+                .await;
+            }
+        }
+    }
+
+    sqlx::query("UPDATE sources SET last_scanned_at = NOW(), status = 'online', last_error = NULL WHERE id = $1")
+        .bind(source_id)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("update source last_scanned_at failed: {e}")))?;
+
+    let total_objects = objects.len() as u64;
+    state.emit(ServerEvent::ScanProgress {
+        source_id,
+        discovered_count: total_objects,
+        completed: true,
+    });
+    info!(source_id = %source_id, total_objects, newly_discovered, "passive source scan finished");
+
+    Ok(ScanReport {
+        source_id,
+        total_objects,
+        newly_discovered,
+    })
+}

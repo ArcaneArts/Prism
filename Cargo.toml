@@ -6,6 +6,8 @@ members = [
     "crates/prism-db",
     "crates/prism-protocol",
     "crates/prism-storage",
+    "crates/prism-worker-lib",
+    "crates/prism-worker",
 ]
 
 [workspace.package]
@@ -22,6 +24,7 @@ prism-crypto = { path = "crates/prism-crypto" }
 prism-db = { path = "crates/prism-db" }
 prism-protocol = { path = "crates/prism-protocol" }
 prism-storage = { path = "crates/prism-storage" }
+prism-worker-lib = { path = "crates/prism-worker-lib" }
 
 aes-gcm = "0.10"
 anyhow = "1.0"

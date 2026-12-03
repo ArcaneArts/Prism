@@ -1,0 +1,85 @@
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use prism_core::PrismError;
+use prism_crypto::verify_access_jwt;
+use prism_db::repos::{sessions as sessions_repo, users as users_repo};
+use uuid::Uuid;
+
+use crate::error::AppError;
+use crate::state::WorkerState;
+
+#[derive(Debug, Clone)]
+pub struct AuthUser {
+    pub user: users_repo::UserRow,
+    pub session_id: Uuid,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminUser(pub AuthUser);
+
+pub fn extract_bearer_or_query_token(parts: &Parts) -> Option<String> {
+    if let Some(auth_val) = parts.headers.get(axum::http::header::AUTHORIZATION) {
+        if let Ok(auth_str) = auth_val.to_str() {
+            if let Some(tok) = auth_str.strip_prefix("Bearer ").or_else(|| auth_str.strip_prefix("bearer ")) {
+                let trimmed = tok.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if let Some(query) = parts.uri.query() {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k == "token" && !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+impl FromRequestParts<WorkerState> for AuthUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &WorkerState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let token = extract_bearer_or_query_token(parts)
+            .ok_or_else(|| AppError(PrismError::Unauthorized("missing authentication token".into())))?;
+        let claims = verify_access_jwt(&state.identity, &token)?;
+        let active = sessions_repo::is_session_active(state.db.pool(), claims.sid).await?;
+        if !active {
+            return Err(AppError(PrismError::Unauthorized(
+                "session has expired or been revoked".into(),
+            )));
+        }
+        let user = users_repo::get_user_by_id(state.db.pool(), claims.sub)
+            .await?
+            .ok_or_else(|| AppError(PrismError::Unauthorized("user not found".into())))?;
+        if user.is_disabled {
+            return Err(AppError(PrismError::Forbidden("user account is disabled".into())));
+        }
+        Ok(AuthUser {
+            user,
+            session_id: claims.sid,
+        })
+    }
+}
+
+impl FromRequestParts<WorkerState> for AdminUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &WorkerState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        if !auth.user.is_admin && !auth.user.is_owner {
+            return Err(AppError(PrismError::Forbidden("admin privileges required".into())));
+        }
+        Ok(AdminUser(auth))
+    }
+}

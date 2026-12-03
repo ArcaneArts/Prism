@@ -1,0 +1,158 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use prism_core::{PrismError, RelPath, Result, WorkerRuntimeConfig};
+use prism_crypto::{KeyWrapper, WorkerIdentity};
+use prism_db::repos::{storage as storage_repo, users as users_repo, worker as worker_repo};
+use prism_db::PrismDb;
+use prism_protocol::ServerEvent;
+use prism_storage::{LocalFsDriver, S3Config, S3Credentials, S3Driver};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProviderSecrets {
+    pub tmdb_api_key: Option<String>,
+}
+
+pub enum ResolvedDriver {
+    Local(LocalFsDriver),
+    S3(S3Driver),
+}
+
+#[derive(Clone)]
+pub struct WorkerState {
+    pub db: PrismDb,
+    pub identity: WorkerIdentity,
+    pub kek: KeyWrapper,
+    pub config: Arc<WorkerRuntimeConfig>,
+    pub events: broadcast::Sender<ServerEvent>,
+    pub artifacts_dir: PathBuf,
+    pub transcode_dir: PathBuf,
+    pub setup_token: Option<String>,
+}
+
+impl WorkerState {
+    pub async fn initialize(config: WorkerRuntimeConfig, setup_token: Option<String>) -> Result<Self> {
+        std::fs::create_dir_all(&config.data_dir)
+            .map_err(|e| PrismError::Internal(format!("failed to create data_dir: {e}")))?;
+        let artifacts_dir = config
+            .artifacts_dir
+            .clone()
+            .unwrap_or_else(|| config.data_dir.join("artifacts"));
+        let transcode_dir = config
+            .transcode_temp_dir
+            .clone()
+            .unwrap_or_else(|| config.data_dir.join("transcode"));
+        std::fs::create_dir_all(&artifacts_dir)
+            .map_err(|e| PrismError::Internal(format!("failed to create artifacts_dir: {e}")))?;
+        std::fs::create_dir_all(&transcode_dir)
+            .map_err(|e| PrismError::Internal(format!("failed to create transcode_dir: {e}")))?;
+
+        let kek = KeyWrapper::load_or_create(&config.data_dir, config.master_key_hex.as_deref())?;
+        let db = PrismDb::connect(&config.data_dir, config.database_url.as_deref()).await?;
+
+        let identity = if let Some(row) = worker_repo::get_worker_config(db.pool()).await? {
+            let secret = kek.unwrap(&row.encrypted_private_key)?;
+            WorkerIdentity::from_secret_bytes(&secret)?
+        } else {
+            let generated = WorkerIdentity::generate();
+            let wrapped_priv = kek.wrap(&generated.secret_key_bytes())?;
+            worker_repo::init_worker_config(
+                db.pool(),
+                generated.worker_id(),
+                &config.display_name,
+                &generated.public_key_bytes(),
+                &wrapped_priv,
+            )
+            .await?;
+            generated
+        };
+
+        let (events, _) = broadcast::channel(512);
+
+        Ok(Self {
+            db,
+            identity,
+            kek,
+            config: Arc::new(config),
+            events,
+            artifacts_dir,
+            transcode_dir,
+            setup_token,
+        })
+    }
+
+    pub fn emit(&self, event: ServerEvent) {
+        let _ = self.events.send(event);
+    }
+
+    pub async fn load_provider_secrets(&self) -> Result<ProviderSecrets> {
+        let Some(cfg) = worker_repo::get_worker_config(self.db.pool()).await? else {
+            return Ok(ProviderSecrets::default());
+        };
+        let Some(blob) = cfg.provider_secrets_encrypted else {
+            return Ok(ProviderSecrets::default());
+        };
+        let raw = self.kek.unwrap(&blob)?;
+        serde_json::from_slice(&raw)
+            .map_err(|e| PrismError::Internal(format!("corrupt provider secrets: {e}")))
+    }
+
+    pub async fn save_provider_secrets(&self, secrets: &ProviderSecrets) -> Result<()> {
+        let raw = serde_json::to_vec(secrets)
+            .map_err(|e| PrismError::Internal(format!("serialize provider secrets failed: {e}")))?;
+        let blob = self.kek.wrap(&raw)?;
+        worker_repo::update_provider_secrets(self.db.pool(), Some(&blob)).await
+    }
+
+    pub async fn resolve_s3_connection_driver(
+        &self,
+        conn_id: Uuid,
+        root_prefix: &str,
+    ) -> Result<S3Driver> {
+        let conn = storage_repo::get_storage_connection(self.db.pool(), conn_id)
+            .await?
+            .ok_or_else(|| PrismError::NotFound(format!("storage connection {conn_id} not found")))?;
+        let creds_bytes = self.kek.unwrap(&conn.encrypted_credentials_blob)?;
+        let credentials: S3Credentials = serde_json::from_slice(&creds_bytes)
+            .map_err(|e| PrismError::Crypto(format!("invalid S3 credentials blob: {e}")))?;
+        let prefix = RelPath::parse(root_prefix)?;
+        Ok(S3Driver::new(S3Config {
+            endpoint_url: conn.endpoint_url,
+            presign_public_endpoint_url: conn.presign_public_endpoint_url,
+            region: conn.region,
+            bucket: conn.bucket,
+            root_prefix: prefix,
+            path_style: conn.path_style,
+            credentials,
+        }))
+    }
+
+    pub async fn resolve_source_driver(&self, source: &storage_repo::SourceRow) -> Result<ResolvedDriver> {
+        match source.driver_kind.as_str() {
+            "local_fs" => Ok(ResolvedDriver::Local(LocalFsDriver::new(&source.root_path_or_prefix)?)),
+            "s3" => {
+                let conn_id = source.storage_connection_id.ok_or_else(|| {
+                    PrismError::Internal(format!("S3 source {} missing storage_connection_id", source.id))
+                })?;
+                let driver = self
+                    .resolve_s3_connection_driver(conn_id, &source.root_path_or_prefix)
+                    .await?;
+                Ok(ResolvedDriver::S3(driver))
+            }
+            other => Err(PrismError::Internal(format!("unsupported source driver_kind: {other}"))),
+        }
+    }
+
+    pub async fn accessible_library_ids(&self, user: &users_repo::UserRow) -> Result<Vec<Uuid>> {
+        if user.is_admin || user.is_owner {
+            let libs = storage_repo::list_all_libraries(self.db.pool()).await?;
+            Ok(libs.into_iter().map(|l| l.id).collect())
+        } else {
+            let perms = users_repo::list_user_library_permissions(self.db.pool(), user.id).await?;
+            Ok(perms.into_iter().map(|p| p.library_id).collect())
+        }
+    }
+}

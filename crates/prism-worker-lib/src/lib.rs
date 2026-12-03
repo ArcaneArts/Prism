@@ -1,0 +1,174 @@
+pub mod auth;
+pub mod error;
+pub mod routes;
+pub mod scanner;
+pub mod state;
+pub mod worker_loop;
+
+use std::net::SocketAddr;
+
+use axum::routing::{delete, get, patch, post, put};
+use axum::Router;
+use prism_core::{PrismError, Result, WorkerRuntimeConfig};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+use crate::state::WorkerState;
+
+pub fn build_router(state: WorkerState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        // Info & Auth
+        .route("/api/v1/info", get(routes::info_auth::get_info))
+        .route("/api/v1/auth/bootstrap", post(routes::info_auth::bootstrap))
+        .route("/api/v1/auth/login", post(routes::info_auth::login))
+        .route("/api/v1/auth/refresh", post(routes::info_auth::refresh))
+        .route("/api/v1/auth/logout", post(routes::info_auth::logout))
+        .route("/api/v1/auth/me", get(routes::info_auth::me))
+        // Client Catalog & Streaming
+        .route("/api/v1/libraries", get(routes::catalog::list_libraries))
+        .route(
+            "/api/v1/libraries/{library_id}/items",
+            get(routes::catalog::list_library_items),
+        )
+        .route("/api/v1/watch/home", get(routes::catalog::watch_home))
+        .route("/api/v1/pending", get(routes::catalog::list_pending))
+        .route("/api/v1/search", get(routes::catalog::search))
+        .route("/api/v1/items/{item_id}", get(routes::catalog::get_item_detail))
+        .route(
+            "/api/v1/items/{item_id}/children",
+            get(routes::catalog::get_item_children),
+        )
+        .route(
+            "/api/v1/progress/{item_id}",
+            put(routes::catalog::update_progress),
+        )
+        .route("/api/v1/stream/{file_id}", get(routes::catalog::stream_file))
+        .route(
+            "/api/v1/artifacts/{artifact_id}",
+            get(routes::catalog::get_artifact),
+        )
+        .route("/api/v1/ws", get(routes::ws::ws_handler))
+        // Admin API
+        .route(
+            "/api/v1/admin/storage-connections",
+            get(routes::admin::list_storage_connections).post(routes::admin::create_storage_connection),
+        )
+        .route(
+            "/api/v1/admin/storage-connections/{conn_id}/test",
+            post(routes::admin::test_storage_connection),
+        )
+        .route(
+            "/api/v1/admin/sources",
+            get(routes::admin::list_sources).post(routes::admin::create_source),
+        )
+        .route(
+            "/api/v1/admin/sources/{source_id}/browse",
+            post(routes::admin::browse_source),
+        )
+        .route(
+            "/api/v1/admin/sources/{source_id}/scan",
+            post(routes::admin::scan_source_now),
+        )
+        .route("/api/v1/admin/libraries", post(routes::admin::create_library))
+        .route(
+            "/api/v1/admin/libraries/{library_id}/sources",
+            put(routes::admin::update_library_sources),
+        )
+        .route(
+            "/api/v1/admin/libraries/{library_id}/scan",
+            post(routes::admin::scan_library_now),
+        )
+        .route(
+            "/api/v1/admin/users",
+            get(routes::admin::list_users).post(routes::admin::create_user),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}",
+            patch(routes::admin::update_user).delete(routes::admin::delete_user),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/permissions",
+            get(routes::admin::get_user_permissions).put(routes::admin::set_user_permissions),
+        )
+        .route(
+            "/api/v1/admin/settings/providers",
+            get(routes::admin::get_provider_settings).put(routes::admin::update_provider_settings),
+        )
+        .route(
+            "/api/v1/admin/settings/relay",
+            get(routes::admin::get_relay_settings).put(routes::admin::update_relay_settings),
+        )
+        .route("/api/v1/admin/jobs", get(routes::admin::list_jobs))
+        .route(
+            "/api/v1/admin/health",
+            delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED })
+                .get(|| async { "ok" }),
+        )
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+pub struct PrismWorkerHandle {
+    pub local_addr: SocketAddr,
+    pub state: WorkerState,
+    shutdown_tx: watch::Sender<bool>,
+    server_task: tokio::task::JoinHandle<()>,
+    job_task: tokio::task::JoinHandle<()>,
+}
+
+impl PrismWorkerHandle {
+    pub async fn start(config: WorkerRuntimeConfig, setup_token: Option<String>) -> Result<Self> {
+        let bind_addr = config.bind_addr;
+        let state = WorkerState::initialize(config, setup_token).await?;
+        let listener = TcpListener::bind(bind_addr)
+            .await
+            .map_err(|e| PrismError::Internal(format!("failed to bind {bind_addr}: {e}")))?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|e| PrismError::Internal(format!("failed to read local_addr: {e}")))?;
+
+        let (shutdown_tx, mut server_shutdown_rx) = watch::channel(false);
+        let job_shutdown_rx = shutdown_tx.subscribe();
+
+        let job_task = worker_loop::spawn_job_worker(state.clone(), job_shutdown_rx);
+        let router = build_router(state.clone());
+
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    loop {
+                        if *server_shutdown_rx.borrow() {
+                            break;
+                        }
+                        if server_shutdown_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+        });
+
+        Ok(Self {
+            local_addr,
+            state,
+            shutdown_tx,
+            server_task,
+            job_task,
+        })
+    }
+
+    pub async fn shutdown(self) {
+        let _ = self.shutdown_tx.send(true);
+        let _ = self.server_task.await;
+        let _ = self.job_task.await;
+        self.state.db.shutdown().await;
+    }
+}

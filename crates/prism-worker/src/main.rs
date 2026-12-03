@@ -1,0 +1,62 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use clap::Parser;
+use prism_core::WorkerRuntimeConfig;
+use prism_worker_lib::PrismWorkerHandle;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Parser)]
+#[command(name = "prism-worker", about = "Prism standalone pure-Rust media worker")]
+struct Args {
+    #[arg(long, env = "PRISM_BIND_ADDR", default_value = "127.0.0.1:8420")]
+    bind: SocketAddr,
+
+    #[arg(long, env = "PRISM_DATA_DIR", default_value = ".prism-data")]
+    data_dir: PathBuf,
+
+    #[arg(long, env = "DATABASE_URL")]
+    database_url: Option<String>,
+
+    #[arg(long, env = "PRISM_DISPLAY_NAME", default_value = "Prism Worker")]
+    display_name: String,
+
+    #[arg(long, env = "PRISM_MASTER_KEY_HEX")]
+    master_key_hex: Option<String>,
+
+    #[arg(long, env = "PRISM_SETUP_TOKEN")]
+    setup_token: Option<String>,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .init();
+
+    let args = Args::parse();
+    let cfg = WorkerRuntimeConfig {
+        bind_addr: args.bind,
+        data_dir: args.data_dir,
+        database_url: args.database_url,
+        display_name: args.display_name,
+        master_key_hex: args.master_key_hex,
+        transcode_temp_dir: None,
+        artifacts_dir: None,
+        tmdb_api_base_url: std::env::var("PRISM_TMDB_API_BASE_URL").ok(),
+    };
+
+    let handle = PrismWorkerHandle::start(cfg, args.setup_token).await?;
+    info!(
+        addr = %handle.local_addr,
+        worker_id = %handle.state.identity.worker_id(),
+        embedded_pg = handle.state.db.is_embedded(),
+        "prism-worker listening"
+    );
+
+    tokio::signal::ctrl_c().await?;
+    info!("received shutdown signal; stopping prism-worker cleanly");
+    handle.shutdown().await;
+    Ok(())
+}
