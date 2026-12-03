@@ -2553,6 +2553,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-media"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "blake3",
+ "hex",
+ "prism-core",
+ "prism-protocol",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "prism-protocol"
 version = "0.1.0"
 dependencies = [
@@ -2618,6 +2637,7 @@ dependencies = [
  "prism-core",
  "prism-crypto",
  "prism-db",
+ "prism-media",
  "prism-protocol",
  "prism-storage",
  "reqwest",

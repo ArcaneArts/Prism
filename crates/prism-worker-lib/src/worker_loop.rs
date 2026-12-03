@@ -57,7 +57,14 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
             }
             Ok(())
         }
-        // ProbeObject / IdentifyItem / GenerateTrickplay handlers plug in during Cycle 5!
+        "probe_object" | "identify_item" => {
+            if let Some(id_str) = job.payload.get("source_object_id").and_then(|v| v.as_str()) {
+                if let Ok(so_id) = Uuid::parse_str(id_str) {
+                    crate::identifier::probe_and_identify_object(state, so_id).await?;
+                }
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

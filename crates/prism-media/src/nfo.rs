@@ -1,0 +1,76 @@
+use prism_core::ItemKind;
+
+#[derive(Debug, Clone, Default)]
+pub struct NfoMetadata {
+    pub kind: Option<ItemKind>,
+    pub title: Option<String>,
+    pub original_title: Option<String>,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub tmdb_id: Option<String>,
+    pub imdb_id: Option<String>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub rating: Option<f32>,
+    pub genres: Vec<String>,
+}
+
+/// Lightweight Kodi/Jellyfin `.nfo` XML extractor (zero heavy XML DOM overhead).
+pub fn parse_nfo_xml(xml: &str) -> Option<NfoMetadata> {
+    let kind = if xml.contains("<movie") {
+        Some(ItemKind::Movie)
+    } else if xml.contains("<episodedetails") {
+        Some(ItemKind::Episode)
+    } else if xml.contains("<tvshow") {
+        Some(ItemKind::Series)
+    } else {
+        None
+    };
+    kind?;
+
+    Some(NfoMetadata {
+        kind,
+        title: extract_tag(xml, "title"),
+        original_title: extract_tag(xml, "originaltitle"),
+        year: extract_tag(xml, "year").and_then(|s| s.parse().ok()),
+        overview: extract_tag(xml, "plot").or_else(|| extract_tag(xml, "outline")),
+        tmdb_id: extract_tag(xml, "tmdbid"),
+        imdb_id: extract_tag(xml, "imdbid"),
+        season_number: extract_tag(xml, "season").and_then(|s| s.parse().ok()),
+        episode_number: extract_tag(xml, "episode").and_then(|s| s.parse().ok()),
+        rating: extract_tag(xml, "rating").and_then(|s| s.parse().ok()),
+        genres: extract_all_tags(xml, "genre"),
+    })
+}
+
+fn extract_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    let val = xml[start..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+fn extract_all_tags(xml: &str, tag: &str) -> Vec<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(idx) = rest.find(&open) {
+        let after = &rest[idx + open.len()..];
+        let Some(end) = after.find(&close) else {
+            break;
+        };
+        let val = after[..end].trim();
+        if !val.is_empty() {
+            out.push(val.to_string());
+        }
+        rest = &after[end + close.len()..];
+    }
+    out
+}

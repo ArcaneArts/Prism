@@ -4,6 +4,7 @@ members = [
     "crates/prism-core",
     "crates/prism-crypto",
     "crates/prism-db",
+    "crates/prism-media",
     "crates/prism-protocol",
     "crates/prism-storage",
     "crates/prism-worker-lib",
@@ -22,6 +23,7 @@ repository = "https://github.com/ArcaneArts/Prism"
 prism-core = { path = "crates/prism-core" }
 prism-crypto = { path = "crates/prism-crypto" }
 prism-db = { path = "crates/prism-db" }
+prism-media = { path = "crates/prism-media" }
 prism-protocol = { path = "crates/prism-protocol" }
 prism-storage = { path = "crates/prism-storage" }
 prism-worker-lib = { path = "crates/prism-worker-lib" }

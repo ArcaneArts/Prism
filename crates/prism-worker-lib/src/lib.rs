@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod error;
+pub mod identifier;
 pub mod routes;
 pub mod scanner;
 pub mod state;
@@ -7,7 +8,7 @@ pub mod worker_loop;
 
 use std::net::SocketAddr;
 
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, head, patch, post, put};
 use axum::Router;
 use prism_core::{PrismError, Result, WorkerRuntimeConfig};
 use tokio::net::TcpListener;
@@ -53,6 +54,31 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/artifacts/{artifact_id}",
             get(routes::catalog::get_artifact),
+        )
+        // Identification & "Import All" / Resumable Uploads
+        .route("/api/v1/identify/probe", post(routes::identify::probe_identify))
+        .route(
+            "/api/v1/identify/search",
+            get(routes::identify::search_identify),
+        )
+        .route(
+            "/api/v1/items/{item_id}/identify",
+            post(routes::identify::identify_item),
+        )
+        .route("/api/v1/uploads", post(routes::uploads::create_upload))
+        .route(
+            "/api/v1/uploads/{upload_id}",
+            head(routes::uploads::head_upload)
+                .patch(routes::uploads::patch_upload_chunk)
+                .delete(routes::uploads::abort_upload),
+        )
+        .route(
+            "/api/v1/uploads/{upload_id}/parts/{part_number}/presign",
+            get(routes::uploads::presign_upload_part),
+        )
+        .route(
+            "/api/v1/uploads/{upload_id}/complete",
+            post(routes::uploads::complete_upload),
         )
         .route("/api/v1/ws", get(routes::ws::ws_handler))
         // Admin API
