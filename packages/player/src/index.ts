@@ -2,6 +2,7 @@ import type { S3DecryptionParamsDto } from "@prism/api-client";
 
 export * from "./audioQueue";
 export * from "./prismcrypt";
+export * from "./readerTransport";
 
 export interface PlatformAdapter {
   readonly runtime: "web" | "desktop" | "mobile";

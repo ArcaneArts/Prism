@@ -9,13 +9,17 @@ import {
   Settings,
   Upload,
 } from "lucide-react";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@prism/ui";
+import type { MediaItemSummaryDto } from "@prism/api-client";
+import { Badge, Button } from "@prism/ui";
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
+import { EpubReaderModal } from "./components/EpubReaderModal";
 import { ImportAllTab } from "./components/ImportAllTab";
 import { ListenTab } from "./components/ListenTab";
 import { MiniPlayer } from "./components/MiniPlayer";
+import { PdfReaderModal } from "./components/PdfReaderModal";
 import { PendingTab } from "./components/PendingTab";
+import { ReadTab } from "./components/ReadTab";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
 import { prismClient, useAuthStore } from "./lib/store";
@@ -31,6 +35,7 @@ export function App() {
     title: string;
     startPositionMs?: number;
   } | null>(null);
+  const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -67,7 +72,7 @@ export function App() {
   }[] = [
     { id: "watch", label: "Watch", icon: Film },
     { id: "listen", label: "Listen", icon: Headphones },
-    { id: "read", label: "Read", icon: BookOpen, badge: "Next" },
+    { id: "read", label: "Read", icon: BookOpen },
     { id: "pending", label: "Pending", icon: Inbox },
     { id: "import", label: "Import All", icon: Upload },
     { id: "admin", label: "Admin", icon: Settings, adminOnly: true },
@@ -133,20 +138,10 @@ export function App() {
         )}
         {tab === "listen" && <ListenTab onGoPending={() => setTab("pending")} />}
         {tab === "read" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Read — EPUB & PDF E-Reader (Phase 2)</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm text-muted-foreground">
-              <p>
-                The dedicated EPUB & progressive ranged PDF e-reader arrives in Phase 2. Any ebook
-                files already in your sources are indexed in Pending.
-              </p>
-              <Button size="sm" variant="outline" onClick={() => setTab("pending")}>
-                View Pending Files
-              </Button>
-            </CardContent>
-          </Card>
+          <ReadTab
+            onOpenBook={setActiveBook}
+            onGoPending={() => setTab("pending")}
+          />
         )}
         {tab === "pending" && <PendingTab onPlayItem={setActivePlayback} />}
         {tab === "import" && <ImportAllTab />}
@@ -161,6 +156,13 @@ export function App() {
           onClose={() => setActivePlayback(null)}
         />
       )}
+
+      {activeBook &&
+        ((activeBook.ebook_format ?? "epub").toLowerCase() === "pdf" ? (
+          <PdfReaderModal book={activeBook} onClose={() => setActiveBook(null)} />
+        ) : (
+          <EpubReaderModal book={activeBook} onClose={() => setActiveBook(null)} />
+        ))}
 
       <MiniPlayer />
     </div>

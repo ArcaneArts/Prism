@@ -1,0 +1,312 @@
+import { useEffect, useRef, useState } from "react";
+import * as pdfjsLib from "pdfjs-dist";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Moon,
+  ShieldCheck,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import type { MediaItemSummaryDto } from "@prism/api-client";
+import { cacheFileDecryptionKey, EncryptedS3RangeReader } from "@prism/player";
+import { Badge, Button } from "@prism/ui";
+import { prismClient, useAuthStore } from "../lib/store";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+  "pdfjs-dist/build/pdf.worker.min.mjs",
+  import.meta.url
+).toString();
+
+interface PdfReaderModalProps {
+  book: MediaItemSummaryDto;
+  onClose: () => void;
+}
+
+class PrismPdfEncryptedRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+  constructor(private readonly reader: EncryptedS3RangeReader) {
+    super(reader.plaintextLength, null);
+  }
+
+  override requestDataRange(begin: number, end: number): void {
+    void this.reader
+      .readRange(begin, end)
+      .then((chunk) => {
+        this.onDataRange(begin, chunk);
+      })
+      .catch((err) => {
+        console.error("Encrypted S3 PDF range transport error:", err);
+      });
+  }
+}
+
+export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
+  const { accessToken, workerId } = useAuthStore();
+  const canvasLeftRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasRightRef = useRef<HTMLCanvasElement | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
+  const [pageNumber, setPageNumber] = useState<number>(
+    Math.max(1, book.progress?.ebook_locator?.page_number ?? 1)
+  );
+  const [numPages, setNumPages] = useState<number>(0);
+  const [scale, setScale] = useState<number>(1.25);
+  const [twoPageSpread, setTwoPageSpread] = useState<boolean>(false);
+  const [invertDark, setInvertDark] = useState<boolean>(false);
+  const [deliveryLabel, setDeliveryLabel] = useState<string>("");
+  const [rangeStats, setRangeStats] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let activeTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+
+    async function loadPdf() {
+      try {
+        const sess = await prismClient.createPlaybackSession({
+          item_id: book.id,
+          media_file_id: null,
+          start_position_ms: null,
+          audio_stream_index: null,
+          subtitle_stream_index: null,
+          capabilities: {
+            video_codecs: [],
+            audio_codecs: [],
+            containers: ["pdf"],
+            supports_s3_direct_decrypt: true,
+            max_bitrate_bps: null,
+          },
+        });
+        if (cancelled) return;
+
+        let loadingTask: pdfjsLib.PDFDocumentLoadingTask;
+        if (sess.delivery === "s3_direct" && sess.decryption) {
+          if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
+          setDeliveryLabel("Direct Encrypted S3 (Progressive Range)");
+          const platform = window.__PRISM_PLATFORM__;
+          if (platform?.resolveEncryptedStreamUrl) {
+            const localUrl = await platform.resolveEncryptedStreamUrl(
+              sess.stream_url,
+              sess.decryption,
+              "application/pdf"
+            );
+            loadingTask = pdfjsLib.getDocument({
+              url: localUrl,
+              rangeChunkSize: 65536,
+              disableAutoFetch: true,
+              disableStream: true,
+            });
+          } else {
+            const rangeReader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption);
+            const transport = new PrismPdfEncryptedRangeTransport(rangeReader);
+            loadingTask = pdfjsLib.getDocument({
+              range: transport,
+              rangeChunkSize: 65536,
+              disableAutoFetch: true,
+              disableStream: true,
+            });
+            void loadingTask.promise.then(() => {
+              if (!cancelled) {
+                setRangeStats(`${rangeReader.fetchCount} S3 range req(s)`);
+              }
+            });
+          }
+        } else if (sess.delivery === "s3_direct") {
+          setDeliveryLabel("Direct S3");
+          loadingTask = pdfjsLib.getDocument({
+            url: sess.stream_url,
+            rangeChunkSize: 65536,
+            disableAutoFetch: true,
+          });
+        } else {
+          setDeliveryLabel("Worker Stream");
+          const url = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          loadingTask = pdfjsLib.getDocument({
+            url,
+            rangeChunkSize: 65536,
+            disableAutoFetch: true,
+          });
+        }
+
+        activeTask = loadingTask;
+        const doc = await loadingTask.promise;
+        if (cancelled) {
+          await loadingTask.destroy();
+          return;
+        }
+        setPdfDoc(doc);
+        setNumPages(doc.numPages);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load PDF");
+        }
+      }
+    }
+
+    void loadPdf();
+    return () => {
+      cancelled = true;
+      if (activeTask) void activeTask.destroy();
+    };
+  }, [book.id, accessToken, workerId]);
+
+  // Render active page(s) to canvas
+  useEffect(() => {
+    if (!pdfDoc || numPages === 0) return;
+    let cancelled = false;
+
+    async function renderPage(pageNum: number, canvas: HTMLCanvasElement | null) {
+      if (!canvas || pageNum < 1 || pageNum > numPages || !pdfDoc) return;
+      const page = await pdfDoc.getPage(pageNum);
+      if (cancelled) return;
+      const viewport = page.getViewport({ scale });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+    }
+
+    void renderPage(pageNumber, canvasLeftRef.current);
+    if (twoPageSpread && pageNumber + 1 <= numPages) {
+      void renderPage(pageNumber + 1, canvasRightRef.current);
+    }
+
+    const pct = pageNumber / numPages;
+    void prismClient.updateProgress(book.id, {
+      position_ms: 0,
+      percent_complete: pct,
+      playback_rate: 1.0,
+      completed: pageNumber >= numPages,
+      selected_audio_stream: null,
+      selected_subtitle_stream: null,
+      ebook_locator: {
+        cfi: null,
+        page_number: pageNumber,
+        total_pages: numPages,
+        scroll_pct: pct,
+      },
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pageNumber, numPages, scale, twoPageSpread, book.id]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100"
+      data-testid="pdf-reader-modal"
+    >
+      <div className="flex items-center justify-between px-4 h-12 border-b border-zinc-800 bg-zinc-950 shrink-0 gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-sm font-semibold truncate">{book.title}</span>
+          {deliveryLabel && (
+            <Badge
+              variant={deliveryLabel.includes("Encrypted") ? "success" : "secondary"}
+              data-testid="pdf-delivery-badge"
+            >
+              <ShieldCheck className="h-3 w-3 mr-1" />
+              {deliveryLabel}
+            </Badge>
+          )}
+          {rangeStats && (
+            <span className="text-xs text-muted-foreground hidden md:inline">{rangeStats}</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={() => setScale((s) => Math.max(0.6, Math.round((s - 0.2) * 10) / 10))}
+            title="Zoom Out"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </Button>
+          <span className="text-xs w-12 text-center">{Math.round(scale * 100)}%</span>
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={() => setScale((s) => Math.min(3.0, Math.round((s + 0.2) * 10) / 10))}
+            title="Zoom In"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </Button>
+          <Button
+            size="icon"
+            variant={twoPageSpread ? "secondary" : "ghost"}
+            onClick={() => setTwoPageSpread(!twoPageSpread)}
+            title="Two-Page Spread"
+          >
+            <Columns2 className="h-4 w-4" />
+          </Button>
+          <Button
+            size="icon"
+            variant={invertDark ? "secondary" : "ghost"}
+            onClick={() => setInvertDark(!invertDark)}
+            title="Dark / Invert Mode"
+          >
+            <Moon className="h-4 w-4" />
+          </Button>
+          <Button size="icon" variant="ghost" onClick={onClose} data-testid="close-pdf-btn">
+            <X className="h-5 w-5" />
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-auto bg-zinc-900 p-6 flex items-start justify-center gap-4">
+        {error ? (
+          <div className="rounded border border-red-800 bg-red-950/60 p-4 text-sm text-red-200">
+            {error}
+          </div>
+        ) : !pdfDoc ? (
+          <div className="text-sm text-muted-foreground pt-16">
+            Loading progressive PDF...
+          </div>
+        ) : (
+          <div
+            className={`flex gap-4 ${invertDark ? "invert hue-rotate-180" : ""}`}
+            data-testid="pdf-canvas-container"
+          >
+            <canvas
+              ref={canvasLeftRef}
+              className="rounded shadow-2xl bg-white"
+              data-testid="pdf-canvas-left"
+            />
+            {twoPageSpread && pageNumber + 1 <= numPages && (
+              <canvas ref={canvasRightRef} className="rounded shadow-2xl bg-white" />
+            )}
+          </div>
+        )}
+      </div>
+
+      {numPages > 0 && (
+        <div className="flex items-center justify-between px-4 h-12 border-t border-zinc-800 bg-zinc-950 shrink-0 text-xs">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pageNumber <= 1}
+            onClick={() => setPageNumber((p) => Math.max(1, p - (twoPageSpread ? 2 : 1)))}
+            data-testid="pdf-prev-btn"
+          >
+            <ChevronLeft className="h-4 w-4" /> Prev Page
+          </Button>
+          <span className="text-muted-foreground" data-testid="pdf-page-indicator">
+            Page {pageNumber} of {numPages}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={pageNumber >= numPages}
+            onClick={() => setPageNumber((p) => Math.min(numPages, p + (twoPageSpread ? 2 : 1)))}
+            data-testid="pdf-next-btn"
+          >
+            Next Page <ChevronRight className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
