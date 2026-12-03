@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod ebook;
 pub mod hashes;
 pub mod musicbrainz;
 pub mod nfo;
@@ -13,6 +14,7 @@ pub use audio::{
     parse_opf_metadata, scan_audio_file, AudioScanResult, AudiobookSidecarMeta,
     OwnedMediaClassification, ScannedChapter, VirtualAudiobookPart, VirtualAudiobookTimeline,
 };
+pub use ebook::{scan_ebook_file, scan_epub_file, scan_pdf_file, EbookScanResult};
 pub use hashes::{compute_opensubtitles_hash, compute_opensubtitles_hash_from_file};
 pub use musicbrainz::MusicBrainzClient;
 pub use nfo::{parse_nfo_xml, NfoMetadata};

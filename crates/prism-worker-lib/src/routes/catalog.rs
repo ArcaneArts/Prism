@@ -13,9 +13,9 @@ use prism_db::repos::{
 };
 use prism_protocol::{
     AudioTrackMetaDto, AudiobookMetaDto, ChapterDto, EbookLocatorDto, EbookMetaDto, LibraryDto,
-    MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto,
-    PodcastEpisodeMetaDto, ProgressDto, ServerEvent, TocEntryDto, UpdateProgressRequest,
-    WatchHomeResponse,
+    ListenHomeResponse, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto,
+    PodcastEpisodeMetaDto, ProgressDto, ReadHomeResponse, ServerEvent, TocEntryDto,
+    UpdateProgressRequest, WatchHomeResponse,
 };
 use prism_storage::{EncryptedS3Driver, StorageDriver};
 use serde::Deserialize;
@@ -317,10 +317,34 @@ pub async fn watch_home(
         .map(|r| item_row_to_summary(r, None, None, None))
         .collect();
 
+    let recent_video_podcast_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE library_id = ANY($1) AND item_kind = 'podcast_episode' AND client_tab = 'watch'
+        ORDER BY added_at DESC
+        LIMIT 30
+        "#,
+    )
+    .bind(&lib_ids)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("watch_home video podcasts failed: {e}")))?;
+
+    let mut recent_video_podcasts = Vec::with_capacity(recent_video_podcast_rows.len());
+    for r in &recent_video_podcast_rows {
+        recent_video_podcasts.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+
     let featured = recent_movies
         .first()
         .cloned()
-        .or_else(|| recent_series.first().cloned());
+        .or_else(|| recent_series.first().cloned())
+        .or_else(|| recent_video_podcasts.first().cloned());
 
     Ok(Json(WatchHomeResponse {
         featured,
@@ -328,9 +352,234 @@ pub async fn watch_home(
         up_next: vec![],
         recent_movies,
         recent_series,
-        recent_video_podcasts: vec![],
+        recent_video_podcasts,
         pending_count,
     }))
+}
+
+async fn enrich_summary(
+    state: &WorkerState,
+    user_id: Uuid,
+    row: &catalog_repo::MediaItemRow,
+) -> AppResult<MediaItemSummaryDto> {
+    let prog = catalog_repo::get_progress(state.db.pool(), user_id, row.id)
+        .await?
+        .map(|p| progress_to_dto(&p));
+    let mut dto = item_row_to_summary(row, prog, None, None);
+    match row.item_kind.as_str() {
+        "album" => {
+            if let Some(a) = phase2_repo::get_music_album_details(state.db.pool(), row.id).await? {
+                dto.author_or_artist = Some(a.artist_name);
+            }
+        }
+        "track" => {
+            if let Some(t) = phase2_repo::get_music_track_details(state.db.pool(), row.id).await? {
+                dto.author_or_artist = t.artist_name.or(t.album_artist);
+                dto.subtitle = t.album_name;
+                dto.episode_number = t.track_number;
+                dto.season_number = t.disc_number;
+            }
+        }
+        "audiobook" => {
+            if let Some(a) = phase2_repo::get_audiobook_details(state.db.pool(), row.id).await? {
+                dto.author_or_artist = a.author;
+                dto.subtitle = a.narrator;
+            }
+        }
+        "podcast_episode" => {
+            if let Some(p) = phase2_repo::get_podcast_episode_details(state.db.pool(), row.id).await?
+            {
+                dto.author_or_artist = p.show_name;
+                dto.is_video_podcast = Some(p.is_video);
+                dto.season_number = p.season_number;
+                dto.episode_number = p.episode_number;
+            }
+        }
+        "ebook" => {
+            if let Some(e) = phase2_repo::get_ebook_details(state.db.pool(), row.id).await? {
+                dto.author_or_artist = e.author;
+                dto.subtitle = e.series_name;
+                dto.ebook_format = Some(e.format);
+                dto.has_drm = Some(e.has_drm);
+            }
+        }
+        _ => {}
+    }
+    Ok(dto)
+}
+
+pub async fn listen_home(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<WatchHomeQuery>,
+) -> AppResult<Json<ListenHomeResponse>> {
+    let mut lib_ids = state.accessible_library_ids(&auth.user).await?;
+    if let Some(filter_id) = q.library_id {
+        if !lib_ids.contains(&filter_id) {
+            return Err(PrismError::Forbidden("no access to requested library".into()).into());
+        }
+        lib_ids = vec![filter_id];
+    }
+
+    let pending = catalog_repo::list_pending_objects_for_libraries(state.db.pool(), &lib_ids).await?;
+    let pending_count = pending.len() as i64;
+    if lib_ids.is_empty() {
+        return Ok(Json(ListenHomeResponse {
+            continue_listening: vec![],
+            recent_albums: vec![],
+            recent_tracks: vec![],
+            recent_audiobooks: vec![],
+            recent_audio_podcasts: vec![],
+            pending_count,
+        }));
+    }
+
+    let continue_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(
+        r#"
+        SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+               mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+               mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+               mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+               mi.metadata_locked, mi.added_at, mi.updated_at
+        FROM playback_progress pp
+        JOIN media_items mi ON mi.id = pp.item_id
+        WHERE pp.user_id = $1
+          AND mi.library_id = ANY($2)
+          AND pp.completed = FALSE
+          AND pp.position_ms > 0
+          AND mi.client_tab = 'listen'
+        ORDER BY pp.last_played_at DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(auth.user.id)
+    .bind(&lib_ids)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("listen_home continue failed: {e}")))?;
+
+    let album_rows = fetch_tab_items(state.db.pool(), &lib_ids, "listen", "album", 40).await?;
+    let track_rows = fetch_tab_items(state.db.pool(), &lib_ids, "listen", "track", 60).await?;
+    let audiobook_rows = fetch_tab_items(state.db.pool(), &lib_ids, "listen", "audiobook", 40).await?;
+    let podcast_rows =
+        fetch_tab_items(state.db.pool(), &lib_ids, "listen", "podcast_episode", 40).await?;
+
+    let mut continue_listening = Vec::with_capacity(continue_rows.len());
+    for r in &continue_rows {
+        continue_listening.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+    let mut recent_albums = Vec::with_capacity(album_rows.len());
+    for r in &album_rows {
+        recent_albums.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+    let mut recent_tracks = Vec::with_capacity(track_rows.len());
+    for r in &track_rows {
+        recent_tracks.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+    let mut recent_audiobooks = Vec::with_capacity(audiobook_rows.len());
+    for r in &audiobook_rows {
+        recent_audiobooks.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+    let mut recent_audio_podcasts = Vec::with_capacity(podcast_rows.len());
+    for r in &podcast_rows {
+        recent_audio_podcasts.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+
+    Ok(Json(ListenHomeResponse {
+        continue_listening,
+        recent_albums,
+        recent_tracks,
+        recent_audiobooks,
+        recent_audio_podcasts,
+        pending_count,
+    }))
+}
+
+pub async fn read_home(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<WatchHomeQuery>,
+) -> AppResult<Json<ReadHomeResponse>> {
+    let mut lib_ids = state.accessible_library_ids(&auth.user).await?;
+    if let Some(filter_id) = q.library_id {
+        if !lib_ids.contains(&filter_id) {
+            return Err(PrismError::Forbidden("no access to requested library".into()).into());
+        }
+        lib_ids = vec![filter_id];
+    }
+
+    let pending = catalog_repo::list_pending_objects_for_libraries(state.db.pool(), &lib_ids).await?;
+    let pending_count = pending.len() as i64;
+    if lib_ids.is_empty() {
+        return Ok(Json(ReadHomeResponse {
+            currently_reading: vec![],
+            recent_epubs: vec![],
+            recent_pdfs: vec![],
+            all_books: vec![],
+            pending_count,
+        }));
+    }
+
+    let book_rows = fetch_tab_items(state.db.pool(), &lib_ids, "read", "ebook", 100).await?;
+    let mut all_books = Vec::with_capacity(book_rows.len());
+    let mut currently_reading = Vec::new();
+    let mut recent_epubs = Vec::new();
+    let mut recent_pdfs = Vec::new();
+
+    for r in &book_rows {
+        let dto = enrich_summary(&state, auth.user.id, r).await?;
+        if dto
+            .progress
+            .as_ref()
+            .is_some_and(|p| !p.completed && (p.percent_complete > 0.0 || p.ebook_locator.is_some()))
+        {
+            currently_reading.push(dto.clone());
+        }
+        match dto.ebook_format.as_deref() {
+            Some("epub") => recent_epubs.push(dto.clone()),
+            Some("pdf") => recent_pdfs.push(dto.clone()),
+            _ => {}
+        }
+        all_books.push(dto);
+    }
+
+    Ok(Json(ReadHomeResponse {
+        currently_reading,
+        recent_epubs,
+        recent_pdfs,
+        all_books,
+        pending_count,
+    }))
+}
+
+async fn fetch_tab_items(
+    pool: &sqlx::PgPool,
+    lib_ids: &[Uuid],
+    tab: &str,
+    kind: &str,
+    limit: i64,
+) -> AppResult<Vec<catalog_repo::MediaItemRow>> {
+    let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE library_id = ANY($1) AND client_tab = $2 AND item_kind = $3
+        ORDER BY added_at DESC
+        LIMIT $4
+        "#,
+    )
+    .bind(lib_ids)
+    .bind(tab)
+    .bind(kind)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("fetch_tab_items failed: {e}")))?;
+    Ok(rows)
 }
 
 pub async fn list_pending(

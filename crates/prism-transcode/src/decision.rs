@@ -79,6 +79,24 @@ pub fn decide_playback(
     let video_codec = normalize_codec(profile.video_codec.as_deref());
     let audio_codec = normalize_codec(profile.audio_codec.as_deref());
 
+    // Ebooks (EPUB & PDF) are never FFmpeg-transcoded: always direct S3 encrypted or worker byte-range stream!
+    if matches!(container.as_str(), "epub" | "pdf") {
+        if matches!(profile.driver_kind, DriverKind::S3)
+            && (!profile.is_encrypted_s3 || caps.supports_s3_direct_decrypt)
+        {
+            return PlaybackDecision::DirectS3 {
+                reason: if profile.is_encrypted_s3 {
+                    format!("direct S3 encrypted {container} with client-side PrismCrypt v1 range decryption")
+                } else {
+                    format!("direct S3 {container} stream")
+                },
+            };
+        }
+        return PlaybackDecision::WorkerDirectStream {
+            reason: format!("direct {container} byte-range stream from worker"),
+        };
+    }
+
     let container_ok = caps.containers.is_empty() || list_contains(&caps.containers, &container);
     let video_ok = match video_codec.as_deref() {
         Some(vc) => caps.video_codecs.is_empty() || list_contains(&caps.video_codecs, vc),
@@ -110,6 +128,17 @@ pub fn decide_playback(
         }
         return PlaybackDecision::WorkerDirectStream {
             reason: "direct play from local source via worker byte-range stream".into(),
+        };
+    }
+
+    // Audio-only streams needing codec or bandwidth reduction (e.g., FLAC -> AAC/Opus on mobile)
+    if video_codec.is_none() {
+        return PlaybackDecision::WorkerHls {
+            mode: TranscodeMode::AudioOnly,
+            reason: format!(
+                "transcoding audio stream ({:?}) to bandwidth-friendly AAC HLS",
+                audio_codec
+            ),
         };
     }
 

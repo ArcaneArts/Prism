@@ -62,7 +62,8 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
         ResolvedDriver::Local(local) => {
             let full = local.resolve_existing(&rel_path)?;
             let (os_h, fp) = compute_opensubtitles_hash_from_file(&full)?;
-            let probe = if obj.detected_kind == "video" || obj.detected_kind == "audio" {
+            // Avoid spawning ffprobe for pure audio files (handled in pure Rust by lofty/symphonia!)
+            let probe = if obj.detected_kind == "video" {
                 match probe_local_file(&full).await {
                     Ok(p) => Some(p),
                     Err(e) => {
@@ -198,7 +199,36 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
         return Ok(());
     }
 
-    // Only auto-identify video files in Phase 1; audio/ebooks stay cleanly playable in Pending until Phase 2.
+    // Phase 2 pure-Rust Audio (Music, Audiobooks, Audio Podcasts) & Ebook (EPUB/PDF) ingestion!
+    if obj.detected_kind == "audio" {
+        if let Some(ref lp) = local_path_opt {
+            if let Ok(true) =
+                crate::phase2_ingest::ingest_local_audio_object(state, &obj, lp, &fingerprint, &pending_items).await
+            {
+                return Ok(());
+            }
+        }
+    } else if obj.detected_kind == "ebook" {
+        if let Some(ref lp) = local_path_opt {
+            if let Ok(true) =
+                crate::phase2_ingest::ingest_local_ebook_object(state, &obj, lp, &fingerprint, &pending_items).await
+            {
+                return Ok(());
+            }
+        }
+    } else if obj.detected_kind == "video" {
+        if let Ok(true) = crate::phase2_ingest::ingest_video_podcast_if_applicable(
+            state,
+            &obj,
+            probe_opt.as_ref(),
+            &pending_items,
+        )
+        .await
+        {
+            return Ok(());
+        }
+    }
+
     if obj.detected_kind != "video" {
         catalog_repo::update_source_object_processing(
             state.db.pool(),
@@ -606,8 +636,17 @@ pub async fn apply_identification_to_item(
             });
             Ok(item_id)
         }
+        ItemKind::Track
+        | ItemKind::Album
+        | ItemKind::Artist
+        | ItemKind::Audiobook
+        | ItemKind::PodcastShow
+        | ItemKind::PodcastEpisode
+        | ItemKind::Ebook => {
+            crate::phase2_ingest::apply_phase2_identification(state, &item, req, is_manual).await
+        }
         other => Err(PrismError::BadRequest(format!(
-            "identification for kind '{}' is scheduled for Phase 2",
+            "unsupported identification kind '{}'",
             other.as_str()
         ))),
     }

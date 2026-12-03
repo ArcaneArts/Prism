@@ -17,6 +17,15 @@ export type StorageConnectionDto = Schemas["StorageConnectionDto"];
 export type CreateStorageConnectionRequest = Schemas["CreateStorageConnectionRequest"];
 export type StorageConnectionTestResponse = Schemas["StorageConnectionTestResponse"];
 export type WatchHomeResponse = Schemas["WatchHomeResponse"];
+export type ListenHomeResponse = Schemas["ListenHomeResponse"];
+export type ReadHomeResponse = Schemas["ReadHomeResponse"];
+export type ChapterDto = Schemas["ChapterDto"];
+export type TocEntryDto = Schemas["TocEntryDto"];
+export type EbookLocatorDto = Schemas["EbookLocatorDto"];
+export type AudioTrackMetaDto = Schemas["AudioTrackMetaDto"];
+export type AudiobookMetaDto = Schemas["AudiobookMetaDto"];
+export type PodcastEpisodeMetaDto = Schemas["PodcastEpisodeMetaDto"];
+export type EbookMetaDto = Schemas["EbookMetaDto"];
 export type MediaItemSummaryDto = Schemas["MediaItemSummaryDto"];
 export type MediaItemDetailDto = Schemas["MediaItemDetailDto"];
 export type PendingObjectDto = Schemas["PendingObjectDto"];
@@ -277,10 +286,18 @@ export class PrismClient {
     return this.request("GET", "/api/v1/auth/me");
   }
 
-  // Catalog & Watch
+  // Catalog, Watch, Listen & Read
   getWatchHome(libraryId?: string): Promise<WatchHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
     return this.request("GET", `/api/v1/watch/home${qs}`);
+  }
+  getListenHome(libraryId?: string): Promise<ListenHomeResponse> {
+    const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
+    return this.request("GET", `/api/v1/listen/home${qs}`);
+  }
+  getReadHome(libraryId?: string): Promise<ReadHomeResponse> {
+    const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
+    return this.request("GET", `/api/v1/read/home${qs}`);
   }
   getPending(): Promise<PendingObjectDto[]> {
     return this.request("GET", "/api/v1/pending");

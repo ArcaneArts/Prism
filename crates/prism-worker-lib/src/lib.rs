@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod error;
 pub mod identifier;
+pub mod phase2_ingest;
 pub mod relay_client;
 pub mod routes;
 pub mod scanner;
@@ -40,6 +41,8 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::catalog::list_library_items),
         )
         .route("/api/v1/watch/home", get(routes::catalog::watch_home))
+        .route("/api/v1/listen/home", get(routes::catalog::listen_home))
+        .route("/api/v1/read/home", get(routes::catalog::read_home))
         .route("/api/v1/pending", get(routes::catalog::list_pending))
         .route("/api/v1/search", get(routes::catalog::search))
         .route("/api/v1/items/{item_id}", get(routes::catalog::get_item_detail))

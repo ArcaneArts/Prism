@@ -1,8 +1,13 @@
-use axum::extract::{Path, Query, State};
+use std::path::Path;
+
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::Json;
-use prism_core::{ItemKind, PrismError};
+use prism_core::{DetectedKind, ItemKind, PrismError};
 use prism_db::repos::{catalog as catalog_repo, users as users_repo};
-use prism_media::parse_video_filename;
+use prism_media::{
+    classify_owned_media, parse_video_filename, MusicBrainzClient, OpenLibraryClient,
+    OwnedMediaClassification,
+};
 use prism_protocol::{
     IdentifyCandidateDto, IdentifyItemRequest, IdentifyProbeRequest, IdentifyProbeResponse,
 };
@@ -14,12 +19,122 @@ use crate::error::AppResult;
 use crate::identifier::{apply_identification_to_item, build_tmdb_client};
 use crate::state::WorkerState;
 
-/// Pre-upload identification endpoint used by the "Import All" wizard BEFORE uploading bytes.
+fn build_musicbrainz_client(state: &WorkerState) -> MusicBrainzClient {
+    MusicBrainzClient::new(
+        state.config.musicbrainz_api_base_url.clone(),
+        state.config.coverart_api_base_url.clone(),
+    )
+}
+
+fn build_openlibrary_client(state: &WorkerState) -> OpenLibraryClient {
+    OpenLibraryClient::new(
+        state.config.openlibrary_api_base_url.clone(),
+        state.config.audnexus_api_base_url.clone(),
+    )
+}
+
+fn clean_media_stem(filename: &str) -> String {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+    // Strip leading track numbers like "01 - " or "02. "
+    let trimmed = stem
+        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-' || c == '.' || c == '_');
+    let candidate = if trimmed.is_empty() { stem } else { trimmed };
+    candidate.replace(['.', '_'], " ").trim().to_string()
+}
+
+/// Pre-upload identification endpoint used by the unified 6-type "Import All" wizard BEFORE uploading bytes.
 pub async fn probe_identify(
     State(state): State<WorkerState>,
     _auth: AuthUser,
     Json(req): Json<IdentifyProbeRequest>,
 ) -> AppResult<Json<IdentifyProbeResponse>> {
+    let ext = Path::new(&req.filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let detected = DetectedKind::from_extension(ext);
+    let path_str = req.relative_path.as_deref().unwrap_or(&req.filename);
+    let cls = classify_owned_media(path_str, detected, None, None);
+
+    let effective_kind = req.hint_kind.unwrap_or_else(|| cls.item_kind());
+    let clean_query = clean_media_stem(&req.filename);
+
+    // Hold ambiguous / generic filenames (e.g. "mystery_clip_01", "track01", "book1") for visual user search!
+    let lower_q = clean_query.to_ascii_lowercase();
+    if lower_q.is_empty()
+        || lower_q.starts_with("mystery")
+        || lower_q.starts_with("unknown")
+        || lower_q.starts_with("untitled")
+        || lower_q.len() < 3
+    {
+        return Ok(Json(IdentifyProbeResponse {
+            confident_match: None,
+            candidates: vec![],
+        }));
+    }
+
+    match effective_kind {
+        ItemKind::Track | ItemKind::Album => {
+            let mb = build_musicbrainz_client(&state);
+            let candidates = if effective_kind == ItemKind::Album {
+                mb.search_releases(&clean_query, None).await.unwrap_or_default()
+            } else {
+                mb.search_recordings(&clean_query, None).await.unwrap_or_default()
+            };
+            let confident_match = candidates.first().filter(|c| c.confidence >= 0.72).cloned();
+            return Ok(Json(IdentifyProbeResponse {
+                confident_match,
+                candidates,
+            }));
+        }
+        ItemKind::Ebook | ItemKind::Audiobook => {
+            let ol = build_openlibrary_client(&state);
+            let candidates = ol
+                .search_books(&clean_query, effective_kind)
+                .await
+                .unwrap_or_default();
+            let confident_match = candidates.first().filter(|c| c.confidence >= 0.72).cloned();
+            return Ok(Json(IdentifyProbeResponse {
+                confident_match,
+                candidates,
+            }));
+        }
+        ItemKind::PodcastEpisode | ItemKind::PodcastShow => {
+            let show_name = Path::new(path_str)
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("Owned Podcast");
+            let is_video = matches!(cls, OwnedMediaClassification::VideoPodcast);
+            let cand = IdentifyCandidateDto {
+                provider: "prism_podcast".into(),
+                external_id: format!("pod:{}", clean_query.to_ascii_lowercase().replace(' ', "-")),
+                item_kind: ItemKind::PodcastEpisode,
+                title: clean_query,
+                year: None,
+                overview: Some(format!(
+                    "{} Podcast — {show_name}",
+                    if is_video { "Video" } else { "Audio" }
+                )),
+                poster_url: None,
+                backdrop_url: None,
+                confidence: 0.85,
+                season_number: None,
+                episode_number: None,
+                episode_title: None,
+            };
+            return Ok(Json(IdentifyProbeResponse {
+                confident_match: Some(cand.clone()),
+                candidates: vec![cand],
+            }));
+        }
+        _ => {}
+    }
+
+    // Movies & TV Shows (TMDB)
     let parsed = parse_video_filename(&req.filename, req.relative_path.as_deref());
     let target_kind = req.hint_kind.unwrap_or(parsed.inferred_kind);
 
@@ -73,34 +188,72 @@ pub struct IdentifySearchQuery {
     pub episode: Option<i32>,
 }
 
-/// Interactive cover-art + synopsis metadata search for resolving unidentified items.
+/// Interactive cover-art + synopsis metadata search across TMDB, MusicBrainz, OpenLibrary & Owned Podcasts.
 pub async fn search_identify(
     State(state): State<WorkerState>,
     _auth: AuthUser,
     Query(query): Query<IdentifySearchQuery>,
 ) -> AppResult<Json<Vec<IdentifyCandidateDto>>> {
-    if query.q.trim().is_empty() {
+    let q = query.q.trim();
+    if q.is_empty() {
         return Ok(Json(vec![]));
     }
-    let tmdb = build_tmdb_client(&state)
-        .await?
-        .ok_or_else(|| PrismError::BadRequest("TMDB API key is not configured on this worker".into()))?;
-
-    let results = match query.kind.as_deref().unwrap_or("movie") {
-        "tv" | "series" | "episode" => {
-            tmdb.search_tv(query.q.trim(), query.year, query.season, query.episode)
-                .await?
+    match query.kind.as_deref().unwrap_or("movie") {
+        "music" | "album" => {
+            let mb = build_musicbrainz_client(&state);
+            Ok(Json(mb.search_releases(q, None).await?))
         }
-        _ => tmdb.search_movie(query.q.trim(), query.year).await?,
-    };
-    Ok(Json(results))
+        "track" => {
+            let mb = build_musicbrainz_client(&state);
+            Ok(Json(mb.search_recordings(q, None).await?))
+        }
+        "ebook" | "epub" | "pdf" | "book" => {
+            let ol = build_openlibrary_client(&state);
+            Ok(Json(ol.search_books(q, ItemKind::Ebook).await?))
+        }
+        "audiobook" => {
+            let ol = build_openlibrary_client(&state);
+            Ok(Json(ol.search_books(q, ItemKind::Audiobook).await?))
+        }
+        "podcast" | "podcast_episode" | "video_podcast" | "audio_podcast" => {
+            Ok(Json(vec![IdentifyCandidateDto {
+                provider: "prism_podcast".into(),
+                external_id: format!("pod:{}", q.to_ascii_lowercase().replace(' ', "-")),
+                item_kind: ItemKind::PodcastEpisode,
+                title: q.to_string(),
+                year: query.year,
+                overview: Some("Owned podcast episode stored on your Prism worker".into()),
+                poster_url: None,
+                backdrop_url: None,
+                confidence: 0.9,
+                season_number: query.season,
+                episode_number: query.episode,
+                episode_title: None,
+            }]))
+        }
+        "tv" | "series" | "episode" => {
+            let tmdb = build_tmdb_client(&state).await?.ok_or_else(|| {
+                PrismError::BadRequest("TMDB API key is not configured on this worker".into())
+            })?;
+            Ok(Json(
+                tmdb.search_tv(q, query.year, query.season, query.episode)
+                    .await?,
+            ))
+        }
+        _ => {
+            let tmdb = build_tmdb_client(&state).await?.ok_or_else(|| {
+                PrismError::BadRequest("TMDB API key is not configured on this worker".into())
+            })?;
+            Ok(Json(tmdb.search_movie(q, query.year).await?))
+        }
+    }
 }
 
 /// Manually identify or re-classify any item in the database (zero file movement).
 pub async fn identify_item(
     State(state): State<WorkerState>,
     auth: AuthUser,
-    Path(item_id): Path<Uuid>,
+    AxumPath(item_id): AxumPath<Uuid>,
     Json(req): Json<IdentifyItemRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let item = catalog_repo::get_media_item(state.db.pool(), item_id)
@@ -108,8 +261,12 @@ pub async fn identify_item(
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
     if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, true).await?
     {
-        return Err(PrismError::Forbidden("write permission required to identify items".into()).into());
+        return Err(
+            PrismError::Forbidden("write permission required to identify items".into()).into(),
+        );
     }
     let updated_id = apply_identification_to_item(&state, item_id, &req, true).await?;
-    Ok(Json(serde_json::json!({ "item_id": updated_id, "identified": true })))
+    Ok(Json(
+        serde_json::json!({ "item_id": updated_id, "identified": true }),
+    ))
 }

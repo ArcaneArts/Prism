@@ -8,6 +8,7 @@ license.workspace = true
 blake3.workspace = true
 hex.workspace = true
 lofty = "0.22"
+lopdf = "0.35"
 prism-core.workspace = true
 prism-protocol.workspace = true
 quick-xml = "0.37"
@@ -19,6 +20,7 @@ symphonia = { version = "0.5", features = ["all"] }
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 axum.workspace = true
