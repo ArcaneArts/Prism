@@ -1,15 +1,17 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/prism-core",
     "crates/prism-crypto",
     "crates/prism-db",
     "crates/prism-protocol",
+    "crates/prism-storage",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.93"
 license = "MIT OR Apache-2.0"
 authors = ["cyberpwn <danielmillst@gmail.com>"]
 repository = "https://github.com/ArcaneArts/Prism"
@@ -19,11 +21,15 @@ prism-core = { path = "crates/prism-core" }
 prism-crypto = { path = "crates/prism-crypto" }
 prism-db = { path = "crates/prism-db" }
 prism-protocol = { path = "crates/prism-protocol" }
+prism-storage = { path = "crates/prism-storage" }
 
 aes-gcm = "0.10"
 anyhow = "1.0"
 argon2 = "0.5"
 async-trait = "0.1"
+aws-credential-types = "1.2"
+aws-sdk-s3 = "1.78"
+aws-types = "1.3"
 axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 base64 = "0.22"
 blake3 = "1.8"
@@ -35,6 +41,8 @@ futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
 http = "1.2"
+notify = "8.0"
+proptest = "1.6"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -52,4 +60,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = { version = "2.5", features = ["serde"] }
 utoipa = { version = "5.3", features = ["chrono", "uuid", "axum_extras"] }
 uuid = { version = "1.13", features = ["v4", "v7", "serde"] }
+walkdir = "2.5"
 zeroize = { version = "1.8", features = ["derive"] }
