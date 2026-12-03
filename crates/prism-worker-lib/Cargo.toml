@@ -33,5 +33,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true

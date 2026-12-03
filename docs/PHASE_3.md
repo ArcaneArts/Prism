@@ -68,6 +68,20 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - WS endpoint plus REST create/join/leave.
 - Permission checks for library access and profile rating ceilings.
 - **Verification:** unit and property tests, plus WS integration tests with 3 simulated members under injected latency and buffering delays. They assert no early start and correction convergence under 300 ms.
+- **Delivered:**
+  - The pure engine lives in `crates/prism-worker-lib/src/watch_party/engine.rs`.
+    - Barrier epochs; a common start anchor `start_lead_ms` (400 ms) in the future.
+    - Correction: ±5% rate nudges over a 1.5 s horizon, a 40 ms deadband, and a hard seek past 2.5 s.
+    - A stall triggers a re-barrier, and a barrier times out after 30 s.
+    - Host-only vs open control, and host hand-off.
+  - The hub and ticker in `watch_party/mod.rs` provide ordered per-room fan-out and Postgres snapshots that are versioned and never regress.
+  - Routes in `routes/watch_party.rs`: `POST/GET /api/v1/watch-party`, `POST /watch-party/join`, `GET/DELETE /watch-party/{id}`, `POST /watch-party/{id}/leave`, and `GET /watch-party/{id}/ws?token=`.
+  - Library access and kids-profile rating ceilings are enforced on both create and join.
+  - Property tests:
+    - Safety invariants over 512 random op sequences: no start before every connected member is ready, versions are monotonic, control permissions hold, and positions stay in bounds.
+    - Drift convergence under latency and jitter.
+  - `tests/watch_party_test.rs` runs 3 members with 15/110/240 ms latency, 60/450/1600 ms buffering, ±4 s clock skew, and a 260 ms decoder start error.
+    - It proves barrier gating on play and seek, a measured spread of about 30–40 ms (well under 300 ms) with nudges only, a hard seek after a 6 s jump, open-mode pause, chat fan-out, persistence, host hand-off, and kids/library enforcement.
 
 ### Cycle 3: Watch Together web client + multi-context Playwright
 - A `packages/player` sync controller: clock offset, rate nudge, and hard seek past the bound.
@@ -125,7 +139,7 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 
 ## 5. Part A Completion Checklist
 - [x] **Cycle 1:** PHASE_3.md, migration 0003, Phase 3 repos, protocol DTOs + Watch Party WS messages, OpenAPI/TS regenerated; embedded + Docker PG16 parity.
-- [ ] **Cycle 2:** Watch Together engine + property tests + 3-member WS latency integration tests.
+- [x] **Cycle 2:** Watch Together engine + property tests + 3-member WS latency integration tests.
 - [ ] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
 - [ ] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
 - [ ] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.

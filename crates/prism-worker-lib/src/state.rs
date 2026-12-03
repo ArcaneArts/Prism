@@ -35,6 +35,7 @@ pub struct WorkerState {
     pub transcode_dir: PathBuf,
     pub setup_token: Option<String>,
     pub relay_connected: Arc<AtomicBool>,
+    pub watch_parties: Arc<crate::watch_party::WatchPartyHub>,
 }
 
 impl WorkerState {
@@ -88,6 +89,7 @@ impl WorkerState {
             transcode_dir,
             setup_token,
             relay_connected: Arc::new(AtomicBool::new(false)),
+            watch_parties: Arc::new(crate::watch_party::WatchPartyHub::default()),
         })
     }
 

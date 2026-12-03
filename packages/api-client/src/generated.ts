@@ -1345,7 +1345,7 @@ export interface components {
             members: components["schemas"]["WatchPartyMemberDto"][];
             name: string;
             state: components["schemas"]["WatchPartyStateDto"];
-            /** @description Relative WebSocket path (append `?access_token=`). */
+            /** @description Relative WebSocket path (append `?token=<access token>`). */
             ws_path: string;
         };
         /** @description Messages the server sends over the Watch Party WebSocket. */

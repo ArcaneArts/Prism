@@ -83,3 +83,20 @@ impl FromRequestParts<WorkerState> for AdminUser {
         Ok(AdminUser(auth))
     }
 }
+
+impl AuthUser {
+    /// The profile this session is acting as (`None` = the account's main profile).
+    pub async fn active_profile_id(&self, state: &WorkerState) -> prism_core::Result<Option<Uuid>> {
+        prism_db::repos::profiles::get_session_profile(state.db.pool(), self.session_id).await
+    }
+
+    /// Effective server-side content restrictions (user-level limits combined with the active
+    /// kids/parental profile).
+    pub async fn restrictions(
+        &self,
+        state: &WorkerState,
+    ) -> prism_core::Result<prism_db::repos::profiles::ContentRestrictions> {
+        let profile = self.active_profile_id(state).await?;
+        prism_db::repos::profiles::resolve_restrictions(state.db.pool(), self.user.id, profile).await
+    }
+}

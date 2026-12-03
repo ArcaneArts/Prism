@@ -6,6 +6,7 @@ pub mod relay_client;
 pub mod routes;
 pub mod scanner;
 pub mod state;
+pub mod watch_party;
 pub mod worker_loop;
 
 use std::net::SocketAddr;
@@ -101,6 +102,21 @@ pub fn build_router(state: WorkerState) -> Router {
             post(routes::uploads::complete_upload),
         )
         .route("/api/v1/ws", get(routes::ws::ws_handler))
+        // Watch Together
+        .route(
+            "/api/v1/watch-party",
+            get(routes::watch_party::list_watch_parties).post(routes::watch_party::create_watch_party),
+        )
+        .route("/api/v1/watch-party/join", post(routes::watch_party::join_watch_party))
+        .route(
+            "/api/v1/watch-party/{room_id}",
+            get(routes::watch_party::get_watch_party).delete(routes::watch_party::close_watch_party),
+        )
+        .route(
+            "/api/v1/watch-party/{room_id}/leave",
+            post(routes::watch_party::leave_watch_party),
+        )
+        .route("/api/v1/watch-party/{room_id}/ws", get(routes::watch_party::watch_party_ws))
         // Admin API
         .route(
             "/api/v1/admin/storage-connections",
@@ -174,6 +190,7 @@ pub struct PrismWorkerHandle {
     server_task: tokio::task::JoinHandle<()>,
     job_task: tokio::task::JoinHandle<()>,
     relay_task: tokio::task::JoinHandle<()>,
+    watch_party_task: tokio::task::JoinHandle<()>,
 }
 
 impl PrismWorkerHandle {
@@ -190,9 +207,11 @@ impl PrismWorkerHandle {
         let (shutdown_tx, mut server_shutdown_rx) = watch::channel(false);
         let job_shutdown_rx = shutdown_tx.subscribe();
         let relay_shutdown_rx = shutdown_tx.subscribe();
+        let watch_party_shutdown_rx = shutdown_tx.subscribe();
 
         let job_task = worker_loop::spawn_job_worker(state.clone(), job_shutdown_rx);
         let relay_task = relay_client::spawn_relay_publisher(state.clone(), relay_shutdown_rx);
+        let watch_party_task = watch_party::WatchPartyHub::spawn_ticker(state.clone(), watch_party_shutdown_rx);
         let router = build_router(state.clone());
 
         let server_task = tokio::spawn(async move {
@@ -217,6 +236,7 @@ impl PrismWorkerHandle {
             server_task,
             job_task,
             relay_task,
+            watch_party_task,
         })
     }
 
@@ -225,6 +245,7 @@ impl PrismWorkerHandle {
         let _ = self.server_task.await;
         let _ = self.job_task.await;
         let _ = self.relay_task.await;
+        let _ = self.watch_party_task.await;
         self.state.transcoder.shutdown_all().await;
         self.state.db.shutdown().await;
     }

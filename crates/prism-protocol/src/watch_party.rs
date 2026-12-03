@@ -131,7 +131,7 @@ pub struct WatchPartyRoomDto {
     pub state: WatchPartyStateDto,
     pub members: Vec<WatchPartyMemberDto>,
     pub created_at: DateTime<Utc>,
-    /// Relative WebSocket path (append `?access_token=`).
+    /// Relative WebSocket path (append `?token=<access token>`).
     pub ws_path: String,
 }
 

@@ -5188,7 +5188,7 @@
           },
           "ws_path": {
             "type": "string",
-            "description": "Relative WebSocket path (append `?access_token=`)."
+            "description": "Relative WebSocket path (append `?token=<access token>`)."
           }
         }
       },
