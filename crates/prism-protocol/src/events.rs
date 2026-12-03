@@ -48,3 +48,25 @@ pub enum ServerEvent {
         connected: bool,
     },
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RelayTunnelMessage {
+    SyncKeys {
+        worker_id: String,
+        keys: Vec<(String, String)>,
+    },
+    HttpRequest {
+        req_id: Uuid,
+        method: String,
+        path_and_query: String,
+        headers: Vec<(String, String)>,
+        body_b64: String,
+    },
+    HttpResponse {
+        req_id: Uuid,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body_b64: String,
+    },
+}

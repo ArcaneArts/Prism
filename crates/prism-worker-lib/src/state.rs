@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use prism_core::{PrismError, RelPath, Result, WorkerRuntimeConfig};
@@ -33,6 +34,7 @@ pub struct WorkerState {
     pub artifacts_dir: PathBuf,
     pub transcode_dir: PathBuf,
     pub setup_token: Option<String>,
+    pub relay_connected: Arc<AtomicBool>,
 }
 
 impl WorkerState {
@@ -85,6 +87,7 @@ impl WorkerState {
             artifacts_dir,
             transcode_dir,
             setup_token,
+            relay_connected: Arc::new(AtomicBool::new(false)),
         })
     }
 

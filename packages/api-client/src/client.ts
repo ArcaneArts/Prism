@@ -60,24 +60,151 @@ export class PrismApiError extends Error {
 
 export class PrismClient {
   private activeBaseUrl: string;
+  private relayUrl: string | null;
+  private relayLinkageKeyId: string | null;
+  private relayLinkageKey: string | null;
+  private relaySessionToken: string | null = null;
+  private usingRelay = false;
 
   constructor(private readonly config: PrismClientConfig) {
     this.activeBaseUrl = config.baseUrl.replace(/\/+$/, "");
+    this.relayUrl = config.relayUrl ? config.relayUrl.replace(/\/+$/, "") : null;
+    this.relayLinkageKeyId = config.relayLinkageKeyId ?? null;
+    this.relayLinkageKey = config.relayLinkageKey ?? null;
   }
 
   get baseUrl(): string {
-    return this.activeBaseUrl;
+    return this.usingRelay && this.relayUrl ? this.relayUrl : this.activeBaseUrl;
+  }
+
+  get isUsingRelay(): boolean {
+    return this.usingRelay;
   }
 
   setBaseUrl(url: string): void {
     this.activeBaseUrl = url.replace(/\/+$/, "");
+    this.usingRelay = false;
+  }
+
+  setRelayConfig(
+    relayUrl: string | null,
+    keyId: string | null,
+    linkageKey: string | null
+  ): void {
+    this.relayUrl = relayUrl ? relayUrl.replace(/\/+$/, "") : null;
+    this.relayLinkageKeyId = keyId;
+    this.relayLinkageKey = linkageKey;
+    this.relaySessionToken = null;
   }
 
   absoluteUrl(path: string): string {
     if (path.startsWith("http://") || path.startsWith("https://")) {
       return path;
     }
-    return `${this.activeBaseUrl}${path}`;
+    return `${this.baseUrl}${path}`;
+  }
+
+  /**
+   * Authenticates with the optional 1:1 prism-relay using WebCrypto
+   * `HMAC-SHA256(SHA-256(linkage_key), challenge_nonce)` without sending the raw linkage key.
+   */
+  async authenticateRelay(): Promise<string> {
+    if (!this.relayUrl || !this.relayLinkageKeyId || !this.relayLinkageKey) {
+      throw new Error("Relay fallback is not configured");
+    }
+    const chalRes = await fetch(`${this.relayUrl}/_relay/challenge`);
+    if (!chalRes.ok) {
+      throw new Error(`Relay challenge failed (${chalRes.status})`);
+    }
+    const { nonce_hex } = (await chalRes.json()) as { nonce_hex: string };
+    const nonceBytes = hexToBytes(nonce_hex);
+    const keyHash = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(this.relayLinkageKey)
+    );
+    const hmacKey = await crypto.subtle.importKey(
+      "raw",
+      keyHash,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+    const sigBuf = await crypto.subtle.sign(
+      "HMAC",
+      hmacKey,
+      nonceBytes.buffer.slice(
+        nonceBytes.byteOffset,
+        nonceBytes.byteOffset + nonceBytes.byteLength
+      ) as ArrayBuffer
+    );
+    const proofHex = bytesToHex(new Uint8Array(sigBuf));
+    const authRes = await fetch(`${this.relayUrl}/_relay/auth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        key_id: this.relayLinkageKeyId,
+        nonce_hex,
+        proof_hex: proofHex,
+      }),
+    });
+    if (!authRes.ok) {
+      throw new PrismApiError(
+        authRes.status,
+        "relay_auth_failed",
+        `Relay authentication failed (${authRes.status})`
+      );
+    }
+    const { relay_session_token } = (await authRes.json()) as {
+      relay_session_token: string;
+    };
+    this.relaySessionToken = relay_session_token;
+    return relay_session_token;
+  }
+
+  private async fetchWithDirectOrRelay(
+    path: string,
+    init: RequestInit
+  ): Promise<Response> {
+    const canRelay = Boolean(
+      this.relayUrl && this.relayLinkageKeyId && this.relayLinkageKey
+    );
+
+    if (!this.usingRelay) {
+      try {
+        return await fetch(`${this.activeBaseUrl}${path}`, init);
+      } catch (err) {
+        if (!canRelay) throw err;
+        // Direct connection failed -> fall back automatically to configured 1:1 relay
+        this.usingRelay = true;
+      }
+    }
+
+    if (!this.relayUrl) {
+      throw new Error("No relay URL configured");
+    }
+    if (!this.relaySessionToken) {
+      await this.authenticateRelay();
+    }
+    const relayHeaders = new Headers(init.headers);
+    if (this.relaySessionToken) {
+      relayHeaders.set("X-Prism-Relay-Token", this.relaySessionToken);
+    }
+    let res = await fetch(`${this.relayUrl}${path}`, {
+      ...init,
+      headers: relayHeaders,
+    });
+    if (res.status === 403 && canRelay) {
+      // Relay token may have expired; re-authenticate once
+      await this.authenticateRelay();
+      if (this.relaySessionToken) {
+        relayHeaders.set("X-Prism-Relay-Token", this.relaySessionToken);
+      }
+      res = await fetch(`${this.relayUrl}${path}`, {
+        ...init,
+        headers: relayHeaders,
+      });
+    }
+    return res;
   }
 
   async request<T>(
@@ -95,7 +222,7 @@ export class PrismClient {
       headers["Authorization"] = `Bearer ${token}`;
     }
 
-    const res = await fetch(`${this.activeBaseUrl}${path}`, {
+    const res = await this.fetchWithDirectOrRelay(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -352,4 +479,19 @@ export class PrismClient {
     };
     return () => ws.close();
   }
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }

@@ -1,0 +1,7 @@
+.git
+target
+node_modules
+.prism-test-data
+apps/desktop/src-tauri/target
+apps/web/dist
+*.log

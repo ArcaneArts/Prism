@@ -1,0 +1,27 @@
+services:
+  prism-worker:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.worker
+    ports:
+      - "8420:8420"
+    volumes:
+      - prism-data:/data
+    environment:
+      PRISM_BIND_ADDR: "0.0.0.0:8420"
+      PRISM_DATA_DIR: "/data"
+      PRISM_DISPLAY_NAME: "Home Prism"
+
+  # Optional 1:1 relay (deploy this container on a tiny public VPS if behind CGNAT)
+  prism-relay:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.relay
+    ports:
+      - "8443:8443"
+    environment:
+      PRISM_RELAY_BIND: "0.0.0.0:8443"
+      PRISM_RELAY_WORKER_SECRET: "${PRISM_RELAY_WORKER_SECRET:-change-me}"
+
+volumes:
+  prism-data:

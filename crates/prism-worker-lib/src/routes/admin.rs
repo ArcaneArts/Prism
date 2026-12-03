@@ -514,7 +514,9 @@ pub async fn get_relay_settings(
         enabled,
         relay_url,
         worker_secret: None,
-        connected: false,
+        connected: state
+            .relay_connected
+            .load(std::sync::atomic::Ordering::Relaxed),
     }))
 }
 
@@ -542,7 +544,9 @@ pub async fn update_relay_settings(
         enabled: req.enabled,
         relay_url: req.relay_url,
         worker_secret: None,
-        connected: false,
+        connected: state
+            .relay_connected
+            .load(std::sync::atomic::Ordering::Relaxed),
     }))
 }
 

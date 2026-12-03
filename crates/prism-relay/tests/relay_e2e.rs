@@ -1,0 +1,192 @@
+use prism_core::{Platform, WorkerRuntimeConfig};
+use prism_crypto::sign_relay_challenge;
+use prism_protocol::{
+    AuthResponse, BootstrapRequest, LoginRequest, RelaySettingsDto, UserDto,
+};
+use prism_relay::{RelayConfig, RelayHandle};
+use prism_worker_lib::PrismWorkerHandle;
+
+#[tokio::test]
+async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
+    let data_dir = tempfile::tempdir().unwrap();
+    let worker_secret = "super-secret-relay-shared-key".to_string();
+
+    // 1. Start standalone 1:1 prism-relay
+    let relay = RelayHandle::start(RelayConfig {
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        worker_secret: worker_secret.clone(),
+    })
+    .await
+    .unwrap();
+    let relay_base = format!("http://{}", relay.local_addr);
+
+    // 2. Start prism-worker (direct connection works with zero relay configured!)
+    let worker = PrismWorkerHandle::start(
+        WorkerRuntimeConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            data_dir: data_dir.path().to_path_buf(),
+            database_url: None,
+            display_name: "Relay Test Worker".into(),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let worker_base = format!("http://{}", worker.local_addr);
+    let http = reqwest::Client::new();
+
+    // Direct bootstrap works with zero relay configured
+    let admin: AuthResponse = http
+        .post(format!("{worker_base}/api/v1/auth/bootstrap"))
+        .json(&BootstrapRequest {
+            setup_token: None,
+            username: "admin".into(),
+            display_name: "Admin".into(),
+            password: "admin-password".into(),
+            worker_display_name: None,
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // 3. Configure worker's single optional 1:1 relay
+    http.put(format!("{worker_base}/api/v1/admin/settings/relay"))
+        .bearer_auth(&admin.access_token)
+        .json(&RelaySettingsDto {
+            enabled: true,
+            relay_url: Some(relay_base.clone()),
+            worker_secret: Some(worker_secret),
+            connected: false,
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Login a mobile device directly on LAN -> receives its RelayLinkageBundle!
+    let mobile_auth: AuthResponse = http
+        .post(format!("{worker_base}/api/v1/auth/login"))
+        .json(&LoginRequest {
+            username: "admin".into(),
+            password: "admin-password".into(),
+            device_id: "iphone-16".into(),
+            device_name: "iPhone".into(),
+            platform: Platform::Ios,
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let linkage = mobile_auth
+        .relay_linkage
+        .expect("worker issues relay linkage key when relay enabled");
+
+    // Wait for worker to connect outbound to relay and sync linkage keys
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        let health: serde_json::Value = http
+            .get(format!("{relay_base}/_relay/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if health["worker_connected"] == true && health["linked_devices"].as_u64().unwrap_or(0) >= 2
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker did not publish to relay in time: {health}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    // 4. Unlinked client hitting relay MUST be rejected at the relay with 403 Forbidden!
+    let unlinked = http
+        .get(format!("{relay_base}/api/v1/info"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlinked.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 5. Linked mobile client authenticates with relay using its linkage key HMAC challenge!
+    let chal: serde_json::Value = http
+        .get(format!("{relay_base}/_relay/challenge"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let nonce_hex = chal["nonce_hex"].as_str().unwrap();
+    let nonce_bytes = hex::decode(nonce_hex).unwrap();
+    let proof = sign_relay_challenge(&linkage.linkage_key, &nonce_bytes);
+
+    let relay_auth: serde_json::Value = http
+        .post(format!("{relay_base}/_relay/auth"))
+        .json(&serde_json::json!({
+            "key_id": linkage.key_id,
+            "nonce_hex": nonce_hex,
+            "proof_hex": hex::encode(proof),
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let relay_tok = relay_auth["relay_session_token"].as_str().unwrap();
+
+    // Forwarded /api/v1/auth/me works transparently through prism-relay!
+    let me: UserDto = http
+        .get(format!("{relay_base}/api/v1/auth/me"))
+        .header("X-Prism-Relay-Token", relay_tok)
+        .bearer_auth(&mobile_auth.access_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me.username, "admin");
+
+    // 6. Revoking mobile session removes its linkage key from relay -> relay rejects subsequent calls!
+    http.post(format!("{relay_base}/api/v1/auth/logout"))
+        .header("X-Prism-Relay-Token", relay_tok)
+        .bearer_auth(&mobile_auth.access_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let after_revoke = http
+        .get(format!("{relay_base}/api/v1/auth/me"))
+        .header("X-Prism-Relay-Token", relay_tok)
+        .bearer_auth(&mobile_auth.access_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_revoke.status(), reqwest::StatusCode::FORBIDDEN);
+
+    worker.shutdown().await;
+    relay.shutdown().await;
+}

@@ -5,7 +5,7 @@ use hmac::{Hmac, Mac};
 use prism_core::{PrismError, Result};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -111,13 +111,13 @@ pub struct RelayLinkageMaterial {
     pub key_hash: Vec<u8>,
 }
 
-/// Generates a device-bound Relay Linkage Key whose `key_hash` is published to `prism-relay`.
+/// Generates a device-bound Relay Linkage Key whose `SHA-256` `key_hash` is published to `prism-relay`.
 pub fn generate_relay_linkage_key() -> RelayLinkageMaterial {
     let mut id_bytes = [0u8; 8];
     rand::rngs::OsRng.fill_bytes(&mut id_bytes);
     let key_id = format!("rlk_{}", hex::encode(id_bytes));
     let linkage_key = generate_opaque_token();
-    let key_hash = hash_token(&linkage_key);
+    let key_hash = Sha256::digest(linkage_key.as_bytes()).to_vec();
     RelayLinkageMaterial {
         key_id,
         linkage_key,
@@ -125,13 +125,14 @@ pub fn generate_relay_linkage_key() -> RelayLinkageMaterial {
     }
 }
 
-/// Client-side proof: `HMAC-SHA256(BLAKE3(linkage_key), challenge_nonce)`.
-/// Using `BLAKE3(linkage_key)` as the HMAC key allows `prism-relay` to verify the proof
-/// holding only the synced `key_hash` without ever seeing the raw `linkage_key`!
+/// Client-side proof: `HMAC-SHA256(SHA-256(linkage_key), challenge_nonce)`.
+/// Using `SHA-256(linkage_key)` as the HMAC key allows `prism-relay` to verify the proof
+/// holding only the synced `key_hash` without ever seeing the raw `linkage_key`, and stays
+/// 100% natively compatible with browser WebCrypto (`crypto.subtle`)!
 pub fn sign_relay_challenge(linkage_key: &str, challenge_nonce: &[u8]) -> [u8; 32] {
-    let derived_key = blake3::hash(linkage_key.as_bytes());
+    let derived_key = Sha256::digest(linkage_key.as_bytes());
     let mut mac =
-        HmacSha256::new_from_slice(derived_key.as_bytes()).expect("HMAC accepts 32-byte key");
+        HmacSha256::new_from_slice(&derived_key).expect("HMAC accepts 32-byte key");
     mac.update(challenge_nonce);
     mac.finalize().into_bytes().into()
 }

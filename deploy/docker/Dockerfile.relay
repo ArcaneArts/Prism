@@ -1,0 +1,12 @@
+FROM rust:1.95.0-bookworm AS builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN mkdir -p apps/web/dist && cargo build --release --bin prism-relay
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /src/target/release/prism-relay /usr/local/bin/prism-relay
+ENV PRISM_RELAY_BIND=0.0.0.0:8443
+EXPOSE 8443
+ENTRYPOINT ["/usr/local/bin/prism-relay"]

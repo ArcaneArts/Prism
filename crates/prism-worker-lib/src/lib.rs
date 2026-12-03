@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod error;
 pub mod identifier;
+pub mod relay_client;
 pub mod routes;
 pub mod scanner;
 pub mod state;
@@ -169,6 +170,7 @@ pub struct PrismWorkerHandle {
     shutdown_tx: watch::Sender<bool>,
     server_task: tokio::task::JoinHandle<()>,
     job_task: tokio::task::JoinHandle<()>,
+    relay_task: tokio::task::JoinHandle<()>,
 }
 
 impl PrismWorkerHandle {
@@ -184,8 +186,10 @@ impl PrismWorkerHandle {
 
         let (shutdown_tx, mut server_shutdown_rx) = watch::channel(false);
         let job_shutdown_rx = shutdown_tx.subscribe();
+        let relay_shutdown_rx = shutdown_tx.subscribe();
 
         let job_task = worker_loop::spawn_job_worker(state.clone(), job_shutdown_rx);
+        let relay_task = relay_client::spawn_relay_publisher(state.clone(), relay_shutdown_rx);
         let router = build_router(state.clone());
 
         let server_task = tokio::spawn(async move {
@@ -209,6 +213,7 @@ impl PrismWorkerHandle {
             shutdown_tx,
             server_task,
             job_task,
+            relay_task,
         })
     }
 
@@ -216,6 +221,7 @@ impl PrismWorkerHandle {
         let _ = self.shutdown_tx.send(true);
         let _ = self.server_task.await;
         let _ = self.job_task.await;
+        let _ = self.relay_task.await;
         self.state.transcoder.shutdown_all().await;
         self.state.db.shutdown().await;
     }

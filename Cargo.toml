@@ -6,6 +6,7 @@ members = [
     "crates/prism-db",
     "crates/prism-media",
     "crates/prism-protocol",
+    "crates/prism-relay",
     "crates/prism-storage",
     "crates/prism-transcode",
     "crates/prism-worker-lib",
@@ -26,6 +27,7 @@ prism-crypto = { path = "crates/prism-crypto" }
 prism-db = { path = "crates/prism-db" }
 prism-media = { path = "crates/prism-media" }
 prism-protocol = { path = "crates/prism-protocol" }
+prism-relay = { path = "crates/prism-relay" }
 prism-storage = { path = "crates/prism-storage" }
 prism-transcode = { path = "crates/prism-transcode" }
 prism-worker-lib = { path = "crates/prism-worker-lib" }
@@ -62,6 +64,7 @@ subtle = "2.6"
 tempfile = "3.15"
 thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "fs", "limit"] }
 tracing = "0.1"
