@@ -394,6 +394,11 @@ pub enum JobType {
     EnrichMetadata,
     GenerateTrickplay,
     CleanupUploads,
+    AnalyzeLoudness,
+    DetectIntroCredits,
+    FingerprintAudio,
+    HashKeyframes,
+    GroupCollections,
 }
 
 impl JobType {
@@ -405,7 +410,30 @@ impl JobType {
             Self::EnrichMetadata => "enrich_metadata",
             Self::GenerateTrickplay => "generate_trickplay",
             Self::CleanupUploads => "cleanup_uploads",
+            Self::AnalyzeLoudness => "analyze_loudness",
+            Self::DetectIntroCredits => "detect_intro_credits",
+            Self::FingerprintAudio => "fingerprint_audio",
+            Self::HashKeyframes => "hash_keyframes",
+            Self::GroupCollections => "group_collections",
         }
+    }
+
+    pub const ALL: [JobType; 11] = [
+        Self::ScanSource,
+        Self::ProbeObject,
+        Self::IdentifyItem,
+        Self::EnrichMetadata,
+        Self::GenerateTrickplay,
+        Self::CleanupUploads,
+        Self::AnalyzeLoudness,
+        Self::DetectIntroCredits,
+        Self::FingerprintAudio,
+        Self::HashKeyframes,
+        Self::GroupCollections,
+    ];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.as_str() == s)
     }
 }
 

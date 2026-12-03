@@ -559,14 +559,7 @@ pub async fn list_jobs(
         .into_iter()
         .map(|j| JobDto {
             id: j.id,
-            job_type: match j.job_type.as_str() {
-                "scan_source" => JobType::ScanSource,
-                "probe_object" => JobType::ProbeObject,
-                "identify_item" => JobType::IdentifyItem,
-                "enrich_metadata" => JobType::EnrichMetadata,
-                "generate_trickplay" => JobType::GenerateTrickplay,
-                _ => JobType::CleanupUploads,
-            },
+            job_type: JobType::parse(&j.job_type).unwrap_or(JobType::CleanupUploads),
             state: match j.state.as_str() {
                 "running" => JobState::Running,
                 "succeeded" => JobState::Succeeded,

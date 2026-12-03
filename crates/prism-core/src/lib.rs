@@ -1,6 +1,8 @@
 pub mod config;
 pub mod error;
 pub mod path;
+pub mod rating;
+pub mod smart;
 pub mod types;
 
 pub use config::{RelayLinkConfig, TranscodeSettings, WorkerRuntimeConfig};

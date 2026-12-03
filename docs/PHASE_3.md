@@ -1,0 +1,135 @@
+# Prism — Phase 3 Implementation Guide & Checklist
+
+> **Scope (Part A):** The [PLAN.md §10 Phase 3](./PLAN.md#phase-3--social-rich-ux--power-user-polish) feature set on the **Rust worker** and the **shared web UI** (`@prism/web`, which the Tauri Desktop and Capacitor Mobile shells embed). Part A covers everything that can be built and proven **headlessly**, before real-device testing: Watch Together, playlists & smart playlists, history/stats, loudness normalization, highlights/bookmarks/notes, bookshelves & reading goals, intro/credits skip, collections & a version switcher, kids profiles, and opt-in AcoustID / keyframe hashing.
+> **Part B (after device testing):** native Swift/Kotlin integrations that need real iOS/Android hardware (see §4).
+> **Parent Blueprint:** [`docs/PLAN.md`](./PLAN.md) | **Prior Phases:** [`docs/PHASE_1.md`](./PHASE_1.md), [`docs/PHASE_2.md`](./PHASE_2.md)
+
+---
+
+## 1. Core Architectural Invariants (Carried Over & Extended)
+1. **Real PostgreSQL everywhere.**
+   - New tables live in `0003_phase3_social_polish.sql`; 0001 and 0002 are never edited.
+   - Every repo is exercised by `crates/prism-db/tests/db_integration.rs` against both the managed embedded PostgreSQL subprocess and Docker `postgres:16-alpine`.
+   - The Docker run gets its URL from `PRISM_TEST_EXTERNAL_PG_URL`, which the acceptance scripts export.
+2. **The server is authoritative for Watch Together.**
+   - The worker owns the room clock and the barrier epoch. Clients only report status and apply corrections.
+   - Every start, resume and seek goes through a buffer barrier: no member starts until every active member reports ready for the current epoch.
+   - Drift is corrected by nudging `playbackRate` (within ±5%). A hard re-seek happens only past a large bound.
+   - The target is < 300 ms of spread between members.
+3. **Server-side enforcement for kids profiles.** Rating ceilings and bitrate caps are applied in SQL and in the playback decision engine, never only in the UI. This covers catalog, search, home rows, playlists, collections, playback/transcode and Watch Party joins.
+   - Ratings are ordered by `prism_rating_rank(text)`, with `prism_core::rating::rating_rank` as its parity-tested Rust mirror.
+   - Episodes and seasons inherit their show's rating through the `media_item_effective_ratings` view.
+4. **Direct encrypted S3 keeps priority, with 0 worker media bytes.**
+   - Watch Party members on encrypted S3 media still use `DeliveryMode::S3Direct`: the room syncs positions, never bytes.
+   - Analysis jobs (R128, intro fingerprints, Chromaprint, keyframe hashes) decrypt encrypted objects in memory or worker temp only, and never write plaintext back to S3.
+5. **Non-destructive analysis.** Fingerprinting, hashing, loudness and intro detection only read sources. Inode, size and mtime are asserted unchanged.
+6. **Opt-in identification helpers.** AcoustID and keyframe hashing are off by default (`worker_config.feature_settings`). The AcoustID base URL is configurable, and tests use a local mock.
+7. **Headless, offline and clean.**
+   - No visible browsers, Simulator or emulators.
+   - Mock TMDB (including collections), MusicBrainz, OpenLibrary and AcoustID.
+   - `.prism-test-data/` targets < 5 GB with a 25 GB hard cap.
+   - Every `prism-test-*` container, volume, network and process is removed after each run.
+
+---
+
+## 2. Data Model (`0003_phase3_social_polish.sql`)
+| Area | Tables / objects |
+|---|---|
+| Parental profiles | `user_profiles`, `sessions.active_profile_id`, `prism_rating_rank()`, `media_item_effective_ratings` view |
+| Watch Together | `watch_party_rooms` (versioned state snapshot), `watch_party_members` (presence/role), `watch_party_events` (control + chat/reaction log) |
+| Playlists | `playlists` (manual / smart with `smart_rules` JSONB, sort, limit; private/shared/public), `playlist_items`, `playlist_collaborators`, `user_item_ratings` |
+| History & stats | `play_history` (played ms, pages read, completion, context) |
+| Loudness | `loudness_analysis` (ReplayGain tags or pure-Rust EBU R128) |
+| Reader polish | `annotations` (EPUB CFI ranges, PDF page + rects, audio timestamps; soft-delete tombstones for sync), `bookshelves`, `bookshelf_items`, `reading_goals` |
+| Watch polish | `collections`, `collection_items` (manual + TMDB auto-grouped), `media_markers` (intro/credits/recap/preview from chapter, fingerprint or manual sources) |
+| Identification | `media_fingerprints` (chromaprint, keyframe dHash/pHash, intro audio), `identify_suggestions`, `worker_config.feature_settings` |
+
+The Smart Playlist rule model (`prism_core::smart`) has these parts:
+- **Fields:** title, genre, artist, album, year, added_days_ago, last_played_days_ago, play_count, rating, favorite, duration_ms and kind.
+- **Operators:** is, is_not, contains, not_contains, starts_with, gt, gte, lt, lte and between.
+- **Grouping and output:** nested AND/OR groups (max depth 4, max 64 rules), a sort and a limit.
+
+Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
+
+---
+
+## 3. Execution Cycles (Part A, 1–9)
+
+### Cycle 1: Plan doc, schema & protocol foundations
+- This document and migration 0003.
+- prism-db repo modules: `profiles`, `watch_party`, `playlists`, `reading`, `collections`, `markers`, `fingerprints`.
+- prism-core rating ranks, the smart-rule model and the new `JobType`s.
+- prism-protocol DTOs (`phase3.rs`) and the Watch Party REST + WebSocket protocol (`watch_party.rs`).
+- OpenAPI registration and regenerated TypeScript types.
+- **Verification:** `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (embedded + Docker PG16 parity, including SQL/Rust rating-rank parity), `pnpm generate:api && pnpm typecheck`.
+
+### Cycle 2: Watch Together server engine
+- A pure-Rust room state machine covering members, host vs open control, the authoritative clock, buffer barriers, seek → re-barrier, and drift computation, with property tests.
+- WS endpoint plus REST create/join/leave.
+- Permission checks for library access and profile rating ceilings.
+- **Verification:** unit and property tests, plus WS integration tests with 3 simulated members under injected latency and buffering delays. They assert no early start and correction convergence under 300 ms.
+
+### Cycle 3: Watch Together web client + multi-context Playwright
+- A `packages/player` sync controller: clock offset, rate nudge, and hard seek past the bound.
+- Watch Party UI in `VideoPlayerModal`: create/invite/join, members, buffering indicator, host controls, and minimal chat/reactions.
+- **Verification:**
+  - Vitest coverage of the controller.
+  - Playwright with 2–3 browser contexts asserting < 300 ms spread after play, pause and seek.
+  - A CDP-throttled member to prove barrier gating.
+  - A direct encrypted-S3 movie with 0 worker media bytes.
+
+### Cycle 4: Playlists, smart playlists, history/stats & loudness
+- CRUD, collaborators, Postgres rule evaluation, play-history recording, and stats.
+- A pure-Rust R128 background job and the ReplayGain preference (track/album/off).
+- Listen UI: playlists, rule builder, add-to-playlist, stats, and Web Audio gain normalization. Lyrics keep working.
+- **Verification:** rule SQL on fixtures, R128 within ±0.5 LU on synthetic tones, Vitest, and Playwright.
+
+### Cycle 5: Highlights, bookmarks, notes, bookshelves, goals & series
+- EPUB CFI-range highlights, PDF page/rect highlights, audiobook bookmarks, and a notes editor.
+- Markdown export, bookshelves, reading goals, and series progress.
+- **Verification:** Rust tests, Vitest for CFI serialization and Markdown export, and Playwright cross-context sync.
+
+### Cycle 6: Intro/credits skip
+- Synthetic season fixtures: a shared intro at varying offsets, a shared credits tail, and a chaptered file.
+- A worker job that tries chapter markers first, then cross-episode audio-fingerprint alignment.
+- Markers in DTOs, Skip Intro/Credits buttons, and an auto-skip setting.
+- **Verification:** ±1 s accuracy on fixtures, a Playwright check of the skip button, and the inode snapshot.
+
+### Cycle 7: Collections, version switcher & kids profiles
+- Collections CRUD, TMDB auto-grouping (mocked), a Collections row, and a version switcher.
+- Profiles with a rating ceiling, bitrate cap and PIN, plus a profile switcher.
+- Server-side enforcement everywhere.
+- **Verification:**
+  - Rust authorization tests: a kids profile can't list, search or play over-rating items through any endpoint.
+  - Playwright check that switching profile hides restricted items.
+
+### Cycle 8: Opt-in AcoustID & keyframe hashing
+- Pure-Rust Chromaprint-compatible fingerprints plus an AcoustID client (configurable URL, mocked).
+- Keyframe extraction with dHash/pHash.
+- An admin toggle, and candidates shown in the Pending Identify modal.
+- **Verification:** fingerprint stability across re-encodes, Hamming-distance separation, a mock AcoustID lookup, a Playwright Pending → Identify flow, and the inode check.
+
+### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
+- `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
+- It finishes with the disk-budget assertion and the full cleanup audit.
+
+---
+
+## 4. Deferred to Part B (after real-device testing)
+- Native lock-screen / Now Playing integration for Watch Party sessions (AVPlayer / ExoPlayer).
+- Native (non-WebView) player sync on iOS/Android when playing through the loopback decryptor with AVPlayer/ExoPlayer.
+- Real-device validation of Watch Party drift on mobile networks, background audio with normalization gain, and offline annotations sync.
+- Kids-profile PIN entry via native biometrics/keychain.
+
+---
+
+## 5. Part A Completion Checklist
+- [x] **Cycle 1:** PHASE_3.md, migration 0003, Phase 3 repos, protocol DTOs + Watch Party WS messages, OpenAPI/TS regenerated; embedded + Docker PG16 parity.
+- [ ] **Cycle 2:** Watch Together engine + property tests + 3-member WS latency integration tests.
+- [ ] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
+- [ ] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
+- [ ] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
+- [ ] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
+- [ ] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
+- [ ] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.
+- [ ] **Cycle 9:** `run_phase3_acceptance.sh` green, disk < 25 GB, zero leaks, clean git status.

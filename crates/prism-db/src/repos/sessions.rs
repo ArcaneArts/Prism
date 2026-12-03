@@ -157,8 +157,8 @@ pub async fn rotate_refresh_token(
 
     let new_row = sqlx::query_as::<_, SessionRow>(
         r#"
-        INSERT INTO sessions (id, family_id, user_id, refresh_token_hash, device_id, device_name, platform, relay_linkage_key_id, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        INSERT INTO sessions (id, family_id, user_id, refresh_token_hash, device_id, device_name, platform, relay_linkage_key_id, expires_at, active_profile_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, (SELECT active_profile_id FROM sessions WHERE id = $10))
         RETURNING id, family_id, user_id, device_id, device_name, platform, relay_linkage_key_id, expires_at, rotated_at, revoked_at
         "#,
     )
@@ -171,6 +171,7 @@ pub async fn rotate_refresh_token(
     .bind(&existing.platform)
     .bind(existing.relay_linkage_key_id)
     .bind(new_expires)
+    .bind(existing.id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| PrismError::Database(format!("insert rotated session failed: {e}")))?;

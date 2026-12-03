@@ -9,6 +9,59 @@ export interface components {
     schemas: {
         /** @enum {string} */
         AccessMode: "read_only" | "read_write";
+        AddPlaylistItemsRequest: {
+            item_ids: string[];
+        };
+        AnnotationDto: {
+            chapter_title?: string | null;
+            color?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description Set for tombstones returned by incremental (`since`) sync.
+             */
+            deleted_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            item_id: string;
+            kind: components["schemas"]["AnnotationKind"];
+            locator: components["schemas"]["AnnotationLocatorDto"];
+            note_markdown?: string | null;
+            selected_text?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @enum {string} */
+        AnnotationKind: "highlight" | "bookmark" | "note";
+        AnnotationListResponse: {
+            annotations: components["schemas"]["AnnotationDto"][];
+            /**
+             * Format: date-time
+             * @description Pass back as `since` for incremental sync.
+             */
+            server_time: string;
+        };
+        /** @description Where an annotation lives inside the media. */
+        AnnotationLocatorDto: {
+            cfi_range: string;
+            /** @enum {string} */
+            type: "epub_cfi";
+        } | {
+            /** Format: int32 */
+            page_number: number;
+            rects: components["schemas"]["PdfRectDto"][];
+            /** @enum {string} */
+            type: "pdf_page";
+        } | {
+            /** Format: int64 */
+            end_position_ms?: number | null;
+            /** Format: int64 */
+            position_ms: number;
+            /** @enum {string} */
+            type: "audio_time";
+        };
         ApiErrorResponse: {
             code: string;
             message: string;
@@ -59,6 +112,24 @@ export interface components {
             relay_linkage?: null | components["schemas"]["RelayLinkageBundle"];
             user: components["schemas"]["UserDto"];
         };
+        BookshelfDetailResponse: {
+            items: components["schemas"]["MediaItemSummaryDto"][];
+            shelf: components["schemas"]["BookshelfDto"];
+        };
+        BookshelfDto: {
+            description?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            item_count: number;
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        BookshelfItemRequest: {
+            /** Format: uuid */
+            item_id: string;
+        };
         BootstrapRequest: {
             display_name: string;
             password: string;
@@ -107,6 +178,31 @@ export interface components {
         };
         /** @enum {string} */
         ClientTab: "watch" | "listen" | "read" | "pending";
+        CollectionDetailResponse: {
+            collection: components["schemas"]["CollectionDto"];
+            items: components["schemas"]["MediaItemSummaryDto"][];
+        };
+        CollectionDto: {
+            /** Format: uuid */
+            backdrop_artifact_id?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            item_count: number;
+            /** @description `manual` or `tmdb`. */
+            kind: string;
+            name: string;
+            overview?: string | null;
+            /** Format: uuid */
+            poster_artifact_id?: string | null;
+            tmdb_collection_id?: string | null;
+        };
+        CollectionItemRequest: {
+            /** Format: uuid */
+            item_id: string;
+            /** Format: int32 */
+            position?: number | null;
+        };
         CompleteUploadPartDto: {
             etag: string;
             /** Format: int32 */
@@ -118,6 +214,14 @@ export interface components {
         };
         /** @enum {string} */
         ContentType: "mixed" | "movies" | "tv" | "music" | "audiobooks" | "podcasts" | "ebooks";
+        CreateAnnotationRequest: {
+            chapter_title?: string | null;
+            color?: string | null;
+            kind: components["schemas"]["AnnotationKind"];
+            locator: components["schemas"]["AnnotationLocatorDto"];
+            note_markdown?: string | null;
+            selected_text?: string | null;
+        };
         CreateLibraryRequest: {
             content_type: components["schemas"]["ContentType"];
             /** Format: uuid */
@@ -139,6 +243,17 @@ export interface components {
             start_position_ms?: number | null;
             /** Format: int32 */
             subtitle_stream_index?: number | null;
+        };
+        CreatePlaylistRequest: {
+            description?: string | null;
+            item_ids?: string[];
+            kind: components["schemas"]["PlaylistKind"];
+            name: string;
+            /** Format: int32 */
+            smart_limit?: number | null;
+            smart_rules?: null | components["schemas"]["SmartRuleGroup"];
+            smart_sort?: null | components["schemas"]["SmartSort"];
+            visibility?: null | components["schemas"]["PlaylistVisibility"];
         };
         CreateSourceRequest: {
             access_mode: components["schemas"]["AccessMode"];
@@ -183,6 +298,16 @@ export interface components {
             password: string;
             username: string;
         };
+        CreateWatchPartyRequest: {
+            control_mode?: null | components["schemas"]["WatchPartyControlMode"];
+            /** Format: uuid */
+            item_id: string;
+            /** Format: uuid */
+            media_file_id?: string | null;
+            name?: string | null;
+            /** Format: int64 */
+            start_position_ms?: number | null;
+        };
         CreditDto: {
             character_or_note?: string | null;
             name: string;
@@ -219,6 +344,31 @@ export interface components {
             spine_count?: number | null;
             toc: components["schemas"]["TocEntryDto"][];
         };
+        /** @description Restrictions in force for the current request (for UI hints; enforcement is server-side). */
+        EffectiveRestrictionsDto: {
+            allow_unrated: boolean;
+            /** Format: int64 */
+            max_bitrate_bps?: number | null;
+            max_content_rating?: string | null;
+            /** Format: uuid */
+            profile_id?: string | null;
+        };
+        FeatureSettingsDto: {
+            acoustid_api_key?: string | null;
+            /** @description Overrides the AcoustID API base URL (tests / self-hosted mirrors). */
+            acoustid_base_url?: string | null;
+            /** @description Pure-Rust Chromaprint fingerprints + AcoustID lookups for unidentified audio. */
+            acoustid_enabled: boolean;
+            intro_detection_enabled: boolean;
+            /** @description Keyframe perceptual hashing for unidentified video. */
+            keyframe_hashing_enabled: boolean;
+            loudness_analysis_enabled: boolean;
+            tmdb_collection_grouping_enabled: boolean;
+        };
+        /** @enum {string} */
+        GoalMetric: "books" | "pages" | "minutes";
+        /** @enum {string} */
+        GoalPeriod: "day" | "week" | "month" | "year";
         /** @enum {string} */
         IdentificationState: "pending" | "matched" | "uncategorized" | "manual";
         IdentifyCandidateDto: {
@@ -263,8 +413,35 @@ export interface components {
             candidates: components["schemas"]["IdentifyCandidateDto"][];
             confident_match?: null | components["schemas"]["IdentifyCandidateDto"];
         };
+        IdentifySuggestionDto: {
+            /** Format: float */
+            confidence: number;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Human-readable reason (e.g. "AcoustID score 0.97", "12/12 keyframes within 6 bits"). */
+            evidence: string;
+            external_id: string;
+            item_kind: components["schemas"]["ItemKind"];
+            /** @description `acoustid` or `keyframe_hash`. */
+            provider: string;
+            title: string;
+            /** Format: int32 */
+            year?: number | null;
+        };
+        IdentifySuggestionsResponse: {
+            /** @description Whether a fingerprint job is queued/running for this object. */
+            analysis_pending: boolean;
+            /** Format: uuid */
+            source_object_id: string;
+            suggestions: components["schemas"]["IdentifySuggestionDto"][];
+        };
         /** @enum {string} */
         ItemKind: "movie" | "series" | "season" | "episode" | "artist" | "album" | "track" | "audiobook" | "podcast_show" | "podcast_episode" | "ebook" | "unclassified_video" | "unclassified_audio" | "unclassified_ebook" | "unknown";
+        ItemRatingDto: {
+            favorite: boolean;
+            /** Format: int32 */
+            rating?: number | null;
+        };
         JobDto: {
             /** Format: int32 */
             attempts: number;
@@ -285,7 +462,10 @@ export interface components {
         /** @enum {string} */
         JobState: "queued" | "running" | "succeeded" | "failed";
         /** @enum {string} */
-        JobType: "scan_source" | "probe_object" | "identify_item" | "enrich_metadata" | "generate_trickplay" | "cleanup_uploads";
+        JobType: "scan_source" | "probe_object" | "identify_item" | "enrich_metadata" | "generate_trickplay" | "cleanup_uploads" | "analyze_loudness" | "detect_intro_credits" | "fingerprint_audio" | "hash_keyframes" | "group_collections";
+        JoinWatchPartyRequest: {
+            invite_code: string;
+        };
         /** @enum {string} */
         LibraryAccessLevel: "read" | "read_write";
         LibraryDto: {
@@ -320,6 +500,18 @@ export interface components {
             recent_audiobooks: components["schemas"]["MediaItemSummaryDto"][];
             recent_tracks: components["schemas"]["MediaItemSummaryDto"][];
         };
+        ListeningStatsResponse: {
+            /** Format: int64 */
+            minutes_listened: number;
+            /** @description `week`, `month`, `year` or `all`. */
+            range: string;
+            /** Format: date-time */
+            since: string;
+            top_artists: components["schemas"]["TopEntryDto"][];
+            top_tracks: components["schemas"]["TopEntryDto"][];
+            /** Format: int64 */
+            tracks_played: number;
+        };
         LoginRequest: {
             device_id: string;
             device_name: string;
@@ -327,6 +519,20 @@ export interface components {
             platform: components["schemas"]["Platform"];
             username: string;
         };
+        LoudnessDto: {
+            /** Format: float */
+            album_gain_db?: number | null;
+            /** Format: float */
+            integrated_lufs?: number | null;
+            /** @description `tags` (ReplayGain tags) or `r128` (measured by the worker). */
+            method: string;
+            /** Format: float */
+            track_gain_db?: number | null;
+            /** Format: float */
+            true_peak_dbtp?: number | null;
+        };
+        /** @enum {string} */
+        MarkerType: "intro" | "credits" | "recap" | "preview";
         MediaFileDto: {
             audio_codec?: string | null;
             /** Format: int64 */
@@ -413,6 +619,30 @@ export interface components {
             /** Format: int32 */
             year?: number | null;
         };
+        MediaMarkerDto: {
+            /** Format: float */
+            confidence: number;
+            /** Format: int64 */
+            end_ms: number;
+            marker_type: components["schemas"]["MarkerType"];
+            /** @description `chapter`, `fingerprint` or `manual`. */
+            source: string;
+            /** Format: int64 */
+            start_ms: number;
+        };
+        PdfRectDto: {
+            /** Format: float */
+            height: number;
+            /** Format: float */
+            width: number;
+            /**
+             * Format: float
+             * @description Normalized 0..1 page coordinates.
+             */
+            x: number;
+            /** Format: float */
+            y: number;
+        };
         PendingObjectDto: {
             detected_kind: components["schemas"]["DetectedKind"];
             /** Format: date-time */
@@ -434,6 +664,27 @@ export interface components {
         };
         /** @enum {string} */
         Platform: "web" | "desktop" | "ios" | "android" | "tv";
+        PlayHistoryEntryDto: {
+            completed: boolean;
+            context: string;
+            /** Format: date-time */
+            ended_at: string;
+            /** Format: uuid */
+            id: string;
+            item: components["schemas"]["MediaItemSummaryDto"];
+            /** Format: int32 */
+            pages_read: number;
+            /** Format: int64 */
+            played_ms: number;
+            /** Format: date-time */
+            started_at: string;
+        };
+        PlaybackPreferencesDto: {
+            auto_skip_credits: boolean;
+            auto_skip_intro: boolean;
+            /** @description `track`, `album` or `off`. */
+            normalization: string;
+        };
         PlaybackSessionResponse: {
             decision_reason: string;
             decryption?: null | components["schemas"]["S3DecryptionParamsDto"];
@@ -449,6 +700,57 @@ export interface components {
             stream_url: string;
             subtitles: components["schemas"]["SubtitleTrackDto"][];
         };
+        PlaylistCollaboratorDto: {
+            can_edit: boolean;
+            display_name: string;
+            /** Format: uuid */
+            user_id: string;
+            username: string;
+        };
+        PlaylistDetailResponse: {
+            entries: components["schemas"]["PlaylistEntryDto"][];
+            playlist: components["schemas"]["PlaylistDto"];
+        };
+        PlaylistDto: {
+            can_edit: boolean;
+            collaborators: components["schemas"]["PlaylistCollaboratorDto"][];
+            description?: string | null;
+            /** Format: uuid */
+            id: string;
+            is_owner: boolean;
+            /** Format: int64 */
+            item_count: number;
+            kind: components["schemas"]["PlaylistKind"];
+            name: string;
+            owner_display_name: string;
+            /** Format: uuid */
+            owner_user_id: string;
+            /** Format: int32 */
+            smart_limit?: number | null;
+            smart_rules?: null | components["schemas"]["SmartRuleGroup"];
+            smart_sort?: null | components["schemas"]["SmartSort"];
+            /** Format: int64 */
+            total_duration_ms: number;
+            /** Format: date-time */
+            updated_at: string;
+            visibility: components["schemas"]["PlaylistVisibility"];
+        };
+        PlaylistEntryDto: {
+            /** Format: uuid */
+            added_by_user_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Entry id (manual playlists); `None` for smart playlist results.
+             */
+            entry_id?: string | null;
+            item: components["schemas"]["MediaItemSummaryDto"];
+            /** Format: int32 */
+            position: number;
+        };
+        /** @enum {string} */
+        PlaylistKind: "manual" | "smart";
+        /** @enum {string} */
+        PlaylistVisibility: "private" | "shared" | "public";
         PodcastEpisodeMetaDto: {
             /** Format: int32 */
             episode_number?: number | null;
@@ -468,6 +770,27 @@ export interface components {
         };
         /** @enum {string} */
         ProcessingState: "discovered" | "probing" | "identifying" | "ready" | "uncategorized" | "failed";
+        ProfileDto: {
+            allow_unrated: boolean;
+            auto_skip_credits: boolean;
+            auto_skip_intro: boolean;
+            avatar?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            has_pin: boolean;
+            /** Format: uuid */
+            id: string;
+            is_kids: boolean;
+            /** Format: int64 */
+            max_bitrate_bps?: number | null;
+            max_content_rating?: string | null;
+            name: string;
+        };
+        ProfileListResponse: {
+            /** Format: uuid */
+            active_profile_id?: string | null;
+            profiles: components["schemas"]["ProfileDto"][];
+        };
         ProgressDto: {
             completed: boolean;
             ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
@@ -498,6 +821,27 @@ export interface components {
             recent_epubs: components["schemas"]["MediaItemSummaryDto"][];
             recent_pdfs: components["schemas"]["MediaItemSummaryDto"][];
         };
+        ReadingGoalDto: {
+            /** Format: int64 */
+            current: number;
+            /** Format: uuid */
+            id: string;
+            metric: components["schemas"]["GoalMetric"];
+            period: components["schemas"]["GoalPeriod"];
+            /** Format: date-time */
+            period_start: string;
+            /** Format: int32 */
+            target: number;
+        };
+        RecordReadingSessionRequest: {
+            completed?: boolean;
+            /** Format: uuid */
+            item_id: string;
+            /** Format: int32 */
+            pages_read?: number;
+            /** Format: int64 */
+            played_ms?: number;
+        };
         RefreshRequest: {
             refresh_token: string;
         };
@@ -512,6 +856,9 @@ export interface components {
             enabled: boolean;
             relay_url?: string | null;
             worker_secret?: string | null;
+        };
+        ReorderPlaylistRequest: {
+            entry_ids: string[];
         };
         S3DecryptionParamsDto: {
             /** Format: int32 */
@@ -528,6 +875,30 @@ export interface components {
         };
         /** @enum {string} */
         S3FilenameMode: "plaintext" | "object_id";
+        SelectProfileRequest: {
+            pin?: string | null;
+            /**
+             * Format: uuid
+             * @description `None` switches back to the account's main (unrestricted) profile.
+             */
+            profile_id?: string | null;
+        };
+        SeriesProgressDto: {
+            /** Format: int64 */
+            completed_items: number;
+            /** Format: int64 */
+            in_progress_items: number;
+            /** @description `ebook` or `audiobook`. */
+            kind: string;
+            /** Format: uuid */
+            next_item_id?: string | null;
+            next_item_title?: string | null;
+            /** Format: float */
+            next_series_index?: number | null;
+            series_name: string;
+            /** Format: int64 */
+            total_items: number;
+        };
         ServerEvent: {
             filename: string;
             relative_path: string;
@@ -593,6 +964,23 @@ export interface components {
             connected: boolean;
             /** @enum {string} */
             type: "relay_status";
+        } | {
+            /** Format: uuid */
+            item_id: string;
+            /** @enum {string} */
+            type: "annotations_changed";
+            /** Format: uuid */
+            user_id: string;
+        } | {
+            /** Format: uuid */
+            playlist_id: string;
+            /** @enum {string} */
+            type: "playlist_changed";
+        } | {
+            /** Format: uuid */
+            item_id: string;
+            /** @enum {string} */
+            type: "markers_updated";
         };
         ServerInfoResponse: {
             display_name: string;
@@ -603,9 +991,62 @@ export interface components {
             version: string;
             worker_id: string;
         };
+        SetCollaboratorRequest: {
+            can_edit: boolean;
+            /** @description Username (case-insensitive) of another user on this worker. */
+            username: string;
+        };
+        SetItemRatingRequest: {
+            favorite?: boolean | null;
+            /**
+             * Format: int32
+             * @description 0–5 stars; omit to leave unchanged.
+             */
+            rating?: number | null;
+        };
+        SetMarkerRequest: {
+            /** Format: int64 */
+            end_ms: number;
+            marker_type: components["schemas"]["MarkerType"];
+            /** Format: int64 */
+            start_ms: number;
+        };
         SetUserPermissionsRequest: {
             permissions: components["schemas"]["UserLibraryPermissionDto"][];
         };
+        /** @enum {string} */
+        SmartField: "title" | "genre" | "artist" | "album" | "year" | "added_days_ago" | "last_played_days_ago" | "play_count" | "rating" | "favorite" | "duration_ms" | "kind";
+        /** @enum {string} */
+        SmartMatch: "all" | "any";
+        /** @enum {string} */
+        SmartOperator: "is" | "is_not" | "contains" | "not_contains" | "starts_with" | "gt" | "gte" | "lt" | "lte" | "between";
+        /** @description Preview a smart rule set without saving it. */
+        SmartPlaylistPreviewRequest: {
+            /** Format: int32 */
+            limit?: number | null;
+            rules: components["schemas"]["SmartRuleGroup"];
+            sort?: null | components["schemas"]["SmartSort"];
+        };
+        SmartRange: {
+            /** Format: double */
+            max: number;
+            /** Format: double */
+            min: number;
+        };
+        SmartRule: {
+            field: components["schemas"]["SmartField"];
+            operator: components["schemas"]["SmartOperator"];
+            value: components["schemas"]["SmartValue"];
+        };
+        /** @description An AND (`all`) / OR (`any`) group of rules and nested groups. */
+        SmartRuleGroup: {
+            groups?: components["schemas"]["SmartRuleGroup"][];
+            match_mode?: components["schemas"]["SmartMatch"];
+            rules?: components["schemas"]["SmartRule"][];
+        };
+        /** @enum {string} */
+        SmartSort: "title_asc" | "artist_asc" | "year_desc" | "year_asc" | "added_desc" | "play_count_desc" | "last_played_desc" | "rating_desc" | "duration_asc" | "random";
+        SmartValue: boolean | number | string | components["schemas"]["SmartRange"];
         SourceDto: {
             access_mode: components["schemas"]["AccessMode"];
             canonical_locator: string;
@@ -659,8 +1100,40 @@ export interface components {
             page_number?: number | null;
             title: string;
         };
+        TopEntryDto: {
+            /** Format: uuid */
+            item_id?: string | null;
+            label: string;
+            /** Format: int64 */
+            play_count: number;
+            /** Format: int64 */
+            played_ms: number;
+        };
+        UpdateAnnotationRequest: {
+            color?: string | null;
+            kind?: null | components["schemas"]["AnnotationKind"];
+            note_markdown?: string | null;
+        };
+        UpdateFeatureSettingsRequest: {
+            acoustid_api_key?: string | null;
+            acoustid_base_url?: string | null;
+            acoustid_enabled?: boolean | null;
+            intro_detection_enabled?: boolean | null;
+            keyframe_hashing_enabled?: boolean | null;
+            loudness_analysis_enabled?: boolean | null;
+            tmdb_collection_grouping_enabled?: boolean | null;
+        };
         UpdateLibrarySourcesRequest: {
             sources: components["schemas"]["LibrarySourceAttachmentDto"][];
+        };
+        UpdatePlaylistRequest: {
+            description?: string | null;
+            name?: string | null;
+            /** Format: int32 */
+            smart_limit?: number | null;
+            smart_rules?: null | components["schemas"]["SmartRuleGroup"];
+            smart_sort?: null | components["schemas"]["SmartSort"];
+            visibility?: null | components["schemas"]["PlaylistVisibility"];
         };
         UpdateProgressRequest: {
             completed?: boolean | null;
@@ -703,6 +1176,32 @@ export interface components {
         };
         /** @enum {string} */
         UploadState: "pending" | "uploading" | "finalizing" | "completed" | "aborted" | "failed";
+        UpsertBookshelfRequest: {
+            description?: string | null;
+            name: string;
+        };
+        UpsertCollectionRequest: {
+            item_ids?: string[];
+            name: string;
+            overview?: string | null;
+        };
+        UpsertProfileRequest: {
+            allow_unrated?: boolean | null;
+            avatar?: string | null;
+            is_kids?: boolean;
+            /** Format: int64 */
+            max_bitrate_bps?: number | null;
+            max_content_rating?: string | null;
+            name: string;
+            /** @description 4–8 digit PIN; empty string clears it. Omit to leave unchanged. */
+            pin?: string | null;
+        };
+        UpsertReadingGoalRequest: {
+            metric: components["schemas"]["GoalMetric"];
+            period: components["schemas"]["GoalPeriod"];
+            /** Format: int32 */
+            target: number;
+        };
         UserDto: {
             content_rating_limit?: string | null;
             /** Format: date-time */
@@ -734,6 +1233,207 @@ export interface components {
             recent_video_podcasts?: components["schemas"]["MediaItemSummaryDto"][];
             up_next: components["schemas"]["MediaItemSummaryDto"][];
         };
+        WatchPartyChatDto: {
+            /** Format: date-time */
+            created_at: string;
+            display_name: string;
+            /** Format: uuid */
+            id: string;
+            /** @description `chat` or `reaction`. */
+            kind: string;
+            /** Format: int64 */
+            position_ms?: number | null;
+            text: string;
+            /** Format: uuid */
+            user_id: string;
+        };
+        /** @description Messages a client sends over the Watch Party WebSocket. */
+        WatchPartyClientMessage: {
+            /** Format: int64 */
+            client_time_ms: number;
+            /** @enum {string} */
+            type: "ping";
+        } | {
+            /** Format: int64 */
+            epoch: number;
+            /** Format: int64 */
+            position_ms: number;
+            ready: boolean;
+            /** @enum {string} */
+            type: "buffer_state";
+        } | {
+            /** Format: float */
+            playback_rate: number;
+            playing: boolean;
+            /** Format: int64 */
+            position_ms: number;
+            /**
+             * Format: int64
+             * @description Server time the client believes this sample was taken at (after clock-offset correction).
+             */
+            sampled_server_time_ms: number;
+            /** @enum {string} */
+            type: "report";
+        } | {
+            /** @enum {string} */
+            type: "play";
+        } | {
+            /** Format: int64 */
+            position_ms?: number | null;
+            /** @enum {string} */
+            type: "pause";
+        } | {
+            /** Format: int64 */
+            position_ms: number;
+            /** @enum {string} */
+            type: "seek";
+        } | {
+            mode: components["schemas"]["WatchPartyControlMode"];
+            /** @enum {string} */
+            type: "set_control_mode";
+        } | {
+            /** @enum {string} */
+            type: "transfer_host";
+            /** Format: uuid */
+            user_id: string;
+        } | {
+            text: string;
+            /** @enum {string} */
+            type: "chat";
+        } | {
+            emoji: string;
+            /** @enum {string} */
+            type: "reaction";
+        } | {
+            /** @enum {string} */
+            type: "ended";
+        };
+        /** @enum {string} */
+        WatchPartyControlMode: "host_only" | "open";
+        WatchPartyMemberDto: {
+            /** @description Connected over WebSocket right now. */
+            connected: boolean;
+            display_name: string;
+            /** Format: int64 */
+            drift_ms?: number | null;
+            /** Format: date-time */
+            joined_at: string;
+            /**
+             * Format: int64
+             * @description Last reported position / drift (for the member list buffering indicator).
+             */
+            last_position_ms?: number | null;
+            /** @description Ready for the current barrier epoch. */
+            ready: boolean;
+            role: components["schemas"]["WatchPartyRole"];
+            /** Format: uuid */
+            user_id: string;
+        };
+        /** @enum {string} */
+        WatchPartyRole: "host" | "member";
+        WatchPartyRoomDto: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            invite_code: string;
+            /** Format: uuid */
+            item_id: string;
+            item_title: string;
+            /** Format: uuid */
+            media_file_id?: string | null;
+            members: components["schemas"]["WatchPartyMemberDto"][];
+            name: string;
+            state: components["schemas"]["WatchPartyStateDto"];
+            /** @description Relative WebSocket path (append `?access_token=`). */
+            ws_path: string;
+        };
+        /** @description Messages the server sends over the Watch Party WebSocket. */
+        WatchPartyServerMessage: {
+            recent_chat: components["schemas"]["WatchPartyChatDto"][];
+            room: components["schemas"]["WatchPartyRoomDto"];
+            /** Format: int64 */
+            server_time_ms: number;
+            /** @enum {string} */
+            type: "welcome";
+            /** Format: uuid */
+            you: string;
+        } | {
+            /** Format: int64 */
+            client_time_ms: number;
+            /** Format: int64 */
+            server_time_ms: number;
+            /** @enum {string} */
+            type: "pong";
+        } | {
+            /** Format: int64 */
+            server_time_ms: number;
+            state: components["schemas"]["WatchPartyStateDto"];
+            /** @enum {string} */
+            type: "state";
+        } | {
+            members: components["schemas"]["WatchPartyMemberDto"][];
+            /** @enum {string} */
+            type: "members";
+        } | {
+            /** Format: int64 */
+            drift_ms: number;
+            /** Format: int64 */
+            hard_seek_to_ms?: number | null;
+            /** Format: float */
+            playback_rate: number;
+            /** @enum {string} */
+            type: "correction";
+        } | {
+            message: components["schemas"]["WatchPartyChatDto"];
+            /** @enum {string} */
+            type: "chat";
+        } | {
+            code: string;
+            message: string;
+            /** @enum {string} */
+            type: "error";
+        } | {
+            reason: string;
+            /** @enum {string} */
+            type: "closed";
+        };
+        /** @description Authoritative playback state of a room. */
+        WatchPartyStateDto: {
+            /**
+             * Format: int64
+             * @description Server wall-clock (Unix ms) the position is anchored to. While playing it may be slightly
+             *     in the future: the coordinated start instant after a barrier.
+             */
+            anchor_server_time_ms: number;
+            /**
+             * Format: int64
+             * @description Increments on every new buffer barrier (start / resume / seek).
+             */
+            barrier_epoch: number;
+            control_mode: components["schemas"]["WatchPartyControlMode"];
+            /** Format: uuid */
+            host_user_id: string;
+            /** Format: float */
+            playback_rate: number;
+            /**
+             * Format: int64
+             * @description Media position at `anchor_server_time_ms`.
+             */
+            position_ms: number;
+            /** @description Whether playback resumes automatically once the current barrier completes. */
+            resume_after_barrier: boolean;
+            status: components["schemas"]["WatchPartyStatus"];
+            /**
+             * Format: int64
+             * @description Monotonic version, bumped on every state change.
+             */
+            version: number;
+            /** @description Members the current barrier is still waiting for. */
+            waiting_for: string[];
+        };
+        /** @enum {string} */
+        WatchPartyStatus: "idle" | "buffering" | "playing" | "paused" | "ended" | "closed";
     };
     responses: never;
     parameters: never;

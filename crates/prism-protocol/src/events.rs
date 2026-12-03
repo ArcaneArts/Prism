@@ -47,6 +47,19 @@ pub enum ServerEvent {
     RelayStatus {
         connected: bool,
     },
+    /// A user's highlights / bookmarks / notes for an item changed (cross-device sync).
+    AnnotationsChanged {
+        user_id: Uuid,
+        item_id: Uuid,
+    },
+    /// A playlist's metadata or entries changed (collaborative editing).
+    PlaylistChanged {
+        playlist_id: Uuid,
+    },
+    /// Intro / credits markers were (re)detected for an item.
+    MarkersUpdated {
+        item_id: Uuid,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

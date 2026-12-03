@@ -1,0 +1,378 @@
+//! Highlights / bookmarks / notes, bookshelves, reading goals and series progress.
+
+use chrono::{DateTime, Utc};
+use prism_core::{PrismError, Result};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+use super::db_err;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct AnnotationRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub profile_id: Option<Uuid>,
+    pub item_id: Uuid,
+    pub kind: String,
+    pub locator_type: String,
+    pub cfi_range: Option<String>,
+    pub page_number: Option<i32>,
+    pub rects: serde_json::Value,
+    pub position_ms: Option<i64>,
+    pub end_position_ms: Option<i64>,
+    pub chapter_title: Option<String>,
+    pub selected_text: Option<String>,
+    pub note_markdown: Option<String>,
+    pub color: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AnnotationInput<'a> {
+    pub kind: &'a str,
+    pub locator_type: &'a str,
+    pub cfi_range: Option<&'a str>,
+    pub page_number: Option<i32>,
+    pub rects: Option<&'a serde_json::Value>,
+    pub position_ms: Option<i64>,
+    pub end_position_ms: Option<i64>,
+    pub chapter_title: Option<&'a str>,
+    pub selected_text: Option<&'a str>,
+    pub note_markdown: Option<&'a str>,
+    pub color: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct BookshelfRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub name: String,
+    pub description: Option<String>,
+    pub sort_order: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ReadingGoalRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub metric: String,
+    pub period: String,
+    pub target: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SeriesProgressRow {
+    pub series_name: String,
+    pub kind: String,
+    pub total_items: i64,
+    pub completed_items: i64,
+    pub in_progress_items: i64,
+    pub next_item_id: Option<Uuid>,
+    pub next_item_title: Option<String>,
+    pub next_series_index: Option<f32>,
+}
+
+const ANNOTATION_COLS: &str = "id, user_id, profile_id, item_id, kind, locator_type, cfi_range, page_number, rects, \
+    position_ms, end_position_ms, chapter_title, selected_text, note_markdown, color, created_at, updated_at, deleted_at";
+
+pub async fn create_annotation(
+    pool: &PgPool,
+    user_id: Uuid,
+    profile_id: Option<Uuid>,
+    item_id: Uuid,
+    input: &AnnotationInput<'_>,
+) -> Result<AnnotationRow> {
+    let empty = serde_json::json!([]);
+    sqlx::query_as::<_, AnnotationRow>(&format!(
+        "INSERT INTO annotations (id, user_id, profile_id, item_id, kind, locator_type, cfi_range, page_number, rects,
+                                  position_ms, end_position_ms, chapter_title, selected_text, note_markdown, color)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         RETURNING {ANNOTATION_COLS}"
+    ))
+    .bind(prism_core::new_id())
+    .bind(user_id)
+    .bind(profile_id)
+    .bind(item_id)
+    .bind(input.kind)
+    .bind(input.locator_type)
+    .bind(input.cfi_range)
+    .bind(input.page_number)
+    .bind(input.rects.unwrap_or(&empty))
+    .bind(input.position_ms)
+    .bind(input.end_position_ms)
+    .bind(input.chapter_title)
+    .bind(input.selected_text)
+    .bind(input.note_markdown)
+    .bind(input.color)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err("create_annotation"))
+}
+
+/// Updates the editable fields (note, colour, kind) of the caller's own annotation.
+pub async fn update_annotation(
+    pool: &PgPool,
+    user_id: Uuid,
+    annotation_id: Uuid,
+    kind: Option<&str>,
+    note_markdown: Option<&str>,
+    color: Option<&str>,
+) -> Result<AnnotationRow> {
+    sqlx::query_as::<_, AnnotationRow>(&format!(
+        "UPDATE annotations SET kind = COALESCE($3, kind), note_markdown = COALESCE($4, note_markdown),
+             color = COALESCE($5, color), updated_at = NOW()
+         WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING {ANNOTATION_COLS}"
+    ))
+    .bind(annotation_id)
+    .bind(user_id)
+    .bind(kind)
+    .bind(note_markdown)
+    .bind(color)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("update_annotation"))?
+    .ok_or_else(|| PrismError::NotFound(format!("annotation {annotation_id}")))
+}
+
+/// Soft-deletes (tombstones) so other devices syncing with `since` learn about the deletion.
+pub async fn delete_annotation(pool: &PgPool, user_id: Uuid, annotation_id: Uuid) -> Result<()> {
+    let res = sqlx::query(
+        "UPDATE annotations SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(annotation_id)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .map_err(db_err("delete_annotation"))?;
+    if res.rows_affected() == 0 {
+        return Err(PrismError::NotFound(format!("annotation {annotation_id}")));
+    }
+    Ok(())
+}
+
+/// Annotations for an item. With `since`, returns everything changed after it (including
+/// tombstones) for incremental cross-device sync; without, only live annotations.
+pub async fn list_annotations(
+    pool: &PgPool,
+    user_id: Uuid,
+    item_id: Uuid,
+    since: Option<DateTime<Utc>>,
+) -> Result<Vec<AnnotationRow>> {
+    sqlx::query_as::<_, AnnotationRow>(&format!(
+        "SELECT {ANNOTATION_COLS} FROM annotations
+         WHERE user_id = $1 AND item_id = $2
+           AND (($3::timestamptz IS NULL AND deleted_at IS NULL) OR ($3::timestamptz IS NOT NULL AND updated_at > $3))
+         ORDER BY COALESCE(page_number, 0), COALESCE(position_ms, 0), cfi_range, created_at"
+    ))
+    .bind(user_id)
+    .bind(item_id)
+    .bind(since)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list_annotations"))
+}
+
+// ---- Bookshelves -------------------------------------------------------------------------------
+
+const SHELF_SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, b.sort_order, b.created_at, b.updated_at,
+    (SELECT COUNT(*) FROM bookshelf_items bi WHERE bi.bookshelf_id = b.id) AS item_count FROM bookshelves b";
+
+pub async fn create_bookshelf(pool: &PgPool, user_id: Uuid, name: &str, description: Option<&str>) -> Result<BookshelfRow> {
+    let id = prism_core::new_id();
+    sqlx::query(
+        "INSERT INTO bookshelves (id, user_id, name, description, sort_order)
+         VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM bookshelves WHERE user_id = $2))",
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(name.trim())
+    .bind(description)
+    .execute(pool)
+    .await
+    .map_err(db_err("create_bookshelf"))?;
+    get_bookshelf(pool, id).await?.ok_or_else(|| PrismError::Database("bookshelf vanished".into()))
+}
+
+pub async fn rename_bookshelf(pool: &PgPool, shelf_id: Uuid, name: &str, description: Option<&str>) -> Result<()> {
+    sqlx::query("UPDATE bookshelves SET name = $2, description = $3, updated_at = NOW() WHERE id = $1")
+        .bind(shelf_id)
+        .bind(name.trim())
+        .bind(description)
+        .execute(pool)
+        .await
+        .map_err(db_err("rename_bookshelf"))?;
+    Ok(())
+}
+
+pub async fn get_bookshelf(pool: &PgPool, shelf_id: Uuid) -> Result<Option<BookshelfRow>> {
+    sqlx::query_as::<_, BookshelfRow>(&format!("{SHELF_SELECT} WHERE b.id = $1"))
+        .bind(shelf_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err("get_bookshelf"))
+}
+
+pub async fn list_bookshelves(pool: &PgPool, user_id: Uuid) -> Result<Vec<BookshelfRow>> {
+    sqlx::query_as::<_, BookshelfRow>(&format!("{SHELF_SELECT} WHERE b.user_id = $1 ORDER BY b.sort_order, b.name"))
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err("list_bookshelves"))
+}
+
+pub async fn delete_bookshelf(pool: &PgPool, shelf_id: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM bookshelves WHERE id = $1")
+        .bind(shelf_id)
+        .execute(pool)
+        .await
+        .map_err(db_err("delete_bookshelf"))?;
+    Ok(())
+}
+
+pub async fn add_to_bookshelf(pool: &PgPool, shelf_id: Uuid, item_id: Uuid) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO bookshelf_items (bookshelf_id, item_id, position)
+         VALUES ($1, $2, (SELECT COALESCE(MAX(position) + 1, 0) FROM bookshelf_items WHERE bookshelf_id = $1))
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(shelf_id)
+    .bind(item_id)
+    .execute(pool)
+    .await
+    .map_err(db_err("add_to_bookshelf"))?;
+    Ok(())
+}
+
+pub async fn remove_from_bookshelf(pool: &PgPool, shelf_id: Uuid, item_id: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM bookshelf_items WHERE bookshelf_id = $1 AND item_id = $2")
+        .bind(shelf_id)
+        .bind(item_id)
+        .execute(pool)
+        .await
+        .map_err(db_err("remove_from_bookshelf"))?;
+    Ok(())
+}
+
+pub async fn list_bookshelf_item_ids(pool: &PgPool, shelf_id: Uuid) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT item_id FROM bookshelf_items WHERE bookshelf_id = $1 ORDER BY position, added_at")
+        .bind(shelf_id)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err("list_bookshelf_item_ids"))
+}
+
+// ---- Reading goals -----------------------------------------------------------------------------
+
+pub async fn upsert_goal(pool: &PgPool, user_id: Uuid, metric: &str, period: &str, target: i32) -> Result<ReadingGoalRow> {
+    sqlx::query_as::<_, ReadingGoalRow>(
+        "INSERT INTO reading_goals (id, user_id, metric, period, target) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, metric, period) DO UPDATE SET target = EXCLUDED.target, updated_at = NOW()
+         RETURNING id, user_id, metric, period, target, created_at, updated_at",
+    )
+    .bind(prism_core::new_id())
+    .bind(user_id)
+    .bind(metric)
+    .bind(period)
+    .bind(target)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err("upsert_goal"))
+}
+
+pub async fn list_goals(pool: &PgPool, user_id: Uuid) -> Result<Vec<ReadingGoalRow>> {
+    sqlx::query_as::<_, ReadingGoalRow>(
+        "SELECT id, user_id, metric, period, target, created_at, updated_at FROM reading_goals
+         WHERE user_id = $1 ORDER BY metric, period",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list_goals"))
+}
+
+pub async fn delete_goal(pool: &PgPool, user_id: Uuid, goal_id: Uuid) -> Result<()> {
+    sqlx::query("DELETE FROM reading_goals WHERE id = $1 AND user_id = $2")
+        .bind(goal_id)
+        .bind(user_id)
+        .execute(pool)
+        .await
+        .map_err(db_err("delete_goal"))?;
+    Ok(())
+}
+
+/// Progress for a goal over its current period window, computed from play history (reading
+/// sessions log pages & minutes; finishing a book logs a completion).
+pub async fn goal_progress(pool: &PgPool, user_id: Uuid, metric: &str, period: &str) -> Result<(i64, DateTime<Utc>)> {
+    let since: DateTime<Utc> = sqlx::query_scalar("SELECT date_trunc($1, NOW())")
+        .bind(period)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err("goal_progress"))?;
+    let value: i64 = match metric {
+        "books" => sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT item_id)::BIGINT FROM play_history
+             WHERE user_id = $1 AND completed AND item_kind IN ('ebook', 'audiobook') AND ended_at >= $2",
+        ),
+        "pages" => sqlx::query_scalar(
+            "SELECT COALESCE(SUM(pages_read), 0)::BIGINT FROM play_history WHERE user_id = $1 AND ended_at >= $2",
+        ),
+        "minutes" => sqlx::query_scalar(
+            "SELECT (COALESCE(SUM(played_ms), 0) / 60000)::BIGINT FROM play_history
+             WHERE user_id = $1 AND item_kind IN ('ebook', 'audiobook') AND ended_at >= $2",
+        ),
+        other => return Err(PrismError::BadRequest(format!("unknown goal metric '{other}'"))),
+    }
+    .bind(user_id)
+    .bind(since)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err("goal_progress"))?;
+    Ok((value, since))
+}
+
+// ---- Series progress ---------------------------------------------------------------------------
+
+/// Per-series completion for ebooks and audiobooks the user can access, plus the next unfinished
+/// entry (lowest series index not completed).
+pub async fn series_progress(pool: &PgPool, user_id: Uuid, library_ids: &[Uuid]) -> Result<Vec<SeriesProgressRow>> {
+    sqlx::query_as::<_, SeriesProgressRow>(
+        "WITH entries AS (
+            SELECT e.series_name, 'ebook' AS kind, e.series_index, i.id, i.title, i.sort_title
+            FROM ebook_details e JOIN media_items i ON i.id = e.item_id
+            WHERE e.series_name IS NOT NULL AND e.series_name <> '' AND i.library_id = ANY($2)
+            UNION ALL
+            SELECT a.series_name, 'audiobook', a.series_index, i.id, i.title, i.sort_title
+            FROM audiobook_details a JOIN media_items i ON i.id = a.item_id
+            WHERE a.series_name IS NOT NULL AND a.series_name <> '' AND i.library_id = ANY($2)
+        ), joined AS (
+            SELECT en.*, COALESCE(p.completed, FALSE) AS done,
+                   (p.item_id IS NOT NULL AND NOT p.completed AND p.percent_complete > 0) AS started
+            FROM entries en LEFT JOIN playback_progress p ON p.item_id = en.id AND p.user_id = $1
+        )
+        SELECT j.series_name, j.kind,
+               COUNT(*)::BIGINT AS total_items,
+               COUNT(*) FILTER (WHERE j.done)::BIGINT AS completed_items,
+               COUNT(*) FILTER (WHERE j.started)::BIGINT AS in_progress_items,
+               nxt.id AS next_item_id, nxt.title AS next_item_title, nxt.series_index AS next_series_index
+        FROM joined j
+        LEFT JOIN LATERAL (
+            SELECT j2.id, j2.title, j2.series_index FROM joined j2
+            WHERE j2.series_name = j.series_name AND j2.kind = j.kind AND NOT j2.done
+            ORDER BY j2.series_index NULLS LAST, j2.sort_title LIMIT 1
+        ) nxt ON TRUE
+        GROUP BY j.series_name, j.kind, nxt.id, nxt.title, nxt.series_index
+        ORDER BY j.series_name, j.kind",
+    )
+    .bind(user_id)
+    .bind(library_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("series_progress"))
+}

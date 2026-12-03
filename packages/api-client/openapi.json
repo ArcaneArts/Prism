@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Prism Worker API",
-    "description": "Self-hosted media ownership platform API (Phase 1)",
+    "description": "Self-hosted media ownership platform API",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -18,6 +18,191 @@
           "read_only",
           "read_write"
         ]
+      },
+      "AddPlaylistItemsRequest": {
+        "type": "object",
+        "required": [
+          "item_ids"
+        ],
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "AnnotationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "item_id",
+          "kind",
+          "locator",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "chapter_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set for tombstones returned by incremental (`since`) sync."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AnnotationKind"
+          },
+          "locator": {
+            "$ref": "#/components/schemas/AnnotationLocatorDto"
+          },
+          "note_markdown": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selected_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AnnotationKind": {
+        "type": "string",
+        "enum": [
+          "highlight",
+          "bookmark",
+          "note"
+        ]
+      },
+      "AnnotationListResponse": {
+        "type": "object",
+        "required": [
+          "annotations",
+          "server_time"
+        ],
+        "properties": {
+          "annotations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnnotationDto"
+            }
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Pass back as `since` for incremental sync."
+          }
+        }
+      },
+      "AnnotationLocatorDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "cfi_range",
+              "type"
+            ],
+            "properties": {
+              "cfi_range": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "epub_cfi"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "page_number",
+              "rects",
+              "type"
+            ],
+            "properties": {
+              "page_number": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "rects": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PdfRectDto"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pdf_page"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "position_ms",
+              "type"
+            ],
+            "properties": {
+              "end_position_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "audio_time"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Where an annotation lives inside the media."
       },
       "ApiErrorResponse": {
         "type": "object",
@@ -228,6 +413,68 @@
           }
         }
       },
+      "BookshelfDetailResponse": {
+        "type": "object",
+        "required": [
+          "shelf",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "shelf": {
+            "$ref": "#/components/schemas/BookshelfDto"
+          }
+        }
+      },
+      "BookshelfDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "item_count",
+          "updated_at"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "BookshelfItemRequest": {
+        "type": "object",
+        "required": [
+          "item_id"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "BootstrapRequest": {
         "type": "object",
         "required": [
@@ -412,6 +659,95 @@
           "pending"
         ]
       },
+      "CollectionDetailResponse": {
+        "type": "object",
+        "required": [
+          "collection",
+          "items"
+        ],
+        "properties": {
+          "collection": {
+            "$ref": "#/components/schemas/CollectionDto"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          }
+        }
+      },
+      "CollectionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "item_count"
+        ],
+        "properties": {
+          "backdrop_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`manual` or `tmdb`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tmdb_collection_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CollectionItemRequest": {
+        "type": "object",
+        "required": [
+          "item_id"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
       "CompleteUploadPartDto": {
         "type": "object",
         "required": [
@@ -460,6 +796,45 @@
           "podcasts",
           "ebooks"
         ]
+      },
+      "CreateAnnotationRequest": {
+        "type": "object",
+        "required": [
+          "kind",
+          "locator"
+        ],
+        "properties": {
+          "chapter_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AnnotationKind"
+          },
+          "locator": {
+            "$ref": "#/components/schemas/AnnotationLocatorDto"
+          },
+          "note_markdown": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "selected_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "CreateLibraryRequest": {
         "type": "object",
@@ -543,6 +918,72 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "CreatePlaylistRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PlaylistKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "smart_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "smart_rules": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartRuleGroup"
+              }
+            ]
+          },
+          "smart_sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartSort"
+              }
+            ]
+          },
+          "visibility": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaylistVisibility"
+              }
+            ]
           }
         }
       },
@@ -730,6 +1171,48 @@
           }
         }
       },
+      "CreateWatchPartyRequest": {
+        "type": "object",
+        "required": [
+          "item_id"
+        ],
+        "properties": {
+          "control_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WatchPartyControlMode"
+              }
+            ]
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "media_file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "start_position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "CreditDto": {
         "type": "object",
         "required": [
@@ -882,6 +1365,97 @@
             }
           }
         }
+      },
+      "EffectiveRestrictionsDto": {
+        "type": "object",
+        "description": "Restrictions in force for the current request (for UI hints; enforcement is server-side).",
+        "required": [
+          "allow_unrated"
+        ],
+        "properties": {
+          "allow_unrated": {
+            "type": "boolean"
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_content_rating": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "FeatureSettingsDto": {
+        "type": "object",
+        "required": [
+          "acoustid_enabled",
+          "keyframe_hashing_enabled",
+          "intro_detection_enabled",
+          "loudness_analysis_enabled",
+          "tmdb_collection_grouping_enabled"
+        ],
+        "properties": {
+          "acoustid_api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acoustid_base_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Overrides the AcoustID API base URL (tests / self-hosted mirrors)."
+          },
+          "acoustid_enabled": {
+            "type": "boolean",
+            "description": "Pure-Rust Chromaprint fingerprints + AcoustID lookups for unidentified audio."
+          },
+          "intro_detection_enabled": {
+            "type": "boolean"
+          },
+          "keyframe_hashing_enabled": {
+            "type": "boolean",
+            "description": "Keyframe perceptual hashing for unidentified video."
+          },
+          "loudness_analysis_enabled": {
+            "type": "boolean"
+          },
+          "tmdb_collection_grouping_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "GoalMetric": {
+        "type": "string",
+        "enum": [
+          "books",
+          "pages",
+          "minutes"
+        ]
+      },
+      "GoalPeriod": {
+        "type": "string",
+        "enum": [
+          "day",
+          "week",
+          "month",
+          "year"
+        ]
       },
       "IdentificationState": {
         "type": "string",
@@ -1076,6 +1650,76 @@
           }
         }
       },
+      "IdentifySuggestionDto": {
+        "type": "object",
+        "required": [
+          "provider",
+          "external_id",
+          "item_kind",
+          "title",
+          "confidence",
+          "evidence",
+          "created_at"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence": {
+            "type": "string",
+            "description": "Human-readable reason (e.g. \"AcoustID score 0.97\", \"12/12 keyframes within 6 bits\")."
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "provider": {
+            "type": "string",
+            "description": "`acoustid` or `keyframe_hash`."
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "IdentifySuggestionsResponse": {
+        "type": "object",
+        "required": [
+          "source_object_id",
+          "suggestions",
+          "analysis_pending"
+        ],
+        "properties": {
+          "analysis_pending": {
+            "type": "boolean",
+            "description": "Whether a fingerprint job is queued/running for this object."
+          },
+          "source_object_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdentifySuggestionDto"
+            }
+          }
+        }
+      },
       "ItemKind": {
         "type": "string",
         "enum": [
@@ -1095,6 +1739,24 @@
           "unclassified_ebook",
           "unknown"
         ]
+      },
+      "ItemRatingDto": {
+        "type": "object",
+        "required": [
+          "favorite"
+        ],
+        "properties": {
+          "favorite": {
+            "type": "boolean"
+          },
+          "rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
       },
       "JobDto": {
         "type": "object",
@@ -1168,8 +1830,24 @@
           "identify_item",
           "enrich_metadata",
           "generate_trickplay",
-          "cleanup_uploads"
+          "cleanup_uploads",
+          "analyze_loudness",
+          "detect_intro_credits",
+          "fingerprint_audio",
+          "hash_keyframes",
+          "group_collections"
         ]
+      },
+      "JoinWatchPartyRequest": {
+        "type": "object",
+        "required": [
+          "invite_code"
+        ],
+        "properties": {
+          "invite_code": {
+            "type": "string"
+          }
+        }
       },
       "LibraryAccessLevel": {
         "type": "string",
@@ -1321,6 +1999,47 @@
           }
         }
       },
+      "ListeningStatsResponse": {
+        "type": "object",
+        "required": [
+          "range",
+          "since",
+          "minutes_listened",
+          "tracks_played",
+          "top_artists",
+          "top_tracks"
+        ],
+        "properties": {
+          "minutes_listened": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "range": {
+            "type": "string",
+            "description": "`week`, `month`, `year` or `all`."
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "top_artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopEntryDto"
+            }
+          },
+          "top_tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopEntryDto"
+            }
+          },
+          "tracks_played": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -1347,6 +2066,55 @@
             "type": "string"
           }
         }
+      },
+      "LoudnessDto": {
+        "type": "object",
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "album_gain_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "integrated_lufs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "method": {
+            "type": "string",
+            "description": "`tags` (ReplayGain tags) or `r128` (measured by the worker)."
+          },
+          "track_gain_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "true_peak_dbtp": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          }
+        }
+      },
+      "MarkerType": {
+        "type": "string",
+        "enum": [
+          "intro",
+          "credits",
+          "recap",
+          "preview"
+        ]
       },
       "MediaFileDto": {
         "type": "object",
@@ -1724,6 +2492,65 @@
           }
         }
       },
+      "MediaMarkerDto": {
+        "type": "object",
+        "required": [
+          "marker_type",
+          "start_ms",
+          "end_ms",
+          "source",
+          "confidence"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float"
+          },
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "marker_type": {
+            "$ref": "#/components/schemas/MarkerType"
+          },
+          "source": {
+            "type": "string",
+            "description": "`chapter`, `fingerprint` or `manual`."
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PdfRectDto": {
+        "type": "object",
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "number",
+            "format": "float"
+          },
+          "width": {
+            "type": "number",
+            "format": "float"
+          },
+          "x": {
+            "type": "number",
+            "format": "float",
+            "description": "Normalized 0..1 page coordinates."
+          },
+          "y": {
+            "type": "number",
+            "format": "float"
+          }
+        }
+      },
       "PendingObjectDto": {
         "type": "object",
         "required": [
@@ -1797,6 +2624,70 @@
           "tv"
         ]
       },
+      "PlayHistoryEntryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "item",
+          "context",
+          "started_at",
+          "ended_at",
+          "played_ms",
+          "pages_read",
+          "completed"
+        ],
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "context": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item": {
+            "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "pages_read": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PlaybackPreferencesDto": {
+        "type": "object",
+        "required": [
+          "auto_skip_intro",
+          "auto_skip_credits",
+          "normalization"
+        ],
+        "properties": {
+          "auto_skip_credits": {
+            "type": "boolean"
+          },
+          "auto_skip_intro": {
+            "type": "boolean"
+          },
+          "normalization": {
+            "type": "string",
+            "description": "`track`, `album` or `off`."
+          }
+        }
+      },
       "PlaybackSessionResponse": {
         "type": "object",
         "required": [
@@ -1856,6 +2747,191 @@
             }
           }
         }
+      },
+      "PlaylistCollaboratorDto": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "username",
+          "display_name",
+          "can_edit"
+        ],
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "PlaylistDetailResponse": {
+        "type": "object",
+        "required": [
+          "playlist",
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistEntryDto"
+            }
+          },
+          "playlist": {
+            "$ref": "#/components/schemas/PlaylistDto"
+          }
+        }
+      },
+      "PlaylistDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "owner_user_id",
+          "owner_display_name",
+          "name",
+          "kind",
+          "visibility",
+          "can_edit",
+          "is_owner",
+          "item_count",
+          "total_duration_ms",
+          "collaborators",
+          "updated_at"
+        ],
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "collaborators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistCollaboratorDto"
+            }
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_owner": {
+            "type": "boolean"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PlaylistKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_display_name": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "smart_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "smart_rules": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartRuleGroup"
+              }
+            ]
+          },
+          "smart_sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartSort"
+              }
+            ]
+          },
+          "total_duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/PlaylistVisibility"
+          }
+        }
+      },
+      "PlaylistEntryDto": {
+        "type": "object",
+        "required": [
+          "position",
+          "item"
+        ],
+        "properties": {
+          "added_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "entry_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Entry id (manual playlists); `None` for smart playlist results."
+          },
+          "item": {
+            "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "PlaylistKind": {
+        "type": "string",
+        "enum": [
+          "manual",
+          "smart"
+        ]
+      },
+      "PlaylistVisibility": {
+        "type": "string",
+        "enum": [
+          "private",
+          "shared",
+          "public"
+        ]
       },
       "PodcastEpisodeMetaDto": {
         "type": "object",
@@ -1932,6 +3008,87 @@
           "uncategorized",
           "failed"
         ]
+      },
+      "ProfileDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "is_kids",
+          "allow_unrated",
+          "has_pin",
+          "auto_skip_intro",
+          "auto_skip_credits",
+          "created_at"
+        ],
+        "properties": {
+          "allow_unrated": {
+            "type": "boolean"
+          },
+          "auto_skip_credits": {
+            "type": "boolean"
+          },
+          "auto_skip_intro": {
+            "type": "boolean"
+          },
+          "avatar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "has_pin": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_kids": {
+            "type": "boolean"
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_content_rating": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ProfileListResponse": {
+        "type": "object",
+        "required": [
+          "profiles"
+        ],
+        "properties": {
+          "active_profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileDto"
+            }
+          }
+        }
       },
       "ProgressDto": {
         "type": "object",
@@ -2052,6 +3209,64 @@
           }
         }
       },
+      "ReadingGoalDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "metric",
+          "period",
+          "target",
+          "current",
+          "period_start"
+        ],
+        "properties": {
+          "current": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metric": {
+            "$ref": "#/components/schemas/GoalMetric"
+          },
+          "period": {
+            "$ref": "#/components/schemas/GoalPeriod"
+          },
+          "period_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "target": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "RecordReadingSessionRequest": {
+        "type": "object",
+        "required": [
+          "item_id"
+        ],
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pages_read": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "RefreshRequest": {
         "type": "object",
         "required": [
@@ -2113,6 +3328,21 @@
           }
         }
       },
+      "ReorderPlaylistRequest": {
+        "type": "object",
+        "required": [
+          "entry_ids"
+        ],
+        "properties": {
+          "entry_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
       "S3DecryptionParamsDto": {
         "type": "object",
         "required": [
@@ -2161,6 +3391,76 @@
           "plaintext",
           "object_id"
         ]
+      },
+      "SelectProfileRequest": {
+        "type": "object",
+        "properties": {
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`None` switches back to the account's main (unrestricted) profile."
+          }
+        }
+      },
+      "SeriesProgressDto": {
+        "type": "object",
+        "required": [
+          "series_name",
+          "kind",
+          "total_items",
+          "completed_items",
+          "in_progress_items"
+        ],
+        "properties": {
+          "completed_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "in_progress_items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`ebook` or `audiobook`."
+          },
+          "next_item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "next_item_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_series_index": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "series_name": {
+            "type": "string"
+          },
+          "total_items": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "ServerEvent": {
         "oneOf": [
@@ -2396,6 +3696,71 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A user's highlights / bookmarks / notes for an item changed (cross-device sync).",
+            "required": [
+              "user_id",
+              "item_id",
+              "type"
+            ],
+            "properties": {
+              "item_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "annotations_changed"
+                ]
+              },
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A playlist's metadata or entries changed (collaborative editing).",
+            "required": [
+              "playlist_id",
+              "type"
+            ],
+            "properties": {
+              "playlist_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "playlist_changed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Intro / credits markers were (re)detected for an item.",
+            "required": [
+              "item_id",
+              "type"
+            ],
+            "properties": {
+              "item_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "markers_updated"
+                ]
+              }
+            }
           }
         ]
       },
@@ -2436,6 +3801,62 @@
           }
         }
       },
+      "SetCollaboratorRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "can_edit"
+        ],
+        "properties": {
+          "can_edit": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string",
+            "description": "Username (case-insensitive) of another user on this worker."
+          }
+        }
+      },
+      "SetItemRatingRequest": {
+        "type": "object",
+        "properties": {
+          "favorite": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "rating": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "0–5 stars; omit to leave unchanged."
+          }
+        }
+      },
+      "SetMarkerRequest": {
+        "type": "object",
+        "required": [
+          "marker_type",
+          "start_ms",
+          "end_ms"
+        ],
+        "properties": {
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "marker_type": {
+            "$ref": "#/components/schemas/MarkerType"
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "SetUserPermissionsRequest": {
         "type": "object",
         "required": [
@@ -2449,6 +3870,164 @@
             }
           }
         }
+      },
+      "SmartField": {
+        "type": "string",
+        "enum": [
+          "title",
+          "genre",
+          "artist",
+          "album",
+          "year",
+          "added_days_ago",
+          "last_played_days_ago",
+          "play_count",
+          "rating",
+          "favorite",
+          "duration_ms",
+          "kind"
+        ]
+      },
+      "SmartMatch": {
+        "type": "string",
+        "enum": [
+          "all",
+          "any"
+        ]
+      },
+      "SmartOperator": {
+        "type": "string",
+        "enum": [
+          "is",
+          "is_not",
+          "contains",
+          "not_contains",
+          "starts_with",
+          "gt",
+          "gte",
+          "lt",
+          "lte",
+          "between"
+        ]
+      },
+      "SmartPlaylistPreviewRequest": {
+        "type": "object",
+        "description": "Preview a smart rule set without saving it.",
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "rules": {
+            "$ref": "#/components/schemas/SmartRuleGroup"
+          },
+          "sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartSort"
+              }
+            ]
+          }
+        }
+      },
+      "SmartRange": {
+        "type": "object",
+        "required": [
+          "min",
+          "max"
+        ],
+        "properties": {
+          "max": {
+            "type": "number",
+            "format": "double"
+          },
+          "min": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "SmartRule": {
+        "type": "object",
+        "required": [
+          "field",
+          "operator",
+          "value"
+        ],
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/SmartField"
+          },
+          "operator": {
+            "$ref": "#/components/schemas/SmartOperator"
+          },
+          "value": {
+            "$ref": "#/components/schemas/SmartValue"
+          }
+        }
+      },
+      "SmartRuleGroup": {
+        "type": "object",
+        "description": "An AND (`all`) / OR (`any`) group of rules and nested groups.",
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SmartRuleGroup"
+            }
+          },
+          "match_mode": {
+            "$ref": "#/components/schemas/SmartMatch"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SmartRule"
+            }
+          }
+        }
+      },
+      "SmartSort": {
+        "type": "string",
+        "enum": [
+          "title_asc",
+          "artist_asc",
+          "year_desc",
+          "year_asc",
+          "added_desc",
+          "play_count_desc",
+          "last_played_desc",
+          "rating_desc",
+          "duration_asc",
+          "random"
+        ]
+      },
+      "SmartValue": {
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "number",
+            "format": "double"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/SmartRange"
+          }
+        ]
       },
       "SourceDto": {
         "type": "object",
@@ -2647,6 +4226,108 @@
           }
         }
       },
+      "TopEntryDto": {
+        "type": "object",
+        "required": [
+          "label",
+          "play_count",
+          "played_ms"
+        ],
+        "properties": {
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "play_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "UpdateAnnotationRequest": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnnotationKind"
+              }
+            ]
+          },
+          "note_markdown": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateFeatureSettingsRequest": {
+        "type": "object",
+        "properties": {
+          "acoustid_api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acoustid_base_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acoustid_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "intro_detection_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keyframe_hashing_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "loudness_analysis_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "tmdb_collection_grouping_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateLibrarySourcesRequest": {
         "type": "object",
         "required": [
@@ -2658,6 +4339,61 @@
             "items": {
               "$ref": "#/components/schemas/LibrarySourceAttachmentDto"
             }
+          }
+        }
+      },
+      "UpdatePlaylistRequest": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "smart_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "smart_rules": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartRuleGroup"
+              }
+            ]
+          },
+          "smart_sort": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SmartSort"
+              }
+            ]
+          },
+          "visibility": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaylistVisibility"
+              }
+            ]
           }
         }
       },
@@ -2824,6 +4560,113 @@
           "failed"
         ]
       },
+      "UpsertBookshelfRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "UpsertCollectionRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpsertProfileRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "allow_unrated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "avatar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_kids": {
+            "type": "boolean"
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_content_rating": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "pin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "4–8 digit PIN; empty string clears it. Omit to leave unchanged."
+          }
+        }
+      },
+      "UpsertReadingGoalRequest": {
+        "type": "object",
+        "required": [
+          "metric",
+          "period",
+          "target"
+        ],
+        "properties": {
+          "metric": {
+            "$ref": "#/components/schemas/GoalMetric"
+          },
+          "period": {
+            "$ref": "#/components/schemas/GoalPeriod"
+          },
+          "target": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "UserDto": {
         "type": "object",
         "required": [
@@ -2953,6 +4796,676 @@
             }
           }
         }
+      },
+      "WatchPartyChatDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "display_name",
+          "kind",
+          "text",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`chat` or `reaction`."
+          },
+          "position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "text": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "WatchPartyClientMessage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Clock-sync probe; answered with `pong`.",
+            "required": [
+              "client_time_ms",
+              "type"
+            ],
+            "properties": {
+              "client_time_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ping"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Readiness for a barrier epoch (`ready=false` when the member starts re-buffering).",
+            "required": [
+              "epoch",
+              "ready",
+              "position_ms",
+              "type"
+            ],
+            "properties": {
+              "epoch": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "ready": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "buffer_state"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Periodic playback report (~every 500 ms while playing) used for drift correction.",
+            "required": [
+              "position_ms",
+              "playing",
+              "playback_rate",
+              "sampled_server_time_ms",
+              "type"
+            ],
+            "properties": {
+              "playback_rate": {
+                "type": "number",
+                "format": "float"
+              },
+              "playing": {
+                "type": "boolean"
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "sampled_server_time_ms": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Server time the client believes this sample was taken at (after clock-offset correction)."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "report"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "play"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "position_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pause"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "position_ms",
+              "type"
+            ],
+            "properties": {
+              "position_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "seek"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "mode",
+              "type"
+            ],
+            "properties": {
+              "mode": {
+                "$ref": "#/components/schemas/WatchPartyControlMode"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "set_control_mode"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "user_id",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "transfer_host"
+                ]
+              },
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chat"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "emoji",
+              "type"
+            ],
+            "properties": {
+              "emoji": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "reaction"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The local media finished.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ended"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Messages a client sends over the Watch Party WebSocket."
+      },
+      "WatchPartyControlMode": {
+        "type": "string",
+        "enum": [
+          "host_only",
+          "open"
+        ]
+      },
+      "WatchPartyMemberDto": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "display_name",
+          "role",
+          "connected",
+          "ready",
+          "joined_at"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "description": "Connected over WebSocket right now."
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "drift_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last reported position / drift (for the member list buffering indicator)."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Ready for the current barrier epoch."
+          },
+          "role": {
+            "$ref": "#/components/schemas/WatchPartyRole"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "WatchPartyRole": {
+        "type": "string",
+        "enum": [
+          "host",
+          "member"
+        ]
+      },
+      "WatchPartyRoomDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "invite_code",
+          "name",
+          "item_id",
+          "item_title",
+          "state",
+          "members",
+          "created_at",
+          "ws_path"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "invite_code": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_title": {
+            "type": "string"
+          },
+          "media_file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WatchPartyMemberDto"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WatchPartyStateDto"
+          },
+          "ws_path": {
+            "type": "string",
+            "description": "Relative WebSocket path (append `?access_token=`)."
+          }
+        }
+      },
+      "WatchPartyServerMessage": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "room",
+              "you",
+              "server_time_ms",
+              "recent_chat",
+              "type"
+            ],
+            "properties": {
+              "recent_chat": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WatchPartyChatDto"
+                }
+              },
+              "room": {
+                "$ref": "#/components/schemas/WatchPartyRoomDto"
+              },
+              "server_time_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "welcome"
+                ]
+              },
+              "you": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "client_time_ms",
+              "server_time_ms",
+              "type"
+            ],
+            "properties": {
+              "client_time_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "server_time_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pong"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "state",
+              "server_time_ms",
+              "type"
+            ],
+            "properties": {
+              "server_time_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "state": {
+                "$ref": "#/components/schemas/WatchPartyStateDto"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "state"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "members",
+              "type"
+            ],
+            "properties": {
+              "members": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/WatchPartyMemberDto"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "members"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Per-member drift correction: nudge `playback_rate` (|drift| below the hard bound) or, past\nthe hard bound, seek to `hard_seek_to_ms`.",
+            "required": [
+              "drift_ms",
+              "playback_rate",
+              "type"
+            ],
+            "properties": {
+              "drift_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "hard_seek_to_ms": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "playback_rate": {
+                "type": "number",
+                "format": "float"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "correction"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "message",
+              "type"
+            ],
+            "properties": {
+              "message": {
+                "$ref": "#/components/schemas/WatchPartyChatDto"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chat"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code",
+              "message",
+              "type"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "reason",
+              "type"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "closed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Messages the server sends over the Watch Party WebSocket."
+      },
+      "WatchPartyStateDto": {
+        "type": "object",
+        "description": "Authoritative playback state of a room.",
+        "required": [
+          "status",
+          "position_ms",
+          "anchor_server_time_ms",
+          "playback_rate",
+          "barrier_epoch",
+          "resume_after_barrier",
+          "waiting_for",
+          "version",
+          "control_mode",
+          "host_user_id"
+        ],
+        "properties": {
+          "anchor_server_time_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Server wall-clock (Unix ms) the position is anchored to. While playing it may be slightly\nin the future: the coordinated start instant after a barrier."
+          },
+          "barrier_epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Increments on every new buffer barrier (start / resume / seek).",
+            "minimum": 0
+          },
+          "control_mode": {
+            "$ref": "#/components/schemas/WatchPartyControlMode"
+          },
+          "host_user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "playback_rate": {
+            "type": "number",
+            "format": "float"
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Media position at `anchor_server_time_ms`."
+          },
+          "resume_after_barrier": {
+            "type": "boolean",
+            "description": "Whether playback resumes automatically once the current barrier completes."
+          },
+          "status": {
+            "$ref": "#/components/schemas/WatchPartyStatus"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic version, bumped on every state change.",
+            "minimum": 0
+          },
+          "waiting_for": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Members the current barrier is still waiting for."
+          }
+        }
+      },
+      "WatchPartyStatus": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "buffering",
+          "playing",
+          "paused",
+          "ended",
+          "closed"
+        ]
       }
     }
   }
