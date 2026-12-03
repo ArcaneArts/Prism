@@ -13,7 +13,7 @@ import type { IdentifyCandidateDto } from "@prism/api-client";
 import { encryptAllWebCrypto } from "@prism/player";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@prism/ui";
 import { prismClient } from "../lib/store";
-import { IdentifyModal } from "./IdentifyModal";
+import { IdentifyModal, inferIdentifyKindFromFilename } from "./IdentifyModal";
 
 interface StagedImportFile {
   id: string;
@@ -204,6 +204,8 @@ export function ImportAllTab() {
     try {
       await Promise.all(readyToUpload.map((item) => uploadSingle(item)));
       await qc.invalidateQueries({ queryKey: ["watch-home"] });
+      await qc.invalidateQueries({ queryKey: ["listen-home"] });
+      await qc.invalidateQueries({ queryKey: ["read-home"] });
       await qc.invalidateQueries({ queryKey: ["pending"] });
     } finally {
       setUploading(false);
@@ -394,6 +396,7 @@ export function ImportAllTab() {
       {resolvingEntry && (
         <IdentifyModal
           filename={resolvingEntry.file.name}
+          initialKind={inferIdentifyKindFromFilename(resolvingEntry.file.name)}
           onSelect={(cand) => {
             setQueue((prev) =>
               prev.map((q) =>

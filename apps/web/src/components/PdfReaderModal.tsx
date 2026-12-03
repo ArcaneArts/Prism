@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import * as pdfjsLib from "pdfjs-dist";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,7 +16,7 @@ import { Badge, Button } from "@prism/ui";
 import { prismClient, useAuthStore } from "../lib/store";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  "pdfjs-dist/build/pdf.worker.min.mjs",
+  "pdfjs-dist/legacy/build/pdf.worker.min.mjs",
   import.meta.url
 ).toString();
 
@@ -81,6 +81,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
         if (cancelled) return;
 
         let loadingTask: pdfjsLib.PDFDocumentLoadingTask;
+        let rangeReaderRef: EncryptedS3RangeReader | null = null;
         if (sess.delivery === "s3_direct" && sess.decryption) {
           if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
           setDeliveryLabel("Direct Encrypted S3 (Progressive Range)");
@@ -99,17 +100,17 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
             });
           } else {
             const rangeReader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption);
+            rangeReaderRef = rangeReader;
             const transport = new PrismPdfEncryptedRangeTransport(rangeReader);
+            const effectiveChunkSize = Math.min(
+              65536,
+              Math.max(256, Math.floor(rangeReader.plaintextLength / 2))
+            );
             loadingTask = pdfjsLib.getDocument({
               range: transport,
-              rangeChunkSize: 65536,
+              rangeChunkSize: effectiveChunkSize,
               disableAutoFetch: true,
               disableStream: true,
-            });
-            void loadingTask.promise.then(() => {
-              if (!cancelled) {
-                setRangeStats(`${rangeReader.fetchCount} S3 range req(s)`);
-              }
             });
           }
         } else if (sess.delivery === "s3_direct") {
@@ -135,9 +136,13 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
           await loadingTask.destroy();
           return;
         }
+        if (rangeReaderRef) {
+          setRangeStats(`${rangeReaderRef.fetchCount} S3 range req(s)`);
+        }
         setPdfDoc(doc);
         setNumPages(doc.numPages);
       } catch (err) {
+        console.error("PdfReaderModal load error:", err);
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Failed to load PDF");
         }

@@ -23,10 +23,19 @@ pub async fn serve_embedded_web(uri: Uri) -> Response {
     };
 
     if let Some(asset) = WebAssets::get(candidate) {
-        let mime = mime_guess::from_path(candidate).first_or_octet_stream();
+        let content_type = if candidate.ends_with(".mjs") || candidate.ends_with(".js") {
+            "text/javascript; charset=utf-8".to_string()
+        } else if candidate.ends_with(".wasm") {
+            "application/wasm".to_string()
+        } else {
+            mime_guess::from_path(candidate)
+                .first_or_octet_stream()
+                .as_ref()
+                .to_string()
+        };
         return Response::builder()
             .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime.as_ref())
+            .header(header::CONTENT_TYPE, content_type)
             .body(Body::from(asset.data.into_owned()))
             .unwrap();
     }

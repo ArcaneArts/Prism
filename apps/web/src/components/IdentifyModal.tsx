@@ -1,25 +1,71 @@
 import { useState } from "react";
-import { Search, X, Film, Tv } from "lucide-react";
+import {
+  BookHeadphones,
+  BookOpen,
+  Film,
+  Mic,
+  Music,
+  Search,
+  Tv,
+  X,
+} from "lucide-react";
 import type { IdentifyCandidateDto } from "@prism/api-client";
 import { Badge, Button, Card, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
+export type IdentifySearchKind =
+  | "movie"
+  | "tv"
+  | "track"
+  | "audiobook"
+  | "podcast"
+  | "ebook";
+
+export function inferIdentifyKindFromFilename(filename: string): IdentifySearchKind {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".epub") || lower.endsWith(".pdf")) return "ebook";
+  if (lower.endsWith(".m4b")) return "audiobook";
+  if (
+    lower.endsWith(".mp3") ||
+    lower.endsWith(".flac") ||
+    lower.endsWith(".m4a") ||
+    lower.endsWith(".opus") ||
+    lower.endsWith(".ogg") ||
+    lower.endsWith(".wav")
+  ) {
+    return lower.includes("podcast") ? "podcast" : "track";
+  }
+  if (/s\d{1,2}e\d{1,2}/i.test(lower)) return "tv";
+  return "movie";
+}
+
 interface IdentifyModalProps {
   filename: string;
   initialQuery?: string;
-  initialKind?: "movie" | "tv";
+  initialKind?: IdentifySearchKind;
   onSelect: (candidate: IdentifyCandidateDto) => void;
   onClose: () => void;
 }
 
+const KIND_TABS: { id: IdentifySearchKind; label: string; icon: typeof Film }[] = [
+  { id: "movie", label: "Movie", icon: Film },
+  { id: "tv", label: "TV", icon: Tv },
+  { id: "track", label: "Music", icon: Music },
+  { id: "audiobook", label: "Audiobook", icon: BookHeadphones },
+  { id: "podcast", label: "Podcast", icon: Mic },
+  { id: "ebook", label: "Ebook", icon: BookOpen },
+];
+
 export function IdentifyModal({
   filename,
   initialQuery = "",
-  initialKind = "movie",
+  initialKind,
   onSelect,
   onClose,
 }: IdentifyModalProps) {
-  const [kind, setKind] = useState<"movie" | "tv">(initialKind);
+  const [kind, setKind] = useState<IdentifySearchKind>(
+    initialKind ?? inferIdentifyKindFromFilename(filename)
+  );
   const [query, setQuery] = useState(initialQuery);
   const [season, setSeason] = useState("1");
   const [episode, setEpisode] = useState("1");
@@ -43,6 +89,32 @@ export function IdentifyModal({
     }
   }
 
+  function resolvedItemKind(): IdentifyCandidateDto["item_kind"] {
+    switch (kind) {
+      case "tv":
+        return "episode";
+      case "track":
+        return "track";
+      case "audiobook":
+        return "audiobook";
+      case "podcast":
+        return "podcast_episode";
+      case "ebook":
+        return "ebook";
+      default:
+        return "movie";
+    }
+  }
+
+  const placeholderByKind: Record<IdentifySearchKind, string> = {
+    movie: "Search TMDB for movie title...",
+    tv: "Search TMDB for TV series...",
+    track: "Search MusicBrainz for track or album...",
+    audiobook: "Search OpenLibrary for audiobook...",
+    podcast: "Enter owned podcast episode title...",
+    ebook: "Search OpenLibrary for book title...",
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <Card className="w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden border-zinc-800 bg-zinc-950">
@@ -57,23 +129,25 @@ export function IdentifyModal({
         </div>
 
         <form onSubmit={handleSearch} className="p-4 border-b border-border space-y-3">
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={kind === "movie" ? "default" : "outline"}
-              onClick={() => setKind("movie")}
-            >
-              <Film className="h-3.5 w-3.5" /> Movie
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={kind === "tv" ? "default" : "outline"}
-              onClick={() => setKind("tv")}
-            >
-              <Tv className="h-3.5 w-3.5" /> TV Show
-            </Button>
+          <div className="flex flex-wrap gap-1.5">
+            {KIND_TABS.map((t) => {
+              const Icon = t.icon;
+              return (
+                <Button
+                  key={t.id}
+                  type="button"
+                  size="sm"
+                  variant={kind === t.id ? "default" : "outline"}
+                  onClick={() => {
+                    setKind(t.id);
+                    setResults([]);
+                  }}
+                  data-testid={`identify-kind-${t.id}`}
+                >
+                  <Icon className="h-3.5 w-3.5" /> {t.label}
+                </Button>
+              );
+            })}
             {kind === "tv" && (
               <div className="flex items-center gap-1.5 ml-auto text-xs">
                 <span>S</span>
@@ -95,7 +169,7 @@ export function IdentifyModal({
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search TMDB by title..."
+              placeholder={placeholderByKind[kind]}
               data-testid="identify-search-input"
             />
             <Button type="submit" disabled={loading} data-testid="identify-search-btn">
@@ -114,7 +188,7 @@ export function IdentifyModal({
               onClick={() =>
                 onSelect({
                   ...cand,
-                  item_kind: kind === "tv" ? "episode" : "movie",
+                  item_kind: resolvedItemKind(),
                   season_number: kind === "tv" ? Number(season) || 1 : null,
                   episode_number: kind === "tv" ? Number(episode) || 1 : null,
                 })
@@ -129,6 +203,10 @@ export function IdentifyModal({
                     alt={cand.title}
                     className="h-full w-full object-cover"
                   />
+                ) : kind === "ebook" ? (
+                  <BookOpen className="h-6 w-6 text-zinc-600" />
+                ) : kind === "track" ? (
+                  <Music className="h-6 w-6 text-zinc-600" />
                 ) : (
                   <Film className="h-6 w-6 text-zinc-600" />
                 )}

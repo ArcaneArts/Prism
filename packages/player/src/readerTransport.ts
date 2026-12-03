@@ -59,7 +59,7 @@ export class EncryptedS3RangeReader {
   constructor(
     public readonly presignedUrl: string,
     public readonly params: S3DecryptionParamsDto,
-    private readonly fetchImpl: typeof fetch = fetch
+    private readonly fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init)
   ) {
     this.keyBytes = base64ToBytes(params.file_key_b64);
     this.saltBytes = base64ToBytes(params.file_salt_b64);
