@@ -55,8 +55,30 @@ async fn main() -> anyhow::Result<()> {
         "prism-worker listening"
     );
 
-    tokio::signal::ctrl_c().await?;
+    wait_for_shutdown_signal().await;
     info!("received shutdown signal; stopping prism-worker cleanly");
     handle.shutdown().await;
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

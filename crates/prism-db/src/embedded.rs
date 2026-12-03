@@ -23,9 +23,8 @@ impl EmbeddedPostgres {
     pub async fn start(data_dir: &Path) -> Result<(Self, String)> {
         let bin_dir = find_postgres_bin_dir()?;
         let pgdata_dir = data_dir.join("pgdata");
-        let pgrun_dir = data_dir.join("pgrun");
-        fs::create_dir_all(&pgrun_dir)
-            .map_err(|e| PrismError::Database(format!("failed to create pgrun dir: {e}")))?;
+        fs::create_dir_all(data_dir)
+            .map_err(|e| PrismError::Database(format!("failed to create data_dir: {e}")))?;
 
         let initdb = bin_dir.join("initdb");
         let postgres = bin_dir.join("postgres");
@@ -90,8 +89,8 @@ impl EmbeddedPostgres {
             .arg("127.0.0.1")
             .arg("-p")
             .arg(port.to_string())
-            .arg("-k")
-            .arg(&pgrun_dir)
+            .arg("-c")
+            .arg("unix_socket_directories=")
             .arg("-c")
             .arg("listen_addresses=127.0.0.1")
             .arg("-c")

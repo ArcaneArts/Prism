@@ -221,6 +221,10 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
 
     // 2. Direct Encrypted S3 Playback against Docker MinIO (proving 0 media bytes proxied through Worker!)
     if let Ok(minio_ep) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
+        let minio_access = std::env::var("PRISM_TEST_MINIO_ACCESS_KEY")
+            .unwrap_or_else(|_| "minioadmin".into());
+        let minio_secret = std::env::var("PRISM_TEST_MINIO_SECRET_KEY")
+            .unwrap_or_else(|_| "minioadmin".into());
         let bucket = format!("prism-play-{}", prism_core::new_id());
         let s3_setup = prism_storage::S3Driver::new(prism_storage::S3Config {
             endpoint_url: Some(minio_ep.clone()),
@@ -230,8 +234,8 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             root_prefix: prism_core::RelPath::root(),
             path_style: true,
             credentials: prism_storage::S3Credentials {
-                access_key_id: "minioadmin".into(),
-                secret_access_key: "minioadmin".into(),
+                access_key_id: minio_access.clone(),
+                secret_access_key: minio_secret.clone(),
             },
         });
         s3_setup.ensure_bucket().await.unwrap();
@@ -244,8 +248,8 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
                 endpoint_url: Some(minio_ep.clone()),
                 region: "us-east-1".into(),
                 bucket: bucket.clone(),
-                access_key_id: "minioadmin".into(),
-                secret_access_key: "minioadmin".into(),
+                access_key_id: minio_access,
+                secret_access_key: minio_secret,
                 path_style: true,
                 presign_public_endpoint_url: None,
             })

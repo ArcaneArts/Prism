@@ -195,9 +195,9 @@ Work through these cycles sequentially. At the end of each cycle: verify all lis
 ## 5. Goal Completion Checklist
 
 Mark the Phase 1 goal **COMPLETE** only when ALL of the following are true:
-- [ ] All 10 cycles are implemented, verified, committed with `cyberpwn <danielmillst@gmail.com>`, and pushed to `origin/main`.
-- [ ] `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and headless Playwright E2E all pass.
-- [ ] Encrypted S3 direct streaming via Docker MinIO is proven end-to-end with 0 media bytes proxied through the worker for direct play.
-- [ ] Passive scanning (immediate filename playback, zero file moving) and "Import All" (identify before upload + manual cover-art match + parallel resumable upload) are both proven against public-domain media (< 25 GB budget).
-- [ ] Optional 1:1 `prism-relay` (binary + Docker) and Tauri Desktop app (with tray daemon + loopback decryptor) build and pass verification.
-- [ ] All Docker test containers/volumes, background test processes, and temporary `.prism-test-data/` files are cleaned up and `git status` is completely clean.
+- [x] All 10 cycles are implemented, verified, committed with `cyberpwn <danielmillst@gmail.com>`, and pushed to `origin/main`.
+- [x] `cargo test --workspace`, `cargo clippy --workspace -- -D warnings`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and headless Playwright E2E all pass.
+- [x] Encrypted S3 direct streaming via Docker MinIO is proven end-to-end with 0 media bytes proxied through the worker for direct play.
+- [x] Passive scanning (immediate filename playback, zero file moving) and "Import All" (identify before upload + manual cover-art match + parallel resumable upload) are both proven against public-domain media (< 25 GB budget).
+- [x] Optional 1:1 `prism-relay` (binary + Docker) and Tauri Desktop app (with tray daemon + loopback decryptor) build and pass verification.
+- [x] All Docker test containers/volumes, background test processes, and temporary `.prism-test-data/` files are cleaned up and `git status` is completely clean.

@@ -100,17 +100,19 @@ impl S3Driver {
     }
 
     /// Creates the bucket if it doesn't exist yet (useful for MinIO testing/dev setup).
+    /// Idempotent under concurrent callers (treats `BucketAlreadyOwnedByYou` / `BucketAlreadyExists` as success).
     pub async fn ensure_bucket(&self) -> Result<()> {
-        match self.client.head_bucket().bucket(&self.bucket).send().await {
+        if self.client.head_bucket().bucket(&self.bucket).send().await.is_ok() {
+            return Ok(());
+        }
+        match self.client.create_bucket().bucket(&self.bucket).send().await {
             Ok(_) => Ok(()),
-            Err(_) => {
-                self.client
-                    .create_bucket()
-                    .bucket(&self.bucket)
-                    .send()
-                    .await
-                    .map_err(|e| PrismError::Storage(format!("create_bucket failed: {e}")))?;
-                Ok(())
+            Err(e) => {
+                if self.client.head_bucket().bucket(&self.bucket).send().await.is_ok() {
+                    Ok(())
+                } else {
+                    Err(PrismError::Storage(format!("create_bucket failed: {e}")))
+                }
             }
         }
     }
