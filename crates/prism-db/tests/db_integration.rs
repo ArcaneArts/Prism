@@ -1,8 +1,9 @@
 use prism_core::{
-    AccessMode, ContentType, DriverKind, JobType, LibraryAccessLevel, Platform, S3FilenameMode,
+    AccessMode, ClientTab, ContentType, DriverKind, IdentificationState, ItemKind, JobType,
+    LibraryAccessLevel, Platform, S3FilenameMode,
 };
 use prism_crypto::{hash_password, verify_password, KeyWrapper, WorkerIdentity};
-use prism_db::repos::{jobs, sessions, storage, users, worker};
+use prism_db::repos::{catalog, jobs, phase2, sessions, storage, users, worker};
 use prism_db::PrismDb;
 
 async fn run_full_db_suite(db: &PrismDb) {
@@ -236,6 +237,185 @@ async fn run_full_db_suite(db: &PrismDb) {
     jobs::complete_job(pool, j1.id).await.unwrap();
     let recent = jobs::list_recent_jobs(pool, 10).await.unwrap();
     assert_eq!(recent[0].state, "succeeded");
+
+    // 7. Phase 2 schema tables & repos (Music, Audiobooks w/ Chapters, Podcasts, Ebooks + CFI Progress)
+    let book_item = catalog::create_media_item(
+        pool,
+        lib1.id,
+        None,
+        ItemKind::Ebook,
+        ClientTab::Read,
+        IdentificationState::Matched,
+        "Dune",
+        Some("Frank Herbert's classic"),
+        Some(1965),
+        None,
+        &serde_json::json!({"openlibrary": "OL893415W"}),
+    )
+    .await
+    .unwrap();
+    phase2::upsert_ebook_details(
+        pool,
+        book_item.id,
+        "epub",
+        Some("Frank Herbert"),
+        Some("Dune Chronicles"),
+        Some(1.0),
+        Some("Chilton"),
+        Some("9780441172719"),
+        Some("en"),
+        Some(412),
+        Some(32),
+        false,
+        &serde_json::json!([{"title": "Book I: Dune", "href": "ch1.xhtml", "page_number": 1, "level": 0}]),
+    )
+    .await
+    .unwrap();
+    let eb = phase2::get_ebook_details(pool, book_item.id).await.unwrap().unwrap();
+    assert_eq!(eb.format, "epub");
+    assert_eq!(eb.author.as_deref(), Some("Frank Herbert"));
+
+    let loc = serde_json::json!({"cfi": "epubcfi(/6/4[ch1]!/4/2/1:0)", "page_number": 14, "total_pages": 412, "scroll_pct": 0.034});
+    let prog = catalog::upsert_progress(
+        pool,
+        admin.id,
+        book_item.id,
+        0,
+        0.034,
+        1.0,
+        false,
+        None,
+        None,
+        Some(&loc),
+    )
+    .await
+    .unwrap();
+    assert_eq!(prog.ebook_locator.unwrap()["page_number"], 14);
+
+    let ab_item = catalog::create_media_item(
+        pool,
+        lib1.id,
+        None,
+        ItemKind::Audiobook,
+        ClientTab::Listen,
+        IdentificationState::Matched,
+        "Project Hail Mary",
+        None,
+        Some(2021),
+        Some(58_000_000),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    phase2::upsert_audiobook_details(
+        pool,
+        ab_item.id,
+        Some("Andy Weir"),
+        Some("Ray Porter"),
+        None,
+        None,
+        Some("Audible"),
+        None,
+        Some("B08G9PRS1K"),
+        false,
+        2,
+        1.25,
+    )
+    .await
+    .unwrap();
+    let chs = phase2::replace_media_chapters(
+        pool,
+        ab_item.id,
+        &[
+            phase2::ChapterInput {
+                media_file_id: None,
+                chapter_index: 0,
+                title: "Chapter 1".into(),
+                start_ms: 0,
+                end_ms: 1_200_000,
+                file_offset_ms: 0,
+            },
+            phase2::ChapterInput {
+                media_file_id: None,
+                chapter_index: 1,
+                title: "Chapter 2".into(),
+                start_ms: 1_200_000,
+                end_ms: 2_500_000,
+                file_offset_ms: 0,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(chs.len(), 2);
+    assert_eq!(phase2::list_media_chapters(pool, ab_item.id).await.unwrap().len(), 2);
+
+    let track_item = catalog::create_media_item(
+        pool,
+        lib1.id,
+        None,
+        ItemKind::Track,
+        ClientTab::Listen,
+        IdentificationState::Matched,
+        "Time",
+        None,
+        Some(1973),
+        Some(413_000),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    phase2::upsert_music_track_details(
+        pool,
+        track_item.id,
+        Some("Pink Floyd"),
+        Some("Pink Floyd"),
+        Some("The Dark Side of the Moon"),
+        Some(4),
+        Some(1),
+        Some(-6.5),
+        Some(-7.1),
+        Some("Ticking away..."),
+        Some("[00:00.00] Ticking away..."),
+        Some(44100),
+        Some(16),
+        Some(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        phase2::get_music_track_details(pool, track_item.id).await.unwrap().unwrap().track_number,
+        Some(4)
+    );
+
+    let pod_ep = catalog::create_media_item(
+        pool,
+        lib1.id,
+        None,
+        ItemKind::PodcastEpisode,
+        ClientTab::Watch,
+        IdentificationState::Matched,
+        "Episode 42: Rust Systems",
+        None,
+        Some(2025),
+        Some(3_600_000),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    phase2::upsert_podcast_episode_details(
+        pool,
+        pod_ep.id,
+        Some("Systems Unpacked"),
+        Some(42),
+        Some(2),
+        Some("2025-02-01"),
+        true,
+        Some("Deep dive on Rust media servers"),
+    )
+    .await
+    .unwrap();
+    assert!(phase2::get_podcast_episode_details(pool, pod_ep.id).await.unwrap().unwrap().is_video);
 }
 
 #[tokio::test]

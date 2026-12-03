@@ -8,10 +8,14 @@ use prism_core::{
     PrismError, ProcessingState, RelPath,
 };
 use prism_crypto::PrismCryptFileKey;
-use prism_db::repos::{catalog as catalog_repo, storage as storage_repo, users as users_repo};
+use prism_db::repos::{
+    catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
+};
 use prism_protocol::{
-    LibraryDto, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto,
-    ProgressDto, ServerEvent, UpdateProgressRequest, WatchHomeResponse,
+    AudioTrackMetaDto, AudiobookMetaDto, ChapterDto, EbookLocatorDto, EbookMetaDto, LibraryDto,
+    MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto,
+    PodcastEpisodeMetaDto, ProgressDto, ServerEvent, TocEntryDto, UpdateProgressRequest,
+    WatchHomeResponse,
 };
 use prism_storage::{EncryptedS3Driver, StorageDriver};
 use serde::Deserialize;
@@ -94,7 +98,11 @@ fn parse_media_file_role(s: &str) -> MediaFileRole {
     }
 }
 
-fn progress_to_dto(p: &catalog_repo::ProgressRow) -> ProgressDto {
+pub fn progress_to_dto(p: &catalog_repo::ProgressRow) -> ProgressDto {
+    let ebook_locator = p
+        .ebook_locator
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<EbookLocatorDto>(v.clone()).ok());
     ProgressDto {
         position_ms: p.position_ms,
         percent_complete: p.percent_complete,
@@ -103,6 +111,7 @@ fn progress_to_dto(p: &catalog_repo::ProgressRow) -> ProgressDto {
         play_count: p.play_count,
         selected_audio_stream: p.selected_audio_stream,
         selected_subtitle_stream: p.selected_subtitle_stream,
+        ebook_locator,
         last_played_at: Some(p.last_played_at),
     }
 }
@@ -129,6 +138,11 @@ pub fn item_row_to_summary(
         backdrop_artifact_id: row.backdrop_artifact_id,
         season_number,
         episode_number,
+        author_or_artist: None,
+        subtitle: None,
+        is_video_podcast: None,
+        ebook_format: None,
+        has_drm: None,
         progress,
         added_at: row.added_at,
     }
@@ -217,6 +231,7 @@ pub async fn watch_home(
             up_next: vec![],
             recent_movies: vec![],
             recent_series: vec![],
+            recent_video_podcasts: vec![],
             pending_count,
         }));
     }
@@ -313,6 +328,7 @@ pub async fn watch_home(
         up_next: vec![],
         recent_movies,
         recent_series,
+        recent_video_podcasts: vec![],
         pending_count,
     }))
 }
@@ -393,8 +409,97 @@ pub async fn get_item_detail(
     .await
     .map_err(|e| PrismError::Database(format!("load genres failed: {e}")))?;
 
+    let chapters: Vec<ChapterDto> = phase2_repo::list_media_chapters(state.db.pool(), item_id)
+        .await?
+        .into_iter()
+        .map(|c| ChapterDto {
+            id: c.id,
+            chapter_index: c.chapter_index,
+            title: c.title,
+            start_ms: c.start_ms,
+            end_ms: c.end_ms,
+            media_file_id: c.media_file_id,
+            file_offset_ms: c.file_offset_ms,
+        })
+        .collect();
+
+    let track_meta = phase2_repo::get_music_track_details(state.db.pool(), item_id)
+        .await?
+        .map(|t| AudioTrackMetaDto {
+            artist_name: t.artist_name,
+            album_artist: t.album_artist,
+            album_name: t.album_name,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+            replaygain_track_db: t.replaygain_track_db,
+            replaygain_album_db: t.replaygain_album_db,
+            lyrics_text: t.lyrics_text,
+            lyrics_lrc: t.lyrics_lrc,
+            sample_rate: t.sample_rate,
+            bit_depth: t.bit_depth,
+            channels: t.channels,
+        });
+
+    let audiobook_meta = phase2_repo::get_audiobook_details(state.db.pool(), item_id)
+        .await?
+        .map(|a| AudiobookMetaDto {
+            author: a.author,
+            narrator: a.narrator,
+            series_name: a.series_name,
+            series_index: a.series_index,
+            publisher: a.publisher,
+            isbn: a.isbn,
+            asin: a.asin,
+            abridged: a.abridged,
+            total_chapters: a.total_chapters,
+            default_playback_rate: a.default_playback_rate,
+        });
+
+    let podcast_meta = phase2_repo::get_podcast_episode_details(state.db.pool(), item_id)
+        .await?
+        .map(|p| PodcastEpisodeMetaDto {
+            show_name: p.show_name,
+            episode_number: p.episode_number,
+            season_number: p.season_number,
+            published_at: p.published_at,
+            is_video: p.is_video,
+            show_notes: p.show_notes,
+        });
+
+    let ebook_meta = phase2_repo::get_ebook_details(state.db.pool(), item_id)
+        .await?
+        .map(|e| EbookMetaDto {
+            format: e.format,
+            author: e.author,
+            series_name: e.series_name,
+            series_index: e.series_index,
+            publisher: e.publisher,
+            isbn: e.isbn,
+            language: e.language,
+            page_count: e.page_count,
+            spine_count: e.spine_count,
+            has_drm: e.has_drm,
+            toc: serde_json::from_value::<Vec<TocEntryDto>>(e.toc).unwrap_or_default(),
+        });
+
+    let mut summary = item_row_to_summary(&row, prog, None, None);
+    if let Some(ref t) = track_meta {
+        summary.author_or_artist = t.artist_name.clone().or_else(|| t.album_artist.clone());
+        summary.subtitle = t.album_name.clone();
+    } else if let Some(ref a) = audiobook_meta {
+        summary.author_or_artist = a.author.clone();
+        summary.subtitle = a.narrator.clone();
+    } else if let Some(ref p) = podcast_meta {
+        summary.author_or_artist = p.show_name.clone();
+        summary.is_video_podcast = Some(p.is_video);
+    } else if let Some(ref e) = ebook_meta {
+        summary.author_or_artist = e.author.clone();
+        summary.ebook_format = Some(e.format.clone());
+        summary.has_drm = Some(e.has_drm);
+    }
+
     Ok(Json(MediaItemDetailDto {
-        summary: item_row_to_summary(&row, prog, None, None),
+        summary,
         original_title: row.original_title,
         release_date: row.release_date,
         content_rating: row.content_rating,
@@ -428,6 +533,11 @@ pub async fn get_item_detail(
         trickplay_vtt_artifact_id: row.trickplay_vtt_artifact_id,
         trickplay_sprite_artifact_id: row.trickplay_sprite_artifact_id,
         child_count,
+        chapters,
+        track_meta,
+        audiobook_meta,
+        podcast_meta,
+        ebook_meta,
     }))
 }
 
@@ -490,6 +600,10 @@ pub async fn update_progress(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     let completed = req.completed.unwrap_or(req.percent_complete >= 0.92);
+    let locator_json = req
+        .ebook_locator
+        .as_ref()
+        .and_then(|l| serde_json::to_value(l).ok());
     let row = catalog_repo::upsert_progress(
         state.db.pool(),
         auth.user.id,
@@ -500,6 +614,7 @@ pub async fn update_progress(
         completed,
         req.selected_audio_stream,
         req.selected_subtitle_stream,
+        locator_json.as_ref(),
     )
     .await?;
 

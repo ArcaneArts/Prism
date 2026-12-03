@@ -15,6 +15,42 @@ export interface components {
         };
         /** @enum {string} */
         ArtifactKind: "poster" | "backdrop" | "thumb" | "trickplay" | "trickplay_vtt" | "waveform";
+        AudioTrackMetaDto: {
+            album_artist?: string | null;
+            album_name?: string | null;
+            artist_name?: string | null;
+            /** Format: int32 */
+            bit_depth?: number | null;
+            /** Format: int32 */
+            channels?: number | null;
+            /** Format: int32 */
+            disc_number?: number | null;
+            lyrics_lrc?: string | null;
+            lyrics_text?: string | null;
+            /** Format: float */
+            replaygain_album_db?: number | null;
+            /** Format: float */
+            replaygain_track_db?: number | null;
+            /** Format: int32 */
+            sample_rate?: number | null;
+            /** Format: int32 */
+            track_number?: number | null;
+        };
+        AudiobookMetaDto: {
+            abridged: boolean;
+            asin?: string | null;
+            author?: string | null;
+            /** Format: float */
+            default_playback_rate: number;
+            isbn?: string | null;
+            narrator?: string | null;
+            publisher?: string | null;
+            /** Format: float */
+            series_index?: number | null;
+            series_name?: string | null;
+            /** Format: int32 */
+            total_chapters: number;
+        };
         AuthResponse: {
             access_token: string;
             /** Format: int64 */
@@ -43,6 +79,21 @@ export interface components {
         BrowseSourceResponse: {
             entries: components["schemas"]["BrowseEntryDto"][];
             prefix: string;
+        };
+        ChapterDto: {
+            /** Format: int32 */
+            chapter_index: number;
+            /** Format: int64 */
+            end_ms: number;
+            /** Format: int64 */
+            file_offset_ms: number;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            media_file_id?: string | null;
+            /** Format: int64 */
+            start_ms: number;
+            title: string;
         };
         /** @enum {string} */
         CipherSuite: "aes256_gcm_v1";
@@ -143,6 +194,31 @@ export interface components {
         DetectedKind: "video" | "audio" | "ebook" | "subtitle" | "artwork" | "sidecar" | "unknown";
         /** @enum {string} */
         DriverKind: "local_fs" | "s3";
+        EbookLocatorDto: {
+            cfi?: string | null;
+            /** Format: int32 */
+            page_number?: number | null;
+            /** Format: float */
+            scroll_pct?: number | null;
+            /** Format: int32 */
+            total_pages?: number | null;
+        };
+        EbookMetaDto: {
+            author?: string | null;
+            format: string;
+            has_drm: boolean;
+            isbn?: string | null;
+            language?: string | null;
+            /** Format: int32 */
+            page_count?: number | null;
+            publisher?: string | null;
+            /** Format: float */
+            series_index?: number | null;
+            series_name?: string | null;
+            /** Format: int32 */
+            spine_count?: number | null;
+            toc: components["schemas"]["TocEntryDto"][];
+        };
         /** @enum {string} */
         IdentificationState: "pending" | "matched" | "uncategorized" | "manual";
         IdentifyCandidateDto: {
@@ -235,6 +311,15 @@ export interface components {
             /** Format: uuid */
             source_id: string;
         };
+        ListenHomeResponse: {
+            continue_listening: components["schemas"]["MediaItemSummaryDto"][];
+            /** Format: int64 */
+            pending_count: number;
+            recent_albums: components["schemas"]["MediaItemSummaryDto"][];
+            recent_audio_podcasts: components["schemas"]["MediaItemSummaryDto"][];
+            recent_audiobooks: components["schemas"]["MediaItemSummaryDto"][];
+            recent_tracks: components["schemas"]["MediaItemSummaryDto"][];
+        };
         LoginRequest: {
             device_id: string;
             device_name: string;
@@ -273,16 +358,21 @@ export interface components {
         /** @enum {string} */
         MediaFileRole: "primary" | "version" | "audiobook_part" | "subtitle" | "artwork" | "sidecar";
         MediaItemDetailDto: {
+            audiobook_meta?: null | components["schemas"]["AudiobookMetaDto"];
+            chapters?: components["schemas"]["ChapterDto"][];
             /** Format: int64 */
             child_count: number;
             content_rating?: string | null;
+            ebook_meta?: null | components["schemas"]["EbookMetaDto"];
             external_ids: unknown;
             files: components["schemas"]["MediaFileDto"][];
             genres: string[];
             original_title?: string | null;
             people: components["schemas"]["CreditDto"][];
+            podcast_meta?: null | components["schemas"]["PodcastEpisodeMetaDto"];
             release_date?: string | null;
             summary: components["schemas"]["MediaItemSummaryDto"];
+            track_meta?: null | components["schemas"]["AudioTrackMetaDto"];
             /** Format: uuid */
             trickplay_sprite_artifact_id?: string | null;
             /** Format: uuid */
@@ -291,16 +381,20 @@ export interface components {
         MediaItemSummaryDto: {
             /** Format: date-time */
             added_at: string;
+            author_or_artist?: string | null;
             /** Format: uuid */
             backdrop_artifact_id?: string | null;
             client_tab: components["schemas"]["ClientTab"];
             /** Format: int64 */
             duration_ms?: number | null;
+            ebook_format?: string | null;
             /** Format: int32 */
             episode_number?: number | null;
+            has_drm?: boolean | null;
             /** Format: uuid */
             id: string;
             identification_state: components["schemas"]["IdentificationState"];
+            is_video_podcast?: boolean | null;
             item_kind: components["schemas"]["ItemKind"];
             /** Format: uuid */
             library_id: string;
@@ -314,6 +408,7 @@ export interface components {
             rating_community?: number | null;
             /** Format: int32 */
             season_number?: number | null;
+            subtitle?: string | null;
             title: string;
             /** Format: int32 */
             year?: number | null;
@@ -354,6 +449,16 @@ export interface components {
             stream_url: string;
             subtitles: components["schemas"]["SubtitleTrackDto"][];
         };
+        PodcastEpisodeMetaDto: {
+            /** Format: int32 */
+            episode_number?: number | null;
+            is_video: boolean;
+            published_at?: string | null;
+            /** Format: int32 */
+            season_number?: number | null;
+            show_name?: string | null;
+            show_notes?: string | null;
+        };
         PresignUploadPartResponse: {
             /** Format: date-time */
             expires_at: string;
@@ -365,6 +470,7 @@ export interface components {
         ProcessingState: "discovered" | "probing" | "identifying" | "ready" | "uncategorized" | "failed";
         ProgressDto: {
             completed: boolean;
+            ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
             /** Format: date-time */
             last_played_at?: string | null;
             /** Format: float */
@@ -383,6 +489,14 @@ export interface components {
         ProviderSettingsDto: {
             tmdb_api_key?: string | null;
             tmdb_configured: boolean;
+        };
+        ReadHomeResponse: {
+            all_books: components["schemas"]["MediaItemSummaryDto"][];
+            currently_reading: components["schemas"]["MediaItemSummaryDto"][];
+            /** Format: int64 */
+            pending_count: number;
+            recent_epubs: components["schemas"]["MediaItemSummaryDto"][];
+            recent_pdfs: components["schemas"]["MediaItemSummaryDto"][];
         };
         RefreshRequest: {
             refresh_token: string;
@@ -537,11 +651,20 @@ export interface components {
             language?: string | null;
             url: string;
         };
+        TocEntryDto: {
+            href?: string | null;
+            /** Format: int32 */
+            level: number;
+            /** Format: int32 */
+            page_number?: number | null;
+            title: string;
+        };
         UpdateLibrarySourcesRequest: {
             sources: components["schemas"]["LibrarySourceAttachmentDto"][];
         };
         UpdateProgressRequest: {
             completed?: boolean | null;
+            ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
             /** Format: float */
             percent_complete: number;
             /** Format: float */
@@ -608,6 +731,7 @@ export interface components {
             pending_count: number;
             recent_movies: components["schemas"]["MediaItemSummaryDto"][];
             recent_series: components["schemas"]["MediaItemSummaryDto"][];
+            recent_video_podcasts?: components["schemas"]["MediaItemSummaryDto"][];
             up_next: components["schemas"]["MediaItemSummaryDto"][];
         };
     };

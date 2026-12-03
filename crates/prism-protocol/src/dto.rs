@@ -251,6 +251,14 @@ pub struct MediaFileDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EbookLocatorDto {
+    pub cfi: Option<String>,
+    pub page_number: Option<i32>,
+    pub total_pages: Option<i32>,
+    pub scroll_pct: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProgressDto {
     pub position_ms: i64,
     pub percent_complete: f32,
@@ -259,6 +267,8 @@ pub struct ProgressDto {
     pub play_count: i32,
     pub selected_audio_stream: Option<i32>,
     pub selected_subtitle_stream: Option<i32>,
+    #[serde(default)]
+    pub ebook_locator: Option<EbookLocatorDto>,
     pub last_played_at: Option<DateTime<Utc>>,
 }
 
@@ -270,6 +280,82 @@ pub struct UpdateProgressRequest {
     pub completed: Option<bool>,
     pub selected_audio_stream: Option<i32>,
     pub selected_subtitle_stream: Option<i32>,
+    #[serde(default)]
+    pub ebook_locator: Option<EbookLocatorDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ChapterDto {
+    pub id: Uuid,
+    pub chapter_index: i32,
+    pub title: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub media_file_id: Option<Uuid>,
+    pub file_offset_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TocEntryDto {
+    pub title: String,
+    pub href: Option<String>,
+    pub page_number: Option<i32>,
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AudioTrackMetaDto {
+    pub artist_name: Option<String>,
+    pub album_artist: Option<String>,
+    pub album_name: Option<String>,
+    pub track_number: Option<i32>,
+    pub disc_number: Option<i32>,
+    pub replaygain_track_db: Option<f32>,
+    pub replaygain_album_db: Option<f32>,
+    pub lyrics_text: Option<String>,
+    pub lyrics_lrc: Option<String>,
+    pub sample_rate: Option<i32>,
+    pub bit_depth: Option<i32>,
+    pub channels: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AudiobookMetaDto {
+    pub author: Option<String>,
+    pub narrator: Option<String>,
+    pub series_name: Option<String>,
+    pub series_index: Option<f32>,
+    pub publisher: Option<String>,
+    pub isbn: Option<String>,
+    pub asin: Option<String>,
+    pub abridged: bool,
+    pub total_chapters: i32,
+    pub default_playback_rate: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PodcastEpisodeMetaDto {
+    pub show_name: Option<String>,
+    pub episode_number: Option<i32>,
+    pub season_number: Option<i32>,
+    pub published_at: Option<String>,
+    pub is_video: bool,
+    pub show_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct EbookMetaDto {
+    pub format: String,
+    pub author: Option<String>,
+    pub series_name: Option<String>,
+    pub series_index: Option<f32>,
+    pub publisher: Option<String>,
+    pub isbn: Option<String>,
+    pub language: Option<String>,
+    pub page_count: Option<i32>,
+    pub spine_count: Option<i32>,
+    pub has_drm: bool,
+    pub toc: Vec<TocEntryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -289,6 +375,16 @@ pub struct MediaItemSummaryDto {
     pub backdrop_artifact_id: Option<Uuid>,
     pub season_number: Option<i32>,
     pub episode_number: Option<i32>,
+    #[serde(default)]
+    pub author_or_artist: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub is_video_podcast: Option<bool>,
+    #[serde(default)]
+    pub ebook_format: Option<String>,
+    #[serde(default)]
+    pub has_drm: Option<bool>,
     pub progress: Option<ProgressDto>,
     pub added_at: DateTime<Utc>,
 }
@@ -306,6 +402,16 @@ pub struct MediaItemDetailDto {
     pub trickplay_vtt_artifact_id: Option<Uuid>,
     pub trickplay_sprite_artifact_id: Option<Uuid>,
     pub child_count: i64,
+    #[serde(default)]
+    pub chapters: Vec<ChapterDto>,
+    #[serde(default)]
+    pub track_meta: Option<AudioTrackMetaDto>,
+    #[serde(default)]
+    pub audiobook_meta: Option<AudiobookMetaDto>,
+    #[serde(default)]
+    pub podcast_meta: Option<PodcastEpisodeMetaDto>,
+    #[serde(default)]
+    pub ebook_meta: Option<EbookMetaDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -322,6 +428,27 @@ pub struct WatchHomeResponse {
     pub up_next: Vec<MediaItemSummaryDto>,
     pub recent_movies: Vec<MediaItemSummaryDto>,
     pub recent_series: Vec<MediaItemSummaryDto>,
+    #[serde(default)]
+    pub recent_video_podcasts: Vec<MediaItemSummaryDto>,
+    pub pending_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListenHomeResponse {
+    pub continue_listening: Vec<MediaItemSummaryDto>,
+    pub recent_albums: Vec<MediaItemSummaryDto>,
+    pub recent_tracks: Vec<MediaItemSummaryDto>,
+    pub recent_audiobooks: Vec<MediaItemSummaryDto>,
+    pub recent_audio_podcasts: Vec<MediaItemSummaryDto>,
+    pub pending_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReadHomeResponse {
+    pub currently_reading: Vec<MediaItemSummaryDto>,
+    pub recent_epubs: Vec<MediaItemSummaryDto>,
+    pub recent_pdfs: Vec<MediaItemSummaryDto>,
+    pub all_books: Vec<MediaItemSummaryDto>,
     pub pending_count: i64,
 }
 

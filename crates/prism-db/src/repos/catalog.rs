@@ -103,6 +103,7 @@ pub struct ProgressRow {
     pub play_count: i32,
     pub selected_audio_stream: Option<i32>,
     pub selected_subtitle_stream: Option<i32>,
+    pub ebook_locator: Option<serde_json::Value>,
     pub last_played_at: DateTime<Utc>,
 }
 
@@ -412,6 +413,53 @@ pub async fn ensure_pending_item_for_object(
     Ok((item_id, file_id))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn create_media_item(
+    pool: &PgPool,
+    library_id: Uuid,
+    parent_id: Option<Uuid>,
+    item_kind: ItemKind,
+    client_tab: ClientTab,
+    identification_state: IdentificationState,
+    title: &str,
+    overview: Option<&str>,
+    year: Option<i32>,
+    duration_ms: Option<i64>,
+    external_ids: &serde_json::Value,
+) -> Result<MediaItemRow> {
+    let id = prism_core::new_id();
+    let sort_title = title.to_ascii_lowercase();
+    sqlx::query_as::<_, MediaItemRow>(
+        r#"
+        INSERT INTO media_items (
+            id, library_id, parent_id, item_kind, client_tab, identification_state,
+            title, sort_title, overview, year, duration_ms, external_ids
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        RETURNING id, library_id, parent_id, item_kind, client_tab, identification_state,
+                  title, sort_title, original_title, overview, release_date, year, duration_ms,
+                  rating_community, content_rating, external_ids, poster_artifact_id,
+                  backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+                  metadata_locked, added_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(library_id)
+    .bind(parent_id)
+    .bind(item_kind.as_str())
+    .bind(client_tab.as_str())
+    .bind(identification_state.as_str())
+    .bind(title)
+    .bind(&sort_title)
+    .bind(overview)
+    .bind(year)
+    .bind(duration_ms)
+    .bind(external_ids)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("create_media_item failed: {e}")))
+}
+
 pub async fn get_media_item(pool: &PgPool, item_id: Uuid) -> Result<Option<MediaItemRow>> {
     sqlx::query_as::<_, MediaItemRow>(
         r#"
@@ -620,11 +668,12 @@ pub async fn upsert_progress(
     completed: bool,
     selected_audio_stream: Option<i32>,
     selected_subtitle_stream: Option<i32>,
+    ebook_locator: Option<&serde_json::Value>,
 ) -> Result<ProgressRow> {
     sqlx::query_as::<_, ProgressRow>(
         r#"
-        INSERT INTO playback_progress (user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count, selected_audio_stream, selected_subtitle_stream, last_played_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN 1 ELSE 0 END, $7, $8, NOW(), NOW())
+        INSERT INTO playback_progress (user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count, selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at, updated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN 1 ELSE 0 END, $7, $8, $9, NOW(), NOW())
         ON CONFLICT (user_id, item_id) DO UPDATE
         SET position_ms = EXCLUDED.position_ms,
             percent_complete = EXCLUDED.percent_complete,
@@ -633,10 +682,11 @@ pub async fn upsert_progress(
             play_count = playback_progress.play_count + CASE WHEN EXCLUDED.completed AND NOT playback_progress.completed THEN 1 ELSE 0 END,
             selected_audio_stream = COALESCE(EXCLUDED.selected_audio_stream, playback_progress.selected_audio_stream),
             selected_subtitle_stream = COALESCE(EXCLUDED.selected_subtitle_stream, playback_progress.selected_subtitle_stream),
+            ebook_locator = COALESCE(EXCLUDED.ebook_locator, playback_progress.ebook_locator),
             last_played_at = NOW(),
             updated_at = NOW()
         RETURNING user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-                  selected_audio_stream, selected_subtitle_stream, last_played_at
+                  selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
         "#,
     )
     .bind(user_id)
@@ -647,6 +697,7 @@ pub async fn upsert_progress(
     .bind(completed)
     .bind(selected_audio_stream)
     .bind(selected_subtitle_stream)
+    .bind(ebook_locator)
     .fetch_one(pool)
     .await
     .map_err(|e| PrismError::Database(format!("upsert_progress failed: {e}")))
@@ -660,7 +711,7 @@ pub async fn get_progress(
     sqlx::query_as::<_, ProgressRow>(
         r#"
         SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-               selected_audio_stream, selected_subtitle_stream, last_played_at
+               selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
         FROM playback_progress
         WHERE user_id = $1 AND item_id = $2
         "#,

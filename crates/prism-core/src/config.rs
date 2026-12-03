@@ -16,6 +16,10 @@ pub struct WorkerRuntimeConfig {
     pub transcode_temp_dir: Option<PathBuf>,
     pub artifacts_dir: Option<PathBuf>,
     pub tmdb_api_base_url: Option<String>,
+    pub musicbrainz_api_base_url: Option<String>,
+    pub coverart_api_base_url: Option<String>,
+    pub openlibrary_api_base_url: Option<String>,
+    pub audnexus_api_base_url: Option<String>,
 }
 
 impl Default for WorkerRuntimeConfig {
@@ -29,6 +33,10 @@ impl Default for WorkerRuntimeConfig {
             transcode_temp_dir: None,
             artifacts_dir: None,
             tmdb_api_base_url: None,
+            musicbrainz_api_base_url: None,
+            coverart_api_base_url: None,
+            openlibrary_api_base_url: None,
+            audnexus_api_base_url: None,
         }
     }
 }

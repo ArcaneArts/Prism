@@ -45,6 +45,154 @@
           "waveform"
         ]
       },
+      "AudioTrackMetaDto": {
+        "type": "object",
+        "properties": {
+          "album_artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "album_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "artist_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "lyrics_lrc": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lyrics_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "replaygain_album_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "replaygain_track_db": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "AudiobookMetaDto": {
+        "type": "object",
+        "required": [
+          "abridged",
+          "total_chapters",
+          "default_playback_rate"
+        ],
+        "properties": {
+          "abridged": {
+            "type": "boolean"
+          },
+          "asin": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default_playback_rate": {
+            "type": "number",
+            "format": "float"
+          },
+          "isbn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "narrator": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series_index": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "series_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_chapters": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "AuthResponse": {
         "type": "object",
         "required": [
@@ -163,6 +311,49 @@
             }
           },
           "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "ChapterDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "chapter_index",
+          "title",
+          "start_ms",
+          "end_ms",
+          "file_offset_ms"
+        ],
+        "properties": {
+          "chapter_index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "end_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "file_offset_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "media_file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "start_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "title": {
             "type": "string"
           }
         }
@@ -587,6 +778,111 @@
           "s3"
         ]
       },
+      "EbookLocatorDto": {
+        "type": "object",
+        "properties": {
+          "cfi": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "scroll_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "total_pages": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "EbookMetaDto": {
+        "type": "object",
+        "required": [
+          "format",
+          "has_drm",
+          "toc"
+        ],
+        "properties": {
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": "string"
+          },
+          "has_drm": {
+            "type": "boolean"
+          },
+          "isbn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "publisher": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series_index": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "series_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "spine_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "toc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TocEntryDto"
+            }
+          }
+        }
+      },
       "IdentificationState": {
         "type": "string",
         "enum": [
@@ -978,6 +1274,53 @@
           }
         }
       },
+      "ListenHomeResponse": {
+        "type": "object",
+        "required": [
+          "continue_listening",
+          "recent_albums",
+          "recent_tracks",
+          "recent_audiobooks",
+          "recent_audio_podcasts",
+          "pending_count"
+        ],
+        "properties": {
+          "continue_listening": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "pending_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recent_albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "recent_audio_podcasts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "recent_audiobooks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "recent_tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -1135,6 +1478,22 @@
           "child_count"
         ],
         "properties": {
+          "audiobook_meta": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AudiobookMetaDto"
+              }
+            ]
+          },
+          "chapters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChapterDto"
+            }
+          },
           "child_count": {
             "type": "integer",
             "format": "int64"
@@ -1143,6 +1502,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "ebook_meta": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EbookMetaDto"
+              }
             ]
           },
           "external_ids": {},
@@ -1170,6 +1539,16 @@
               "$ref": "#/components/schemas/CreditDto"
             }
           },
+          "podcast_meta": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PodcastEpisodeMetaDto"
+              }
+            ]
+          },
           "release_date": {
             "type": [
               "string",
@@ -1178,6 +1557,16 @@
           },
           "summary": {
             "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "track_meta": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AudioTrackMetaDto"
+              }
+            ]
           },
           "trickplay_sprite_artifact_id": {
             "type": [
@@ -1211,6 +1600,12 @@
             "type": "string",
             "format": "date-time"
           },
+          "author_or_artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "backdrop_artifact_id": {
             "type": [
               "string",
@@ -1228,6 +1623,12 @@
             ],
             "format": "int64"
           },
+          "ebook_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "episode_number": {
             "type": [
               "integer",
@@ -1235,12 +1636,24 @@
             ],
             "format": "int32"
           },
+          "has_drm": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "id": {
             "type": "string",
             "format": "uuid"
           },
           "identification_state": {
             "$ref": "#/components/schemas/IdentificationState"
+          },
+          "is_video_podcast": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "item_kind": {
             "$ref": "#/components/schemas/ItemKind"
@@ -1292,6 +1705,12 @@
               "null"
             ],
             "format": "int32"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "type": "string"
@@ -1438,6 +1857,49 @@
           }
         }
       },
+      "PodcastEpisodeMetaDto": {
+        "type": "object",
+        "required": [
+          "is_video"
+        ],
+        "properties": {
+          "episode_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "is_video": {
+            "type": "boolean"
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "show_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "show_notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "PresignUploadPartResponse": {
         "type": "object",
         "required": [
@@ -1483,6 +1945,16 @@
         "properties": {
           "completed": {
             "type": "boolean"
+          },
+          "ebook_locator": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EbookLocatorDto"
+              }
+            ]
           },
           "last_played_at": {
             "type": [
@@ -1537,6 +2009,46 @@
           },
           "tmdb_configured": {
             "type": "boolean"
+          }
+        }
+      },
+      "ReadHomeResponse": {
+        "type": "object",
+        "required": [
+          "currently_reading",
+          "recent_epubs",
+          "recent_pdfs",
+          "all_books",
+          "pending_count"
+        ],
+        "properties": {
+          "all_books": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "currently_reading": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "pending_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recent_epubs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "recent_pdfs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
           }
         }
       },
@@ -2106,6 +2618,35 @@
           }
         }
       },
+      "TocEntryDto": {
+        "type": "object",
+        "required": [
+          "title",
+          "level"
+        ],
+        "properties": {
+          "href": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "page_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "UpdateLibrarySourcesRequest": {
         "type": "object",
         "required": [
@@ -2131,6 +2672,16 @@
             "type": [
               "boolean",
               "null"
+            ]
+          },
+          "ebook_locator": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EbookLocatorDto"
+              }
             ]
           },
           "percent_complete": {
@@ -2384,6 +2935,12 @@
             }
           },
           "recent_series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "recent_video_podcasts": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MediaItemSummaryDto"
