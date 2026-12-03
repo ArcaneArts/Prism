@@ -2729,6 +2729,13 @@
             ],
             "format": "date-time"
           },
+          "markers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaMarkerDto"
+            },
+            "description": "Effective intro / credits / recap ranges for skip buttons (one per type)."
+          },
           "media_file_id": {
             "type": "string",
             "format": "uuid"

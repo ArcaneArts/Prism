@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod auth;
 pub mod error;
 pub mod identifier;
+pub mod markers;
 pub mod phase2_ingest;
 pub mod relay_client;
 pub mod routes;
@@ -151,6 +152,12 @@ pub fn build_router(state: WorkerState) -> Router {
             patch(routes::reading::update_annotation).delete(routes::reading::delete_annotation),
         )
         .route("/api/v1/me/annotations/export", get(routes::reading::export_all_annotations))
+        .route("/api/v1/items/{item_id}/markers", get(routes::markers::list_markers))
+        .route("/api/v1/items/{item_id}/markers/detect", post(routes::markers::detect_markers))
+        .route(
+            "/api/v1/items/{item_id}/markers/{marker_type}",
+            put(routes::markers::set_marker).delete(routes::markers::delete_marker),
+        )
         .route(
             "/api/v1/bookshelves",
             get(routes::reading::list_bookshelves).post(routes::reading::create_bookshelf),

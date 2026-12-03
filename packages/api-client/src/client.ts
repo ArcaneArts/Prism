@@ -64,6 +64,9 @@ export type ListeningStatsResponse = Schemas["ListeningStatsResponse"];
 export type LoudnessDto = Schemas["LoudnessDto"];
 export type PlaybackPreferencesDto = Schemas["PlaybackPreferencesDto"];
 export type CreateWatchPartyRequest = Schemas["CreateWatchPartyRequest"];
+export type MarkerType = Schemas["MarkerType"];
+export type MediaMarkerDto = Schemas["MediaMarkerDto"];
+export type SetMarkerRequest = Schemas["SetMarkerRequest"];
 export type AnnotationKind = Schemas["AnnotationKind"];
 export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
 export type PdfRectDto = Schemas["PdfRectDto"];
@@ -594,6 +597,20 @@ export class PrismClient {
   }
   analyzeMissingLoudness(): Promise<{ enqueued: number }> {
     return this.request("POST", "/api/v1/admin/loudness/analyze");
+  }
+
+  // Intro / credits / recap markers
+  listItemMarkers(itemId: string): Promise<MediaMarkerDto[]> {
+    return this.request("GET", `/api/v1/items/${itemId}/markers`);
+  }
+  setItemMarker(itemId: string, req: SetMarkerRequest): Promise<MediaMarkerDto[]> {
+    return this.request("PUT", `/api/v1/items/${itemId}/markers/${req.marker_type}`, req);
+  }
+  deleteItemMarker(itemId: string, markerType: MarkerType): Promise<void> {
+    return this.request("DELETE", `/api/v1/items/${itemId}/markers/${markerType}`);
+  }
+  detectItemMarkers(itemId: string): Promise<{ queued: boolean }> {
+    return this.request("POST", `/api/v1/items/${itemId}/markers/detect`);
   }
 
   // Highlights, bookmarks & notes

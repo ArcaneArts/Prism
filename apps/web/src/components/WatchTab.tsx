@@ -301,6 +301,7 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
                   size="sm"
                   variant={effectiveSeasonId === season.id ? "default" : "outline"}
                   onClick={() => setSelectedSeasonId(season.id)}
+                  data-testid={`season-tab-${season.title}`}
                 >
                   {season.title}
                 </Button>
@@ -336,6 +337,7 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
                         startPositionMs: ep.progress?.position_ms,
                       });
                     }}
+                    data-testid={`play-episode-S${String(ep.season_number ?? 1).padStart(2, "0")}E${String(ep.episode_number ?? 1).padStart(2, "0")}`}
                   >
                     <Play className="h-3.5 w-3.5 fill-current" /> Play
                   </Button>

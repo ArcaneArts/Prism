@@ -83,6 +83,7 @@ pub async fn create_playback_session(
     let session_id = prism_core::new_id();
 
     // Collect external sidecar subtitle tracks attached to this item
+    let markers = crate::markers::marker_dtos(&state, item.id).await?;
     let subtitles: Vec<SubtitleTrackDto> = files
         .iter()
         .filter(|f| f.role == "subtitle")
@@ -155,6 +156,7 @@ pub async fn create_playback_session(
                     subtitles,
                     duration_ms: item.duration_ms,
                     decision_reason: reason,
+                markers: markers.clone(),
                 }))
             } else {
                 let url = s3
@@ -178,6 +180,7 @@ pub async fn create_playback_session(
                     subtitles,
                     duration_ms: item.duration_ms,
                     decision_reason: reason,
+                markers: markers.clone(),
                 }))
             }
         }
@@ -191,6 +194,7 @@ pub async fn create_playback_session(
             subtitles,
             duration_ms: item.duration_ms,
             decision_reason: reason,
+                markers: markers.clone(),
         })),
         PlaybackDecision::WorkerHls { mode, reason } => {
             let (input_path, cleanup_input) = match driver {
@@ -246,6 +250,7 @@ pub async fn create_playback_session(
                 subtitles,
                 duration_ms: item.duration_ms,
                 decision_reason: reason,
+                markers: markers.clone(),
             }))
         }
     }

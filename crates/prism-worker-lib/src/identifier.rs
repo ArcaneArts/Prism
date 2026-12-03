@@ -260,11 +260,22 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     if let Some(nfo) = nfo_meta {
         if let Some(tmdb_id) = nfo.tmdb_id {
             let kind = nfo.kind.unwrap_or(parsed.inferred_kind);
+            // An episode NFO's `<title>` names the episode; the series comes from `<showtitle>`
+            // or, failing that, the parsed file/folder name.
+            let (req_title, episode_title) = if kind == ItemKind::Episode {
+                let show = nfo.show_title.clone().or_else(|| {
+                    let t = parsed.clean_title.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                });
+                (show, nfo.title.clone())
+            } else {
+                (nfo.title, None)
+            };
             let req = IdentifyItemRequest {
                 provider: "tmdb".into(),
                 external_id: tmdb_id,
                 item_kind: kind,
-                title: nfo.title,
+                title: req_title,
                 year: nfo.year.or(parsed.year),
                 season_number: nfo.season_number.or(parsed.season_number),
                 episode_number: nfo.episode_number.or(parsed.episode_number),
@@ -275,6 +286,15 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
                     .is_ok()
                 {
                     matched_any = true;
+                    // Local NFO metadata wins over the provider's (or the "Episode N" fallback).
+                    if let Some(ref ep_title) = episode_title {
+                        sqlx::query("UPDATE media_items SET title = $2, updated_at = NOW() WHERE id = $1")
+                            .bind(item_id)
+                            .bind(ep_title)
+                            .execute(state.db.pool())
+                            .await
+                            .map_err(|e| PrismError::Database(format!("set NFO episode title failed: {e}")))?;
+                    }
                 }
             }
         }
@@ -469,6 +489,9 @@ pub async fn apply_identification_to_item(
             }
 
             mark_linked_objects_ready(state, item_id).await?;
+            if let Err(e) = crate::markers::enqueue_for_item(state, item_id).await {
+                tracing::warn!(%item_id, error = %e, "failed to queue intro/credits detection");
+            }
             state.emit(ServerEvent::ItemIdentified {
                 item_id,
                 library_id: item.library_id,
@@ -629,6 +652,9 @@ pub async fn apply_identification_to_item(
             .map_err(|e| PrismError::Database(format!("upsert episode_details failed: {e}")))?;
 
             mark_linked_objects_ready(state, item_id).await?;
+            if let Err(e) = crate::markers::enqueue_for_item(state, item_id).await {
+                tracing::warn!(%item_id, error = %e, "failed to queue intro/credits detection");
+            }
             state.emit(ServerEvent::ItemIdentified {
                 item_id,
                 library_id: item.library_id,

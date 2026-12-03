@@ -11,6 +11,7 @@ import { useAudioStore } from "../lib/audioStore";
 import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
+import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./SkipMarkerOverlay";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -43,6 +44,7 @@ export function VideoPlayerModal({
   const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
   const [error, setError] = useState<string | null>(null);
+  const { prefs, update: updatePrefs } = usePlaybackPreferences();
 
   useEffect(() => {
     let cancelled = false;
@@ -199,6 +201,9 @@ export function VideoPlayerModal({
           <span className="text-xs text-muted-foreground hidden sm:inline">{statusMsg}</span>
         </div>
         <div className="flex items-center gap-1.5">
+          <div className="hidden sm:flex mr-2">
+            <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
+          </div>
           {!partyRoom && session && (
             <Button
               variant="outline"
@@ -272,6 +277,15 @@ export function VideoPlayerModal({
               />
             ))}
           </video>
+        )}
+        {!error && (
+          <SkipMarkerOverlay
+            video={videoEl}
+            markers={session?.markers ?? []}
+            disabled={Boolean(partyRoom)}
+            autoSkipIntro={prefs?.auto_skip_intro ?? false}
+            autoSkipCredits={prefs?.auto_skip_credits ?? false}
+          />
         )}
       </div>
       {partyRoom && (

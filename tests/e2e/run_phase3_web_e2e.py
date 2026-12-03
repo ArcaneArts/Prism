@@ -9,6 +9,8 @@ live prism-worker + Docker MinIO. Asserts:
     <video>.currentTime and projected to a common wall-clock instant);
   * host-only vs open controls, chat + reactions;
   * the same sync on a direct encrypted-S3 movie with 0 media bytes through the worker;
+plus playlists / loudness, cross-device annotations, and intro/credits skip (detected ranges
+within ±1 s of the synthetic ground truth, Skip Intro / Skip Credits jumps, auto-skip setting);
   * the passive source tree is untouched (inode/size/mtime).
 """
 
@@ -277,6 +279,12 @@ def main():
             "-metadata", "album=The Long Listen", "-metadata", "genre=Audiobook", "-metadata", "track=1",
             str(audiobook_dir / "01 - Opening.flac"),
         ], check=True)
+        # Intro/credits season (3 episodes sharing an intro at different offsets + a chaptered episode).
+        intro_fx = tmp_dir / "intro-fixtures"
+        subprocess.run(["bash", str(root / "tests" / "fixtures" / "generate_intro_fixtures.sh"), str(intro_fx)],
+                       check=True, stdout=subprocess.DEVNULL)
+        intro_truth = json.loads((intro_fx / "ground_truth.json").read_text())
+        shutil.move(str(intro_fx / "TV"), str(media_dir / "TV"))
         source_snapshot = snapshot_tree(media_dir)
         print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
 
@@ -423,6 +431,38 @@ def main():
                 30, "encrypted movie to be catalogued",
             )
             print("[ok] Local VP9 movie scanned + encrypted copy uploaded to MinIO via Import All")
+
+            # ---- E (detection half): intro / credits ranges vs ground truth ------------------------
+            def episodes_by_title():
+                eps = api("GET", f"/api/v1/libraries/{lib['id']}/items?kind=episode")
+                return {e["title"]: e for e in eps}
+
+            def season_markers():
+                eps = episodes_by_title()
+                out = {}
+                for ep in intro_truth["season1"]:
+                    item = eps.get(ep["title"])
+                    if not item:
+                        return None
+                    ms = {m["marker_type"]: m for m in api("GET", f"/api/v1/items/{item['id']}/markers")}
+                    if "intro" not in ms or "credits" not in ms:
+                        return None
+                    out[ep["title"]] = (item, ms)
+                return out
+
+            # Ingestion (probe, trickplay, intro/credits detection of the TV season) settles before the
+            # timing-sensitive Watch Party measurements below.
+            detected = wait_until(season_markers, 120, "season 1 intro/credits detection")
+            for ep in intro_truth["season1"]:
+                _, ms = detected[ep["title"]]
+                for kind in ("intro", "credits"):
+                    want = [round(x * 1000) for x in ep[kind]]
+                    got = [ms[kind]["start_ms"], ms[kind]["end_ms"]]
+                    assert ms[kind]["source"] == "fingerprint", ms[kind]
+                    assert all(abs(g - w) <= 1000 for g, w in zip(got, want)), f"{ep['title']} {kind}: {got} vs {want}"
+            print("[ok] Intro/credits detected for all season-1 episodes within ±1 s: "
+                  + ", ".join(f"{t} intro {m[1]['intro']['start_ms']}-{m[1]['intro']['end_ms']} ms" for t, m in detected.items()))
+
 
             def login(label, username):
                 ctx, pg = new_user_page(label)
@@ -941,6 +981,71 @@ def main():
             for needle in ("# Prism annotations\n", "\n## Saga One\n", "\n## Field Guide\n", "\n### Page 1\n", "\n## The Long Listen\n", "Bookmark · 0:00:"):
                 assert needle in library_md, f"missing {needle!r} in library export:\n{library_md}"
             print("[ok] Library-wide Markdown export covers EPUB, PDF and audiobook annotations")
+
+            # ---- E. Intro / credits skip in the web player -----------------------------------------
+            VIDEO_JS = "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && { t: v.currentTime * 1000, ready: v.readyState, paused: v.paused, auto: v.dataset.autoSkipped || '' }; }"
+
+            def open_episode(code):
+                alice.get_by_test_id("nav-watch").click()
+                alice.get_by_test_id("media-card-Prism Signal").click()
+                alice.get_by_test_id(f"season-tab-Season {int(code[1:3])}").click()
+                alice.get_by_test_id(f"play-episode-{code}").click()
+                alice.get_by_test_id("video-player-modal").wait_for(timeout=8000)
+                wait_until(lambda: (v := alice.evaluate(VIDEO_JS)) and v["ready"] >= 1, 20, f"{code} video metadata")
+                alice.evaluate("() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); v.muted = true; return v.play().catch(() => null); }")
+
+            def seek(ms):
+                alice.evaluate("(ms) => { document.querySelector('[data-testid=\"prism-video-element\"]').currentTime = ms / 1000; }", ms)
+
+            two = intro_truth["season1"][1]
+            intro_end_ms = detected[two["title"]][1]["intro"]["end_ms"]
+            open_episode("S01E02")
+            assert alice.get_by_test_id("skip-intro-btn").count() == 0, "Skip Intro shown before the intro"
+            seek(round(two["intro"][0] * 1000) + 1500)
+            skip = alice.get_by_test_id("skip-intro-btn")
+            skip.wait_for(timeout=10_000)
+            assert int(skip.get_attribute("data-target-ms")) == intro_end_ms
+            skip.click()
+            wait_until(lambda: abs(alice.evaluate(VIDEO_JS)["t"] - intro_end_ms) < 1500, 10, "jump to the intro end")
+            alice.get_by_test_id("skip-intro-btn").wait_for(state="detached", timeout=5000)
+            landed = alice.evaluate(VIDEO_JS)["t"]
+            assert abs(landed - two["intro"][1] * 1000) <= 1500, f"landed at {landed} ms, intro ends {two['intro'][1]} s"
+            print(f"[ok] Skip Intro appeared inside the intro and jumped to {landed:.0f} ms (intro ends {two['intro'][1] * 1000:.0f} ms)")
+
+            seek(round(two["credits"][0] * 1000) + 1500)
+            skip_credits = alice.get_by_test_id("skip-credits-btn")
+            skip_credits.wait_for(timeout=10_000)
+            credits_end = int(skip_credits.get_attribute("data-target-ms"))
+            assert abs(credits_end - two["credits"][1] * 1000) <= 1000, credits_end
+            skip_credits.click()
+            wait_until(lambda: alice.evaluate(VIDEO_JS)["t"] >= credits_end - 1500, 10, "jump past the credits")
+            print(f"[ok] Skip Credits jumped to the end ({credits_end} ms)")
+
+            # Auto-skip setting: persisted server-side, then the intro is skipped without a click.
+            alice.get_by_test_id("auto-skip-intro-toggle").check()
+            wait_until(lambda: api("GET", "/api/v1/me/preferences/playback")["auto_skip_intro"] is True, 10, "auto-skip preference saved")
+            alice.get_by_test_id("close-player-btn").click()
+            one = intro_truth["season1"][0]
+            open_episode("S01E01")
+            assert alice.get_by_test_id("auto-skip-intro-toggle").is_checked()
+            seek(round(one["intro"][0] * 1000) + 500)
+            wait_until(lambda: "intro" in alice.evaluate(VIDEO_JS)["auto"], 15, "intro auto-skipped")
+            alice.get_by_test_id("auto-skip-notice").wait_for(timeout=5000)
+            auto_landed = alice.evaluate(VIDEO_JS)["t"]
+            assert abs(auto_landed - one["intro"][1] * 1000) <= 1500, f"auto-skip landed at {auto_landed} ms"
+            assert alice.get_by_test_id("skip-intro-btn").count() == 0
+            alice.get_by_test_id("auto-skip-intro-toggle").uncheck()
+            wait_until(lambda: api("GET", "/api/v1/me/preferences/playback")["auto_skip_intro"] is False, 10, "auto-skip preference cleared")
+            alice.get_by_test_id("close-player-btn").click()
+            print(f"[ok] Auto-skip intro (saved preference) jumped S01E01 to {auto_landed:.0f} ms without a click")
+
+            ch = intro_truth["chaptered"]
+            chaptered = episodes_by_title()[ch["title"]]
+            cms = {m["marker_type"]: m for m in api("GET", f"/api/v1/items/{chaptered['id']}/markers")}
+            for kind in ("recap", "intro", "credits"):
+                assert cms[kind]["source"] == "chapter", cms
+                assert abs(cms[kind]["start_ms"] - ch[kind][0] * 1000) <= 1000 and abs(cms[kind]["end_ms"] - ch[kind][1] * 1000) <= 1000, cms[kind]
+            print("[ok] Chaptered episode: recap/intro/credits from container chapters")
 
             browser.close()
 

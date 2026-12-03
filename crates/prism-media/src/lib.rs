@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod ebook;
 pub mod hashes;
+pub mod intro;
 pub mod loudness;
 pub mod musicbrainz;
 pub mod nfo;

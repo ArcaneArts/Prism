@@ -550,6 +550,9 @@ pub struct PlaybackSessionResponse {
     pub subtitles: Vec<SubtitleTrackDto>,
     pub duration_ms: Option<i64>,
     pub decision_reason: String,
+    /// Effective intro / credits / recap ranges for skip buttons (one per type).
+    #[serde(default)]
+    pub markers: Vec<crate::phase3::MediaMarkerDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

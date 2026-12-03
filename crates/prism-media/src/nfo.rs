@@ -4,6 +4,8 @@ use prism_core::ItemKind;
 pub struct NfoMetadata {
     pub kind: Option<ItemKind>,
     pub title: Option<String>,
+    /// `<showtitle>` of an `<episodedetails>` NFO (the series name; `title` is the episode's).
+    pub show_title: Option<String>,
     pub original_title: Option<String>,
     pub year: Option<i32>,
     pub overview: Option<String>,
@@ -31,6 +33,7 @@ pub fn parse_nfo_xml(xml: &str) -> Option<NfoMetadata> {
     Some(NfoMetadata {
         kind,
         title: extract_tag(xml, "title"),
+        show_title: extract_tag(xml, "showtitle"),
         original_title: extract_tag(xml, "originaltitle"),
         year: extract_tag(xml, "year").and_then(|s| s.parse().ok()),
         overview: extract_tag(xml, "plot").or_else(|| extract_tag(xml, "outline")),

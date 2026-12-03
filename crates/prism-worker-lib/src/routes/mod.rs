@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod catalog;
 pub mod identify;
+pub mod markers;
 pub mod info_auth;
 pub mod playback;
 pub mod playlists;

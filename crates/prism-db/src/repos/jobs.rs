@@ -103,6 +103,48 @@ pub async fn list_recent_jobs(pool: &PgPool, limit: i64) -> Result<Vec<JobRow>> 
     .map_err(|e| PrismError::Database(format!("list_recent_jobs failed: {e}")))
 }
 
+/// Debounced enqueue keyed by `payload[dedupe_key]`: an already *queued* job with the same key
+/// is pushed back to run `delay_secs` from now (coalescing bursts, e.g. a season's episodes being
+/// identified one by one); otherwise a new job is queued to run after the delay. A job that is
+/// already running does not absorb the request, so work arriving mid-run is never lost.
+pub async fn enqueue_debounced_job(
+    pool: &PgPool,
+    job_type: JobType,
+    payload: serde_json::Value,
+    dedupe_key: &str,
+    delay_secs: i64,
+) -> Result<bool> {
+    let key = payload.get(dedupe_key).and_then(|v| v.as_str()).map(str::to_string);
+    if let Some(key) = key.as_deref() {
+        let bumped = sqlx::query(
+            "UPDATE jobs SET run_after = NOW() + make_interval(secs => $4::double precision)
+             WHERE job_type = $1 AND state = 'queued' AND payload->>$2 = $3",
+        )
+        .bind(job_type.as_str())
+        .bind(dedupe_key)
+        .bind(key)
+        .bind(delay_secs as f64)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("enqueue_debounced_job failed: {e}")))?;
+        if bumped.rows_affected() > 0 {
+            return Ok(false);
+        }
+    }
+    sqlx::query(
+        "INSERT INTO jobs (id, job_type, payload, state, run_after)
+         VALUES ($1, $2, $3, 'queued', NOW() + make_interval(secs => $4::double precision))",
+    )
+    .bind(prism_core::new_id())
+    .bind(job_type.as_str())
+    .bind(payload)
+    .bind(delay_secs as f64)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("enqueue_debounced_job failed: {e}")))?;
+    Ok(true)
+}
+
 /// Enqueues a job unless an identical (`job_type` + `payload->>key = value`) job is already
 /// queued or running. Returns `true` when a new job was enqueued.
 pub async fn enqueue_job_unless_pending(

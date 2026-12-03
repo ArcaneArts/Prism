@@ -197,6 +197,32 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - A worker job that tries chapter markers first, then cross-episode audio-fingerprint alignment.
 - Markers in DTOs, Skip Intro/Credits buttons, and an auto-skip setting.
 - **Verification:** ±1 s accuracy on fixtures, a Playwright check of the skip button, and the inode snapshot.
+- **Delivered:**
+  - `tests/fixtures/generate_intro_fixtures.sh` writes the synthetic season plus `ground_truth.json`:
+    - Season 1: three 80 s VP9/Opus episodes. Each has one identical 20 s theme at 5 s, 12.25 s and 0.75 s (deliberately off the analysis hop grid), unique noise elsewhere, and the same 15 s credits tail.
+    - Season 2: one episode with container chapters "Previously on…", "Intro", "The Story" and "End Credits".
+    - Every episode gets a Kodi `.nfo`.
+  - `prism-media/src/intro.rs`:
+    - Audio prints: 8 kHz mono PCM decoded by FFmpeg (read-only), 64 ms hop, 33 log bands from 300 Hz to 3 kHz, and 32-bit Haitsma–Kalker sub-fingerprints with silence gating.
+    - Alignment: offset voting on an inverted index (exact matches plus 1-bit flips), then diagonal-run verification (≤ 10 bit errors, gaps ≤ 6 frames, ≥ 10 s).
+    - Season consensus takes the median of each episode's pairwise ranges.
+    - Chapter titles are classified as intro, credits, recap or preview.
+  - `prism-worker-lib/src/markers.rs`: one debounced `detect_intro_credits` job per season (or per movie), queued when an episode or movie is identified. `jobs::enqueue_debounced_job` coalesces a season arriving episode by episode.
+    - Chapter markers come first, with confidence 1.0.
+    - Head and tail prints are cached in `media_fingerprints` (`intro_audio`), so re-detection skips decoding.
+    - Fingerprint ranges are kept only if plausible: intros of 10–180 s; credits snapped to the file end when within 5 s.
+    - Each run emits `MarkersUpdated`.
+  - Markers API and DTOs:
+    - Endpoints: `GET /items/{id}/markers` (requires visibility), admin `PUT`/`DELETE /items/{id}/markers/{type}` for manual overrides (manual > chapter > fingerprint), and admin `POST /items/{id}/markers/detect`.
+    - `PlaybackSessionResponse.markers` carries the effective ranges.
+  - Episode `.nfo` handling fix: `<title>` is now the episode title. The series comes from `<showtitle>` or the parsed folder/file name; previously each episode's title became a separate series.
+  - Web player (`SkipMarkerOverlay.tsx`):
+    - Skip Intro / Credits / Recap buttons appear while playback is inside a range and seek to its end.
+    - The "Auto-skip intro/credits" toggles are stored server-side in playback preferences. They update optimistically and skip each range once per playback.
+    - The overlay is hidden in Watch Party rooms, which follow the room clock.
+  - Tests:
+    - `intro_credits_test.rs`: season-1 intros and credits come from cross-episode alignment, and S02E01's intro, credits and recap come from chapters, all within ±1 s of ground truth. Also covers playback-session markers, manual override and removal, admin-only writes, re-detection from cached prints, and an unchanged inode snapshot.
+    - Phase 3 E2E Section E: detection is checked against ground truth before the timing-sensitive Watch Party sections. Skip Intro appears inside the intro of S01E02 and lands on the intro end (±1.5 s); Skip Credits jumps to the end; auto-skip jumps S01E01 past its intro with no click; the source tree is unchanged.
 
 ### Cycle 7: Collections, version switcher & kids profiles
 - Collections CRUD, TMDB auto-grouping (mocked), a Collections row, and a version switcher.
@@ -232,7 +258,7 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - [x] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
 - [x] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
 - [x] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
-- [ ] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
+- [x] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
 - [ ] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
 - [ ] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.
 - [ ] **Cycle 9:** `run_phase3_acceptance.sh` green, disk < 25 GB, zero leaks, clean git status.

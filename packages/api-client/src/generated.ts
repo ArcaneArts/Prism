@@ -693,6 +693,8 @@ export interface components {
             duration_ms?: number | null;
             /** Format: date-time */
             expires_at?: string | null;
+            /** @description Effective intro / credits / recap ranges for skip buttons (one per type). */
+            markers?: components["schemas"]["MediaMarkerDto"][];
             /** Format: uuid */
             media_file_id: string;
             /** Format: uuid */
