@@ -1,0 +1,60 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerRuntimeConfig {
+    pub bind_addr: SocketAddr,
+    pub data_dir: PathBuf,
+    /// Optional external PostgreSQL connection URL. When `None`, the worker
+    /// boots and supervises its own embedded real PostgreSQL subprocess inside `data_dir/pgdata`.
+    pub database_url: Option<String>,
+    pub display_name: String,
+    pub master_key_hex: Option<String>,
+    pub transcode_temp_dir: Option<PathBuf>,
+    pub artifacts_dir: Option<PathBuf>,
+    pub tmdb_api_base_url: Option<String>,
+}
+
+impl Default for WorkerRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: "127.0.0.1:8420".parse().expect("valid default bind addr"),
+            data_dir: PathBuf::from(".prism-data"),
+            database_url: None,
+            display_name: "Prism Worker".to_string(),
+            master_key_hex: None,
+            transcode_temp_dir: None,
+            artifacts_dir: None,
+            tmdb_api_base_url: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RelayLinkConfig {
+    pub enabled: bool,
+    pub relay_url: String,
+    pub worker_secret: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TranscodeSettings {
+    pub hw_accel_preference: String,
+    pub max_concurrent_transcodes: u32,
+    pub hls_segment_duration_secs: u32,
+    pub temp_cache_max_mb: u64,
+}
+
+impl Default for TranscodeSettings {
+    fn default() -> Self {
+        Self {
+            hw_accel_preference: "auto".to_string(),
+            max_concurrent_transcodes: 2,
+            hls_segment_duration_secs: 4,
+            temp_cache_max_mb: 4096,
+        }
+    }
+}

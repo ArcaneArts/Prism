@@ -1,0 +1,40 @@
+# Rust build artifacts
+/target
+**/target
+**/*.rs.bk
+
+# Node / pnpm / Vite
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+**/.vite/
+*.tsbuildinfo
+
+# Test data, media fixtures, MinIO, Postgres data, transcode caches
+.prism-test-data/
+pgdata/
+**/pgdata/
+.prism-tmp/
+**/.prism-tmp/
+.playwright/
+playwright-report/
+test-results/
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+
+# Tauri sidecar binaries & bundles
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/gen/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/

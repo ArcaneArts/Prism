@@ -1,0 +1,50 @@
+use prism_core::{ProcessingState, UploadState};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEvent {
+    SourceFileDiscovered {
+        source_id: Uuid,
+        source_object_id: Uuid,
+        filename: String,
+        relative_path: String,
+    },
+    ItemProcessingUpdated {
+        source_object_id: Uuid,
+        item_id: Option<Uuid>,
+        state: ProcessingState,
+    },
+    ItemIdentified {
+        item_id: Uuid,
+        library_id: Uuid,
+        title: String,
+    },
+    ScanProgress {
+        source_id: Uuid,
+        discovered_count: u64,
+        completed: bool,
+    },
+    UploadProgress {
+        upload_id: Uuid,
+        received_bytes: u64,
+        total_bytes: u64,
+        state: UploadState,
+    },
+    ProgressSynced {
+        user_id: Uuid,
+        item_id: Uuid,
+        position_ms: i64,
+        percent_complete: f32,
+        completed: bool,
+    },
+    TranscodeStatus {
+        session_id: Uuid,
+        status: String,
+    },
+    RelayStatus {
+        connected: bool,
+    },
+}

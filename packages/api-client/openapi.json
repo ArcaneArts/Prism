@@ -1,0 +1,2402 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Prism Worker API",
+    "description": "Self-hosted media ownership platform API (Phase 1)",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {},
+  "components": {
+    "schemas": {
+      "AccessMode": {
+        "type": "string",
+        "enum": [
+          "read_only",
+          "read_write"
+        ]
+      },
+      "ApiErrorResponse": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ArtifactKind": {
+        "type": "string",
+        "enum": [
+          "poster",
+          "backdrop",
+          "thumb",
+          "trickplay",
+          "trickplay_vtt",
+          "waveform"
+        ]
+      },
+      "AuthResponse": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "refresh_token",
+          "expires_in_secs",
+          "user"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "relay_linkage": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RelayLinkageBundle"
+              }
+            ]
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserDto"
+          }
+        }
+      },
+      "BootstrapRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "display_name",
+          "password"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "setup_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "worker_display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BrowseEntryDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "relative_path",
+          "is_dir"
+        ],
+        "properties": {
+          "is_dir": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "BrowseSourceRequest": {
+        "type": "object",
+        "properties": {
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BrowseSourceResponse": {
+        "type": "object",
+        "required": [
+          "prefix",
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BrowseEntryDto"
+            }
+          },
+          "prefix": {
+            "type": "string"
+          }
+        }
+      },
+      "CipherSuite": {
+        "type": "string",
+        "enum": [
+          "aes256_gcm_v1"
+        ]
+      },
+      "ClientCapabilitiesDto": {
+        "type": "object",
+        "required": [
+          "video_codecs",
+          "audio_codecs",
+          "containers",
+          "supports_s3_direct_decrypt"
+        ],
+        "properties": {
+          "audio_codecs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "containers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "supports_s3_direct_decrypt": {
+            "type": "boolean"
+          },
+          "video_codecs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ClientTab": {
+        "type": "string",
+        "enum": [
+          "watch",
+          "listen",
+          "read",
+          "pending"
+        ]
+      },
+      "CompleteUploadPartDto": {
+        "type": "object",
+        "required": [
+          "part_number",
+          "etag"
+        ],
+        "properties": {
+          "etag": {
+            "type": "string"
+          },
+          "part_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CompleteUploadRequest": {
+        "type": "object",
+        "properties": {
+          "expected_blake3": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CompleteUploadPartDto"
+            }
+          }
+        }
+      },
+      "ContentType": {
+        "type": "string",
+        "enum": [
+          "mixed",
+          "movies",
+          "tv",
+          "music",
+          "audiobooks",
+          "podcasts",
+          "ebooks"
+        ]
+      },
+      "CreateLibraryRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "content_type",
+          "sources"
+        ],
+        "properties": {
+          "content_type": {
+            "$ref": "#/components/schemas/ContentType"
+          },
+          "default_upload_source_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "default_upload_subpath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySourceAttachmentDto"
+            }
+          }
+        }
+      },
+      "CreatePlaybackSessionRequest": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "capabilities"
+        ],
+        "properties": {
+          "audio_stream_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/ClientCapabilitiesDto"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "media_file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "start_position_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "subtitle_stream_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "CreateSourceRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "driver_kind",
+          "root_path_or_prefix",
+          "access_mode"
+        ],
+        "properties": {
+          "access_mode": {
+            "$ref": "#/components/schemas/AccessMode"
+          },
+          "driver_kind": {
+            "$ref": "#/components/schemas/DriverKind"
+          },
+          "encrypt_s3": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "root_path_or_prefix": {
+            "type": "string"
+          },
+          "s3_filename_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3FilenameMode"
+              }
+            ]
+          },
+          "storage_connection_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "watch_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "CreateStorageConnectionRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "region",
+          "bucket",
+          "access_key_id",
+          "secret_access_key",
+          "path_style"
+        ],
+        "properties": {
+          "access_key_id": {
+            "type": "string"
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "presign_public_endpoint_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "type": "string"
+          },
+          "secret_access_key": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateUploadRequest": {
+        "type": "object",
+        "required": [
+          "target_source_id",
+          "relative_path",
+          "plaintext_size_bytes"
+        ],
+        "properties": {
+          "chunk_size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "conflict_policy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "plaintext_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pre_identified": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IdentifyItemRequest"
+              }
+            ]
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "target_library_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target_source_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "CreateUserRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "display_name",
+          "password",
+          "is_admin"
+        ],
+        "properties": {
+          "content_rating_limit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "is_admin": {
+            "type": "boolean"
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "CreditDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "role"
+        ],
+        "properties": {
+          "character_or_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "DeliveryMode": {
+        "type": "string",
+        "enum": [
+          "s3_direct",
+          "worker_stream",
+          "worker_hls"
+        ]
+      },
+      "DetectedKind": {
+        "type": "string",
+        "enum": [
+          "video",
+          "audio",
+          "ebook",
+          "subtitle",
+          "artwork",
+          "sidecar",
+          "unknown"
+        ]
+      },
+      "DriverKind": {
+        "type": "string",
+        "enum": [
+          "local_fs",
+          "s3"
+        ]
+      },
+      "IdentificationState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "matched",
+          "uncategorized",
+          "manual"
+        ]
+      },
+      "IdentifyCandidateDto": {
+        "type": "object",
+        "required": [
+          "provider",
+          "external_id",
+          "item_kind",
+          "title",
+          "confidence"
+        ],
+        "properties": {
+          "backdrop_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float"
+          },
+          "episode_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "episode_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "IdentifyItemRequest": {
+        "type": "object",
+        "required": [
+          "provider",
+          "external_id",
+          "item_kind"
+        ],
+        "properties": {
+          "episode_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "IdentifyProbeRequest": {
+        "type": "object",
+        "required": [
+          "filename"
+        ],
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "hint_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemKind"
+              }
+            ]
+          },
+          "opensubtitles_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relative_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "IdentifyProbeResponse": {
+        "type": "object",
+        "required": [
+          "candidates"
+        ],
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IdentifyCandidateDto"
+            }
+          },
+          "confident_match": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IdentifyCandidateDto"
+              }
+            ]
+          }
+        }
+      },
+      "ItemKind": {
+        "type": "string",
+        "enum": [
+          "movie",
+          "series",
+          "season",
+          "episode",
+          "artist",
+          "album",
+          "track",
+          "audiobook",
+          "podcast_show",
+          "podcast_episode",
+          "ebook",
+          "unclassified_video",
+          "unclassified_audio",
+          "unclassified_ebook",
+          "unknown"
+        ]
+      },
+      "JobDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "job_type",
+          "state",
+          "progress_pct",
+          "attempts",
+          "created_at"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_type": {
+            "$ref": "#/components/schemas/JobType"
+          },
+          "progress_pct": {
+            "type": "number",
+            "format": "float"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed"
+        ]
+      },
+      "JobType": {
+        "type": "string",
+        "enum": [
+          "scan_source",
+          "probe_object",
+          "identify_item",
+          "enrich_metadata",
+          "generate_trickplay",
+          "cleanup_uploads"
+        ]
+      },
+      "LibraryAccessLevel": {
+        "type": "string",
+        "enum": [
+          "read",
+          "read_write"
+        ]
+      },
+      "LibraryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "content_type",
+          "sources",
+          "created_at"
+        ],
+        "properties": {
+          "content_type": {
+            "$ref": "#/components/schemas/ContentType"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "default_upload_source_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "default_upload_subpath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySourceAttachmentDto"
+            }
+          },
+          "user_access": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LibraryAccessLevel"
+              }
+            ]
+          }
+        }
+      },
+      "LibrarySourceAttachmentDto": {
+        "type": "object",
+        "required": [
+          "source_id",
+          "priority",
+          "include_globs",
+          "exclude_globs",
+          "allow_uploads"
+        ],
+        "properties": {
+          "allow_uploads": {
+            "type": "boolean"
+          },
+          "exclude_globs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_globs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "username",
+          "password",
+          "device_id",
+          "device_name",
+          "platform"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/Platform"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "MediaFileDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "source_object_id",
+          "source_id",
+          "relative_path",
+          "filename",
+          "role",
+          "size_bytes",
+          "is_encrypted_s3",
+          "is_default",
+          "is_forced"
+        ],
+        "properties": {
+          "audio_codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "container": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filename": {
+            "type": "string"
+          },
+          "hdr_format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "is_encrypted_s3": {
+            "type": "boolean"
+          },
+          "is_forced": {
+            "type": "boolean"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/MediaFileRole"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_object_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version_label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "MediaFileRole": {
+        "type": "string",
+        "enum": [
+          "primary",
+          "version",
+          "audiobook_part",
+          "subtitle",
+          "artwork",
+          "sidecar"
+        ]
+      },
+      "MediaItemDetailDto": {
+        "type": "object",
+        "required": [
+          "summary",
+          "external_ids",
+          "genres",
+          "people",
+          "files",
+          "child_count"
+        ],
+        "properties": {
+          "child_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "content_rating": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_ids": {},
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaFileDto"
+            }
+          },
+          "genres": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "original_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditDto"
+            }
+          },
+          "release_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "trickplay_sprite_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "trickplay_vtt_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "MediaItemSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "library_id",
+          "item_kind",
+          "client_tab",
+          "identification_state",
+          "title",
+          "added_at"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "backdrop_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "client_tab": {
+            "$ref": "#/components/schemas/ClientTab"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "episode_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "identification_state": {
+            "$ref": "#/components/schemas/IdentificationState"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "library_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "poster_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ProgressDto"
+              }
+            ]
+          },
+          "rating_community": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "PendingObjectDto": {
+        "type": "object",
+        "required": [
+          "source_object_id",
+          "source_id",
+          "filename",
+          "relative_path",
+          "size_bytes",
+          "detected_kind",
+          "processing_state",
+          "discovered_at"
+        ],
+        "properties": {
+          "detected_kind": {
+            "$ref": "#/components/schemas/DetectedKind"
+          },
+          "discovered_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "library_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "processing_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "processing_state": {
+            "$ref": "#/components/schemas/ProcessingState"
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source_object_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "Platform": {
+        "type": "string",
+        "enum": [
+          "web",
+          "desktop",
+          "ios",
+          "android",
+          "tv"
+        ]
+      },
+      "PlaybackSessionResponse": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "media_file_id",
+          "delivery",
+          "stream_url",
+          "subtitles",
+          "decision_reason"
+        ],
+        "properties": {
+          "decision_reason": {
+            "type": "string"
+          },
+          "decryption": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3DecryptionParamsDto"
+              }
+            ]
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/DeliveryMode"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "media_file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "stream_url": {
+            "type": "string"
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubtitleTrackDto"
+            }
+          }
+        }
+      },
+      "PresignUploadPartResponse": {
+        "type": "object",
+        "required": [
+          "part_number",
+          "url",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "part_number": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "ProcessingState": {
+        "type": "string",
+        "enum": [
+          "discovered",
+          "probing",
+          "identifying",
+          "ready",
+          "uncategorized",
+          "failed"
+        ]
+      },
+      "ProgressDto": {
+        "type": "object",
+        "required": [
+          "position_ms",
+          "percent_complete",
+          "playback_rate",
+          "completed",
+          "play_count"
+        ],
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "last_played_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "percent_complete": {
+            "type": "number",
+            "format": "float"
+          },
+          "play_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "playback_rate": {
+            "type": "number",
+            "format": "float"
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "selected_audio_stream": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "selected_subtitle_stream": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "ProviderSettingsDto": {
+        "type": "object",
+        "required": [
+          "tmdb_configured"
+        ],
+        "properties": {
+          "tmdb_api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tmdb_configured": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RefreshRequest": {
+        "type": "object",
+        "required": [
+          "refresh_token"
+        ],
+        "properties": {
+          "refresh_token": {
+            "type": "string"
+          }
+        }
+      },
+      "RelayLinkageBundle": {
+        "type": "object",
+        "required": [
+          "key_id",
+          "linkage_key",
+          "relay_url",
+          "worker_id"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string"
+          },
+          "linkage_key": {
+            "type": "string"
+          },
+          "relay_url": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RelaySettingsDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "connected"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "relay_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker_secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "S3DecryptionParamsDto": {
+        "type": "object",
+        "required": [
+          "source_object_id",
+          "cipher_suite",
+          "chunk_size_bytes",
+          "plaintext_size_bytes",
+          "ciphertext_size_bytes",
+          "file_salt_b64",
+          "file_key_b64"
+        ],
+        "properties": {
+          "chunk_size_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cipher_suite": {
+            "$ref": "#/components/schemas/CipherSuite"
+          },
+          "ciphertext_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "file_key_b64": {
+            "type": "string"
+          },
+          "file_salt_b64": {
+            "type": "string"
+          },
+          "plaintext_size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "source_object_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "S3FilenameMode": {
+        "type": "string",
+        "enum": [
+          "plaintext",
+          "object_id"
+        ]
+      },
+      "ServerEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "source_id",
+              "source_object_id",
+              "filename",
+              "relative_path",
+              "type"
+            ],
+            "properties": {
+              "filename": {
+                "type": "string"
+              },
+              "relative_path": {
+                "type": "string"
+              },
+              "source_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "source_object_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "source_file_discovered"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "source_object_id",
+              "state",
+              "type"
+            ],
+            "properties": {
+              "item_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "source_object_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "state": {
+                "$ref": "#/components/schemas/ProcessingState"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "item_processing_updated"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "item_id",
+              "library_id",
+              "title",
+              "type"
+            ],
+            "properties": {
+              "item_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "library_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "item_identified"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "source_id",
+              "discovered_count",
+              "completed",
+              "type"
+            ],
+            "properties": {
+              "completed": {
+                "type": "boolean"
+              },
+              "discovered_count": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "source_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "scan_progress"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "upload_id",
+              "received_bytes",
+              "total_bytes",
+              "state",
+              "type"
+            ],
+            "properties": {
+              "received_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "state": {
+                "$ref": "#/components/schemas/UploadState"
+              },
+              "total_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "upload_progress"
+                ]
+              },
+              "upload_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "user_id",
+              "item_id",
+              "position_ms",
+              "percent_complete",
+              "completed",
+              "type"
+            ],
+            "properties": {
+              "completed": {
+                "type": "boolean"
+              },
+              "item_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "percent_complete": {
+                "type": "number",
+                "format": "float"
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "progress_synced"
+                ]
+              },
+              "user_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "session_id",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "session_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "status": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "transcode_status"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "connected",
+              "type"
+            ],
+            "properties": {
+              "connected": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "relay_status"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ServerInfoResponse": {
+        "type": "object",
+        "required": [
+          "worker_id",
+          "display_name",
+          "version",
+          "initialized",
+          "relay_enabled",
+          "tmdb_configured"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "initialized": {
+            "type": "boolean"
+          },
+          "relay_enabled": {
+            "type": "boolean"
+          },
+          "relay_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tmdb_configured": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        }
+      },
+      "SetUserPermissionsRequest": {
+        "type": "object",
+        "required": [
+          "permissions"
+        ],
+        "properties": {
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UserLibraryPermissionDto"
+            }
+          }
+        }
+      },
+      "SourceDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "driver_kind",
+          "encrypt_s3",
+          "s3_filename_mode",
+          "root_path_or_prefix",
+          "canonical_locator",
+          "access_mode",
+          "watch_enabled",
+          "status"
+        ],
+        "properties": {
+          "access_mode": {
+            "$ref": "#/components/schemas/AccessMode"
+          },
+          "canonical_locator": {
+            "type": "string"
+          },
+          "driver_kind": {
+            "$ref": "#/components/schemas/DriverKind"
+          },
+          "encrypt_s3": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_scanned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          },
+          "root_path_or_prefix": {
+            "type": "string"
+          },
+          "s3_filename_mode": {
+            "$ref": "#/components/schemas/S3FilenameMode"
+          },
+          "status": {
+            "type": "string"
+          },
+          "storage_connection_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "watch_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "StorageConnectionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "region",
+          "bucket",
+          "path_style",
+          "created_at"
+        ],
+        "properties": {
+          "bucket": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endpoint_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path_style": {
+            "type": "boolean"
+          },
+          "presign_public_endpoint_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "type": "string"
+          }
+        }
+      },
+      "StorageConnectionTestResponse": {
+        "type": "object",
+        "required": [
+          "ok",
+          "message",
+          "recommended_cors_json"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "recommended_cors_json": {}
+        }
+      },
+      "SubtitleTrackDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "format",
+          "url",
+          "is_default",
+          "is_forced"
+        ],
+        "properties": {
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "is_forced": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateLibrarySourcesRequest": {
+        "type": "object",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySourceAttachmentDto"
+            }
+          }
+        }
+      },
+      "UpdateProgressRequest": {
+        "type": "object",
+        "required": [
+          "position_ms",
+          "percent_complete"
+        ],
+        "properties": {
+          "completed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "percent_complete": {
+            "type": "number",
+            "format": "float"
+          },
+          "playback_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "selected_audio_stream": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "selected_subtitle_stream": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "UpdateUserRequest": {
+        "type": "object",
+        "properties": {
+          "content_rating_limit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_admin": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "is_disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UploadSessionResponse": {
+        "type": "object",
+        "required": [
+          "upload_id",
+          "state",
+          "target_source_id",
+          "relative_path",
+          "received_bytes",
+          "chunk_size_bytes",
+          "direct_s3_multipart",
+          "expires_at"
+        ],
+        "properties": {
+          "chunk_size_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "direct_s3_multipart": {
+            "type": "boolean"
+          },
+          "encryption": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3DecryptionParamsDto"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UploadState"
+          },
+          "target_source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "upload_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "UploadState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "uploading",
+          "finalizing",
+          "completed",
+          "aborted",
+          "failed"
+        ]
+      },
+      "UserDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "is_admin",
+          "is_owner",
+          "is_disabled",
+          "created_at"
+        ],
+        "properties": {
+          "content_rating_limit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_admin": {
+            "type": "boolean"
+          },
+          "is_disabled": {
+            "type": "boolean"
+          },
+          "is_owner": {
+            "type": "boolean"
+          },
+          "max_bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "UserLibraryPermissionDto": {
+        "type": "object",
+        "required": [
+          "library_id",
+          "access_level",
+          "can_delete",
+          "can_download"
+        ],
+        "properties": {
+          "access_level": {
+            "$ref": "#/components/schemas/LibraryAccessLevel"
+          },
+          "can_delete": {
+            "type": "boolean"
+          },
+          "can_download": {
+            "type": "boolean"
+          },
+          "library_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "WatchHomeResponse": {
+        "type": "object",
+        "required": [
+          "continue_watching",
+          "up_next",
+          "recent_movies",
+          "recent_series",
+          "pending_count"
+        ],
+        "properties": {
+          "continue_watching": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "featured": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MediaItemSummaryDto"
+              }
+            ]
+          },
+          "pending_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "recent_movies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "recent_series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "up_next": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          }
+        }
+      }
+    }
+  }
+}

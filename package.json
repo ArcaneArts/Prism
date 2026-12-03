@@ -1,0 +1,17 @@
+{
+  "name": "prism-monorepo",
+  "private": true,
+  "packageManager": "pnpm@11.15.1",
+  "scripts": {
+    "generate:api": "pnpm --filter @prism/api-client generate",
+    "typecheck": "pnpm -r run typecheck",
+    "build": "pnpm -r run build",
+    "test": "pnpm -r run test",
+    "dev:web": "pnpm --filter @prism/web dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.6"
+  }
+}

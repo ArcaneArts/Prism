@@ -1,0 +1,507 @@
+use chrono::{DateTime, Utc};
+use prism_core::{
+    AccessMode, CipherSuite, ClientTab, ContentType, DeliveryMode, DetectedKind, DriverKind,
+    IdentificationState, ItemKind, JobState, JobType, LibraryAccessLevel, MediaFileRole, Platform,
+    ProcessingState, S3FilenameMode, UploadState,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApiErrorResponse {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ServerInfoResponse {
+    pub worker_id: String,
+    pub display_name: String,
+    pub version: String,
+    pub initialized: bool,
+    pub relay_enabled: bool,
+    pub relay_url: Option<String>,
+    pub tmdb_configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BootstrapRequest {
+    pub setup_token: Option<String>,
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub worker_display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: Platform,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RelayLinkageBundle {
+    pub key_id: String,
+    pub linkage_key: String,
+    pub relay_url: String,
+    pub worker_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AuthResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in_secs: u64,
+    pub user: UserDto,
+    pub relay_linkage: Option<RelayLinkageBundle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserDto {
+    pub id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub is_admin: bool,
+    pub is_owner: bool,
+    pub is_disabled: bool,
+    pub max_bitrate_bps: Option<i64>,
+    pub content_rating_limit: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub is_admin: bool,
+    pub max_bitrate_bps: Option<i64>,
+    pub content_rating_limit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateUserRequest {
+    pub display_name: Option<String>,
+    pub password: Option<String>,
+    pub is_admin: Option<bool>,
+    pub is_disabled: Option<bool>,
+    pub max_bitrate_bps: Option<i64>,
+    pub content_rating_limit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserLibraryPermissionDto {
+    pub library_id: Uuid,
+    pub access_level: LibraryAccessLevel,
+    pub can_delete: bool,
+    pub can_download: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SetUserPermissionsRequest {
+    pub permissions: Vec<UserLibraryPermissionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorageConnectionDto {
+    pub id: Uuid,
+    pub name: String,
+    pub endpoint_url: Option<String>,
+    pub region: String,
+    pub bucket: String,
+    pub path_style: bool,
+    pub presign_public_endpoint_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateStorageConnectionRequest {
+    pub name: String,
+    pub endpoint_url: Option<String>,
+    pub region: String,
+    pub bucket: String,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub path_style: bool,
+    pub presign_public_endpoint_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorageConnectionTestResponse {
+    pub ok: bool,
+    pub message: String,
+    pub recommended_cors_json: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SourceDto {
+    pub id: Uuid,
+    pub name: String,
+    pub driver_kind: DriverKind,
+    pub storage_connection_id: Option<Uuid>,
+    pub encrypt_s3: bool,
+    pub s3_filename_mode: S3FilenameMode,
+    pub root_path_or_prefix: String,
+    pub canonical_locator: String,
+    pub access_mode: AccessMode,
+    pub watch_enabled: bool,
+    pub status: String,
+    pub last_error: Option<String>,
+    pub last_scanned_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateSourceRequest {
+    pub name: String,
+    pub driver_kind: DriverKind,
+    pub storage_connection_id: Option<Uuid>,
+    pub encrypt_s3: Option<bool>,
+    pub s3_filename_mode: Option<S3FilenameMode>,
+    pub root_path_or_prefix: String,
+    pub access_mode: AccessMode,
+    pub watch_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BrowseSourceRequest {
+    pub prefix: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BrowseEntryDto {
+    pub name: String,
+    pub relative_path: String,
+    pub is_dir: bool,
+    pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BrowseSourceResponse {
+    pub prefix: String,
+    pub entries: Vec<BrowseEntryDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LibrarySourceAttachmentDto {
+    pub source_id: Uuid,
+    pub priority: i32,
+    pub include_globs: Vec<String>,
+    pub exclude_globs: Vec<String>,
+    pub allow_uploads: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LibraryDto {
+    pub id: Uuid,
+    pub name: String,
+    pub content_type: ContentType,
+    pub description: Option<String>,
+    pub default_upload_source_id: Option<Uuid>,
+    pub default_upload_subpath: Option<String>,
+    pub sources: Vec<LibrarySourceAttachmentDto>,
+    pub user_access: Option<LibraryAccessLevel>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateLibraryRequest {
+    pub name: String,
+    pub content_type: ContentType,
+    pub description: Option<String>,
+    pub default_upload_source_id: Option<Uuid>,
+    pub default_upload_subpath: Option<String>,
+    pub sources: Vec<LibrarySourceAttachmentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateLibrarySourcesRequest {
+    pub sources: Vec<LibrarySourceAttachmentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MediaFileDto {
+    pub id: Uuid,
+    pub source_object_id: Uuid,
+    pub source_id: Uuid,
+    pub relative_path: String,
+    pub filename: String,
+    pub role: MediaFileRole,
+    pub version_label: Option<String>,
+    pub size_bytes: i64,
+    pub is_encrypted_s3: bool,
+    pub container: Option<String>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub hdr_format: Option<String>,
+    pub bitrate_bps: Option<i64>,
+    pub language: Option<String>,
+    pub is_default: bool,
+    pub is_forced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProgressDto {
+    pub position_ms: i64,
+    pub percent_complete: f32,
+    pub playback_rate: f32,
+    pub completed: bool,
+    pub play_count: i32,
+    pub selected_audio_stream: Option<i32>,
+    pub selected_subtitle_stream: Option<i32>,
+    pub last_played_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateProgressRequest {
+    pub position_ms: i64,
+    pub percent_complete: f32,
+    pub playback_rate: Option<f32>,
+    pub completed: Option<bool>,
+    pub selected_audio_stream: Option<i32>,
+    pub selected_subtitle_stream: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MediaItemSummaryDto {
+    pub id: Uuid,
+    pub library_id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub item_kind: ItemKind,
+    pub client_tab: ClientTab,
+    pub identification_state: IdentificationState,
+    pub title: String,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub rating_community: Option<f32>,
+    pub poster_artifact_id: Option<Uuid>,
+    pub backdrop_artifact_id: Option<Uuid>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub progress: Option<ProgressDto>,
+    pub added_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MediaItemDetailDto {
+    pub summary: MediaItemSummaryDto,
+    pub original_title: Option<String>,
+    pub release_date: Option<String>,
+    pub content_rating: Option<String>,
+    pub external_ids: serde_json::Value,
+    pub genres: Vec<String>,
+    pub people: Vec<CreditDto>,
+    pub files: Vec<MediaFileDto>,
+    pub trickplay_vtt_artifact_id: Option<Uuid>,
+    pub trickplay_sprite_artifact_id: Option<Uuid>,
+    pub child_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreditDto {
+    pub name: String,
+    pub role: String,
+    pub character_or_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct WatchHomeResponse {
+    pub featured: Option<MediaItemSummaryDto>,
+    pub continue_watching: Vec<MediaItemSummaryDto>,
+    pub up_next: Vec<MediaItemSummaryDto>,
+    pub recent_movies: Vec<MediaItemSummaryDto>,
+    pub recent_series: Vec<MediaItemSummaryDto>,
+    pub pending_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PendingObjectDto {
+    pub source_object_id: Uuid,
+    pub item_id: Option<Uuid>,
+    pub library_id: Option<Uuid>,
+    pub source_id: Uuid,
+    pub filename: String,
+    pub relative_path: String,
+    pub size_bytes: i64,
+    pub detected_kind: DetectedKind,
+    pub processing_state: ProcessingState,
+    pub processing_error: Option<String>,
+    pub discovered_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IdentifyProbeRequest {
+    pub filename: String,
+    pub relative_path: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub opensubtitles_hash: Option<String>,
+    pub hint_kind: Option<ItemKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IdentifyCandidateDto {
+    pub provider: String,
+    pub external_id: String,
+    pub item_kind: ItemKind,
+    pub title: String,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub confidence: f32,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub episode_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IdentifyProbeResponse {
+    pub confident_match: Option<IdentifyCandidateDto>,
+    pub candidates: Vec<IdentifyCandidateDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct IdentifyItemRequest {
+    pub provider: String,
+    pub external_id: String,
+    pub item_kind: ItemKind,
+    pub title: Option<String>,
+    pub year: Option<i32>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ClientCapabilitiesDto {
+    pub video_codecs: Vec<String>,
+    pub audio_codecs: Vec<String>,
+    pub containers: Vec<String>,
+    pub supports_s3_direct_decrypt: bool,
+    pub max_bitrate_bps: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreatePlaybackSessionRequest {
+    pub item_id: Uuid,
+    pub media_file_id: Option<Uuid>,
+    pub start_position_ms: Option<i64>,
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: Option<i32>,
+    pub capabilities: ClientCapabilitiesDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct S3DecryptionParamsDto {
+    pub source_object_id: Uuid,
+    pub cipher_suite: CipherSuite,
+    pub chunk_size_bytes: u32,
+    pub plaintext_size_bytes: u64,
+    pub ciphertext_size_bytes: u64,
+    pub file_salt_b64: String,
+    pub file_key_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PlaybackSessionResponse {
+    pub session_id: Uuid,
+    pub media_file_id: Uuid,
+    pub delivery: DeliveryMode,
+    pub stream_url: String,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub decryption: Option<S3DecryptionParamsDto>,
+    pub subtitles: Vec<SubtitleTrackDto>,
+    pub duration_ms: Option<i64>,
+    pub decision_reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SubtitleTrackDto {
+    pub id: Uuid,
+    pub label: String,
+    pub language: Option<String>,
+    pub format: String,
+    pub url: String,
+    pub is_default: bool,
+    pub is_forced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateUploadRequest {
+    pub target_library_id: Option<Uuid>,
+    pub target_source_id: Uuid,
+    pub relative_path: String,
+    pub plaintext_size_bytes: u64,
+    pub chunk_size_bytes: Option<u32>,
+    pub conflict_policy: Option<String>,
+    pub pre_identified: Option<IdentifyItemRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UploadSessionResponse {
+    pub upload_id: Uuid,
+    pub state: UploadState,
+    pub target_source_id: Uuid,
+    pub relative_path: String,
+    pub received_bytes: u64,
+    pub chunk_size_bytes: u32,
+    pub direct_s3_multipart: bool,
+    pub encryption: Option<S3DecryptionParamsDto>,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PresignUploadPartResponse {
+    pub part_number: u32,
+    pub url: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompleteUploadPartDto {
+    pub part_number: u32,
+    pub etag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompleteUploadRequest {
+    pub parts: Option<Vec<CompleteUploadPartDto>>,
+    pub expected_blake3: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProviderSettingsDto {
+    pub tmdb_configured: bool,
+    pub tmdb_api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RelaySettingsDto {
+    pub enabled: bool,
+    pub relay_url: Option<String>,
+    pub worker_secret: Option<String>,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct JobDto {
+    pub id: Uuid,
+    pub job_type: JobType,
+    pub state: JobState,
+    pub progress_pct: f32,
+    pub attempts: i32,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}

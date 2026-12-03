@@ -1,0 +1,430 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentType {
+    Mixed,
+    Movies,
+    Tv,
+    Music,
+    Audiobooks,
+    Podcasts,
+    Ebooks,
+}
+
+impl ContentType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Mixed => "mixed",
+            Self::Movies => "movies",
+            Self::Tv => "tv",
+            Self::Music => "music",
+            Self::Audiobooks => "audiobooks",
+            Self::Podcasts => "podcasts",
+            Self::Ebooks => "ebooks",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientTab {
+    Watch,
+    Listen,
+    Read,
+    Pending,
+}
+
+impl ClientTab {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Watch => "watch",
+            Self::Listen => "listen",
+            Self::Read => "read",
+            Self::Pending => "pending",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    Movie,
+    Series,
+    Season,
+    Episode,
+    Artist,
+    Album,
+    Track,
+    Audiobook,
+    PodcastShow,
+    PodcastEpisode,
+    Ebook,
+    UnclassifiedVideo,
+    UnclassifiedAudio,
+    UnclassifiedEbook,
+    Unknown,
+}
+
+impl ItemKind {
+    pub fn default_tab(&self) -> ClientTab {
+        match self {
+            Self::Movie | Self::Series | Self::Season | Self::Episode => ClientTab::Watch,
+            Self::Artist | Self::Album | Self::Track | Self::Audiobook | Self::PodcastShow => {
+                ClientTab::Listen
+            }
+            Self::PodcastEpisode => ClientTab::Listen,
+            Self::Ebook => ClientTab::Read,
+            Self::UnclassifiedVideo
+            | Self::UnclassifiedAudio
+            | Self::UnclassifiedEbook
+            | Self::Unknown => ClientTab::Pending,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Movie => "movie",
+            Self::Series => "series",
+            Self::Season => "season",
+            Self::Episode => "episode",
+            Self::Artist => "artist",
+            Self::Album => "album",
+            Self::Track => "track",
+            Self::Audiobook => "audiobook",
+            Self::PodcastShow => "podcast_show",
+            Self::PodcastEpisode => "podcast_episode",
+            Self::Ebook => "ebook",
+            Self::UnclassifiedVideo => "unclassified_video",
+            Self::UnclassifiedAudio => "unclassified_audio",
+            Self::UnclassifiedEbook => "unclassified_ebook",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectedKind {
+    Video,
+    Audio,
+    Ebook,
+    Subtitle,
+    Artwork,
+    Sidecar,
+    Unknown,
+}
+
+impl DetectedKind {
+    pub fn from_extension(ext: &str) -> Self {
+        match ext.to_ascii_lowercase().as_str() {
+            "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "ts" | "m2ts" | "mpg" | "mpeg"
+            | "flv" | "wmv" => Self::Video,
+            "mp3" | "flac" | "m4a" | "m4b" | "ogg" | "opus" | "wav" | "aac" | "alac" | "wv"
+            | "aiff" => Self::Audio,
+            "epub" | "pdf" => Self::Ebook,
+            "srt" | "vtt" | "ass" | "ssa" | "sub" | "sup" => Self::Subtitle,
+            "jpg" | "jpeg" | "png" | "webp" | "avif" => Self::Artwork,
+            "nfo" | "opf" | "lrc" => Self::Sidecar,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Ebook => "ebook",
+            Self::Subtitle => "subtitle",
+            Self::Artwork => "artwork",
+            Self::Sidecar => "sidecar",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessingState {
+    Discovered,
+    Probing,
+    Identifying,
+    Ready,
+    Uncategorized,
+    Failed,
+}
+
+impl ProcessingState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Discovered => "discovered",
+            Self::Probing => "probing",
+            Self::Identifying => "identifying",
+            Self::Ready => "ready",
+            Self::Uncategorized => "uncategorized",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentificationState {
+    Pending,
+    Matched,
+    Uncategorized,
+    Manual,
+}
+
+impl IdentificationState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Matched => "matched",
+            Self::Uncategorized => "uncategorized",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DriverKind {
+    LocalFs,
+    S3,
+}
+
+impl DriverKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::LocalFs => "local_fs",
+            Self::S3 => "s3",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+impl AccessMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::ReadWrite => "read_write",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryAccessLevel {
+    Read,
+    ReadWrite,
+}
+
+impl LibraryAccessLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::ReadWrite => "read_write",
+        }
+    }
+
+    pub fn can_write(&self) -> bool {
+        matches!(self, Self::ReadWrite)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum S3FilenameMode {
+    Plaintext,
+    ObjectId,
+}
+
+impl S3FilenameMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Plaintext => "plaintext",
+            Self::ObjectId => "object_id",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Platform {
+    Web,
+    Desktop,
+    Ios,
+    Android,
+    Tv,
+}
+
+impl Platform {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Desktop => "desktop",
+            Self::Ios => "ios",
+            Self::Android => "android",
+            Self::Tv => "tv",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    S3Direct,
+    WorkerStream,
+    WorkerHls,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CipherSuite {
+    Aes256GcmV1,
+}
+
+impl CipherSuite {
+    pub fn code(&self) -> u8 {
+        match self {
+            Self::Aes256GcmV1 => 0x01,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0x01 => Some(Self::Aes256GcmV1),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Aes256GcmV1 => "aes256gcm_v1",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadState {
+    Pending,
+    Uploading,
+    Finalizing,
+    Completed,
+    Aborted,
+    Failed,
+}
+
+impl UploadState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Uploading => "uploading",
+            Self::Finalizing => "finalizing",
+            Self::Completed => "completed",
+            Self::Aborted => "aborted",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaFileRole {
+    Primary,
+    Version,
+    AudiobookPart,
+    Subtitle,
+    Artwork,
+    Sidecar,
+}
+
+impl MediaFileRole {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Version => "version",
+            Self::AudiobookPart => "audiobook_part",
+            Self::Subtitle => "subtitle",
+            Self::Artwork => "artwork",
+            Self::Sidecar => "sidecar",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Poster,
+    Backdrop,
+    Thumb,
+    Trickplay,
+    TrickplayVtt,
+    Waveform,
+}
+
+impl ArtifactKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Backdrop => "backdrop",
+            Self::Thumb => "thumb",
+            Self::Trickplay => "trickplay",
+            Self::TrickplayVtt => "trickplay_vtt",
+            Self::Waveform => "waveform",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobType {
+    ScanSource,
+    ProbeObject,
+    IdentifyItem,
+    EnrichMetadata,
+    GenerateTrickplay,
+    CleanupUploads,
+}
+
+impl JobType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ScanSource => "scan_source",
+            Self::ProbeObject => "probe_object",
+            Self::IdentifyItem => "identify_item",
+            Self::EnrichMetadata => "enrich_metadata",
+            Self::GenerateTrickplay => "generate_trickplay",
+            Self::CleanupUploads => "cleanup_uploads",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl JobState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+}

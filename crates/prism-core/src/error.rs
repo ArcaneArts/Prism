@@ -1,0 +1,82 @@
+use thiserror::Error;
+
+pub type Result<T> = std::result::Result<T, PrismError>;
+
+#[derive(Debug, Error)]
+pub enum PrismError {
+    #[error("invalid path: {0}")]
+    InvalidPath(String),
+
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    #[error("bad request: {0}")]
+    BadRequest(String),
+
+    #[error("storage error: {0}")]
+    Storage(String),
+
+    #[error("crypto error: {0}")]
+    Crypto(String),
+
+    #[error("database error: {0}")]
+    Database(String),
+
+    #[error("media processing error: {0}")]
+    Media(String),
+
+    #[error("transcode error: {0}")]
+    Transcode(String),
+
+    #[error("external provider error: {0}")]
+    Provider(String),
+
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+impl PrismError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::InvalidPath(_) => "invalid_path",
+            Self::NotFound(_) => "not_found",
+            Self::Conflict(_) => "conflict",
+            Self::Unauthorized(_) => "unauthorized",
+            Self::Forbidden(_) => "forbidden",
+            Self::BadRequest(_) => "bad_request",
+            Self::Storage(_) => "storage_error",
+            Self::Crypto(_) => "crypto_error",
+            Self::Database(_) => "database_error",
+            Self::Media(_) => "media_error",
+            Self::Transcode(_) => "transcode_error",
+            Self::Provider(_) => "provider_error",
+            Self::Internal(_) => "internal_error",
+        }
+    }
+
+    pub fn http_status_code(&self) -> u16 {
+        match self {
+            Self::InvalidPath(_) | Self::BadRequest(_) => 400,
+            Self::Unauthorized(_) => 401,
+            Self::Forbidden(_) => 403,
+            Self::NotFound(_) => 404,
+            Self::Conflict(_) => 409,
+            Self::Provider(_) => 502,
+            Self::Storage(_)
+            | Self::Crypto(_)
+            | Self::Database(_)
+            | Self::Media(_)
+            | Self::Transcode(_)
+            | Self::Internal(_) => 500,
+        }
+    }
+}
