@@ -1,0 +1,289 @@
+import { describe, expect, it } from "vitest";
+import {
+  WatchPartySyncController,
+  type SyncMedia,
+  type WatchPartyClientMessage,
+  type WatchPartyStateDto,
+} from "./watchParty";
+
+class FakeClock {
+  t = 1_000_000;
+  now() {
+    return this.t;
+  }
+}
+
+/** Deterministic media element: position advances with the fake clock while playing. */
+class FakeMedia implements SyncMedia {
+  pos = 0;
+  rate = 1;
+  isPaused = true;
+  ready = true;
+  stalled = false;
+  seeks: number[] = [];
+  playCalls = 0;
+  rejectPlay = false;
+  constructor(private clock: FakeClock, private lastT = clock.t) {}
+  advance() {
+    const dt = this.clock.t - this.lastT;
+    this.lastT = this.clock.t;
+    if (!this.isPaused && !this.stalled) this.pos += dt * this.rate;
+  }
+  currentTimeMs() {
+    this.advance();
+    return this.pos;
+  }
+  paused() {
+    return this.isPaused;
+  }
+  async play() {
+    this.advance();
+    this.playCalls += 1;
+    if (this.rejectPlay) {
+      const e = new Error("blocked");
+      e.name = "NotAllowedError";
+      throw e;
+    }
+    this.isPaused = false;
+  }
+  pause() {
+    this.advance();
+    this.isPaused = true;
+  }
+  seek(ms: number) {
+    this.advance();
+    this.pos = ms;
+    this.seeks.push(ms);
+  }
+  setRate(rate: number) {
+    this.advance();
+    this.rate = rate;
+  }
+  canPlayThrough() {
+    return this.ready;
+  }
+  isStalled() {
+    return this.stalled && !this.isPaused;
+  }
+  durationMs() {
+    return 3_600_000;
+  }
+}
+
+const HOST = "00000000-0000-0000-0000-000000000001";
+const ME = "00000000-0000-0000-0000-000000000002";
+
+function state(partial: Partial<WatchPartyStateDto>): WatchPartyStateDto {
+  return {
+    status: "idle",
+    position_ms: 0,
+    anchor_server_time_ms: 0,
+    playback_rate: 1,
+    barrier_epoch: 0,
+    resume_after_barrier: false,
+    waiting_for: [],
+    version: 1,
+    control_mode: "host_only",
+    host_user_id: HOST,
+    ...partial,
+  };
+}
+
+/** Server clock runs 5 s ahead of the local clock; one-way latency 40 ms. */
+function setup(opts: { offset?: number; latency?: number } = {}) {
+  const offset = opts.offset ?? 5_000;
+  const latency = opts.latency ?? 40;
+  const clock = new FakeClock();
+  const media = new FakeMedia(clock);
+  const sent: WatchPartyClientMessage[] = [];
+  const ctl = new WatchPartySyncController({ send: (m) => sent.push(m), media, clock });
+  const serverNow = () => clock.t + offset;
+  // Answer the ping burst so the offset is known.
+  const syncClock = () => {
+    for (let i = 0; i < 6; i++) {
+      ctl.tick();
+      const ping = sent.filter((m) => m.type === "ping").at(-1) as { client_time_ms: number };
+      clock.t += latency;
+      const serverTime = serverNow();
+      clock.t += latency;
+      ctl.handleServerMessage({ type: "pong", client_time_ms: ping.client_time_ms, server_time_ms: serverTime });
+      clock.t += 120;
+    }
+  };
+  return { clock, media, sent, ctl, serverNow, syncClock, offset };
+}
+
+function welcome(ctl: WatchPartySyncController, st: WatchPartyStateDto) {
+  ctl.handleServerMessage({
+    type: "welcome",
+    you: ME,
+    server_time_ms: 0,
+    recent_chat: [],
+    room: {
+      id: "room",
+      invite_code: "ABC234",
+      name: "Movie night",
+      item_id: "item",
+      item_title: "Movie",
+      media_file_id: null,
+      created_at: new Date(0).toISOString(),
+      ws_path: "/api/v1/watch-party/room/ws",
+      members: [],
+      state: st,
+    },
+  });
+}
+
+describe("WatchPartySyncController", () => {
+  it("estimates the server clock offset from the best ping sample", () => {
+    const { ctl, syncClock, offset } = setup({ offset: 5_000, latency: 40 });
+    syncClock();
+    expect(Math.abs((ctl.clockOffsetMs() ?? 0) - offset)).toBeLessThanOrEqual(1);
+    expect(ctl.snapshot().rttMs).toBe(80);
+  });
+
+  it("follows a barrier: pause, seek to the barrier position, then ack ready once buffered", () => {
+    const { ctl, media, sent, syncClock } = setup();
+    syncClock();
+    media.ready = false;
+    welcome(ctl, state({ status: "buffering", position_ms: 42_000, barrier_epoch: 3, version: 5, resume_after_barrier: true }));
+    expect(media.isPaused).toBe(true);
+    expect(media.seeks).toContain(42_000);
+    ctl.tick();
+    expect(sent.some((m) => m.type === "buffer_state")).toBe(false);
+    media.ready = true;
+    ctl.tick();
+    const ack = sent.filter((m) => m.type === "buffer_state");
+    expect(ack).toEqual([{ type: "buffer_state", epoch: 3, ready: true, position_ms: 42_000 }]);
+    ctl.tick();
+    expect(sent.filter((m) => m.type === "buffer_state")).toHaveLength(1);
+  });
+
+  it("starts exactly at the shared anchor instant and reports positions with server timestamps", async () => {
+    const { ctl, media, sent, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "buffering", position_ms: 10_000, barrier_epoch: 1, version: 2 }));
+    ctl.tick();
+    const anchor = serverNow() + 400;
+    ctl.handleServerMessage({ type: "state", server_time_ms: serverNow(), state: state({ status: "playing", position_ms: 10_000, anchor_server_time_ms: anchor, barrier_epoch: 1, version: 3 }) });
+    clock.t += 300;
+    ctl.tick();
+    expect(media.isPaused).toBe(true);
+    clock.t += 100;
+    ctl.tick();
+    await Promise.resolve();
+    expect(media.isPaused).toBe(false);
+    expect(media.playCalls).toBe(1);
+    clock.t += 1_000;
+    ctl.tick();
+    const report = sent.filter((m) => m.type === "report").at(-1) as Extract<WatchPartyClientMessage, { type: "report" }>;
+    expect(report.playing).toBe(true);
+    expect(Math.abs(report.position_ms - 11_000)).toBeLessThanOrEqual(2);
+    expect(Math.abs(report.sampled_server_time_ms - serverNow())).toBeLessThanOrEqual(1);
+    expect(Math.abs(ctl.expectedPositionMs() - 11_000)).toBeLessThanOrEqual(2);
+  });
+
+  it("applies rate nudges and re-derives hard seeks from the authoritative projection", async () => {
+    const { ctl, media, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", position_ms: 0, anchor_server_time_ms: serverNow() - 60_000, barrier_epoch: 1, version: 4 }));
+    await Promise.resolve();
+    expect(Math.abs(media.pos - 60_000)).toBeLessThanOrEqual(1);
+    ctl.handleServerMessage({ type: "correction", drift_ms: 200, playback_rate: 0.95, hard_seek_to_ms: null });
+    expect(media.rate).toBe(0.95);
+    expect(ctl.snapshot().lastDriftMs).toBe(200);
+    clock.t += 2_000;
+    media.pos += 9_000; // local glitch
+    ctl.handleServerMessage({ type: "correction", drift_ms: 9_000, playback_rate: 1, hard_seek_to_ms: 0 });
+    expect(media.rate).toBe(1);
+    expect(Math.abs(media.currentTimeMs() - ctl.expectedPositionMs())).toBeLessThanOrEqual(1);
+  });
+
+  it("reports a persistent stall so the room re-barriers", async () => {
+    const { ctl, media, sent, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", position_ms: 0, anchor_server_time_ms: serverNow() - 1_000, barrier_epoch: 2, version: 4 }));
+    await Promise.resolve();
+    media.stalled = true;
+    ctl.tick();
+    clock.t += 600;
+    ctl.tick();
+    expect(sent.some((m) => m.type === "buffer_state" && !m.ready)).toBe(false);
+    clock.t += 700;
+    ctl.tick();
+    clock.t += 700;
+    ctl.tick();
+    expect(sent.filter((m) => m.type === "buffer_state" && !m.ready)).toHaveLength(1);
+  });
+
+  it("pauses and holds the authoritative frame; ignores stale versions", async () => {
+    const { ctl, media, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", position_ms: 0, anchor_server_time_ms: serverNow() - 5_000, barrier_epoch: 1, version: 4 }));
+    await Promise.resolve();
+    ctl.handleServerMessage({ type: "state", server_time_ms: 0, state: state({ status: "paused", position_ms: 5_123, barrier_epoch: 1, version: 5 }) });
+    expect(media.isPaused).toBe(true);
+    expect(media.pos).toBe(5_123);
+    ctl.handleServerMessage({ type: "state", server_time_ms: 0, state: state({ status: "playing", position_ms: 0, anchor_server_time_ms: 0, barrier_epoch: 1, version: 4 }) });
+    expect(ctl.snapshot().state?.status).toBe("paused");
+  });
+
+  it("surfaces autoplay blocking and resumes after a gesture", async () => {
+    const { ctl, media, serverNow, syncClock } = setup();
+    syncClock();
+    media.rejectPlay = true;
+    welcome(ctl, state({ status: "playing", position_ms: 0, anchor_server_time_ms: serverNow() - 1_000, barrier_epoch: 1, version: 2 }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ctl.snapshot().autoplayBlocked).toBe(true);
+    media.rejectPlay = false;
+    ctl.resumeAfterGesture();
+    await Promise.resolve();
+    expect(media.isPaused).toBe(false);
+  });
+
+  it("exposes host / open-control permissions and command messages", () => {
+    const { ctl, sent } = setup();
+    welcome(ctl, state({ status: "idle", host_user_id: HOST, control_mode: "host_only" }));
+    expect(ctl.snapshot().canControl).toBe(false);
+    ctl.handleServerMessage({ type: "state", server_time_ms: 0, state: state({ host_user_id: HOST, control_mode: "open", version: 2 }) });
+    expect(ctl.snapshot().canControl).toBe(true);
+    ctl.requestSeek(-50);
+    ctl.sendChat("  hi  ");
+    ctl.sendChat("   ");
+    expect(sent.filter((m) => m.type !== "ping")).toEqual([
+      { type: "seek", position_ms: 0 },
+      { type: "chat", text: "hi" },
+    ]);
+  });
+
+  it("retries a barrier seek that was lost before the media loaded", () => {
+    const { ctl, media, sent, syncClock } = setup();
+    syncClock();
+    media.ready = false;
+    welcome(ctl, state({ status: "buffering", position_ms: 30_000, barrier_epoch: 1, version: 2 }));
+    media.pos = 0; // the element reset its position when the source attached
+    media.ready = true;
+    ctl.tick();
+    expect(sent.some((m) => m.type === "buffer_state")).toBe(false);
+    expect(media.pos).toBe(30_000);
+    ctl.tick();
+    expect(sent.filter((m) => m.type === "buffer_state")).toEqual([
+      { type: "buffer_state", epoch: 1, ready: true, position_ms: 30_000 },
+    ]);
+  });
+
+  it("a late joiner waits for data, then starts at the live position", async () => {
+    const { ctl, media, clock, serverNow, syncClock } = setup();
+    syncClock();
+    media.ready = false;
+    welcome(ctl, state({ status: "playing", position_ms: 0, anchor_server_time_ms: serverNow() - 20_000, barrier_epoch: 1, version: 3 }));
+    ctl.tick();
+    expect(media.playCalls).toBe(0);
+    clock.t += 500;
+    media.ready = true;
+    ctl.tick();
+    await Promise.resolve();
+    expect(media.playCalls).toBe(1);
+    expect(Math.abs(media.currentTimeMs() - 20_500)).toBeLessThanOrEqual(2);
+  });
+});

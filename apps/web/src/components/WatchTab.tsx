@@ -1,18 +1,42 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Film, Play, Tv, X } from "lucide-react";
-import type { MediaItemSummaryDto } from "@prism/api-client";
-import { Badge, Button, Card } from "@prism/ui";
+import { Film, Play, Tv, Users, X } from "lucide-react";
+import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
+import { Badge, Button, Card, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
 interface WatchTabProps {
-  onPlayItem: (item: { id: string; title: string; startPositionMs?: number }) => void;
+  onPlayItem: (item: {
+    id: string;
+    title: string;
+    startPositionMs?: number;
+    party?: WatchPartyRoomDto | null;
+  }) => void;
   onGoPending: () => void;
 }
 
 export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
   const [selectedSeries, setSelectedSeries] = useState<MediaItemSummaryDto | null>(null);
+  const [inviteCode, setInviteCode] = useState("");
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [joining, setJoining] = useState(false);
+
+  async function joinParty() {
+    const code = inviteCode.trim();
+    if (!code) return;
+    setJoining(true);
+    setJoinError(null);
+    try {
+      const room = await prismClient.joinWatchParty(code);
+      setInviteCode("");
+      onPlayItem({ id: room.item_id, title: room.item_title, party: room });
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : "Could not join the watch party");
+    } finally {
+      setJoining(false);
+    }
+  }
 
   const libsQuery = useQuery({
     queryKey: ["libraries"],
@@ -73,11 +97,34 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
             {lib.name}
           </Button>
         ))}
+        <form
+          className="ml-auto flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void joinParty();
+          }}
+        >
+          <Input
+            className="h-8 w-36 font-mono uppercase"
+            placeholder="Invite code"
+            value={inviteCode}
+            maxLength={12}
+            onChange={(e) => setInviteCode(e.target.value)}
+            data-testid="join-watch-party-input"
+          />
+          <Button size="sm" type="submit" variant="outline" disabled={joining} data-testid="join-watch-party-btn">
+            <Users className="h-4 w-4" /> Join party
+          </Button>
+        </form>
+        {joinError && (
+          <span className="w-full text-right text-xs text-red-300" data-testid="join-watch-party-error">
+            {joinError}
+          </span>
+        )}
         {home && home.pending_count > 0 && (
           <Button
             size="sm"
             variant="secondary"
-            className="ml-auto"
             onClick={onGoPending}
           >
             {home.pending_count} Pending / Uncategorized

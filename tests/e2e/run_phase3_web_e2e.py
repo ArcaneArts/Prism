@@ -1,0 +1,592 @@
+#!/usr/bin/env python3
+"""Headless Playwright E2E for Prism Phase 3 (Part A).
+
+Watch Together: three browser contexts (three different users) share one Watch Party against a
+live prism-worker + Docker MinIO. Asserts:
+  * coordinated buffer barrier: with one member's network throttled over CDP, nobody starts until
+    that member has buffered;
+  * playback-position spread < 300 ms after play, pause and seek (sampled from each context's
+    <video>.currentTime and projected to a common wall-clock instant);
+  * host-only vs open controls, chat + reactions;
+  * the same sync on a direct encrypted-S3 movie with 0 media bytes through the worker;
+  * the passive source tree is untouched (inode/size/mtime).
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+# Importing the Phase 2 helpers must not leave __pycache__ behind (the acceptance audit diffs git status).
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+from run_phase2_web_e2e import (  # noqa: E402
+    TINY_PNG,
+    pick_free_port,
+    sigv4_put_bucket_and_cors,
+    snapshot_tree,
+)
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+
+SYNC_SPREAD_LIMIT_MS = 300
+MOVIES = {
+    # filename stem keyword -> TMDB mock movie
+    "prism sync": {"id": 7001, "title": "Prism Sync Test", "release_date": "2024-02-02"},
+    "cipher party": {"id": 7002, "title": "Cipher Party", "release_date": "2024-03-03"},
+}
+
+SAMPLE_JS = """() => {
+    const v = document.querySelector('[data-testid="prism-video-element"]');
+    if (!v) return null;
+    return { now: Date.now(), pos: v.currentTime * 1000, paused: v.paused, rate: v.playbackRate,
+             ready: v.readyState, src: v.currentSrc || v.src || "" };
+}"""
+
+
+def start_mock_tmdb(port: int):
+    base = f"http://127.0.0.1:{port}"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def _json(self, obj, status=200):
+            body = json.dumps(obj).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path.startswith("/img/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(TINY_PNG)))
+                self.end_headers()
+                self.wfile.write(TINY_PNG)
+                return
+            if parsed.path == "/search/movie":
+                q = qs.get("query", [""])[0].lower()
+                results = [
+                    {
+                        "id": m["id"], "title": m["title"], "overview": f"{m['title']} fixture.",
+                        "release_date": m["release_date"], "popularity": 10.0,
+                        "poster_path": f"{base}/img/{m['id']}.png", "backdrop_path": f"{base}/img/{m['id']}.png",
+                    }
+                    for key, m in MOVIES.items()
+                    if key in q
+                ]
+                self._json({"results": results})
+                return
+            for m in MOVIES.values():
+                if parsed.path == f"/movie/{m['id']}":
+                    self._json({
+                        "id": m["id"], "title": m["title"], "original_title": m["title"],
+                        "overview": f"{m['title']} fixture.", "release_date": m["release_date"],
+                        "runtime": 2, "vote_average": 7.0,
+                        "poster_path": f"{base}/img/{m['id']}.png", "backdrop_path": f"{base}/img/{m['id']}.png",
+                        "genres": [{"id": 18, "name": "Drama"}],
+                    })
+                    return
+            if parsed.path in ("/search/tv", "/ws/2/recording", "/ws/2/release", "/search.json"):
+                self._json({"results": [], "recordings": [], "releases": [], "docs": []})
+                return
+            self._json({"status_message": "not found"}, status=404)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def make_sync_movie(path: Path, seconds: int = 90):
+    """Small VP9/Opus WebM (bundled headless Chromium decodes VP9 but not H.264).
+
+    A 2 s GOP keeps seeks cheap; a moving test pattern + tone makes frames/audio distinct."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", str(seconds),
+            "-c:v", "libvpx-vp9", "-b:v", "160k", "-deadline", "realtime", "-cpu-used", "8", "-g", "48",
+            "-c:a", "libopus", "-b:a", "48k",
+            str(path),
+        ],
+        check=True,
+    )
+
+
+def wait_until(fn, timeout_s: float, what: str, interval_s: float = 0.1):
+    deadline = time.time() + timeout_s
+    last = None
+    while time.time() < deadline:
+        last = fn()
+        if last:
+            return last
+        time.sleep(interval_s)
+    raise AssertionError(f"timed out after {timeout_s}s waiting for {what} (last={last!r})")
+
+
+def main():
+    root = Path(__file__).resolve().parents[2]
+    worker_bin = root / "target" / "debug" / "prism-worker"
+    if not worker_bin.exists():
+        raise SystemExit(f"Missing {worker_bin}; run `cargo build --bin prism-worker` first")
+
+    test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
+    if test_data_root:
+        Path(test_data_root).mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p3-e2e-", dir=test_data_root))
+    media_dir = tmp_dir / "media"
+    data_dir = tmp_dir / "worker-data"
+    upload_dir = tmp_dir / "to-upload"
+    data_dir.mkdir(parents=True)
+    upload_dir.mkdir(parents=True)
+    worker_log = tmp_dir / "worker.log"
+
+    minio_port = pick_free_port()
+    worker_port = pick_free_port()
+    mock_port = pick_free_port()
+    container_name = "prism-test-minio-p3e2e"
+    mock_srv = start_mock_tmdb(mock_port)
+    worker_proc = None
+    log_fh = None
+    ok = False
+
+    try:
+        # 1. Fixtures: one local (worker-streamed) movie, one for encrypted S3 upload.
+        local_movie = media_dir / "Movies" / "Prism Sync Test (2024)" / "Prism Sync Test (2024).webm"
+        make_sync_movie(local_movie)
+        upload_movie = upload_dir / "Cipher Party (2024).webm"
+        shutil.copy2(local_movie, upload_movie)
+        source_snapshot = snapshot_tree(media_dir)
+        print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
+
+        # 2. Docker MinIO.
+        subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([
+            "docker", "run", "-d", "--name", container_name,
+            "-p", f"{minio_port}:9000",
+            "-e", "MINIO_ROOT_USER=prismminio",
+            "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
+            "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
+        ], check=True, stdout=subprocess.DEVNULL)
+        for _ in range(60):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{minio_port}/minio/health/live", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            raise RuntimeError("MinIO failed to start")
+        bucket_name = "prism-p3-e2e-bucket"
+        sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", bucket_name, "prismminio", "prismminiosecret")
+
+        # 3. prism-worker with the embedded web UI.
+        env = os.environ.copy()
+        env["PRISM_BIND_ADDR"] = f"127.0.0.1:{worker_port}"
+        env["PRISM_DATA_DIR"] = str(data_dir)
+        env["PRISM_TMDB_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
+        env["PRISM_MUSICBRAINZ_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}/ws/2"
+        env["PRISM_COVERART_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
+        env["PRISM_OPENLIBRARY_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
+        env["PRISM_AUDNEXUS_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
+        log_fh = open(worker_log, "wb")
+        worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        base_url = f"http://127.0.0.1:{worker_port}"
+        for _ in range(80):
+            try:
+                with urllib.request.urlopen(f"{base_url}/api/v1/info", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            raise RuntimeError("prism-worker failed to start")
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+
+            traffic = {}
+
+            def new_user_page(label: str):
+                ctx = browser.new_context()
+                pg = ctx.new_page()
+                rec = {"minio": [], "worker_media": []}
+                traffic[label] = rec
+
+                def on_request(req):
+                    if f"127.0.0.1:{minio_port}" in req.url:
+                        rec["minio"].append((req.method, req.url))
+                    if (
+                        f"127.0.0.1:{worker_port}/api/v1/stream/" in req.url
+                        or f"127.0.0.1:{worker_port}/api/v1/transcode/" in req.url
+                    ):
+                        rec["worker_media"].append(req.url)
+
+                pg.on("request", on_request)
+                pg.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type in ("error", "warning") else None)
+                pg.on("pageerror", lambda e: print(f"[{label}:pageerror] {e}"))
+                return ctx, pg
+
+            # Alice bootstraps the worker through the UI.
+            _, alice = new_user_page("alice")
+            alice.goto(base_url, wait_until="networkidle")
+            alice.get_by_test_id("auth-username").fill("alice")
+            if alice.get_by_test_id("auth-display-name").count():
+                alice.get_by_test_id("auth-display-name").fill("Alice")
+            alice.get_by_test_id("auth-password").fill("prism-p3-pass-123")
+            alice.get_by_test_id("auth-submit").click()
+            alice.get_by_test_id("watch-tab").wait_for(timeout=10_000)
+            token = alice.evaluate("() => JSON.parse(localStorage.getItem('prism_session_v1')).accessToken")
+
+            def api(method, path, payload=None, tok=None):
+                hdrs = {"Authorization": f"Bearer {tok or token}"}
+                data = None
+                if payload is not None:
+                    data = json.dumps(payload).encode()
+                    hdrs["Content-Type"] = "application/json"
+                req = urllib.request.Request(f"{base_url}{path}", data=data, headers=hdrs, method=method)
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    body = r.read()
+                    return json.loads(body) if body else None
+
+            api("PUT", "/api/v1/admin/settings/providers", {"tmdb_configured": True, "tmdb_api_key": "mock-key"})
+            local_src = api("POST", "/api/v1/admin/sources", {
+                "name": "Local Movies", "driver_kind": "local_fs",
+                "storage_connection_id": None, "encrypt_s3": False,
+                "s3_filename_mode": "plaintext", "root_path_or_prefix": str(media_dir),
+                "access_mode": "read_only", "watch_enabled": False,
+            })
+            conn = api("POST", "/api/v1/admin/storage-connections", {
+                "name": "MinIO P3", "endpoint_url": f"http://127.0.0.1:{minio_port}",
+                "presign_public_endpoint_url": None, "region": "us-east-1",
+                "bucket": bucket_name, "path_style": True,
+                "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
+            })
+            s3_src = api("POST", "/api/v1/admin/sources", {
+                "name": "Encrypted S3", "driver_kind": "s3",
+                "storage_connection_id": conn["id"], "encrypt_s3": True,
+                "s3_filename_mode": "object_id", "root_path_or_prefix": "imports",
+                "access_mode": "read_write", "watch_enabled": False,
+            })
+            lib = api("POST", "/api/v1/admin/libraries", {
+                "name": "Party Library", "content_type": "mixed",
+                "description": None, "default_upload_source_id": s3_src["id"],
+                "default_upload_subpath": None,
+                "sources": [
+                    {"source_id": local_src["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False},
+                    {"source_id": s3_src["id"], "priority": 1, "include_globs": [], "exclude_globs": [], "allow_uploads": True},
+                ],
+            })
+            for username, display in (("bob", "Bob"), ("carol", "Carol")):
+                u = api("POST", "/api/v1/admin/users", {
+                    "username": username, "display_name": display, "password": "prism-p3-pass-123",
+                    "is_admin": False, "content_rating_limit": None, "max_bitrate_bps": None,
+                })
+                api("PUT", f"/api/v1/admin/users/{u['id']}/permissions", {"permissions": [
+                    {"library_id": lib["id"], "access_level": "read", "can_delete": False, "can_download": False},
+                ]})
+
+            wait_until(
+                lambda: any(m["title"] == "Prism Sync Test" for m in api("GET", "/api/v1/watch/home")["recent_movies"]),
+                30, "local movie to be scanned & identified",
+            )
+
+            # Encrypted upload of the second copy through the real Import All UI.
+            alice.reload(wait_until="networkidle")
+            alice.get_by_test_id("nav-import").click()
+            alice.get_by_test_id("import-file-input").set_input_files([str(upload_movie)])
+            alice.get_by_test_id("start-import-upload-btn").click()
+            alice.get_by_test_id(f"import-done-{upload_movie.name}").wait_for(timeout=30_000)
+            wait_until(
+                lambda: any(m["title"] == "Cipher Party" for m in api("GET", "/api/v1/watch/home")["recent_movies"]),
+                30, "encrypted movie to be catalogued",
+            )
+            print("[ok] Local VP9 movie scanned + encrypted copy uploaded to MinIO via Import All")
+
+            def login(label, username):
+                ctx, pg = new_user_page(label)
+                pg.goto(base_url, wait_until="networkidle")
+                pg.get_by_test_id("auth-username").fill(username)
+                pg.get_by_test_id("auth-password").fill("prism-p3-pass-123")
+                pg.get_by_test_id("auth-submit").click()
+                pg.get_by_test_id("watch-tab").wait_for(timeout=10_000)
+                return ctx, pg
+
+            _, bob = login("bob", "bob")
+            _, carol = login("carol", "carol")
+            carol_cdp = carol.context.new_cdp_session(carol)
+            carol_cdp.send("Network.enable")
+
+            def sample(pg):
+                return pg.evaluate(SAMPLE_JS)
+
+            def spread(pages):
+                ss = [sample(pg) for pg in pages]
+                assert all(ss), "a page lost its <video>"
+                t0 = max(s["now"] for s in ss)
+                proj = [s["pos"] + (0 if s["paused"] else (t0 - s["now"]) * s["rate"]) for s in ss]
+                return max(proj) - min(proj), proj, ss
+
+            def assert_synced(pages, label, seconds=4.0, playing=True):
+                worst = 0.0
+                end = time.time() + seconds
+                n = 0
+                while time.time() < end:
+                    sp, proj, ss = spread(pages)
+                    if playing:
+                        assert all(not s["paused"] for s in ss), f"{label}: someone is paused {ss}"
+                    worst = max(worst, sp)
+                    n += 1
+                    assert sp < SYNC_SPREAD_LIMIT_MS, (
+                        f"{label}: spread {sp:.0f} ms >= {SYNC_SPREAD_LIMIT_MS} ms (positions {[round(x) for x in proj]})"
+                    )
+                    time.sleep(0.25)
+                print(f"[ok] {label}: max spread {worst:.0f} ms over {n} samples (< {SYNC_SPREAD_LIMIT_MS} ms)")
+                return worst
+
+            def wait_status(pg, status, timeout=20_000):
+                pg.wait_for_function(
+                    "(s) => document.querySelector('[data-testid=\"watch-party-panel\"]')?.dataset.status === s",
+                    arg=status, timeout=timeout,
+                )
+
+            def wait_all_playing(pages, timeout_s=25):
+                wait_until(
+                    lambda: all((s := sample(pg)) and not s["paused"] and s["ready"] >= 3 for pg in pages),
+                    timeout_s, "every member to be playing",
+                )
+
+            def open_movie(pg, title):
+                pg.get_by_test_id("nav-watch").click()
+                pg.get_by_test_id(f"media-card-{title}").wait_for(timeout=10_000)
+                pg.get_by_test_id(f"media-card-{title}").click()
+                pg.get_by_test_id("video-player-modal").wait_for(timeout=8000)
+
+            def join(pg, code):
+                pg.get_by_test_id("nav-watch").click()
+                pg.get_by_test_id("join-watch-party-input").fill(code)
+                pg.get_by_test_id("join-watch-party-btn").click()
+                pg.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
+
+            def members_connected(pg, names):
+                return all(
+                    pg.get_by_test_id(f"watch-party-member-{n}").count()
+                    and pg.get_by_test_id(f"watch-party-member-{n}").get_attribute("data-connected") == "true"
+                    for n in names
+                )
+
+            # ---- A. Worker-streamed movie, three members, Carol throttled ---------------------------
+            open_movie(alice, "Prism Sync Test")
+            badge = alice.get_by_test_id("playback-delivery-badge").inner_text()
+            assert "Worker" in badge, f"expected worker-streamed local movie, got {badge}"
+            alice.get_by_test_id("watch-party-btn").click()
+            alice.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
+            code = alice.get_by_test_id("watch-party-invite-code").inner_text().strip()
+            assert len(code) == 6, code
+            room_id = api("GET", "/api/v1/watch-party")[0]["id"]
+
+            join(bob, code)
+            # Throttle Carol hard before she loads any media: her barrier ack must lag far behind.
+            carol_cdp.send("Network.emulateNetworkConditions", {
+                "offline": False, "latency": 1500, "downloadThroughput": 6 * 1024, "uploadThroughput": 64 * 1024,
+            })
+            join(carol, code)
+            for pg in (alice, bob, carol):
+                wait_until(lambda pg=pg: members_connected(pg, ["Alice", "Bob", "Carol"]), 20, "all three members connected")
+            assert bob.get_by_test_id("wp-play-btn").is_disabled(), "host-only room: Bob must not control playback"
+            print(f"[ok] Watch party {code}: Alice (host) + Bob + Carol (throttled) connected over WebSocket")
+
+            alice.get_by_test_id("wp-play-btn").click()
+            wait_status(alice, "buffering", timeout=5000)
+            alice.get_by_test_id("watch-party-waiting").wait_for(timeout=5000)
+            gate_start = time.time()
+            room = None
+            while time.time() - gate_start < 3.0:
+                room = api("GET", f"/api/v1/watch-party/{room_id}")
+                assert room["state"]["status"] == "buffering", f"barrier released while Carol is throttled: {room['state']}"
+                for pg in (alice, bob):
+                    s = sample(pg)
+                    assert s["paused"], f"a member started before the barrier completed: {s}"
+                    barrier_pos = room["state"]["position_ms"]
+                    assert abs(s["pos"] - barrier_pos) < 250, f"a member left the barrier frame {barrier_pos}: {s}"
+                time.sleep(0.25)
+            carol_id = next(m["user_id"] for m in room["members"] if m["display_name"] == "Carol")
+            assert carol_id in room["state"]["waiting_for"], f"barrier should be waiting for Carol: {room['state']}"
+            waiting_text = alice.get_by_test_id("watch-party-waiting").inner_text()
+            assert "Carol" in waiting_text, waiting_text
+            print(f"[ok] Buffer barrier held for {time.time() - gate_start:.1f}s: Alice & Bob paused on the barrier frame while waiting for throttled Carol")
+
+            carol_cdp.send("Network.emulateNetworkConditions", {
+                "offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1,
+            })
+            trio = [alice, bob, carol]
+            wait_all_playing(trio, 40)
+            for pg in trio:
+                wait_status(pg, "playing")
+            time.sleep(1.5)
+            assert_synced(trio, "after play (barrier released)")
+
+            # Pause.
+            alice.get_by_test_id("wp-pause-btn").click()
+            for pg in trio:
+                wait_status(pg, "paused")
+            wait_until(lambda: all(sample(pg)["paused"] for pg in trio), 10, "everyone paused")
+            time.sleep(0.5)
+            sp, proj, _ = spread(trio)
+            assert sp < SYNC_SPREAD_LIMIT_MS, f"after pause: spread {sp:.0f} ms ({proj})"
+            print(f"[ok] after pause: paused frames within {sp:.0f} ms (< {SYNC_SPREAD_LIMIT_MS} ms)")
+
+            # Seek while paused, then resume -> re-barrier -> synchronized start at the new position.
+            alice.get_by_test_id("wp-seek-input").fill("50")
+            alice.get_by_test_id("wp-seek-btn").click()
+            for pg in trio:
+                pg.wait_for_function(
+                    "() => Math.abs(document.querySelector('[data-testid=\"prism-video-element\"]').currentTime - 50) < 0.5",
+                    timeout=20_000,
+                )
+            alice.get_by_test_id("wp-play-btn").click()
+            wait_all_playing(trio, 30)
+            for pg in trio:
+                wait_status(pg, "playing")
+            time.sleep(1.5)
+            assert_synced(trio, "after seek to 50 s + resume")
+            assert all(abs(sample(pg)["pos"] - 50_000) < 15_000 for pg in trio), "positions should be near the 50 s seek target"
+
+            # Seek while playing.
+            alice.get_by_test_id("wp-seek-input").fill("20")
+            alice.get_by_test_id("wp-seek-btn").click()
+            wait_until(lambda: all(abs(sample(pg)["pos"] - 20_000) < 5_000 for pg in trio), 20, "members to jump to ~20 s")
+            wait_all_playing(trio, 30)
+            for pg in trio:
+                wait_status(pg, "playing")
+            time.sleep(1.5)
+            assert_synced(trio, "after live seek to 20 s")
+
+            # Open controls: Bob may pause once the host allows it.
+            # Server-authoritative toggle: the checkbox reflects the room state after the round trip.
+            alice.get_by_test_id("watch-party-open-controls").click()
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=\"watch-party-open-controls\"]').checked", timeout=10_000
+            )
+            bob.wait_for_function(
+                "() => !document.querySelector('[data-testid=\"wp-pause-btn\"]').disabled", timeout=10_000
+            )
+            bob.get_by_test_id("wp-pause-btn").click()
+            for pg in trio:
+                wait_status(pg, "paused")
+            print("[ok] Open-control mode: Bob paused the room for everyone")
+
+            # Chat + reaction.
+            bob.get_by_test_id("wp-chat-input").fill("hello party")
+            bob.get_by_test_id("wp-chat-send").click()
+            carol.get_by_test_id("wp-react-👍").click()
+            for pg in (alice, carol):
+                pg.wait_for_function(
+                    "() => document.querySelector('[data-testid=\"wp-chat-log\"]')?.innerText.includes('hello party')",
+                    timeout=10_000,
+                )
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=\"wp-chat-log\"]')?.innerText.includes('👍')", timeout=10_000
+            )
+            print("[ok] Chat message and reaction delivered to every member")
+
+            assert traffic["carol"]["worker_media"], "the local movie should be worker-streamed"
+            for pg in trio:
+                pg.get_by_test_id("close-player-btn").click()
+
+            # ---- B. Direct encrypted-S3 movie: sync with 0 worker media bytes ----------------------
+            for rec in traffic.values():
+                rec["minio"].clear()
+                rec["worker_media"].clear()
+            open_movie(alice, "Cipher Party")
+            alice.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.src || '').startsWith('blob:')",
+                timeout=20_000,
+            )
+            assert "Direct Encrypted S3" in alice.get_by_test_id("playback-delivery-badge").inner_text()
+            alice.get_by_test_id("watch-party-btn").click()
+            alice.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
+            code2 = alice.get_by_test_id("watch-party-invite-code").inner_text().strip()
+            assert code2 != code
+            join(bob, code2)
+            bob.wait_for_function(
+                "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.src || '').startsWith('blob:')",
+                timeout=20_000,
+            )
+            assert "Direct Encrypted S3" in bob.get_by_test_id("playback-delivery-badge").inner_text()
+            duo = [alice, bob]
+            for pg in duo:
+                wait_until(lambda pg=pg: members_connected(pg, ["Alice", "Bob"]), 20, "both members connected")
+            alice.get_by_test_id("wp-play-btn").click()
+            wait_all_playing(duo, 30)
+            for pg in duo:
+                wait_status(pg, "playing")
+            time.sleep(1.5)
+            assert_synced(duo, "encrypted S3: after play")
+            alice.get_by_test_id("wp-seek-input").fill("40")
+            alice.get_by_test_id("wp-seek-btn").click()
+            wait_until(lambda: all(abs(sample(pg)["pos"] - 40_000) < 5_000 for pg in duo), 20, "members to jump to ~40 s")
+            wait_all_playing(duo, 30)
+            for pg in duo:
+                wait_status(pg, "playing")
+            time.sleep(1.5)
+            assert_synced(duo, "encrypted S3: after live seek to 40 s")
+            for label in ("alice", "bob"):
+                gets = [r for r in traffic[label]["minio"] if r[0] == "GET"]
+                assert gets, f"{label}: expected direct presigned GETs to MinIO"
+                assert not traffic[label]["worker_media"], (
+                    f"{label}: worker proxied media bytes during an encrypted-S3 watch party: {traffic[label]['worker_media']}"
+                )
+            print("[ok] Encrypted-S3 watch party: both members decrypt directly from MinIO, 0 worker media requests")
+
+            browser.close()
+
+        after = snapshot_tree(media_dir)
+        assert after == source_snapshot, f"source media modified: {sorted(set(after.items()) ^ set(source_snapshot.items()))}"
+        print(f"[ok] Non-destructive: {len(after)} source files keep identical inode/size/mtime")
+
+        used = sum(f.stat().st_size for f in tmp_dir.rglob("*") if f.is_file())
+        assert used < 25 * 1024**3, f"E2E working set exceeded 25 GiB: {used}"
+        print(f"[disk] Phase 3 E2E working set: {used / 1024**2:.1f} MiB (cap 25 GiB)")
+        print("PHASE 3 WATCH TOGETHER PLAYWRIGHT E2E PASSED ALL CHECKS!")
+        ok = True
+    finally:
+        if worker_proc:
+            worker_proc.send_signal(signal.SIGTERM)
+            try:
+                worker_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+        if log_fh:
+            log_fh.close()
+        if not ok and worker_log.exists():
+            tail = worker_log.read_bytes()[-6000:].decode(errors="replace")
+            print("[debug] worker log tail:\n" + tail)
+        mock_srv.shutdown()
+        subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        print("[cleanup] Phase 3 E2E worker, MinIO, and temp fixtures cleaned up")
+
+
+if __name__ == "__main__":
+    main()

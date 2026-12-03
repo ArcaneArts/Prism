@@ -9,7 +9,7 @@ import {
   Settings,
   Upload,
 } from "lucide-react";
-import type { MediaItemSummaryDto } from "@prism/api-client";
+import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { Badge, Button } from "@prism/ui";
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
@@ -34,6 +34,7 @@ export function App() {
     id: string;
     title: string;
     startPositionMs?: number;
+    party?: WatchPartyRoomDto | null;
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
 
@@ -150,9 +151,11 @@ export function App() {
 
       {activePlayback && (
         <VideoPlayerModal
+          key={`${activePlayback.id}:${activePlayback.party?.id ?? "solo"}`}
           itemId={activePlayback.id}
           title={activePlayback.title}
           startPositionMs={activePlayback.startPositionMs}
+          party={activePlayback.party ?? null}
           onClose={() => setActivePlayback(null)}
         />
       )}

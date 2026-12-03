@@ -46,6 +46,8 @@ export type UpdateProgressRequest = Schemas["UpdateProgressRequest"];
 export type ProgressDto = Schemas["ProgressDto"];
 export type JobDto = Schemas["JobDto"];
 export type ServerEvent = Schemas["ServerEvent"];
+export type WatchPartyRoomDto = Schemas["WatchPartyRoomDto"];
+export type CreateWatchPartyRequest = Schemas["CreateWatchPartyRequest"];
 
 export interface PrismClientConfig {
   baseUrl: string;
@@ -478,6 +480,35 @@ export class PrismClient {
   }
   listJobs(): Promise<JobDto[]> {
     return this.request("GET", "/api/v1/admin/jobs");
+  }
+
+  // Watch Together
+  createWatchParty(req: CreateWatchPartyRequest): Promise<WatchPartyRoomDto> {
+    return this.request("POST", "/api/v1/watch-party", req);
+  }
+  listWatchParties(): Promise<WatchPartyRoomDto[]> {
+    return this.request("GET", "/api/v1/watch-party");
+  }
+  getWatchParty(roomId: string): Promise<WatchPartyRoomDto> {
+    return this.request("GET", `/api/v1/watch-party/${encodeURIComponent(roomId)}`);
+  }
+  joinWatchParty(inviteCode: string): Promise<WatchPartyRoomDto> {
+    return this.request("POST", "/api/v1/watch-party/join", { invite_code: inviteCode });
+  }
+  leaveWatchParty(roomId: string): Promise<void> {
+    return this.request("POST", `/api/v1/watch-party/${encodeURIComponent(roomId)}/leave`);
+  }
+  closeWatchParty(roomId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/watch-party/${encodeURIComponent(roomId)}`);
+  }
+  /** Absolute `ws(s)://` URL for a room's sync socket (token in the query string). */
+  watchPartySocketUrl(room: Pick<WatchPartyRoomDto, "ws_path">): string | null {
+    const token = this.config.getAccessToken?.();
+    if (!token) return null;
+    const wsBase = this.activeBaseUrl
+      ? this.activeBaseUrl.replace(/^http/, "ws")
+      : window.location.origin.replace(/^http/, "ws");
+    return `${wsBase}${room.ws_path}?token=${encodeURIComponent(token)}`;
   }
 
   connectEvents(onEvent: (event: ServerEvent) => void): () => void {

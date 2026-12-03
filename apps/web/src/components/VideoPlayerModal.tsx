@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
-import { Headphones, ShieldCheck, X } from "lucide-react";
-import type { PlaybackSessionResponse } from "@prism/api-client";
+import { Headphones, ShieldCheck, Users, X } from "lucide-react";
+import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
 import {
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
@@ -9,11 +9,15 @@ import {
 import { Badge, Button } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient, useAuthStore } from "../lib/store";
+import { useWatchParty } from "../lib/useWatchParty";
+import { WatchPartyPanel } from "./WatchPartyPanel";
 
 interface VideoPlayerModalProps {
   itemId: string;
   title: string;
   startPositionMs?: number;
+  /** Open the player already inside this Watch Party room (joined via invite code). */
+  party?: WatchPartyRoomDto | null;
   onClose: () => void;
 }
 
@@ -21,9 +25,20 @@ export function VideoPlayerModal({
   itemId,
   title,
   startPositionMs = 0,
+  party = null,
   onClose,
 }: VideoPlayerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const setVideoNode = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    setVideoEl(node);
+  }, []);
+  // The room's media file is fixed for the session; changing parties later never re-negotiates.
+  const initialPartyRef = useRef(party);
+  const [partyRoom, setPartyRoom] = useState<WatchPartyRoomDto | null>(party);
+  const [partyBusy, setPartyBusy] = useState(false);
+  const watchParty = useWatchParty(partyRoom, videoEl);
   const { accessToken, workerId } = useAuthStore();
   const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
@@ -36,12 +51,15 @@ export function VideoPlayerModal({
     let activeSessionId: string | null = null;
     let activeDelivery: string | null = null;
 
+    const inParty = Boolean(initialPartyRef.current);
+    const effectiveStartMs = inParty ? 0 : startPositionMs;
+
     async function boot() {
       try {
         const res = await prismClient.createPlaybackSession({
           item_id: itemId,
-          media_file_id: null,
-          start_position_ms: startPositionMs > 0 ? startPositionMs : null,
+          media_file_id: initialPartyRef.current?.media_file_id ?? null,
+          start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: null,
           subtitle_stream_index: null,
           capabilities: {
@@ -90,15 +108,15 @@ export function VideoPlayerModal({
             setStatusMsg("Streaming directly from S3...");
             video.src = res.stream_url;
           }
-          if (startPositionMs > 0) {
-            video.currentTime = startPositionMs / 1000;
+          if (effectiveStartMs > 0) {
+            video.currentTime = effectiveStartMs / 1000;
           }
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
           const url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
           video.src = url;
-          if (startPositionMs > 0) {
-            video.currentTime = startPositionMs / 1000;
+          if (effectiveStartMs > 0) {
+            video.currentTime = effectiveStartMs / 1000;
           }
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_hls") {
@@ -181,6 +199,34 @@ export function VideoPlayerModal({
           <span className="text-xs text-muted-foreground hidden sm:inline">{statusMsg}</span>
         </div>
         <div className="flex items-center gap-1.5">
+          {!partyRoom && session && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={partyBusy}
+              onClick={async () => {
+                setPartyBusy(true);
+                try {
+                  const room = await prismClient.createWatchParty({
+                    item_id: itemId,
+                    media_file_id: session.media_file_id,
+                    name: null,
+                    control_mode: "host_only",
+                    start_position_ms: Math.floor((videoRef.current?.currentTime ?? 0) * 1000),
+                  });
+                  setPartyRoom(room);
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : "Could not start a watch party");
+                } finally {
+                  setPartyBusy(false);
+                }
+              }}
+              data-testid="watch-party-btn"
+            >
+              <Users className="h-4 w-4" />
+              <span className="hidden sm:inline">Watch Together</span>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -200,16 +246,17 @@ export function VideoPlayerModal({
         </div>
       </div>
 
-      <div className="flex-1 flex items-center justify-center p-4 relative">
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+      <div className="flex-1 min-h-0 flex items-center justify-center p-4 relative">
         {error ? (
           <div className="rounded-lg border border-red-900 bg-red-950/60 p-4 text-sm text-red-200 max-w-lg">
             {error}
           </div>
         ) : (
           <video
-            ref={videoRef}
-            controls
-            autoPlay
+            ref={setVideoNode}
+            controls={!partyRoom}
+            autoPlay={!initialPartyRef.current}
             playsInline
             className="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
             data-testid="prism-video-element"
@@ -226,6 +273,26 @@ export function VideoPlayerModal({
             ))}
           </video>
         )}
+      </div>
+      {partyRoom && (
+        <WatchPartyPanel
+          room={partyRoom}
+          snapshot={watchParty.snapshot}
+          controller={watchParty.controller}
+          connected={watchParty.connected}
+          video={videoEl}
+          onLeave={() => {
+            void prismClient.leaveWatchParty(partyRoom.id).catch(() => undefined);
+            videoRef.current?.pause();
+            setPartyRoom(null);
+          }}
+          onEnd={() => {
+            void prismClient.closeWatchParty(partyRoom.id).catch(() => undefined);
+            videoRef.current?.pause();
+            setPartyRoom(null);
+          }}
+        />
+      )}
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import type { S3DecryptionParamsDto } from "@prism/api-client";
 export * from "./audioQueue";
 export * from "./prismcrypt";
 export * from "./readerTransport";
+export * from "./watchParty";
 
 /** Optional extended Now Playing metadata used by native lock-screen / OS media controls. */
 export interface NowPlayingExtras {

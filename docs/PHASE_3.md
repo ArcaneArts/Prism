@@ -91,6 +91,24 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
   - Playwright with 2–3 browser contexts asserting < 300 ms spread after play, pause and seek.
   - A CDP-throttled member to prove barrier gating.
   - A direct encrypted-S3 movie with 0 worker media bytes.
+- **Delivered:**
+  - `packages/player/src/watchParty.ts`: `WatchPartySyncController` plus `htmlMediaAdapter`.
+    - NTP-style clock offset (best-RTT sample of a 6-ping burst, refreshed every 5 s).
+    - Barrier following: pause, seek, and a `ready` ack once `readyState ≥ 3` at the barrier frame. A seek lost before the media loaded is retried.
+    - Playback starts exactly at the shared anchor. A late joiner waits for data, then starts at the live position.
+    - Reports go out every 500 ms. Server rate nudges are applied, and hard seeks are re-derived from the live projection. A stall past 1.2 s asks the room to re-barrier.
+    - Autoplay blocking is surfaced as a "tap to join" button.
+  - Vitest (`watchParty.test.ts`, 10 cases) on a deterministic fake media element and clock.
+  - `apps/web`:
+    - `useWatchParty` runs the socket with reconnect/backoff and a 50 ms tick.
+    - `WatchPartyPanel` shows the invite code, status, waiting-for list, member presence and drift, shared play/pause/seek, the host's open-controls toggle, chat/reactions, and leave/end.
+    - The **Watch Together** button lives in `VideoPlayerModal`, and the invite-code join is in the Watch tab.
+    - In party mode, native controls and autoplay are disabled so only the room drives playback.
+  - `tests/e2e/run_phase3_web_e2e.py` drives three headless contexts (Alice host, Bob, Carol) against a live worker and Docker MinIO with a VP9/Opus WebM fixture.
+    - With Carol CDP-throttled (1.5 s latency, 6 KiB/s), the room stays `buffering`, waiting for Carol, for 3 s while Alice and Bob hold the barrier frame.
+    - After play, pause, seek-while-paused and live seek, the spread is about 5–35 ms (limit 300 ms).
+    - It also covers open-control pause by a member, chat and reactions.
+    - On the direct encrypted-S3 copy (uploaded via Import All), two members sync at about 30 ms with 0 worker media requests.
 
 ### Cycle 4: Playlists, smart playlists, history/stats & loudness
 - CRUD, collaborators, Postgres rule evaluation, play-history recording, and stats.
@@ -140,7 +158,7 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 ## 5. Part A Completion Checklist
 - [x] **Cycle 1:** PHASE_3.md, migration 0003, Phase 3 repos, protocol DTOs + Watch Party WS messages, OpenAPI/TS regenerated; embedded + Docker PG16 parity.
 - [x] **Cycle 2:** Watch Together engine + property tests + 3-member WS latency integration tests.
-- [ ] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
+- [x] **Cycle 3:** Web sync controller + Watch Party UI + multi-context Playwright (< 300 ms, barrier gating, encrypted S3).
 - [ ] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
 - [ ] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
 - [ ] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
