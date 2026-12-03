@@ -36,7 +36,7 @@ def pick_free_port() -> int:
 
 
 def start_mock_providers(port: int):
-    """Unified local mock HTTP server for TMDB + MusicBrainz + CoverArtArchive + OpenLibrary."""
+    """Unified local mock HTTP server for TMDB (movies + TV) + MusicBrainz + CoverArtArchive + OpenLibrary."""
     base = f"http://127.0.0.1:{port}"
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -61,6 +61,27 @@ def start_mock_providers(port: int):
                 self.end_headers()
                 self.wfile.write(TINY_PNG)
                 return
+            if parsed.path == "/search/movie" and "elephants" in qs.get("query", [""])[0].lower():
+                self._json({
+                    "results": [{
+                        "id": 9761, "title": "Elephants Dream",
+                        "overview": "Blender Open Movie #1.",
+                        "release_date": "2006-03-24",
+                        "poster_path": f"{base}/img/ed.png",
+                        "backdrop_path": f"{base}/img/ed.png",
+                        "popularity": 40.0,
+                    }]
+                })
+                return
+            if parsed.path == "/movie/9761":
+                self._json({
+                    "id": 9761, "title": "Elephants Dream", "original_title": "Elephants Dream",
+                    "overview": "Blender Open Movie #1.", "release_date": "2006-03-24",
+                    "runtime": 11, "vote_average": 6.8,
+                    "poster_path": f"{base}/img/ed.png", "backdrop_path": f"{base}/img/ed.png",
+                    "genres": [{"id": 16, "name": "Animation"}],
+                })
+                return
             if parsed.path == "/search/movie":
                 self._json({
                     "results": [{
@@ -80,6 +101,48 @@ def start_mock_providers(port: int):
                     "runtime": 10, "vote_average": 7.5,
                     "poster_path": f"{base}/img/bbb.png", "backdrop_path": f"{base}/img/bbb.png",
                     "genres": [{"id": 16, "name": "Animation"}],
+                })
+                return
+            if parsed.path == "/search/tv":
+                q = (qs.get("query", [""])[0]).lower()
+                results = []
+                if "sherlock holmes" in q:
+                    results.append({
+                        "id": 4999, "name": "Sherlock Holmes",
+                        "overview": "Classic 1954 detective television series.",
+                        "first_air_date": "1954-10-18",
+                        "poster_path": f"{base}/img/sh.png",
+                        "backdrop_path": f"{base}/img/sh.png",
+                        "popularity": 30.0,
+                    })
+                self._json({"results": results})
+                return
+            if parsed.path.startswith("/tv/") and "/season/" in parsed.path:
+                self._json({
+                    "id": 9001, "name": "The Case of the Cunningham Heritage",
+                    "overview": "Sherlock investigates.", "air_date": "1954-10-18",
+                    "season_number": 1, "episode_number": 1, "runtime": 27,
+                    "still_path": f"{base}/img/sh.png",
+                })
+                return
+            if parsed.path == "/tv/4999":
+                self._json({
+                    "id": 4999, "name": "Sherlock Holmes", "original_name": "Sherlock Holmes",
+                    "overview": "Classic 1954 detective television series.",
+                    "first_air_date": "1954-10-18", "vote_average": 7.8, "status": "Ended",
+                    "poster_path": f"{base}/img/sh.png", "backdrop_path": f"{base}/img/sh.png",
+                    "genres": [{"name": "Mystery"}],
+                })
+                return
+            if parsed.path == "/ws/2/recording" and "nocturne" in qs.get("query", [""])[0].lower():
+                self._json({
+                    "recordings": [{
+                        "id": "mb-rec-encrypted-nocturne",
+                        "title": "Encrypted Nocturne",
+                        "score": 97,
+                        "artist-credit": [{"name": "Prism Quartet"}],
+                        "releases": [{"id": "mb-rel-prism-sessions", "date": "2026-01-01"}],
+                    }]
                 })
                 return
             if parsed.path == "/ws/2/recording":
@@ -107,7 +170,15 @@ def start_mock_providers(port: int):
             if parsed.path == "/search.json":
                 q = (qs.get("q", [""])[0]).lower()
                 docs = []
-                if "dune" in q:
+                if "codex" in q:
+                    docs.append({
+                        "key": "/works/OL777W",
+                        "title": "The Encrypted Codex",
+                        "author_name": ["Grace Hopper"],
+                        "first_publish_year": 2026,
+                        "cover_i": 777,
+                    })
+                elif "dune" in q:
                     docs.append({
                         "key": "/works/OL893415W",
                         "title": "Dune",
@@ -170,13 +241,27 @@ def sigv4_put_bucket_and_cors(host: str, bucket: str, access_key: str, secret_ke
     # Note: Chainguard MinIO enables permissive CORS by default for S3 APIs!
 
 
+def snapshot_tree(root: Path) -> dict:
+    """(inode, size, mtime_ns) for every file: passive scanning must never move/rename/modify sources."""
+    out = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            st = p.stat()
+            out[str(p.relative_to(root))] = (st.st_ino, st.st_size, st.st_mtime_ns)
+    return out
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     worker_bin = root / "target" / "debug" / "prism-worker"
     if not worker_bin.exists():
         raise SystemExit(f"Missing {worker_bin}; run `cargo build --bin prism-worker` first")
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p2-e2e-"))
+    # Acceptance runs keep every fixture inside the gitignored .prism-test-data/ budget dir.
+    test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
+    if test_data_root:
+        Path(test_data_root).mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p2-e2e-", dir=test_data_root))
     media_dir = tmp_dir / "media"
     data_dir = tmp_dir / "worker-data"
     upload_dir = tmp_dir / "to-upload"
@@ -200,6 +285,12 @@ def main():
         # Prepare mixed Import All upload files (auto-matched FLAC + misnamed PDF for manual OpenLibrary search!)
         shutil.copy2(media_dir / "Music/Public Domain/02 - Moonlight Sonata.flac", upload_dir / "02 - Moonlight Sonata.flac")
         shutil.copy2(media_dir / "Books/Sample Guide.pdf", upload_dir / "mystery_book.pdf")
+        # Uniquely-identified uploads proving Direct Encrypted S3 for video, audio and EPUB in the browser.
+        shutil.copy2(media_dir / "Music/Public Domain/02 - Moonlight Sonata.flac", upload_dir / "03 - Encrypted Nocturne.flac")
+        shutil.copy2(media_dir / "Movies/Big Buck Bunny (2008)/Big.Buck.Bunny.2008.1080p.mp4", upload_dir / "Elephants Dream (2006).mp4")
+        shutil.copy2(media_dir / "Books/A Tale of Prism.epub", upload_dir / "The Encrypted Codex.epub")
+        source_snapshot = snapshot_tree(media_dir)
+        assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
         # 2. Boot ephemeral Docker MinIO
         subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -264,7 +355,11 @@ def main():
             def on_request(req):
                 if f"127.0.0.1:{minio_port}" in req.url:
                     minio_requests.append((req.method, req.url, req.headers.get("range", "")))
-                if f"127.0.0.1:{worker_port}/api/v1/stream/" in req.url:
+                # Every worker endpoint that can carry media bytes (direct stream + HLS transcode).
+                if (
+                    f"127.0.0.1:{worker_port}/api/v1/stream/" in req.url
+                    or f"127.0.0.1:{worker_port}/api/v1/transcode/" in req.url
+                ):
                     worker_stream_requests.append(req.url)
 
             page.on("request", on_request)
@@ -334,11 +429,14 @@ def main():
                     and len(rh["recent_epubs"]) >= 1
                     and len(rh["recent_pdfs"]) >= 1
                     and len(wh["recent_video_podcasts"]) >= 1
+                    and len(wh["recent_movies"]) >= 1
+                    and len(wh["recent_series"]) >= 1
                 ):
                     break
                 time.sleep(0.25)
             else:
-                raise RuntimeError("Background scanners did not populate Watch/Listen/Read in time")
+                counts = {k: len(v) for h in (lh, rh, wh) for k, v in h.items() if isinstance(v, list)}
+                raise RuntimeError(f"Background scanners did not populate Watch/Listen/Read in time: {counts}")
 
             # A. WATCH TAB: Verify Video Podcast row + Minimize-to-Audio handoff into persistent MiniPlayer!
             page.reload(wait_until="networkidle")
@@ -393,6 +491,9 @@ def main():
             page.get_by_test_id("import-file-input").set_input_files([
                 str(upload_dir / "02 - Moonlight Sonata.flac"),
                 str(upload_dir / "mystery_book.pdf"),
+                str(upload_dir / "03 - Encrypted Nocturne.flac"),
+                str(upload_dir / "Elephants Dream (2006).mp4"),
+                str(upload_dir / "The Encrypted Codex.epub"),
             ])
             # Wait for auto-match on FLAC and hold/warn on mystery_book.pdf
             page.get_by_test_id("import-resolve-mystery_book.pdf").wait_for(timeout=10_000)
@@ -407,7 +508,98 @@ def main():
             page.get_by_test_id("start-import-upload-btn").click()
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
-            print("[ok] Unified Import All identified & uploaded encrypted FLAC + manually matched PDF (Dune) to MinIO")
+            for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
+                page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
+            print("[ok] Unified Import All identified & uploaded encrypted FLAC/MP4/EPUB + manually matched PDF (Dune) to MinIO")
+
+            def blob_sha256(testid):
+                """SHA-256 of the WebCrypto-decrypted blob currently attached to a media element."""
+                return page.evaluate(
+                    """async (testid) => {
+                        const el = document.querySelector(`[data-testid="${testid}"]`);
+                        const buf = await (await fetch(el.src)).arrayBuffer();
+                        const digest = await crypto.subtle.digest("SHA-256", buf);
+                        return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+                    }""",
+                    testid,
+                )
+
+            def expect_direct_minio(label):
+                gets = [r for r in minio_requests if r[0] == "GET"]
+                assert gets, f"{label}: expected direct GETs to MinIO, got {minio_requests}"
+                assert not worker_stream_requests, f"{label}: worker proxied media bytes: {worker_stream_requests}"
+                return len(gets)
+
+            # E0. DIRECT ENCRYPTED S3 VIDEO (Watch): WebCrypto-decrypted from presigned MinIO URL.
+            minio_requests.clear()
+            worker_stream_requests.clear()
+            page.get_by_test_id("nav-watch").click()
+            page.get_by_test_id("media-card-Elephants Dream").wait_for(timeout=10_000)
+            page.get_by_test_id("media-card-Elephants Dream").click()
+            page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
+            try:
+                page.wait_for_function(
+                    "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.src || '').startsWith('blob:')",
+                    timeout=15_000,
+                )
+            except Exception:
+                print("[debug] video modal:", page.get_by_test_id("video-player-modal").inner_text()[:400])
+                print("[debug] video src:", page.evaluate("() => document.querySelector('[data-testid=\"prism-video-element\"]')?.src"))
+                print("[debug] minio:", minio_requests[:5], "worker:", worker_stream_requests[:5])
+                raise
+            badge = page.get_by_test_id("playback-delivery-badge").inner_text()
+            assert "Direct Encrypted S3" in badge, f"video: expected Direct Encrypted S3 badge, got {badge}"
+            # Bundled headless Chromium ships without H.264, so prove the decrypt bit-exact instead of decoding.
+            got = blob_sha256("prism-video-element")
+            want = hashlib.sha256((upload_dir / "Elephants Dream (2006).mp4").read_bytes()).hexdigest()
+            assert got == want, f"video: decrypted blob sha256 {got} != source {want}"
+            n = expect_direct_minio("video")
+            page.get_by_test_id("close-player-btn").click()
+            print(f"[ok] Encrypted S3 video decrypted bit-exact in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
+
+            # E1. DIRECT ENCRYPTED S3 AUDIO (Listen): persistent MiniPlayer plays the decrypted FLAC.
+            minio_requests.clear()
+            worker_stream_requests.clear()
+            page.get_by_test_id("nav-listen").click()
+            page.get_by_test_id("listen-sub-music").click()
+            page.get_by_test_id("track-row-Encrypted Nocturne").wait_for(timeout=10_000)
+            page.get_by_test_id("track-row-Encrypted Nocturne").locator("button").first.click()
+            page.wait_for_function(
+                "() => document.querySelector('[data-testid=\"mini-player-title\"]')?.innerText.includes('Encrypted Nocturne')",
+                timeout=8000,
+            )
+            page.wait_for_function(
+                "() => { const a = document.querySelector('[data-testid=\"prism-audio-element\"]');"
+                " return !!a && a.src.startsWith('blob:') && a.readyState >= 1; }",
+                timeout=15_000,
+            )
+            got = blob_sha256("prism-audio-element")
+            want = hashlib.sha256((upload_dir / "03 - Encrypted Nocturne.flac").read_bytes()).hexdigest()
+            assert got == want, f"audio: decrypted blob sha256 {got} != source {want}"
+            page.get_by_test_id("mini-player-expand").click()
+            page.get_by_test_id("now-playing-sheet").wait_for(timeout=8000)
+            sheet = page.get_by_test_id("now-playing-sheet").inner_text()
+            assert "Direct Encrypted S3" in sheet, f"audio: expected Direct Encrypted S3 label, got {sheet[:300]}"
+            page.get_by_test_id("mini-player-expand").click()
+            n = expect_direct_minio("audio")
+            print(f"[ok] Encrypted S3 FLAC decrypted bit-exact & playable in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
+
+            # E2. DIRECT ENCRYPTED S3 EPUB (Read).
+            minio_requests.clear()
+            worker_stream_requests.clear()
+            page.get_by_test_id("nav-read").click()
+            page.get_by_test_id("book-card-The Encrypted Codex").wait_for(timeout=10_000)
+            page.get_by_test_id("book-card-The Encrypted Codex").click()
+            page.get_by_test_id("epub-reader-modal").wait_for(timeout=8000)
+            page.wait_for_function(
+                "() => document.querySelector('[data-testid=\"epub-content-viewport\"]')?.innerText.includes('Prism keeps your books')",
+                timeout=15_000,
+            )
+            badge = page.get_by_test_id("epub-delivery-badge").inner_text()
+            assert "Encrypted" in badge, f"epub: expected encrypted direct S3 badge, got {badge}"
+            n = expect_direct_minio("epub")
+            page.get_by_test_id("close-epub-btn").click()
+            print(f"[ok] Encrypted S3 EPUB decrypted in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
 
             # E. PROGRESSIVE RANGED ENCRYPTED-S3 PDF DIRECT READ (ZERO WORKER MEDIA BYTES!)
             minio_requests.clear()
@@ -435,6 +627,17 @@ def main():
             print(f"[ok] Encrypted S3 PDF rendered via progressive pdf.js Range directly from MinIO ({len(minio_requests)} direct MinIO reqs, 0 worker media bytes!)")
 
             browser.close()
+
+        after = snapshot_tree(media_dir)
+        assert after == source_snapshot, (
+            "passive scan modified source media: "
+            f"{sorted(set(after.items()) ^ set(source_snapshot.items()))}"
+        )
+        print(f"[ok] Non-destructive passive scan: {len(after)} source files across all 6 types keep identical inode/size/mtime")
+
+        used = sum(f.stat().st_size for f in tmp_dir.rglob("*") if f.is_file())
+        assert used < 25 * 1024**3, f"E2E fixtures exceeded 25 GiB cap: {used} bytes"
+        print(f"[disk] Phase 2 E2E working set (fixtures + worker data + uploads): {used / 1024**2:.1f} MiB (cap 25 GiB)")
 
         print("PHASE 2 PLAYWRIGHT E2E PASSED ALL CHECKS!")
     finally:

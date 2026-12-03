@@ -69,15 +69,17 @@
 - Add `tests/e2e/run_phase2_acceptance.sh` running all Phase 1 + Phase 2 checks (clippy, typecheck, unit tests, embedded & Docker Postgres, Docker MinIO, desktop daemon/loopback tests, public-domain/synthetic 6-type untouched-inode check, headless Playwright E2E, Swift `PrismCrypt` vector verification, headless iOS `xcodebuild`).
 - Final resource/disk cleanup audit (zero Docker containers/volumes/networks, zero stray processes, `.prism-test-data/` removed, clean `git status`).
 - **Commit:** `chore: complete Phase 2 E2E verification and hardening`
+- **Delivered:** `bash tests/e2e/run_phase2_acceptance.sh` runs the full Phase 1 suite (`run_phase1_acceptance.sh`), then: OpenAPI→TS contract drift check, Rust cross-language vector drift check, the Phase 2 Playwright E2E, `swift test` for `PrismNativeCore`, headless iOS `xcodebuild`, Android JVM tests + `assembleDebug`, `.prism-test-data` 25 GiB budget checks, and a final audit (0 `prism-test*` containers/volumes/networks, 0 stray `prism-worker`/`prism-relay`/embedded-PG processes, `.prism-test-data` removed, working tree unchanged by the run).
+- **Hardening found during the run:** the Phase 2 E2E now also proves, in the browser, Direct Encrypted S3 for **video, audio and EPUB** (not only the ranged PDF) by uploading uniquely-identified MP4/FLAC/EPUB through Import All and asserting direct MinIO GETs, zero `/api/v1/stream`/`/api/v1/transcode` requests, and SHA-256-identical decrypted blobs; passive scanning now waits for Movies + TV (TMDB TV mock added) and asserts every one of the 16 source fixtures keeps its inode/size/mtime.
 
 ---
 
 ## 3. Goal Completion Checklist
 
 Mark the Phase 2 goal **COMPLETE** only when ALL of the following are true:
-- [ ] All 8 cycles are implemented, verified, committed with `cyberpwn <danielmillst@gmail.com>`, and pushed to `origin/main`.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`, Desktop clippy, `cargo test --workspace`, Desktop tests, `pnpm typecheck`, `pnpm test`, `pnpm build`, and headless Playwright E2E all pass across all 6 content types.
-- [ ] Direct encrypted S3 streaming via Docker MinIO is proven with 0 media bytes proxied through Worker across video, audio, EPUB, and progressive byte-range PDF.
-- [ ] Unified 6-type "Import All" and non-destructive passive scanning (untouched inodes) both pass (< 25 GB cap).
-- [ ] Capacitor Mobile app (`apps/mobile`) with native Swift & Kotlin `PrismCrypt v1` loopback decryptor, background audio/lock-screen controls, decrypted offline vault, and secure storage builds cleanly and passes Swift cross-language crypto vector verification + headless iOS `xcodebuild`.
-- [ ] All Docker test containers/volumes, background processes, and temporary `.prism-test-data/` files are cleaned up and `git status` is completely clean.
+- [x] All 8 cycles are implemented, verified, committed with `cyberpwn <danielmillst@gmail.com>`, and pushed to `origin/main`.
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`, Desktop clippy, `cargo test --workspace`, Desktop tests, `pnpm typecheck`, `pnpm test`, `pnpm build`, and headless Playwright E2E all pass across all 6 content types.
+- [x] Direct encrypted S3 streaming via Docker MinIO is proven with 0 media bytes proxied through Worker across video, audio, EPUB, and progressive byte-range PDF.
+- [x] Unified 6-type "Import All" and non-destructive passive scanning (untouched inodes) both pass (< 25 GB cap).
+- [x] Capacitor Mobile app (`apps/mobile`) with native Swift & Kotlin `PrismCrypt v1` loopback decryptor, background audio/lock-screen controls, decrypted offline vault, and secure storage builds cleanly and passes Swift cross-language crypto vector verification + headless iOS `xcodebuild`.
+- [x] All Docker test containers/volumes, background processes, and temporary `.prism-test-data/` files are cleaned up and `git status` is completely clean.

@@ -11,6 +11,6 @@ xcodebuild \
   -configuration Debug \
   -sdk iphonesimulator \
   -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath DerivedData \
+  -derivedDataPath "${PRISM_IOS_DERIVED_DATA:-DerivedData}" \
   CODE_SIGNING_ALLOWED=NO \
   build
