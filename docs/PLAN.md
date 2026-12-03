@@ -131,6 +131,7 @@ Prism/
 ├── pnpm-workspace.yaml
 ├── docs/
 │   ├── PLAN.md                       # This architecture & implementation plan
+│   ├── PHASE_1.md                    # Executable Phase 1 (V1) implementation goal prompt
 │   ├── PROTOCOL.md                   # Wire specs (generated/maintained alongside prism-protocol)
 │   └── CRYPTO.md                     # PrismCrypt v1 & Relay Linkage specification
 │
@@ -535,6 +536,15 @@ flowchart LR
 ## 10. Phased Development Roadmap & Done Criteria
 
 Rather than building everything horizontally at once (which delays usable software) or building throwaway prototypes, Prism is structured into **4 deliberate vertical phases** where every phase ships a genuinely daily-drivable product milestone.
+
+### Phase Overview & Boundary Rationale
+
+| Phase | Headline Goal | Core Scope | Why This Boundary |
+|---|---|---|---|
+| **Phase 1 (V1)** | Daily-Driver `Watch` Platform, Encrypted S3 & Desktop Daemon | Real embedded/external Postgres, Auth/RBAC, Libraries & Sources, `PrismCrypt v1` direct encrypted S3 streaming, FFmpeg worker transcoding, "Import All" + Passive Scan (`Pending / Uncategorized`), Netflix-style `Watch` tab (Movies + TV Shows), Web + Tauri Desktop tray daemon, optional 1:1 `prism-relay` Docker/binary | Movies & TV share ~90% of the pipeline (TMDB, `ffprobe`, FFmpeg, `Watch` UI), and shipping the simple 1:1 relay + Tauri daemon proves the full production spine and gives a real daily-driver video server right away. Detailed execution brief: [`docs/PHASE_1.md`](./PHASE_1.md). |
+| **Phase 2** | Complete Media Coverage (`Listen`, `Read`, Podcasts) & Mobile App | `Listen` tab (Music, Audiobooks, Audio-Only Podcasts), Video Podcasts in `Watch`, `Read` tab (EPUB + progressive ranged PDF), unified 6-type "Import All", Capacitor iOS & Android apps (background audio, native video + loopback S3 decryptor, decrypted offline cache) | Mobile's killer use cases are commuting with Music, Audiobooks, Podcasts, and offline Ebooks — landing Capacitor right when `Listen` and `Read` arrive makes Mobile compelling on day one. |
+| **Phase 3** | Social, Rich UX & Power-User Polish | Watch Together (synchronized rooms w/ buffer barriers & drift nudging), Music Playlists & Smart Playlists, synced lyrics & ReplayGain, Ebook/Audiobook Highlights & Notes, Intro/Credits Skip, Collections, parental/kids profiles, opt-in AcoustID & keyframe hashing | Focuses dedicated effort on delight and social polish once the core 6-type platform is stable across Web, Desktop, and Mobile. |
+| **Phase 4** | Living Room, Native Codecs & Ecosystem | Apple TV / Android TV apps, Chromecast & AirPlay, optional native `libmpv` desktop engine toggle, smart offline auto-sync rules, CarPlay & Android Auto, CBZ/CBR comics, `prism-cli` ops/backup tooling | Extends the mature ecosystem onto TVs, cars, and enthusiast hardware without blocking V1–V3 velocity. |
 
 ### Phase 1 — V1: Daily-Driver `Watch` Platform, Encrypted S3 & Desktop Daemon
 **Goal:** Ship a complete, rock-solid Jellyfin/Plex replacement for **Movies & TV Shows** with the full production architectural spine (real Postgres, multi-user RBAC, Libraries/Sources, encrypted S3 direct streaming, "Import All", Desktop Tray Daemon, and optional 1:1 Relay).
