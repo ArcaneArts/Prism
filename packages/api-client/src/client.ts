@@ -6,9 +6,16 @@ export type AuthResponse = Schemas["AuthResponse"];
 export type LoginRequest = Schemas["LoginRequest"];
 export type BootstrapRequest = Schemas["BootstrapRequest"];
 export type UserDto = Schemas["UserDto"];
+export type CreateUserRequest = Schemas["CreateUserRequest"];
+export type UserLibraryPermissionDto = Schemas["UserLibraryPermissionDto"];
+export type SetUserPermissionsRequest = Schemas["SetUserPermissionsRequest"];
 export type LibraryDto = Schemas["LibraryDto"];
+export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
 export type SourceDto = Schemas["SourceDto"];
+export type CreateSourceRequest = Schemas["CreateSourceRequest"];
 export type StorageConnectionDto = Schemas["StorageConnectionDto"];
+export type CreateStorageConnectionRequest = Schemas["CreateStorageConnectionRequest"];
+export type StorageConnectionTestResponse = Schemas["StorageConnectionTestResponse"];
 export type WatchHomeResponse = Schemas["WatchHomeResponse"];
 export type MediaItemSummaryDto = Schemas["MediaItemSummaryDto"];
 export type MediaItemDetailDto = Schemas["MediaItemDetailDto"];
@@ -24,6 +31,11 @@ export type UploadSessionResponse = Schemas["UploadSessionResponse"];
 export type CreateUploadRequest = Schemas["CreateUploadRequest"];
 export type PresignUploadPartResponse = Schemas["PresignUploadPartResponse"];
 export type CompleteUploadRequest = Schemas["CompleteUploadRequest"];
+export type ProviderSettingsDto = Schemas["ProviderSettingsDto"];
+export type RelaySettingsDto = Schemas["RelaySettingsDto"];
+export type UpdateProgressRequest = Schemas["UpdateProgressRequest"];
+export type ProgressDto = Schemas["ProgressDto"];
+export type JobDto = Schemas["JobDto"];
 export type ServerEvent = Schemas["ServerEvent"];
 
 export interface PrismClientConfig {
@@ -59,6 +71,13 @@ export class PrismClient {
 
   setBaseUrl(url: string): void {
     this.activeBaseUrl = url.replace(/\/+$/, "");
+  }
+
+  absoluteUrl(path: string): string {
+    if (path.startsWith("http://") || path.startsWith("https://")) {
+      return path;
+    }
+    return `${this.activeBaseUrl}${path}`;
   }
 
   async request<T>(
@@ -109,52 +128,228 @@ export class PrismClient {
     return (await res.json()) as T;
   }
 
+  // Auth & Info
   getInfo(): Promise<ServerInfoResponse> {
     return this.request("GET", "/api/v1/info");
   }
-
   bootstrap(req: BootstrapRequest): Promise<AuthResponse> {
     return this.request("POST", "/api/v1/auth/bootstrap", req);
   }
-
   login(req: LoginRequest): Promise<AuthResponse> {
     return this.request("POST", "/api/v1/auth/login", req);
   }
+  refresh(refreshToken: string): Promise<AuthResponse> {
+    return this.request("POST", "/api/v1/auth/refresh", {
+      refresh_token: refreshToken,
+    });
+  }
+  logout(): Promise<void> {
+    return this.request("POST", "/api/v1/auth/logout");
+  }
+  me(): Promise<UserDto> {
+    return this.request("GET", "/api/v1/auth/me");
+  }
 
+  // Catalog & Watch
   getWatchHome(libraryId?: string): Promise<WatchHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
     return this.request("GET", `/api/v1/watch/home${qs}`);
   }
-
   getPending(): Promise<PendingObjectDto[]> {
     return this.request("GET", "/api/v1/pending");
   }
-
   getLibraries(): Promise<LibraryDto[]> {
     return this.request("GET", "/api/v1/libraries");
   }
-
   getItemDetail(itemId: string): Promise<MediaItemDetailDto> {
     return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}`);
   }
+  getItemChildren(itemId: string): Promise<MediaItemSummaryDto[]> {
+    return this.request(
+      "GET",
+      `/api/v1/items/${encodeURIComponent(itemId)}/children`
+    );
+  }
+  search(q: string, tab?: string): Promise<MediaItemSummaryDto[]> {
+    const params = new URLSearchParams({ q });
+    if (tab) params.set("tab", tab);
+    return this.request("GET", `/api/v1/search?${params.toString()}`);
+  }
+  updateProgress(itemId: string, req: UpdateProgressRequest): Promise<ProgressDto> {
+    return this.request(
+      "PUT",
+      `/api/v1/progress/${encodeURIComponent(itemId)}`,
+      req
+    );
+  }
 
+  // Identification
   identifyProbe(req: IdentifyProbeRequest): Promise<IdentifyProbeResponse> {
     return this.request("POST", "/api/v1/identify/probe", req);
   }
-
-  identifySearch(
-    kind: string,
-    query: string
-  ): Promise<IdentifyCandidateDto[]> {
+  identifySearch(kind: string, query: string): Promise<IdentifyCandidateDto[]> {
     return this.request(
       "GET",
       `/api/v1/identify/search?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(query)}`
     );
   }
+  identifyItem(itemId: string, req: IdentifyItemRequest): Promise<{ item_id: string }> {
+    return this.request(
+      "POST",
+      `/api/v1/items/${encodeURIComponent(itemId)}/identify`,
+      req
+    );
+  }
 
+  // Playback & Transcoding
   createPlaybackSession(
     req: CreatePlaybackSessionRequest
   ): Promise<PlaybackSessionResponse> {
     return this.request("POST", "/api/v1/playback/session", req);
+  }
+  stopTranscode(sessionId: string): Promise<void> {
+    return this.request(
+      "DELETE",
+      `/api/v1/transcode/${encodeURIComponent(sessionId)}`
+    );
+  }
+
+  // Resumable Uploads
+  createUpload(req: CreateUploadRequest): Promise<UploadSessionResponse> {
+    return this.request("POST", "/api/v1/uploads", req);
+  }
+  presignUploadPart(
+    uploadId: string,
+    partNumber: number
+  ): Promise<PresignUploadPartResponse> {
+    return this.request(
+      "GET",
+      `/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNumber}/presign`
+    );
+  }
+  async patchUploadChunk(
+    uploadId: string,
+    offset: number,
+    chunk: Uint8Array
+  ): Promise<{ offset: number; etag: string }> {
+    const headers: Record<string, string> = {
+      "Upload-Offset": String(offset),
+      "Content-Type": "application/octet-stream",
+    };
+    const token = this.config.getAccessToken?.();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const body = new Blob([
+      chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength) as ArrayBuffer,
+    ]);
+    const res = await fetch(
+      `${this.activeBaseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
+      {
+        method: "PATCH",
+        headers,
+        body,
+      }
+    );
+    if (!res.ok) {
+      throw new PrismApiError(res.status, "upload_chunk_failed", `Chunk upload failed (${res.status})`);
+    }
+    return {
+      offset: Number(res.headers.get("Upload-Offset") ?? offset + chunk.byteLength),
+      etag: (res.headers.get("ETag") ?? "").replaceAll('"', ""),
+    };
+  }
+  completeUpload(
+    uploadId: string,
+    req: CompleteUploadRequest
+  ): Promise<{ upload_id: string; source_object_id: string; item_ids: string[] }> {
+    return this.request(
+      "POST",
+      `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
+      req
+    );
+  }
+
+  // Admin APIs
+  listStorageConnections(): Promise<StorageConnectionDto[]> {
+    return this.request("GET", "/api/v1/admin/storage-connections");
+  }
+  createStorageConnection(
+    req: CreateStorageConnectionRequest
+  ): Promise<StorageConnectionDto> {
+    return this.request("POST", "/api/v1/admin/storage-connections", req);
+  }
+  testStorageConnection(connId: string): Promise<StorageConnectionTestResponse> {
+    return this.request(
+      "POST",
+      `/api/v1/admin/storage-connections/${encodeURIComponent(connId)}/test`
+    );
+  }
+  listSources(): Promise<SourceDto[]> {
+    return this.request("GET", "/api/v1/admin/sources");
+  }
+  createSource(req: CreateSourceRequest): Promise<SourceDto> {
+    return this.request("POST", "/api/v1/admin/sources", req);
+  }
+  scanSource(sourceId: string): Promise<{ source_id: string; total_objects: number }> {
+    return this.request(
+      "POST",
+      `/api/v1/admin/sources/${encodeURIComponent(sourceId)}/scan`
+    );
+  }
+  createLibrary(req: CreateLibraryRequest): Promise<LibraryDto> {
+    return this.request("POST", "/api/v1/admin/libraries", req);
+  }
+  scanLibrary(libraryId: string): Promise<{ library_id: string; total_objects: number }> {
+    return this.request(
+      "POST",
+      `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/scan`
+    );
+  }
+  listUsers(): Promise<UserDto[]> {
+    return this.request("GET", "/api/v1/admin/users");
+  }
+  createUser(req: CreateUserRequest): Promise<UserDto> {
+    return this.request("POST", "/api/v1/admin/users", req);
+  }
+  setUserPermissions(
+    userId: string,
+    req: SetUserPermissionsRequest
+  ): Promise<void> {
+    return this.request(
+      "PUT",
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/permissions`,
+      req
+    );
+  }
+  getProviderSettings(): Promise<ProviderSettingsDto> {
+    return this.request("GET", "/api/v1/admin/settings/providers");
+  }
+  updateProviderSettings(req: ProviderSettingsDto): Promise<ProviderSettingsDto> {
+    return this.request("PUT", "/api/v1/admin/settings/providers", req);
+  }
+  getRelaySettings(): Promise<RelaySettingsDto> {
+    return this.request("GET", "/api/v1/admin/settings/relay");
+  }
+  updateRelaySettings(req: RelaySettingsDto): Promise<RelaySettingsDto> {
+    return this.request("PUT", "/api/v1/admin/settings/relay", req);
+  }
+  listJobs(): Promise<JobDto[]> {
+    return this.request("GET", "/api/v1/admin/jobs");
+  }
+
+  connectEvents(onEvent: (event: ServerEvent) => void): () => void {
+    const token = this.config.getAccessToken?.();
+    if (!token) return () => {};
+    const wsBase = this.activeBaseUrl
+      ? this.activeBaseUrl.replace(/^http/, "ws")
+      : window.location.origin.replace(/^http/, "ws");
+    const ws = new WebSocket(`${wsBase}/api/v1/ws?token=${encodeURIComponent(token)}`);
+    ws.onmessage = (msg) => {
+      try {
+        onEvent(JSON.parse(String(msg.data)) as ServerEvent);
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    return () => ws.close();
   }
 }

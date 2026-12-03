@@ -157,6 +157,7 @@ pub fn build_router(state: WorkerState) -> Router {
             delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED })
                 .get(|| async { "ok" }),
         )
+        .fallback(routes::static_web::serve_embedded_web)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)

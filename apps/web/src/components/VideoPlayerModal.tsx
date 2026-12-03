@@ -1,0 +1,216 @@
+import { useEffect, useRef, useState } from "react";
+import Hls from "hls.js";
+import { ShieldCheck, X } from "lucide-react";
+import type { PlaybackSessionResponse } from "@prism/api-client";
+import {
+  cacheFileDecryptionKey,
+  fetchAndDecryptDirectS3ToBlobUrl,
+} from "@prism/player";
+import { Badge, Button } from "@prism/ui";
+import { prismClient, useAuthStore } from "../lib/store";
+
+interface VideoPlayerModalProps {
+  itemId: string;
+  title: string;
+  startPositionMs?: number;
+  onClose: () => void;
+}
+
+export function VideoPlayerModal({
+  itemId,
+  title,
+  startPositionMs = 0,
+  onClose,
+}: VideoPlayerModalProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const { accessToken, workerId } = useAuthStore();
+  const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
+  const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let hls: Hls | null = null;
+    let blobUrlToRevoke: string | null = null;
+    let activeSessionId: string | null = null;
+    let activeDelivery: string | null = null;
+
+    async function boot() {
+      try {
+        const res = await prismClient.createPlaybackSession({
+          item_id: itemId,
+          media_file_id: null,
+          start_position_ms: startPositionMs > 0 ? startPositionMs : null,
+          audio_stream_index: null,
+          subtitle_stream_index: null,
+          capabilities: {
+            video_codecs: ["h264", "vp9", "av1"],
+            audio_codecs: ["aac", "opus", "mp3"],
+            containers: ["mp4", "webm"],
+            supports_s3_direct_decrypt: true,
+            max_bitrate_bps: null,
+          },
+        });
+        if (cancelled) return;
+        setSession(res);
+        activeSessionId = res.session_id;
+        activeDelivery = res.delivery;
+
+        const video = videoRef.current;
+        if (!video) return;
+
+        if (res.delivery === "s3_direct") {
+          if (res.decryption) {
+            if (workerId) cacheFileDecryptionKey(workerId, res.decryption);
+            setStatusMsg("Streaming & decrypting directly from S3 (AES-256-GCM)...");
+            const platform = window.__PRISM_PLATFORM__;
+            if (platform?.resolveEncryptedStreamUrl) {
+              const localUrl = await platform.resolveEncryptedStreamUrl(
+                res.stream_url,
+                res.decryption,
+                "video/mp4"
+              );
+              if (cancelled) return;
+              video.src = localUrl;
+            } else {
+              const blobUrl = await fetchAndDecryptDirectS3ToBlobUrl(
+                res.stream_url,
+                res.decryption,
+                "video/mp4"
+              );
+              if (cancelled) {
+                URL.revokeObjectURL(blobUrl);
+                return;
+              }
+              blobUrlToRevoke = blobUrl;
+              video.src = blobUrl;
+            }
+          } else {
+            setStatusMsg("Streaming directly from S3...");
+            video.src = res.stream_url;
+          }
+          if (startPositionMs > 0) {
+            video.currentTime = startPositionMs / 1000;
+          }
+          setStatusMsg("Playing");
+        } else if (res.delivery === "worker_stream") {
+          const url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          video.src = url;
+          if (startPositionMs > 0) {
+            video.currentTime = startPositionMs / 1000;
+          }
+          setStatusMsg("Playing");
+        } else if (res.delivery === "worker_hls") {
+          const hlsUrl = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          if (Hls.isSupported()) {
+            hls = new Hls({
+              xhrSetup: (xhr) => {
+                if (accessToken) {
+                  xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+                }
+              },
+            });
+            hls.loadSource(hlsUrl);
+            hls.attachMedia(video);
+          } else {
+            video.src = hlsUrl;
+          }
+          setStatusMsg("Playing (Worker HLS)");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Playback failed");
+        }
+      }
+    }
+
+    boot();
+
+    const syncInterval = window.setInterval(() => {
+      const video = videoRef.current;
+      if (!video || !video.duration || Number.isNaN(video.duration)) return;
+      const posMs = Math.round(video.currentTime * 1000);
+      const pct = Math.min(1, video.currentTime / video.duration);
+      void prismClient.updateProgress(itemId, {
+        position_ms: posMs,
+        percent_complete: pct,
+        playback_rate: video.playbackRate,
+        completed: pct >= 0.92,
+        selected_audio_stream: null,
+        selected_subtitle_stream: null,
+      });
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(syncInterval);
+      hls?.destroy();
+      if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
+      if (activeDelivery === "worker_hls" && activeSessionId) {
+        void prismClient.stopTranscode(activeSessionId);
+      }
+    };
+  }, [itemId, startPositionMs, accessToken, workerId]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex flex-col bg-black/95"
+      data-testid="video-player-modal"
+    >
+      <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/90">
+        <div className="flex items-center gap-3 min-w-0">
+          <h2 className="font-semibold text-sm truncate">{title}</h2>
+          {session && (
+            <Badge
+              variant={session.delivery === "s3_direct" ? "success" : "secondary"}
+              data-testid="playback-delivery-badge"
+            >
+              {session.delivery === "s3_direct" ? (
+                <span className="inline-flex items-center gap-1">
+                  <ShieldCheck className="h-3 w-3" />
+                  {session.decryption ? "Direct Encrypted S3" : "Direct S3"}
+                </span>
+              ) : session.delivery === "worker_hls" ? (
+                "Worker HLS"
+              ) : (
+                "Worker Direct Play"
+              )}
+            </Badge>
+          )}
+          <span className="text-xs text-muted-foreground hidden sm:inline">{statusMsg}</span>
+        </div>
+        <Button variant="ghost" size="icon" onClick={onClose} data-testid="close-player-btn">
+          <X className="h-5 w-5" />
+        </Button>
+      </div>
+
+      <div className="flex-1 flex items-center justify-center p-4 relative">
+        {error ? (
+          <div className="rounded-lg border border-red-900 bg-red-950/60 p-4 text-sm text-red-200 max-w-lg">
+            {error}
+          </div>
+        ) : (
+          <video
+            ref={videoRef}
+            controls
+            autoPlay
+            playsInline
+            className="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
+            data-testid="prism-video-element"
+          >
+            {session?.subtitles.map((sub) => (
+              <track
+                key={sub.id}
+                kind="subtitles"
+                label={sub.label}
+                srcLang={sub.language ?? "en"}
+                src={`${prismClient.absoluteUrl(sub.url)}${sub.url.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken ?? "")}`}
+                default={sub.is_default}
+              />
+            ))}
+          </video>
+        )}
+      </div>
+    </div>
+  );
+}

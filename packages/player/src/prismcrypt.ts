@@ -1,0 +1,322 @@
+import type { S3DecryptionParamsDto } from "@prism/api-client";
+
+export const PRISM_CRYPT_MAGIC = new Uint8Array([
+  0x50, 0x52, 0x53, 0x4d, 0x45, 0x4e, 0x43, 0x31, // "PRSMENC1"
+]);
+export const PRISM_CRYPT_VERSION = 0x01;
+export const PRISM_CRYPT_CIPHER_AES256GCM = 0x01;
+export const PRISM_CRYPT_HEADER_LEN = 64;
+export const PRISM_CRYPT_TAG_LEN = 16;
+export const PRISM_CRYPT_DEFAULT_CHUNK_SIZE = 65536;
+const NONCE_DOMAIN = new TextEncoder().encode("prismcrypt-v1-nonce");
+
+export interface CiphertextRange {
+  firstChunk: number;
+  lastChunk: number;
+  totalChunks: number;
+  ciphertextStart: number;
+  ciphertextEnd: number;
+  leadingPlaintextOffset: number;
+  expectedPlaintextLen: number;
+}
+
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(bin);
+}
+
+function u64LeBytes(value: number): Uint8Array {
+  const buf = new ArrayBuffer(8);
+  const view = new DataView(buf);
+  view.setBigUint64(0, BigInt(value), true);
+  return new Uint8Array(buf);
+}
+
+export function ciphertextSizeForPlaintext(
+  plaintextSize: number,
+  chunkSize: number
+): number {
+  if (plaintextSize === 0) {
+    return PRISM_CRYPT_HEADER_LEN + PRISM_CRYPT_TAG_LEN;
+  }
+  const chunks = Math.ceil(plaintextSize / chunkSize);
+  return PRISM_CRYPT_HEADER_LEN + plaintextSize + chunks * PRISM_CRYPT_TAG_LEN;
+}
+
+export function plaintextSizeForCiphertext(
+  ciphertextSize: number,
+  chunkSize: number
+): number {
+  if (ciphertextSize < PRISM_CRYPT_HEADER_LEN + PRISM_CRYPT_TAG_LEN) {
+    throw new Error("PrismCrypt ciphertext too short");
+  }
+  const body = ciphertextSize - PRISM_CRYPT_HEADER_LEN;
+  const stride = chunkSize + PRISM_CRYPT_TAG_LEN;
+  const chunks = Math.ceil(body / stride);
+  return body - chunks * PRISM_CRYPT_TAG_LEN;
+}
+
+export function mapPlaintextRangeToCiphertext(
+  start: number,
+  end: number,
+  chunkPlaintextSize: number,
+  ciphertextSize: number
+): CiphertextRange {
+  const stride = chunkPlaintextSize + PRISM_CRYPT_TAG_LEN;
+  const body = ciphertextSize - PRISM_CRYPT_HEADER_LEN;
+  const totalChunks = Math.ceil(body / stride);
+  if (start === end) {
+    return {
+      firstChunk: 0,
+      lastChunk: 0,
+      totalChunks,
+      ciphertextStart: PRISM_CRYPT_HEADER_LEN,
+      ciphertextEnd: PRISM_CRYPT_HEADER_LEN,
+      leadingPlaintextOffset: 0,
+      expectedPlaintextLen: 0,
+    };
+  }
+  const firstChunk = Math.floor(start / chunkPlaintextSize);
+  const lastChunk = Math.floor((end - 1) / chunkPlaintextSize);
+  const ciphertextStart = PRISM_CRYPT_HEADER_LEN + firstChunk * stride;
+  const ciphertextEnd = Math.min(
+    ciphertextSize,
+    PRISM_CRYPT_HEADER_LEN + (lastChunk + 1) * stride
+  );
+  return {
+    firstChunk,
+    lastChunk,
+    totalChunks,
+    ciphertextStart,
+    ciphertextEnd,
+    leadingPlaintextOffset: start - firstChunk * chunkPlaintextSize,
+    expectedPlaintextLen: end - start,
+  };
+}
+
+async function deriveChunkNonce(
+  fileSalt: Uint8Array,
+  chunkIndex: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  const input = new Uint8Array(NONCE_DOMAIN.length + fileSalt.length + 8);
+  input.set(NONCE_DOMAIN, 0);
+  input.set(fileSalt, NONCE_DOMAIN.length);
+  input.set(u64LeBytes(chunkIndex), NONCE_DOMAIN.length + fileSalt.length);
+  const digest = await crypto.subtle.digest("SHA-256", input);
+  return new Uint8Array(digest.slice(0, 12));
+}
+
+function buildChunkAad(
+  headerRaw: Uint8Array,
+  chunkIndex: number,
+  isFinal: boolean
+): Uint8Array<ArrayBuffer> {
+  const aad = new Uint8Array(new ArrayBuffer(PRISM_CRYPT_HEADER_LEN + 9));
+  aad.set(headerRaw, 0);
+  aad.set(u64LeBytes(chunkIndex), PRISM_CRYPT_HEADER_LEN);
+  aad[PRISM_CRYPT_HEADER_LEN + 8] = isFinal ? 1 : 0;
+  return aad;
+}
+
+async function computeHeaderMac(
+  fileKeyBytes: Uint8Array<ArrayBuffer>,
+  headerPrefix48: Uint8Array<ArrayBuffer>
+): Promise<Uint8Array> {
+  const hmacKey = await crypto.subtle.importKey(
+    "raw",
+    fileKeyBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", hmacKey, headerPrefix48);
+  return new Uint8Array(sig, 0, 16);
+}
+
+export async function buildPrismCryptHeader(
+  fileKeyBytes: Uint8Array<ArrayBuffer>,
+  fileSalt: Uint8Array,
+  chunkSize: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  const header = new Uint8Array(new ArrayBuffer(PRISM_CRYPT_HEADER_LEN));
+  header.set(PRISM_CRYPT_MAGIC, 0);
+  header[8] = PRISM_CRYPT_VERSION;
+  header[9] = PRISM_CRYPT_CIPHER_AES256GCM;
+  const view = new DataView(header.buffer);
+  view.setUint32(10, chunkSize, true);
+  view.setUint16(14, 0, true);
+  header.set(fileSalt, 16);
+  const prefix48 = new Uint8Array(header.buffer.slice(0, 48));
+  const mac = await computeHeaderMac(fileKeyBytes, prefix48);
+  header.set(mac, 48);
+  return header;
+}
+
+export async function verifyPrismCryptHeader(
+  header: Uint8Array,
+  fileKeyBytes: Uint8Array<ArrayBuffer>
+): Promise<{ chunkSize: number; fileSalt: Uint8Array }> {
+  if (header.length !== PRISM_CRYPT_HEADER_LEN) {
+    throw new Error("Invalid PrismCrypt header length");
+  }
+  for (let i = 0; i < 8; i++) {
+    if (header[i] !== PRISM_CRYPT_MAGIC[i]) {
+      throw new Error("Invalid PrismCrypt magic");
+    }
+  }
+  if (header[8] !== PRISM_CRYPT_VERSION) {
+    throw new Error(`Unsupported PrismCrypt version: ${header[8]}`);
+  }
+  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const chunkSize = view.getUint32(10, true);
+  const fileSalt = header.slice(16, 48);
+  const prefix48 = new Uint8Array(header.slice(0, 48).buffer);
+  const expectedMac = await computeHeaderMac(fileKeyBytes, prefix48);
+  for (let i = 0; i < 16; i++) {
+    if (header[48 + i] !== expectedMac[i]) {
+      throw new Error("PrismCrypt header MAC verification failed");
+    }
+  }
+  return { chunkSize, fileSalt };
+}
+
+/**
+ * Encrypts a plaintext buffer client-side using WebCrypto AES-256-GCM into PrismCrypt v1 format.
+ */
+export async function encryptAllWebCrypto(
+  fileKeyB64: string,
+  fileSaltB64: string,
+  chunkSize: number,
+  plaintext: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const keyBytes = base64ToBytes(fileKeyB64);
+  const saltBytes = base64ToBytes(fileSaltB64);
+  const aesKey = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "AES-GCM" },
+    false,
+    ["encrypt"]
+  );
+  const header = await buildPrismCryptHeader(keyBytes, saltBytes, chunkSize);
+  const totalLen = ciphertextSizeForPlaintext(plaintext.length, chunkSize);
+  const out = new Uint8Array(new ArrayBuffer(totalLen));
+  out.set(header, 0);
+
+  let writePos = PRISM_CRYPT_HEADER_LEN;
+  if (plaintext.length === 0) {
+    const nonce = await deriveChunkNonce(saltBytes, 0);
+    const aad = buildChunkAad(header, 0, true);
+    const ct = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad },
+        aesKey,
+        new Uint8Array(0)
+      )
+    );
+    out.set(ct, writePos);
+    return out;
+  }
+
+  const totalChunks = Math.ceil(plaintext.length / chunkSize);
+  for (let idx = 0; idx < totalChunks; idx++) {
+    const start = idx * chunkSize;
+    const end = Math.min(plaintext.length, start + chunkSize);
+    const chunk = plaintext.slice(start, end);
+    const isFinal = idx + 1 === totalChunks;
+    const nonce = await deriveChunkNonce(saltBytes, idx);
+    const aad = buildChunkAad(header, idx, isFinal);
+    const ct = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad },
+        aesKey,
+        chunk
+      )
+    );
+    out.set(ct, writePos);
+    writePos += ct.length;
+  }
+  return out;
+}
+
+/**
+ * Decrypts a complete PrismCrypt v1 ciphertext buffer using WebCrypto AES-256-GCM.
+ */
+export async function decryptAllWebCrypto(
+  params: Pick<
+    S3DecryptionParamsDto,
+    "file_key_b64" | "file_salt_b64" | "chunk_size_bytes"
+  >,
+  ciphertext: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const keyBytes = base64ToBytes(params.file_key_b64);
+  const header = ciphertext.slice(0, PRISM_CRYPT_HEADER_LEN);
+  const { chunkSize, fileSalt } = await verifyPrismCryptHeader(header, keyBytes);
+  const aesKey = await crypto.subtle.importKey(
+    "raw",
+    keyBytes,
+    { name: "AES-GCM" },
+    false,
+    ["decrypt"]
+  );
+
+  const plaintextLen = plaintextSizeForCiphertext(ciphertext.length, chunkSize);
+  const out = new Uint8Array(new ArrayBuffer(plaintextLen));
+  const stride = chunkSize + PRISM_CRYPT_TAG_LEN;
+  const totalChunks = Math.ceil(
+    (ciphertext.length - PRISM_CRYPT_HEADER_LEN) / stride
+  );
+
+  let readPos = PRISM_CRYPT_HEADER_LEN;
+  let writePos = 0;
+  for (let idx = 0; idx < totalChunks; idx++) {
+    const isFinal = idx + 1 === totalChunks;
+    const remaining = ciphertext.length - readPos;
+    const ctLen = isFinal ? remaining : Math.min(stride, remaining);
+    const ctChunk = ciphertext.slice(readPos, readPos + ctLen);
+    const nonce = await deriveChunkNonce(fileSalt, idx);
+    const aad = buildChunkAad(header, idx, isFinal);
+    const pt = new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: nonce, additionalData: aad },
+        aesKey,
+        ctChunk
+      )
+    );
+    out.set(pt, writePos);
+    readPos += ctLen;
+    writePos += pt.length;
+  }
+  return out;
+}
+
+/**
+ * Fetches an encrypted S3 object directly from a presigned URL and decrypts it into a playable Blob URL.
+ * Zero media bytes traverse the Worker!
+ */
+export async function fetchAndDecryptDirectS3ToBlobUrl(
+  presignedUrl: string,
+  params: S3DecryptionParamsDto,
+  mimeType = "video/mp4"
+): Promise<string> {
+  const res = await fetch(presignedUrl);
+  if (!res.ok) {
+    throw new Error(`Direct S3 fetch failed (${res.status})`);
+  }
+  const ct = new Uint8Array(await res.arrayBuffer());
+  const plain = await decryptAllWebCrypto(params, ct);
+  const blob = new Blob([plain], { type: mimeType });
+  return URL.createObjectURL(blob);
+}

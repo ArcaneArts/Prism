@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Headless Playwright E2E test for Prism Phase 1 (Web UI embedded in prism-worker)."""
+
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+TINY_PNG = bytes([
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+    0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+    0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+    0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+    0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+])
+
+
+def pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_mock_tmdb(port: int):
+    base = f"http://127.0.0.1:{port}"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def _json(self, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path.startswith("/img/"):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(TINY_PNG)))
+                self.end_headers()
+                self.wfile.write(TINY_PNG)
+                return
+            if parsed.path == "/search/movie":
+                q = (qs.get("query", [""])[0]).lower()
+                results = []
+                if "big buck bunny" in q:
+                    results.append({
+                        "id": 10378, "title": "Big Buck Bunny",
+                        "overview": "Blender Open Movie public-domain comedy.",
+                        "release_date": "2008-04-10",
+                        "poster_path": f"{base}/img/bbb.png",
+                        "backdrop_path": f"{base}/img/bbb.png",
+                        "popularity": 50.0,
+                    })
+                elif "night of the living dead" in q:
+                    results.append({
+                        "id": 10331, "title": "Night of the Living Dead",
+                        "overview": "Classic 1968 public-domain horror film.",
+                        "release_date": "1968-10-01",
+                        "poster_path": f"{base}/img/notld.png",
+                        "backdrop_path": f"{base}/img/notld.png",
+                        "popularity": 45.0,
+                    })
+                self._json({"results": results})
+                return
+            if parsed.path == "/search/tv":
+                q = (qs.get("query", [""])[0]).lower()
+                results = []
+                if "sherlock holmes" in q:
+                    results.append({
+                        "id": 4999, "name": "Sherlock Holmes",
+                        "overview": "Classic 1954 detective television series.",
+                        "first_air_date": "1954-10-18",
+                        "poster_path": f"{base}/img/sh.png",
+                        "backdrop_path": f"{base}/img/sh.png",
+                        "popularity": 30.0,
+                    })
+                self._json({"results": results})
+                return
+            if parsed.path.startswith("/movie/"):
+                mid = parsed.path.split("/")[-1]
+                if mid == "10378":
+                    self._json({
+                        "id": 10378, "title": "Big Buck Bunny", "original_title": "Big Buck Bunny",
+                        "overview": "Blender Open Movie public-domain comedy.",
+                        "release_date": "2008-04-10", "runtime": 10, "vote_average": 7.4,
+                        "tagline": "Open Movie", "poster_path": f"{base}/img/bbb.png",
+                        "backdrop_path": f"{base}/img/bbb.png", "genres": [{"name": "Animation"}],
+                    })
+                else:
+                    self._json({
+                        "id": 10331, "title": "Night of the Living Dead",
+                        "original_title": "Night of the Living Dead",
+                        "overview": "Classic 1968 public-domain horror film.",
+                        "release_date": "1968-10-01", "runtime": 96, "vote_average": 7.6,
+                        "tagline": "Classic", "poster_path": f"{base}/img/notld.png",
+                        "backdrop_path": f"{base}/img/notld.png", "genres": [{"name": "Horror"}],
+                    })
+                return
+            if "/season/" in parsed.path:
+                self._json({
+                    "id": 9001, "name": "The Case of the Cunningham Heritage",
+                    "overview": "Sherlock investigates.", "air_date": "1954-10-18",
+                    "season_number": 1, "episode_number": 1, "runtime": 27,
+                    "still_path": f"{base}/img/sh.png",
+                })
+                return
+            if parsed.path.startswith("/tv/"):
+                self._json({
+                    "id": 4999, "name": "Sherlock Holmes", "original_name": "Sherlock Holmes",
+                    "overview": "Classic 1954 detective television series.",
+                    "first_air_date": "1954-10-18", "vote_average": 7.8, "status": "Ended",
+                    "poster_path": f"{base}/img/sh.png", "backdrop_path": f"{base}/img/sh.png",
+                    "genres": [{"name": "Mystery"}],
+                })
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv
+
+
+def main():
+    repo_root = Path(__file__).resolve().parents[2]
+    work_dir = Path(tempfile.mkdtemp(prefix="prism-e2e-"))
+    media_dir = work_dir / "media"
+    data_dir = work_dir / "worker-data"
+    tmdb_port = pick_free_port()
+    worker_port = pick_free_port()
+    worker_url = f"http://127.0.0.1:{worker_port}"
+
+    tmdb_srv = start_mock_tmdb(tmdb_port)
+    worker_proc = None
+
+    try:
+        subprocess.run(
+            ["bash", str(repo_root / "tests/fixtures/generate_fixtures.sh"), str(media_dir)],
+            check=True,
+        )
+
+        env = os.environ.copy()
+        env["PRISM_TMDB_API_BASE_URL"] = f"http://127.0.0.1:{tmdb_port}"
+        worker_bin = repo_root / "target/debug/prism-worker"
+        worker_proc = subprocess.Popen(
+            [
+                str(worker_bin),
+                "--bind", f"127.0.0.1:{worker_port}",
+                "--data-dir", str(data_dir),
+                "--display-name", "E2E Prism Worker",
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        # Wait until worker is serving /api/v1/info
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(f"{worker_url}/api/v1/info", timeout=1) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            raise RuntimeError("prism-worker did not start in time")
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+
+            # 1. Load embedded Web UI directly from prism-worker & bootstrap admin
+            page.goto(worker_url, wait_until="networkidle")
+            page.get_by_test_id("auth-username").fill("admin")
+            page.get_by_test_id("auth-display-name").fill("Admin")
+            page.get_by_test_id("auth-password").fill("prism-e2e-pass")
+            page.get_by_test_id("auth-submit").click()
+
+            page.get_by_test_id("watch-tab").wait_for(timeout=10000)
+
+            # 2. Configure TMDB key, Local Mixed Source & Library via Admin Console
+            page.get_by_test_id("nav-admin").click()
+            page.get_by_test_id("admin-tmdb-input").fill("mock-tmdb-key")
+            page.get_by_test_id("admin-tmdb-save").click()
+            page.get_by_text("Configured").wait_for(timeout=5000)
+
+            page.get_by_test_id("admin-source-name").fill("Local Mixed")
+            page.get_by_test_id("admin-source-root").fill(str(media_dir))
+            page.get_by_test_id("admin-source-submit").click()
+            page.get_by_text("Local Mixed").first.wait_for(timeout=5000)
+
+            page.get_by_test_id("admin-lib-name").fill("Everything")
+            page.locator("label", has_text="Local Mixed").locator("input[type=checkbox]").check()
+            page.get_by_test_id("admin-lib-submit").click()
+
+            # 3. Switch to Watch tab and verify auto-identified Movies & TV Shows appear!
+            page.get_by_test_id("nav-watch").click()
+            page.get_by_test_id("media-card-Big Buck Bunny").wait_for(timeout=15000)
+            page.get_by_test_id("media-card-Sherlock Holmes").wait_for(timeout=15000)
+
+            # 4. Play Big Buck Bunny in Cinema Player
+            page.get_by_test_id("media-card-Big Buck Bunny").click()
+            page.get_by_test_id("video-player-modal").wait_for(timeout=10000)
+            page.get_by_test_id("playback-delivery-badge").wait_for(timeout=10000)
+            page.get_by_test_id("close-player-btn").click()
+
+            # 5. Open Pending tab -> verify mystery_clip_01.mp4 is listed -> manually identify via cover-art modal!
+            page.get_by_test_id("nav-pending").click()
+            page.get_by_test_id("pending-row-mystery_clip_01.mp4").wait_for(timeout=10000)
+            page.get_by_test_id("pending-identify-mystery_clip_01.mp4").click()
+            page.get_by_test_id("identify-search-input").fill("Night of the Living Dead")
+            page.get_by_test_id("identify-search-btn").click()
+            page.get_by_test_id("identify-result-10331").click()
+
+            # Verify Night of the Living Dead now appears in Watch!
+            page.get_by_test_id("nav-watch").click()
+            page.get_by_test_id("media-card-Night of the Living Dead").wait_for(timeout=10000)
+
+            # 6. Open Import All -> select mystery_clip_01.mp4 -> verify warning banner -> resolve -> upload!
+            page.get_by_test_id("nav-import").click()
+            page.get_by_test_id("import-file-input").set_input_files(
+                str(media_dir / "Unsorted/mystery_clip_01.mp4")
+            )
+            page.get_by_test_id("unidentified-warning-banner").wait_for(timeout=10000)
+            page.get_by_test_id("import-resolve-mystery_clip_01.mp4").click()
+            page.get_by_test_id("identify-search-input").fill("Night of the Living Dead")
+            page.get_by_test_id("identify-search-btn").click()
+            page.get_by_test_id("identify-result-10331").click()
+            page.get_by_test_id("start-import-upload-btn").click()
+            page.get_by_test_id("import-done-mystery_clip_01.mp4").wait_for(timeout=15000)
+
+            browser.close()
+        print("PLAYWRIGHT E2E PASSED ALL CHECKS!")
+    finally:
+        if worker_proc is not None:
+            worker_proc.send_signal(signal.SIGINT)
+            try:
+                worker_proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+                worker_proc.wait()
+        tmdb_srv.shutdown()
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
