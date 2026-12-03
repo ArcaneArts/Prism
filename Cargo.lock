@@ -2892,6 +2892,7 @@ dependencies = [
  "prism-protocol",
  "prism-storage",
  "prism-transcode",
+ "proptest",
  "reqwest",
  "rust-embed",
  "serde",
