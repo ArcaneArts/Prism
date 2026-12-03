@@ -12,6 +12,17 @@ export interface components {
         AddPlaylistItemsRequest: {
             item_ids: string[];
         };
+        AnalyzeFingerprintsRequest: {
+            /**
+             * Format: uuid
+             * @description One pending object, or every eligible object when omitted.
+             */
+            source_object_id?: string | null;
+        };
+        AnalyzeFingerprintsResponse: {
+            /** Format: int64 */
+            queued: number;
+        };
         AnnotationDto: {
             chapter_title?: string | null;
             color?: string | null;
@@ -354,11 +365,13 @@ export interface components {
             profile_id?: string | null;
         };
         FeatureSettingsDto: {
+            /** @description Never echoed back by the API (see `acoustid_key_configured`). */
             acoustid_api_key?: string | null;
             /** @description Overrides the AcoustID API base URL (tests / self-hosted mirrors). */
             acoustid_base_url?: string | null;
             /** @description Pure-Rust Chromaprint fingerprints + AcoustID lookups for unidentified audio. */
             acoustid_enabled: boolean;
+            acoustid_key_configured?: boolean;
             intro_detection_enabled: boolean;
             /** @description Keyframe perceptual hashing for unidentified video. */
             keyframe_hashing_enabled: boolean;
@@ -418,9 +431,13 @@ export interface components {
             confidence: number;
             /** Format: date-time */
             created_at: string;
+            /** @description Secondary line, e.g. artist and album, or the library item the keyframes matched. */
+            detail?: string | null;
             /** @description Human-readable reason (e.g. "AcoustID score 0.97", "12/12 keyframes within 6 bits"). */
             evidence: string;
             external_id: string;
+            /** Format: uuid */
+            id: string;
             item_kind: components["schemas"]["ItemKind"];
             /** @description `acoustid` or `keyframe_hash`. */
             provider: string;
@@ -661,6 +678,11 @@ export interface components {
             source_id: string;
             /** Format: uuid */
             source_object_id: string;
+            /**
+             * Format: int64
+             * @description Opt-in fingerprint / keyframe-hash identification suggestions waiting for review.
+             */
+            suggestion_count?: number;
         };
         /** @enum {string} */
         Platform: "web" | "desktop" | "ios" | "android" | "tv";
@@ -1122,7 +1144,9 @@ export interface components {
             note_markdown?: string | null;
         };
         UpdateFeatureSettingsRequest: {
+            /** @description `""` clears the stored key; omitted keeps it. */
             acoustid_api_key?: string | null;
+            /** @description `""` restores the default AcoustID endpoint; omitted keeps it. */
             acoustid_base_url?: string | null;
             acoustid_enabled?: boolean | null;
             intro_detection_enabled?: boolean | null;

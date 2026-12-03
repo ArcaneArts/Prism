@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod auth;
 pub mod collections;
 pub mod error;
+pub mod fingerprinting;
 pub mod identifier;
 pub mod markers;
 pub mod phase2_ingest;
@@ -48,6 +49,14 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/listen/home", get(routes::catalog::listen_home))
         .route("/api/v1/read/home", get(routes::catalog::read_home))
         .route("/api/v1/pending", get(routes::catalog::list_pending))
+        .route(
+            "/api/v1/pending/{source_object_id}/suggestions",
+            get(routes::fingerprints::list_suggestions),
+        )
+        .route(
+            "/api/v1/pending/{source_object_id}/suggestions/{suggestion_id}/apply",
+            post(routes::fingerprints::apply_suggestion),
+        )
         .route("/api/v1/search", get(routes::catalog::search))
         .route("/api/v1/items/{item_id}", get(routes::catalog::get_item_detail))
         .route(
@@ -143,6 +152,11 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::playlists::get_playback_preferences).put(routes::playlists::set_playback_preferences),
         )
         .route("/api/v1/admin/loudness/analyze", post(routes::playlists::analyze_missing_loudness))
+        .route(
+            "/api/v1/admin/settings/features",
+            get(routes::fingerprints::get_feature_settings).put(routes::fingerprints::update_feature_settings),
+        )
+        .route("/api/v1/admin/fingerprints/analyze", post(routes::fingerprints::analyze))
         .route(
             "/api/v1/items/{item_id}/annotations",
             get(routes::reading::list_annotations).post(routes::reading::create_annotation),

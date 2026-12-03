@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 blake3.workspace = true
 ebur128 = "0.1"
 hex.workspace = true
@@ -15,6 +16,7 @@ prism-protocol.workspace = true
 quick-xml = "0.37"
 regex = "1.11"
 reqwest.workspace = true
+rusty-chromaprint = "0.3"
 serde.workspace = true
 serde_json.workspace = true
 symphonia = { version = "0.5", features = ["all"] }

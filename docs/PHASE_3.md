@@ -276,6 +276,57 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - Keyframe extraction with dHash/pHash.
 - An admin toggle, and candidates shown in the Pending Identify modal.
 - **Verification:** fingerprint stability across re-encodes, Hamming-distance separation, a mock AcoustID lookup, a Playwright Pending → Identify flow, and the inode check.
+- **Delivered:**
+  - `prism_media::acoustid`:
+    - Audio is decoded with `symphonia` (first 120 s, like `fpcalc`) and fingerprinted with `rusty-chromaprint` (`TEST2`, the AcoustID algorithm).
+    - Compressed base64url encode/decode compatible with `chromaprint_encode_fingerprint` (round-trip tested).
+    - An aligned bit-similarity score.
+    - `AcoustIdClient` (`POST /v2/lookup`, configurable base URL, API errors surfaced).
+    - A `prism-fpcalc` example prints the fingerprint as JSON.
+  - `prism_media::keyframes`:
+    - 16 frames are sampled at fixed runtime fractions (5–95 %) with FFmpeg seeks, as 32×32 grayscale.
+    - Each frame gets a 64-bit dHash and a 64-bit pHash (DCT). Flat (black/fade) frames are skipped.
+    - Frames are compared position-aligned (±3 %) with a 12-bit per-frame bound.
+  - Worker (`fingerprinting.rs`, `routes/fingerprints.rs`):
+    - Admin feature settings at `GET/PUT /admin/settings/features`:
+      - AcoustID and keyframe hashing are off by default; intro detection, loudness analysis and TMDB collection grouping default on, and those three flags are now honoured.
+      - The AcoustID key is never echoed back.
+      - Enabling either helper backfills the library. `POST /admin/fingerprints/analyze` queues one object or the whole library.
+    - `fingerprint_audio` job:
+      - With AcoustID on, untagged music (no title, artist or album-artist tags) stays playable but is flagged into Pending.
+      - The job fingerprints the file, stores it in `media_fingerprints` (reused on retry), looks it up, and records recordings as suggestions.
+      - Backfill re-reads tags, so tagged music is never sent.
+    - `hash_keyframes` job:
+      - Hashes every video.
+      - Matching is symmetric: a pending video is compared with identified ones, and a newly identified video with pending ones, so arrival order does not matter.
+      - Only items with a TMDB id are suggested, for movies and episodes.
+    - Suggestion endpoints:
+      - `GET /pending/{object}/suggestions` lists suggestions with `analysis_pending`.
+      - `POST …/suggestions/{id}/apply` runs a manual identification (AcoustID also sets artist/album) and clears the rest; it needs write access.
+      - Pending rows carry `suggestion_count`.
+      - Restricted profiles get 404.
+  - Web:
+    - Admin "Analysis & identification helpers" card: toggles, AcoustID key and base URL, "Analyze library now".
+    - Pending shows a match-count badge and offers Identify for audio too.
+    - The Identify modal lists fingerprint matches (confidence, evidence, artist/album) above the manual search and polls while analysis runs.
+  - Tests:
+    - `prism-media/tests/fingerprint_test.rs`:
+      - MP3 96k, AAC 64k and 22 kHz mono MP3 re-encodes score ≥ 0.85 (measured 0.92–0.96). Lossless decoding is identical. Different audio scores 0.61.
+      - A VP9 176×132 re-encode matches 16/16 keyframes (mean pHash 0.25 bits); a different video matches 0/16 (pHash 31 bits).
+      - The AcoustID mock decodes and compares the submitted fingerprint and rejects a bad key.
+    - `fingerprint_identify_test.rs` (live worker, mock TMDB and AcoustID):
+      - Off by default (no jobs, no lookups); admin-only settings.
+      - Backfill on enable; the keyframe suggestion is Glacier Run and never the different film; the AcoustID suggestion comes with artist/album.
+      - A titled track is left alone; read-only users get 403 on apply.
+      - Apply identifies both files.
+      - A copy and its reference arriving in the same scan still match.
+      - Disabling stops analysis.
+      - Source inode/size/mtime are unchanged.
+    - Phase 3 E2E Section G:
+      - Alice enables both helpers in the admin UI.
+      - The re-encoded `VID_0042.webm` and untagged `track01.mp3` get badges in Pending.
+      - Both are identified from the Identify modal's suggestions. The Python AcoustID mock strictly decodes the Chromaprint and compares it with a `prism-fpcalc` reference.
+      - The source snapshot includes the new fixtures.
 
 ### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
 - `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
@@ -299,5 +350,5 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - [x] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
 - [x] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
 - [x] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
-- [ ] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.
+- [x] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.
 - [ ] **Cycle 9:** `run_phase3_acceptance.sh` green, disk < 25 GB, zero leaks, clean git status.

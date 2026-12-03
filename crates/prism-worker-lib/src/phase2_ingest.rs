@@ -142,6 +142,8 @@ pub async fn ingest_local_audio_object(
         .unwrap_or(&obj.filename)
         .to_string();
 
+    // Music with neither a title nor an artist tag: AcoustID candidates (when enabled).
+    let mut untagged_tracks: Vec<Uuid> = Vec::new();
     for &(item_id, library_id) in pending_items {
         let lib_ct: Option<String> =
             sqlx::query_scalar("SELECT content_type FROM libraries WHERE id = $1")
@@ -158,6 +160,9 @@ pub async fn ingest_local_audio_object(
 
         match cls {
             OwnedMediaClassification::MusicTrack => {
+                if scan.title.is_none() && scan.artist.is_none() && scan.album_artist.is_none() {
+                    untagged_tracks.push(item_id);
+                }
                 let title = scan.title.clone().unwrap_or_else(|| fallback_title.clone());
                 let artist = scan
                     .artist
@@ -585,6 +590,7 @@ pub async fn ingest_local_audio_object(
         None,
     )
     .await?;
+    crate::fingerprinting::on_untagged_tracks(state, obj.id, &untagged_tracks).await?;
     Ok(true)
 }
 

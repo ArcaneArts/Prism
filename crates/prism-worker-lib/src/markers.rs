@@ -51,6 +51,9 @@ pub async fn marker_dtos(state: &WorkerState, item_id: Uuid) -> Result<Vec<Media
 /// Queues (debounced) detection for the scope an item belongs to: its season for episodes,
 /// otherwise the item itself. Only video items are considered.
 pub async fn enqueue_for_item(state: &WorkerState, item_id: Uuid) -> Result<bool> {
+    if !crate::fingerprinting::feature_settings(state).await?.intro_detection_enabled {
+        return Ok(false);
+    }
     let row: Option<(String, Option<Uuid>)> =
         sqlx::query_as("SELECT item_kind, parent_id FROM media_items WHERE id = $1")
             .bind(item_id)

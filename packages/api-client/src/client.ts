@@ -73,6 +73,11 @@ export type CollectionDto = Schemas["CollectionDto"];
 export type CollectionDetailResponse = Schemas["CollectionDetailResponse"];
 export type UpsertCollectionRequest = Schemas["UpsertCollectionRequest"];
 export type MarkerType = Schemas["MarkerType"];
+export type FeatureSettingsDto = Schemas["FeatureSettingsDto"];
+export type UpdateFeatureSettingsRequest = Schemas["UpdateFeatureSettingsRequest"];
+export type IdentifySuggestionDto = Schemas["IdentifySuggestionDto"];
+export type IdentifySuggestionsResponse = Schemas["IdentifySuggestionsResponse"];
+export type AnalyzeFingerprintsResponse = Schemas["AnalyzeFingerprintsResponse"];
 export type MediaMarkerDto = Schemas["MediaMarkerDto"];
 export type SetMarkerRequest = Schemas["SetMarkerRequest"];
 export type AnnotationKind = Schemas["AnnotationKind"];
@@ -605,6 +610,26 @@ export class PrismClient {
   }
   analyzeMissingLoudness(): Promise<{ enqueued: number }> {
     return this.request("POST", "/api/v1/admin/loudness/analyze");
+  }
+
+  // Opt-in identification helpers (AcoustID / keyframe hashing) and analysis feature flags
+  getFeatureSettings(): Promise<FeatureSettingsDto> {
+    return this.request("GET", "/api/v1/admin/settings/features");
+  }
+  updateFeatureSettings(req: Partial<UpdateFeatureSettingsRequest>): Promise<FeatureSettingsDto> {
+    return this.request("PUT", "/api/v1/admin/settings/features", req);
+  }
+  analyzeFingerprints(sourceObjectId?: string | null): Promise<AnalyzeFingerprintsResponse> {
+    return this.request("POST", "/api/v1/admin/fingerprints/analyze", { source_object_id: sourceObjectId ?? null });
+  }
+  getIdentifySuggestions(sourceObjectId: string): Promise<IdentifySuggestionsResponse> {
+    return this.request("GET", `/api/v1/pending/${encodeURIComponent(sourceObjectId)}/suggestions`);
+  }
+  applyIdentifySuggestion(sourceObjectId: string, suggestionId: string): Promise<{ item_ids: string[]; identified: boolean }> {
+    return this.request(
+      "POST",
+      `/api/v1/pending/${encodeURIComponent(sourceObjectId)}/suggestions/${encodeURIComponent(suggestionId)}/apply`
+    );
   }
 
   // Profiles (parental / kids)

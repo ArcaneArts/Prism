@@ -34,6 +34,31 @@
           }
         }
       },
+      "AnalyzeFingerprintsRequest": {
+        "type": "object",
+        "properties": {
+          "source_object_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "One pending object, or every eligible object when omitted."
+          }
+        }
+      },
+      "AnalyzeFingerprintsResponse": {
+        "type": "object",
+        "required": [
+          "queued"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AnnotationDto": {
         "type": "object",
         "required": [
@@ -1412,7 +1437,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Never echoed back by the API (see `acoustid_key_configured`)."
           },
           "acoustid_base_url": {
             "type": [
@@ -1424,6 +1450,9 @@
           "acoustid_enabled": {
             "type": "boolean",
             "description": "Pure-Rust Chromaprint fingerprints + AcoustID lookups for unidentified audio."
+          },
+          "acoustid_key_configured": {
+            "type": "boolean"
           },
           "intro_detection_enabled": {
             "type": "boolean"
@@ -1653,6 +1682,7 @@
       "IdentifySuggestionDto": {
         "type": "object",
         "required": [
+          "id",
           "provider",
           "external_id",
           "item_kind",
@@ -1670,12 +1700,23 @@
             "type": "string",
             "format": "date-time"
           },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Secondary line, e.g. artist and album, or the library item the keyframes matched."
+          },
           "evidence": {
             "type": "string",
             "description": "Human-readable reason (e.g. \"AcoustID score 0.97\", \"12/12 keyframes within 6 bits\")."
           },
           "external_id": {
             "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
           },
           "item_kind": {
             "$ref": "#/components/schemas/ItemKind"
@@ -2611,6 +2652,11 @@
           "source_object_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "suggestion_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Opt-in fingerprint / keyframe-hash identification suggestions waiting for review."
           }
         }
       },
@@ -4302,13 +4348,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "`\"\"` clears the stored key; omitted keeps it."
           },
           "acoustid_base_url": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "`\"\"` restores the default AcoustID endpoint; omitted keeps it."
           },
           "acoustid_enabled": {
             "type": [

@@ -1,15 +1,17 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   BookHeadphones,
   BookOpen,
   Film,
+  Fingerprint,
   Mic,
   Music,
   Search,
   Tv,
   X,
 } from "lucide-react";
-import type { IdentifyCandidateDto } from "@prism/api-client";
+import type { IdentifyCandidateDto, IdentifySuggestionDto } from "@prism/api-client";
 import { Badge, Button, Card, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
@@ -45,6 +47,9 @@ interface IdentifyModalProps {
   initialKind?: IdentifySearchKind;
   onSelect: (candidate: IdentifyCandidateDto) => void;
   onClose: () => void;
+  /** Pending object whose fingerprint / keyframe-hash suggestions are offered first. */
+  sourceObjectId?: string;
+  onApplySuggestion?: (suggestion: IdentifySuggestionDto) => Promise<void> | void;
 }
 
 const KIND_TABS: { id: IdentifySearchKind; label: string; icon: typeof Film }[] = [
@@ -62,6 +67,8 @@ export function IdentifyModal({
   initialKind,
   onSelect,
   onClose,
+  sourceObjectId,
+  onApplySuggestion,
 }: IdentifyModalProps) {
   const [kind, setKind] = useState<IdentifySearchKind>(
     initialKind ?? inferIdentifyKindFromFilename(filename)
@@ -181,6 +188,9 @@ export function IdentifyModal({
         </form>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
+          {sourceObjectId && onApplySuggestion && (
+            <FingerprintSuggestions sourceObjectId={sourceObjectId} onApply={onApplySuggestion} />
+          )}
           {results.map((cand) => (
             <button
               key={`${cand.provider}:${cand.external_id}`}
@@ -225,6 +235,66 @@ export function IdentifyModal({
           ))}
         </div>
       </Card>
+    </div>
+  );
+}
+
+function FingerprintSuggestions({
+  sourceObjectId,
+  onApply,
+}: {
+  sourceObjectId: string;
+  onApply: (suggestion: IdentifySuggestionDto) => Promise<void> | void;
+}) {
+  const q = useQuery({
+    queryKey: ["identify-suggestions", sourceObjectId],
+    queryFn: () => prismClient.getIdentifySuggestions(sourceObjectId),
+    // Keep polling while a fingerprint / keyframe job is still running for this file.
+    refetchInterval: (query) => (query.state.data?.analysis_pending ? 1500 : false),
+  });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const data = q.data;
+  if (!data || (data.suggestions.length === 0 && !data.analysis_pending)) return null;
+  return (
+    <div className="space-y-2 pb-2 border-b border-border" data-testid="identify-suggestions">
+      <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
+        <Fingerprint className="h-3.5 w-3.5" /> Fingerprint matches
+        {data.analysis_pending && <span className="text-muted-foreground font-normal">analyzing…</span>}
+      </div>
+      {data.suggestions.map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          disabled={busy !== null}
+          onClick={async () => {
+            setBusy(s.id);
+            setError(null);
+            try {
+              await onApply(s);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "Could not apply the suggestion");
+            } finally {
+              setBusy(null);
+            }
+          }}
+          data-testid={`identify-suggestion-${s.external_id}`}
+          data-confidence={s.confidence.toFixed(2)}
+          className="w-full text-left flex items-center gap-3 rounded-lg border border-emerald-900/60 bg-emerald-950/20 p-3 hover:border-emerald-500/70 transition-colors"
+        >
+          <div className="flex-1 min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-sm truncate">{s.title}</span>
+              {s.year && <Badge variant="secondary">{s.year}</Badge>}
+              <Badge variant="outline">{s.provider === "acoustid" ? "AcoustID" : "Keyframes"}</Badge>
+            </div>
+            {s.detail && <p className="text-xs text-muted-foreground truncate">{s.detail}</p>}
+            <p className="text-[11px] text-muted-foreground">{s.evidence}</p>
+          </div>
+          <span className="text-sm font-semibold text-emerald-300">{Math.round(s.confidence * 100)}%</span>
+        </button>
+      ))}
+      {error && <p className="text-xs text-red-400">{error}</p>}
     </div>
   );
 }

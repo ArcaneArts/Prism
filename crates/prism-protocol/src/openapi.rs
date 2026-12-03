@@ -166,6 +166,8 @@ use crate::watch_party::*;
         UpdateFeatureSettingsRequest,
         IdentifySuggestionDto,
         IdentifySuggestionsResponse,
+        AnalyzeFingerprintsRequest,
+        AnalyzeFingerprintsResponse,
     ))
 )]
 pub struct PrismApiDoc;

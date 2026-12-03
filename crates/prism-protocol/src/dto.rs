@@ -468,6 +468,9 @@ pub struct PendingObjectDto {
     pub processing_state: ProcessingState,
     pub processing_error: Option<String>,
     pub discovered_at: DateTime<Utc>,
+    /// Opt-in fingerprint / keyframe-hash identification suggestions waiting for review.
+    #[serde(default)]
+    pub suggestion_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

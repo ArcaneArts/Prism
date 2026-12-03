@@ -105,6 +105,34 @@ pub async fn list_identified_fingerprints(pool: &PgPool, kind: &str) -> Result<V
     Ok(rows.into_iter().map(|j| (j.item_id, j.fp)).collect())
 }
 
+/// Fingerprints of `kind` for source objects that still wait for identification (linked to a
+/// pending/uncategorized item) — the candidates a new reference fingerprint is matched against.
+pub async fn list_unidentified_fingerprints(pool: &PgPool, kind: &str) -> Result<Vec<FingerprintRow>> {
+    sqlx::query_as::<_, FingerprintRow>(&format!(
+        "SELECT {} FROM media_fingerprints f
+         WHERE f.fingerprint_kind = $1
+           AND EXISTS (SELECT 1 FROM media_files mf JOIN media_items i ON i.id = mf.item_id
+                       WHERE mf.source_object_id = f.source_object_id
+                         AND i.identification_state IN ('pending', 'uncategorized'))",
+        FP_COLS.split(", ").map(|c| format!("f.{c}")).collect::<Vec<_>>().join(", ")
+    ))
+    .bind(kind)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list_unidentified_fingerprints"))
+}
+
+pub async fn get_suggestion(pool: &PgPool, id: Uuid) -> Result<Option<IdentifySuggestionRow>> {
+    sqlx::query_as::<_, IdentifySuggestionRow>(
+        "SELECT id, source_object_id, provider, external_id, item_kind, title, year, confidence, payload, created_at
+         FROM identify_suggestions WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("get_suggestion"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_suggestion(
     pool: &PgPool,

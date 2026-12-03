@@ -1,7 +1,9 @@
+pub mod acoustid;
 pub mod audio;
 pub mod ebook;
 pub mod hashes;
 pub mod intro;
+pub mod keyframes;
 pub mod loudness;
 pub mod musicbrainz;
 pub mod nfo;
@@ -16,6 +18,7 @@ pub use audio::{
     parse_opf_metadata, scan_audio_file, AudioScanResult, AudiobookSidecarMeta,
     OwnedMediaClassification, ScannedChapter, VirtualAudiobookPart, VirtualAudiobookTimeline,
 };
+pub use acoustid::{chromaprint_file, AcoustIdClient, AcoustIdMatch, Chromaprint};
 pub use ebook::{scan_ebook_file, scan_epub_file, scan_pdf_file, EbookScanResult};
 pub use hashes::{compute_opensubtitles_hash, compute_opensubtitles_hash_from_file};
 pub use loudness::{measure_r128_file, LoudnessMeasurement};

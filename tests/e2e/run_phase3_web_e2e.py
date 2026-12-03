@@ -11,9 +11,14 @@ live prism-worker + Docker MinIO. Asserts:
   * the same sync on a direct encrypted-S3 movie with 0 media bytes through the worker;
 plus playlists / loudness, cross-device annotations, and intro/credits skip (detected ranges
 within ±1 s of the synthetic ground truth, Skip Intro / Skip Credits jumps, auto-skip setting);
+  * collections + version switcher, kids-profile enforcement;
+  * opt-in fingerprint identification: an admin enables AcoustID + keyframe hashing in the UI, a
+    re-encoded video and an untagged track get suggestions in Pending, and applying them from the
+    Identify modal identifies both (the AcoustID mock decodes and compares real fingerprints);
   * the passive source tree is untouched (inode/size/mtime).
 """
 
+import base64
 import json
 import os
 import shutil
@@ -51,7 +56,68 @@ MOVIES = {
     "sunny hills": {"id": 7101, "title": "Sunny Hills", "release_date": "2020-05-01", "cert": "G", "collection": 7900},
     "sunny hills 2": {"id": 7102, "title": "Sunny Hills 2", "release_date": "2022-05-01", "cert": "G", "collection": 7900},
     "night terror": {"id": 7103, "title": "Night Terror", "release_date": "2021-10-31", "cert": "R"},
+    "glacier run": {"id": 7201, "title": "Glacier Run", "release_date": "2019-05-01", "cert": "PG"},
 }
+
+# Offline AcoustID mock state: the reference fingerprint (from `prism-fpcalc` on the original
+# recording) and the API key it accepts.
+ACOUSTID = {"reference": None, "key": "e2e-acoustid-key", "hits": 0}
+RECORDING_ID = "5d1d6a2e-6f7c-4b8a-9f0e-3c2b1a0d9e8f"
+MELODY = ("0.35*sin(2*PI*220*pow(2,mod(floor(t*3)*7,12)/12)*t)"
+          "+0.25*sin(2*PI*330*pow(2,mod(floor(t*2)*5,12)/12)*t)")
+
+
+def decode_chromaprint(encoded: str):
+    """chromaprint_decode_fingerprint: base64url -> (algorithm, [u32 sub-fingerprints]); strict."""
+    data = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    if len(data) < 4:
+        raise ValueError("truncated header")
+    algorithm, count, body = data[0], (data[1] << 16) | (data[2] << 8) | data[3], data[4:]
+
+    def unpack(buf, i, bits):
+        bit = i * bits
+        byte, shift = bit // 8, bit % 8
+        if byte >= len(buf):
+            raise ValueError("truncated packed data")
+        v = buf[byte] | ((buf[byte + 1] << 8) if shift + bits > 8 else 0)
+        return (v >> shift) & ((1 << bits) - 1)
+
+    normal, zeros = [], 0
+    while zeros < count:
+        v = unpack(body, len(normal), 3)
+        normal.append(v)
+        zeros += v == 0
+    exceptional = body[(len(normal) * 3 + 7) // 8:]
+    raw, current, last_bit, ex = [], 0, 0, 0
+    for v in normal:
+        if v == 7:
+            v += unpack(exceptional, ex, 5)
+            ex += 1
+        if v == 0:
+            raw.append(current)
+            current, last_bit = 0, 0
+        else:
+            last_bit += v
+            if last_bit > 32:
+                raise ValueError("bit index out of range")
+            current |= 1 << (last_bit - 1)
+    for i in range(1, len(raw)):
+        raw[i] ^= raw[i - 1]
+    return algorithm, raw
+
+
+def chromaprint_similarity(a, b, max_offset=40):
+    """Best fraction of agreeing bits over alignments within ±max_offset (unrelated ≈ 0.5)."""
+    best = 0.0
+    min_overlap = max(1, min(len(a), len(b)) // 2)
+    for shift in range(-max_offset, max_offset + 1):
+        sa, sb = (shift, 0) if shift >= 0 else (0, -shift)
+        n = min(len(a) - sa, len(b) - sb)
+        if n < min_overlap:
+            continue
+        diff = sum(bin(a[sa + i] ^ b[sb + i]).count("1") for i in range(n))
+        best = max(best, 1 - diff / (n * 32))
+    return best
 
 SAMPLE_JS = """() => {
     const v = document.querySelector('[data-testid="prism-video-element"]');
@@ -121,6 +187,33 @@ def start_mock_tmdb(port: int):
                 return
             self._json({"status_message": "not found"}, status=404)
 
+        def do_POST(self):
+            if urllib.parse.urlparse(self.path).path != "/v2/lookup":
+                self._json({"status": "error", "error": {"code": 404, "message": "not found"}}, status=404)
+                return
+            form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode())
+            ACOUSTID["hits"] += 1
+            if form.get("client", [""])[0] != ACOUSTID["key"]:
+                self._json({"status": "error", "error": {"code": 4, "message": "invalid API key"}})
+                return
+            try:
+                algorithm, raw = decode_chromaprint(form["fingerprint"][0])
+                duration = int(form["duration"][0])
+            except (KeyError, ValueError) as e:
+                self._json({"status": "error", "error": {"code": 3, "message": f"invalid fingerprint: {e}"}})
+                return
+            ref_algorithm, ref = ACOUSTID["reference"]
+            sim = chromaprint_similarity(ref, raw) if algorithm == ref_algorithm else 0.0
+            results = []
+            if sim >= 0.85 and abs(duration - 30) <= 7:
+                results = [{"id": "e2e-acoustid-track", "score": round(sim, 3), "recordings": [{
+                    "id": RECORDING_ID, "title": "Glass Harbor", "duration": 30,
+                    "artists": [{"id": "e2e-artist", "name": "The Tidelines"}],
+                    "releasegroups": [{"id": "e2e-rg", "title": "Low Water",
+                                       "releases": [{"title": "Low Water", "date": {"year": 2017}}]}],
+                }]}]
+            self._json({"status": "ok", "results": results})
+
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
@@ -161,6 +254,32 @@ def make_clip(path: Path, size: str, bitrate: str, seconds: int = 4):
         ],
         check=True,
     )
+
+
+def make_fingerprint_fixtures(media_dir: Path, work_dir: Path):
+    """Glacier Run (identified via TMDB), a smaller VP9 re-encode under an unhelpful name, and an
+    untagged MP3 of a melody whose original WAV seeds the AcoustID mock."""
+    ff = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+    glacier = media_dir / "Movies" / "Glacier Run (2019)" / "Glacier Run (2019).webm"
+    glacier.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(ff + [
+        "-f", "lavfi", "-i", "mandelbrot=size=320x240:rate=25", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000",
+        "-t", "20", "-c:v", "libvpx-vp9", "-b:v", "600k", "-deadline", "realtime", "-cpu-used", "8",
+        "-c:a", "libopus", "-b:a", "48k", str(glacier),
+    ], check=True)
+    stubborn = media_dir / "Unsorted" / "VID_0042.webm"
+    stubborn.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(ff + [
+        "-i", str(glacier), "-vf", "scale=176:132", "-c:v", "libvpx-vp9", "-b:v", "150k", "-deadline", "realtime",
+        "-cpu-used", "8", "-c:a", "libopus", "-b:a", "32k", "-map_metadata", "-1", str(stubborn),
+    ], check=True)
+    wav = work_dir / "glass-harbor.wav"
+    subprocess.run(ff + ["-f", "lavfi", "-i", f"aevalsrc='{MELODY}':s=44100:d=30", "-ac", "2", "-c:a", "pcm_s16le", str(wav)],
+                   check=True)
+    track = media_dir / "Music" / "Unsorted" / "track01.mp3"
+    track.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(ff + ["-i", str(wav), "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "96k", str(track)], check=True)
+    return [glacier, stubborn, track], wav
 
 
 def make_tone_flac(path: Path, peak_dbfs: float, title: str, seconds: int = 20, replaygain_db: str | None = None):
@@ -260,6 +379,9 @@ def main():
     worker_bin = root / "target" / "debug" / "prism-worker"
     if not worker_bin.exists():
         raise SystemExit(f"Missing {worker_bin}; run `cargo build --bin prism-worker` first")
+    # `fpcalc`-style helper that seeds the offline AcoustID mock with a reference fingerprint.
+    subprocess.run(["cargo", "build", "-q", "-p", "prism-media", "--example", "prism-fpcalc"], cwd=root, check=True)
+    fpcalc_bin = root / "target" / "debug" / "examples" / "prism-fpcalc"
 
     test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
     if test_data_root:
@@ -1178,6 +1300,83 @@ def main():
             alice.get_by_test_id("media-card-Night Terror").wait_for(timeout=15_000)
             alice.get_by_test_id("nav-admin").wait_for(timeout=5000)
             print("[ok] Back to the main profile only with the account password; restricted titles visible again")
+
+            # ---- G. Opt-in fingerprint identification (AcoustID + keyframe hashes) ---------------
+            fp_files, wav = make_fingerprint_fixtures(media_dir, tmp_dir)
+            source_snapshot.update({k: v for k, v in snapshot_tree(media_dir).items() if k not in source_snapshot})
+            ref = json.loads(subprocess.run([str(fpcalc_bin), str(wav)], check=True, capture_output=True, text=True).stdout)
+            assert ref["duration"] == 30, ref
+            ACOUSTID["reference"] = decode_chromaprint(ref["fingerprint"])
+            api("POST", f"/api/v1/admin/sources/{local_src['id']}/scan")
+
+            def stubborn_ingested():
+                pending = {o["filename"]: o for o in api("GET", "/api/v1/pending")}
+                movies = {m["title"] for m in api("GET", f"/api/v1/libraries/{lib['id']}/items?kind=movie")}
+                tracks = {t["title"] for t in api("GET", f"/api/v1/libraries/{lib['id']}/items?kind=track")}
+                vid = pending.get("VID_0042.webm")
+                ready = vid and vid["processing_state"] == "uncategorized"
+                return pending if ready and "Glacier Run" in movies and "track01" in tracks else None
+
+            pending = wait_until(stubborn_ingested, 120, "Glacier Run identified, VID_0042 uncategorized, track01 imported")
+            assert "track01.mp3" not in pending, "untagged music stays out of Pending while AcoustID is off"
+            assert pending["VID_0042.webm"]["suggestion_count"] == 0 and ACOUSTID["hits"] == 0
+            off = api("GET", "/api/v1/admin/settings/features")
+            assert not off["acoustid_enabled"] and not off["keyframe_hashing_enabled"], off
+            print("[ok] Fingerprint helpers are off by default: VID_0042 waits in Pending with no suggestions")
+
+            alice.get_by_test_id("nav-admin").click()
+            alice.get_by_test_id("feature-settings-card").wait_for(timeout=10_000)
+            assert not alice.get_by_test_id("feature-acoustid-toggle").is_checked()
+            assert not alice.get_by_test_id("feature-keyframe-toggle").is_checked()
+            alice.get_by_test_id("acoustid-api-key").fill(ACOUSTID["key"])
+            alice.get_by_test_id("acoustid-base-url").fill(f"http://127.0.0.1:{mock_port}")
+            alice.get_by_test_id("save-acoustid-settings").click()
+            wait_until(lambda: api("GET", "/api/v1/admin/settings/features")["acoustid_key_configured"], 10, "AcoustID key saved")
+            alice.get_by_test_id("feature-keyframe-toggle").check()
+            alice.get_by_test_id("feature-acoustid-toggle").check()
+            on = wait_until(
+                lambda: (lambda s: s if s["acoustid_enabled"] and s["keyframe_hashing_enabled"] else None)(
+                    api("GET", "/api/v1/admin/settings/features")),
+                10, "helpers enabled",
+            )
+            assert on["acoustid_api_key"] is None and on["acoustid_base_url"] == f"http://127.0.0.1:{mock_port}", on
+
+            def suggested():
+                p = {o["filename"]: o for o in api("GET", "/api/v1/pending")}
+                v, t = p.get("VID_0042.webm"), p.get("track01.mp3")
+                return p if v and t and v["suggestion_count"] > 0 and t["suggestion_count"] > 0 else None
+
+            pending = wait_until(suggested, 120, "fingerprint suggestions for VID_0042 and track01")
+            alice.get_by_test_id("nav-pending").click()
+            alice.get_by_test_id("pending-refresh-btn").click()
+            alice.get_by_test_id("pending-suggestions-VID_0042.webm").wait_for(timeout=10_000)
+            alice.get_by_test_id("pending-suggestions-track01.mp3").wait_for(timeout=10_000)
+
+            alice.get_by_test_id("pending-identify-VID_0042.webm").click()
+            sug = alice.get_by_test_id("identify-suggestion-tmdb-7201")
+            sug.wait_for(timeout=10_000)
+            confidence = float(sug.get_attribute("data-confidence"))
+            assert confidence >= 0.9 and "keyframes within" in sug.inner_text(), (confidence, sug.inner_text())
+            sug.click()
+            alice.get_by_test_id("pending-row-VID_0042.webm").wait_for(state="detached", timeout=15_000)
+            d = api("GET", f"/api/v1/items/{pending['VID_0042.webm']['item_id']}")
+            assert d["summary"]["title"] == "Glacier Run" and d["external_ids"].get("tmdb") == "7201", d["external_ids"]
+            assert d["summary"]["identification_state"] == "manual", d["summary"]["identification_state"]
+            print(f"[ok] Keyframe hashes: VID_0042.webm (VP9 176x132 re-encode) matched Glacier Run at {confidence:.0%}; "
+                  "applied from the Identify modal")
+
+            alice.get_by_test_id("pending-identify-track01.mp3").click()
+            rec = alice.get_by_test_id(f"identify-suggestion-{RECORDING_ID}")
+            rec.wait_for(timeout=10_000)
+            assert "The Tidelines — Low Water" in rec.inner_text() and "AcoustID" in rec.inner_text(), rec.inner_text()
+            rec.click()
+            alice.get_by_test_id("pending-row-track01.mp3").wait_for(state="detached", timeout=15_000)
+            d = api("GET", f"/api/v1/items/{pending['track01.mp3']['item_id']}")
+            assert d["summary"]["title"] == "Glass Harbor" and d["external_ids"].get("musicbrainz") == RECORDING_ID, d
+            assert d["track_meta"]["artist_name"] == "The Tidelines" and d["track_meta"]["album_name"] == "Low Water", d["track_meta"]
+            assert ACOUSTID["hits"] >= 1
+            print(f"[ok] AcoustID: untagged track01.mp3 fingerprinted (Chromaprint, MP3 96k vs WAV reference) -> "
+                  f"'Glass Harbor' by The Tidelines ({ACOUSTID['hits']} lookup(s) against the offline mock)")
 
             browser.close()
 

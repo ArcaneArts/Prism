@@ -1,7 +1,7 @@
 //! Collections / Box Sets (TMDB auto-grouping) and multi-version movies.
 
 use prism_core::{ArtifactKind, PrismError, Result};
-use prism_db::repos::{catalog as catalog_repo, collections as collections_repo, fingerprints as fingerprints_repo};
+use prism_db::repos::{catalog as catalog_repo, collections as collections_repo};
 use prism_media::tmdb::TmdbCollectionRef;
 use prism_media::TmdbClient;
 use uuid::Uuid;
@@ -10,8 +10,7 @@ use crate::state::WorkerState;
 
 /// Admin feature flag (default on): group movies into their TMDB collection.
 pub async fn tmdb_grouping_enabled(state: &WorkerState) -> Result<bool> {
-    let settings = fingerprints_repo::get_feature_settings(state.db.pool()).await?;
-    Ok(settings.get("tmdb_collection_grouping_enabled").and_then(|v| v.as_bool()).unwrap_or(true))
+    Ok(crate::fingerprinting::feature_settings(state).await?.tmdb_collection_grouping_enabled)
 }
 
 /// Adds a movie to the auto-grouped collection for its TMDB `belongs_to_collection`.

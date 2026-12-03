@@ -361,6 +361,7 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
         None,
     )
     .await?;
+    crate::fingerprinting::on_video_ingested(state, obj.id).await?;
     state.emit(ServerEvent::ItemProcessingUpdated {
         source_object_id: obj.id,
         item_id: pending_items.first().map(|(id, _)| *id),

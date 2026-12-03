@@ -43,7 +43,7 @@ async fn visible_pending_count(state: &WorkerState, restrictions: &ContentRestri
     Ok(catalog_repo::list_pending_objects_for_libraries(state.db.pool(), lib_ids).await?.len() as i64)
 }
 
-fn parse_item_kind(s: &str) -> ItemKind {
+pub(crate) fn parse_item_kind(s: &str) -> ItemKind {
     match s {
         "movie" => ItemKind::Movie,
         "series" => ItemKind::Series,
@@ -652,6 +652,7 @@ pub async fn list_pending(
                 processing_state: parse_processing_state(&r.processing_state),
                 processing_error: r.processing_error,
                 discovered_at: r.discovered_at,
+                suggestion_count: r.suggestion_count,
             })
             .collect(),
     ))

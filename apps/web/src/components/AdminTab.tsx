@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
+import { FeatureSettingsCard } from "./FeatureSettingsCard";
 
 export function AdminTab() {
   const qc = useQueryClient();
@@ -482,6 +483,8 @@ export function AdminTab() {
           </CardContent>
         </Card>
       </div>
+
+      <FeatureSettingsCard />
     </div>
   );
 }

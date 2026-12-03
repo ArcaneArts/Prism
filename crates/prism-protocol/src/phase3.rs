@@ -524,7 +524,10 @@ pub struct SetMarkerRequest {
 pub struct FeatureSettingsDto {
     /// Pure-Rust Chromaprint fingerprints + AcoustID lookups for unidentified audio.
     pub acoustid_enabled: bool,
+    /// Never echoed back by the API (see `acoustid_key_configured`).
     pub acoustid_api_key: Option<String>,
+    #[serde(default)]
+    pub acoustid_key_configured: bool,
     /// Overrides the AcoustID API base URL (tests / self-hosted mirrors).
     pub acoustid_base_url: Option<String>,
     /// Keyframe perceptual hashing for unidentified video.
@@ -537,7 +540,9 @@ pub struct FeatureSettingsDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateFeatureSettingsRequest {
     pub acoustid_enabled: Option<bool>,
+    /// `""` clears the stored key; omitted keeps it.
     pub acoustid_api_key: Option<String>,
+    /// `""` restores the default AcoustID endpoint; omitted keeps it.
     pub acoustid_base_url: Option<String>,
     pub keyframe_hashing_enabled: Option<bool>,
     pub intro_detection_enabled: Option<bool>,
@@ -547,6 +552,7 @@ pub struct UpdateFeatureSettingsRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IdentifySuggestionDto {
+    pub id: Uuid,
     /// `acoustid` or `keyframe_hash`.
     pub provider: String,
     pub external_id: String,
@@ -556,7 +562,22 @@ pub struct IdentifySuggestionDto {
     pub confidence: f32,
     /// Human-readable reason (e.g. "AcoustID score 0.97", "12/12 keyframes within 6 bits").
     pub evidence: String,
+    /// Secondary line, e.g. artist and album, or the library item the keyframes matched.
+    #[serde(default)]
+    pub detail: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AnalyzeFingerprintsRequest {
+    /// One pending object, or every eligible object when omitted.
+    #[serde(default)]
+    pub source_object_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AnalyzeFingerprintsResponse {
+    pub queued: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

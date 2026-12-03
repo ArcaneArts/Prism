@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileVideo, Play, Sparkles } from "lucide-react";
-import type { IdentifyCandidateDto, PendingObjectDto } from "@prism/api-client";
+import { FileAudio, FileVideo, Fingerprint, Play, Sparkles } from "lucide-react";
+import type { IdentifyCandidateDto, IdentifySuggestionDto, PendingObjectDto } from "@prism/api-client";
 import { Badge, Button, Card } from "@prism/ui";
 import { prismClient } from "../lib/store";
 import { IdentifyModal } from "./IdentifyModal";
@@ -35,6 +35,15 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
     await qc.invalidateQueries({ queryKey: ["watch-home"] });
   }
 
+  async function handleApplySuggestion(s: IdentifySuggestionDto) {
+    if (!matchingObj) return;
+    await prismClient.applyIdentifySuggestion(matchingObj.source_object_id, s.id);
+    setMatchingObj(null);
+    await qc.invalidateQueries({ queryKey: ["pending"] });
+    await qc.invalidateQueries({ queryKey: ["watch-home"] });
+    await qc.invalidateQueries({ queryKey: ["listen-home"] });
+  }
+
   return (
     <div className="space-y-4" data-testid="pending-tab">
       <div className="flex items-center justify-between">
@@ -45,7 +54,7 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
             never moves or renames your source files.
           </p>
         </div>
-        <Button size="sm" variant="outline" onClick={() => pendingQuery.refetch()}>
+        <Button size="sm" variant="outline" onClick={() => pendingQuery.refetch()} data-testid="pending-refresh-btn">
           Refresh
         </Button>
       </div>
@@ -63,7 +72,11 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
               data-testid={`pending-row-${obj.filename}`}
             >
               <div className="flex items-center gap-3 min-w-0">
-                <FileVideo className="h-5 w-5 text-violet-400 shrink-0" />
+                {obj.detected_kind === "audio" ? (
+                  <FileAudio className="h-5 w-5 text-violet-400 shrink-0" />
+                ) : (
+                  <FileVideo className="h-5 w-5 text-violet-400 shrink-0" />
+                )}
                 <div className="min-w-0">
                   <div className="font-medium text-sm truncate">{obj.filename}</div>
                   <div className="text-xs text-muted-foreground truncate">
@@ -78,8 +91,15 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
                 >
                   {obj.processing_state}
                 </Badge>
-                {obj.item_id && obj.detected_kind === "video" && (
+                {(obj.suggestion_count ?? 0) > 0 && (
+                  <Badge variant="success" data-testid={`pending-suggestions-${obj.filename}`}>
+                    <Fingerprint className="h-3 w-3 mr-1" />
+                    {obj.suggestion_count} {obj.suggestion_count === 1 ? "match" : "matches"}
+                  </Badge>
+                )}
+                {obj.item_id && (obj.detected_kind === "video" || obj.detected_kind === "audio") && (
                   <>
+                    {obj.detected_kind === "video" && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -88,6 +108,7 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
                     >
                       <Play className="h-3.5 w-3.5 fill-current" /> Play
                     </Button>
+                    )}
                     <Button
                       size="sm"
                       onClick={() => setMatchingObj(obj)}
@@ -106,6 +127,8 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
       {matchingObj && (
         <IdentifyModal
           filename={matchingObj.filename}
+          sourceObjectId={matchingObj.source_object_id}
+          onApplySuggestion={handleApplySuggestion}
           onSelect={handleManualIdentify}
           onClose={() => setMatchingObj(null)}
         />

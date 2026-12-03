@@ -122,7 +122,7 @@ pub async fn materialize_media_file(
     Ok(MaterializedFile { path: temp.to_path_buf(), temp: Some(temp) })
 }
 
-async fn primary_file_for_object(
+pub(crate) async fn primary_file_for_object(
     state: &WorkerState,
     source_object_id: uuid::Uuid,
 ) -> Result<Option<catalog_repo::MediaFileJoinedRow>> {
@@ -142,6 +142,9 @@ async fn primary_file_for_object(
 /// Enqueues an R128 measurement for each primary file of a music track that has neither
 /// ReplayGain tags nor an existing analysis row.
 pub async fn enqueue_loudness_for_item(state: &WorkerState, item_id: uuid::Uuid) -> Result<usize> {
+    if !crate::fingerprinting::feature_settings(state).await?.loudness_analysis_enabled {
+        return Ok(0);
+    }
     let rows: Vec<(uuid::Uuid,)> = sqlx::query_as(
         "SELECT mf.source_object_id
          FROM media_files mf

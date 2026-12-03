@@ -121,6 +121,7 @@ pub struct PendingJoinedRow {
     pub processing_state: String,
     pub processing_error: Option<String>,
     pub discovered_at: DateTime<Utc>,
+    pub suggestion_count: i64,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -548,7 +549,8 @@ pub async fn list_pending_objects_for_libraries(
                so.detected_kind,
                so.processing_state,
                so.processing_error,
-               so.discovered_at
+               so.discovered_at,
+               (SELECT COUNT(*) FROM identify_suggestions s WHERE s.source_object_id = so.id) AS suggestion_count
         FROM source_objects so
         JOIN library_sources ls ON ls.source_id = so.source_id
         LEFT JOIN (

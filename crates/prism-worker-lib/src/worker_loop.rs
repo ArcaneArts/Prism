@@ -66,6 +66,17 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
             Ok(())
         }
         "detect_intro_credits" => crate::markers::run_marker_job(state, &job.payload).await,
+        "fingerprint_audio" | "hash_keyframes" => {
+            if let Some(so_id) = job.payload.get("source_object_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+                if job.job_type == "fingerprint_audio" {
+                    let check_tags = job.payload.get("check_tags").and_then(|v| v.as_bool()).unwrap_or(false);
+                    crate::fingerprinting::run_audio_job(state, so_id, check_tags).await?;
+                } else {
+                    crate::fingerprinting::run_keyframe_job(state, so_id).await?;
+                }
+            }
+            Ok(())
+        }
         "analyze_loudness" => {
             if let Some(so_id) = job.payload.get("source_object_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
                 crate::analysis::run_loudness_job(state, so_id).await?;
