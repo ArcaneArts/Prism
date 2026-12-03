@@ -3402,6 +3402,13 @@
       "SelectProfileRequest": {
         "type": "object",
         "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Account password: required to leave a restricted profile for a less restricted one\nthat has no PIN of its own (e.g. back to the main profile)."
+          },
           "pin": {
             "type": [
               "string",
@@ -4758,6 +4765,13 @@
           "pending_count"
         ],
         "properties": {
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionDto"
+            },
+            "description": "Collections / box sets with at least one title visible to the caller."
+          },
           "continue_watching": {
             "type": "array",
             "items": {

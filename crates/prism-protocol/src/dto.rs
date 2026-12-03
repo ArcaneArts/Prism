@@ -431,6 +431,9 @@ pub struct WatchHomeResponse {
     #[serde(default)]
     pub recent_video_podcasts: Vec<MediaItemSummaryDto>,
     pub pending_count: i64,
+    /// Collections / box sets with at least one title visible to the caller.
+    #[serde(default)]
+    pub collections: Vec<crate::phase3::CollectionDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

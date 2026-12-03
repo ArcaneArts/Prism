@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod auth;
+pub mod collections;
 pub mod error;
 pub mod identifier;
 pub mod markers;
@@ -152,6 +153,25 @@ pub fn build_router(state: WorkerState) -> Router {
             patch(routes::reading::update_annotation).delete(routes::reading::delete_annotation),
         )
         .route("/api/v1/me/annotations/export", get(routes::reading::export_all_annotations))
+        .route("/api/v1/me/profiles", get(routes::profiles::list_profiles).post(routes::profiles::create_profile))
+        .route("/api/v1/me/profiles/select", post(routes::profiles::select_profile))
+        .route(
+            "/api/v1/me/profiles/{profile_id}",
+            put(routes::profiles::update_profile).delete(routes::profiles::delete_profile),
+        )
+        .route("/api/v1/me/restrictions", get(routes::profiles::get_restrictions))
+        .route("/api/v1/collections", get(routes::collections::list_collections).post(routes::collections::create_collection))
+        .route(
+            "/api/v1/collections/{collection_id}",
+            get(routes::collections::get_collection)
+                .put(routes::collections::update_collection)
+                .delete(routes::collections::delete_collection),
+        )
+        .route("/api/v1/collections/{collection_id}/items", post(routes::collections::add_collection_item))
+        .route(
+            "/api/v1/collections/{collection_id}/items/{item_id}",
+            delete(routes::collections::remove_collection_item),
+        )
         .route("/api/v1/items/{item_id}/markers", get(routes::markers::list_markers))
         .route("/api/v1/items/{item_id}/markers/detect", post(routes::markers::detect_markers))
         .route(

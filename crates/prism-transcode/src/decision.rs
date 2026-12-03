@@ -159,6 +159,17 @@ pub fn decide_playback(
         };
     }
 
+    if !bitrate_ok {
+        return PlaybackDecision::WorkerHls {
+            mode: TranscodeMode::FullVideo,
+            reason: format!(
+                "transcoding to fit the {} kbps bitrate cap (source {} kbps)",
+                caps.max_bitrate_bps.unwrap_or_default() / 1000,
+                profile.bitrate_bps.unwrap_or_default() / 1000
+            ),
+        };
+    }
+
     PlaybackDecision::WorkerHls {
         mode: TranscodeMode::FullVideo,
         reason: format!(

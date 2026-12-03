@@ -27,6 +27,18 @@ pub struct TmdbMovieDetails {
     pub poster_url: Option<String>,
     pub backdrop_url: Option<String>,
     pub genres: Vec<String>,
+    /// US certification (else the first non-empty one), e.g. `PG-13`.
+    pub content_rating: Option<String>,
+    /// TMDB collection ("box set") this movie belongs to.
+    pub collection: Option<TmdbCollectionRef>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TmdbCollectionRef {
+    pub tmdb_id: String,
+    pub name: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +54,8 @@ pub struct TmdbTvDetails {
     pub poster_url: Option<String>,
     pub backdrop_url: Option<String>,
     pub genres: Vec<String>,
+    /// US content rating (else the first non-empty one), e.g. `TV-MA`.
+    pub content_rating: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +107,57 @@ struct TmdbMovieDetailJson {
     backdrop_path: Option<String>,
     #[serde(default)]
     genres: Vec<TmdbGenre>,
+    #[serde(default)]
+    release_dates: Option<TmdbResults<TmdbCountryReleases>>,
+    #[serde(default)]
+    belongs_to_collection: Option<TmdbCollectionJson>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbResults<T> {
+    #[serde(default = "Vec::new")]
+    results: Vec<T>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbCountryReleases {
+    iso_3166_1: String,
+    #[serde(default)]
+    release_dates: Vec<TmdbReleaseDate>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbReleaseDate {
+    #[serde(default)]
+    certification: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbCountryRating {
+    iso_3166_1: String,
+    #[serde(default)]
+    rating: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbCollectionJson {
+    id: i64,
+    name: String,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
+}
+
+/// Picks the US value, else the first non-empty one.
+fn pick_country_rating(entries: impl Iterator<Item = (String, Option<String>)>) -> Option<String> {
+    let mut first = None;
+    for (country, rating) in entries {
+        let Some(r) = rating.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()) else { continue };
+        if country.eq_ignore_ascii_case("US") {
+            return Some(r);
+        }
+        first.get_or_insert(r);
+    }
+    first
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,6 +173,8 @@ struct TmdbTvDetailJson {
     backdrop_path: Option<String>,
     #[serde(default)]
     genres: Vec<TmdbGenre>,
+    #[serde(default)]
+    content_ratings: Option<TmdbResults<TmdbCountryRating>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,6 +328,7 @@ impl TmdbClient {
     pub async fn get_movie_details(&self, tmdb_id: &str) -> Result<TmdbMovieDetails> {
         let d: TmdbMovieDetailJson = self
             .build_request(format!("{}/movie/{tmdb_id}", self.api_base))
+            .query(&[("append_to_response", "release_dates")])
             .send()
             .await
             .map_err(|e| PrismError::Provider(format!("TMDB movie detail failed: {e}")))?
@@ -270,7 +338,19 @@ impl TmdbClient {
             .await
             .map_err(|e| PrismError::Provider(format!("TMDB movie detail decode failed: {e}")))?;
 
+        let content_rating = pick_country_rating(d.release_dates.into_iter().flat_map(|r| r.results).flat_map(|c| {
+            let country = c.iso_3166_1;
+            c.release_dates.into_iter().map(move |r| (country.clone(), r.certification))
+        }));
+        let collection = d.belongs_to_collection.map(|c| TmdbCollectionRef {
+            tmdb_id: c.id.to_string(),
+            name: c.name,
+            poster_url: self.full_image(c.poster_path),
+            backdrop_url: self.full_image(c.backdrop_path),
+        });
         Ok(TmdbMovieDetails {
+            content_rating,
+            collection,
             tmdb_id: d.id.to_string(),
             title: d.title,
             original_title: d.original_title,
@@ -289,6 +369,7 @@ impl TmdbClient {
     pub async fn get_tv_details(&self, tmdb_id: &str) -> Result<TmdbTvDetails> {
         let d: TmdbTvDetailJson = self
             .build_request(format!("{}/tv/{tmdb_id}", self.api_base))
+            .query(&[("append_to_response", "content_ratings")])
             .send()
             .await
             .map_err(|e| PrismError::Provider(format!("TMDB tv detail failed: {e}")))?
@@ -298,7 +379,11 @@ impl TmdbClient {
             .await
             .map_err(|e| PrismError::Provider(format!("TMDB tv detail decode failed: {e}")))?;
 
+        let content_rating = pick_country_rating(
+            d.content_ratings.into_iter().flat_map(|r| r.results).map(|c| (c.iso_3166_1, c.rating)),
+        );
         Ok(TmdbTvDetails {
+            content_rating,
             tmdb_id: d.id.to_string(),
             title: d.name,
             original_title: d.original_name,
@@ -398,4 +483,28 @@ fn score_candidate(
     }
     score -= (rank as f32) * 0.04;
     score.clamp(0.05, 1.0)
+}
+
+#[cfg(test)]
+mod rating_tests {
+    use super::*;
+
+    #[test]
+    fn movie_certification_prefers_us_and_collection_is_parsed() {
+        let json = r#"{"id": 5, "title": "T", "genres": [],
+            "release_dates": {"results": [
+                {"iso_3166_1": "DE", "release_dates": [{"certification": "12"}]},
+                {"iso_3166_1": "US", "release_dates": [{"certification": ""}, {"certification": "PG-13"}]}]},
+            "belongs_to_collection": {"id": 88, "name": "Box", "poster_path": null, "backdrop_path": null}}"#;
+        let d: TmdbMovieDetailJson = serde_json::from_str(json).unwrap();
+        let rating = pick_country_rating(d.release_dates.into_iter().flat_map(|r| r.results).flat_map(|c| {
+            let country = c.iso_3166_1;
+            c.release_dates.into_iter().map(move |r| (country.clone(), r.certification))
+        }));
+        assert_eq!(rating.as_deref(), Some("PG-13"));
+        assert_eq!(d.belongs_to_collection.unwrap().id, 88);
+        assert_eq!(pick_country_rating([("GB".to_string(), Some("15".to_string()))].into_iter()).as_deref(), Some("15"));
+        let bare: TmdbMovieDetailJson = serde_json::from_str(r#"{"id": 1, "title": "x"}"#).unwrap();
+        assert!(bare.release_dates.is_none() && bare.belongs_to_collection.is_none());
+    }
 }

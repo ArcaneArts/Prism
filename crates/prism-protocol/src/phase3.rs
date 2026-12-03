@@ -46,6 +46,10 @@ pub struct SelectProfileRequest {
     /// `None` switches back to the account's main (unrestricted) profile.
     pub profile_id: Option<Uuid>,
     pub pin: Option<String>,
+    /// Account password: required to leave a restricted profile for a less restricted one
+    /// that has no PIN of its own (e.g. back to the main profile).
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

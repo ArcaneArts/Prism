@@ -64,6 +64,14 @@ export type ListeningStatsResponse = Schemas["ListeningStatsResponse"];
 export type LoudnessDto = Schemas["LoudnessDto"];
 export type PlaybackPreferencesDto = Schemas["PlaybackPreferencesDto"];
 export type CreateWatchPartyRequest = Schemas["CreateWatchPartyRequest"];
+export type ProfileDto = Schemas["ProfileDto"];
+export type UpsertProfileRequest = Schemas["UpsertProfileRequest"];
+export type SelectProfileRequest = Schemas["SelectProfileRequest"];
+export type ProfileListResponse = Schemas["ProfileListResponse"];
+export type EffectiveRestrictionsDto = Schemas["EffectiveRestrictionsDto"];
+export type CollectionDto = Schemas["CollectionDto"];
+export type CollectionDetailResponse = Schemas["CollectionDetailResponse"];
+export type UpsertCollectionRequest = Schemas["UpsertCollectionRequest"];
 export type MarkerType = Schemas["MarkerType"];
 export type MediaMarkerDto = Schemas["MediaMarkerDto"];
 export type SetMarkerRequest = Schemas["SetMarkerRequest"];
@@ -597,6 +605,49 @@ export class PrismClient {
   }
   analyzeMissingLoudness(): Promise<{ enqueued: number }> {
     return this.request("POST", "/api/v1/admin/loudness/analyze");
+  }
+
+  // Profiles (parental / kids)
+  listProfiles(): Promise<ProfileListResponse> {
+    return this.request("GET", "/api/v1/me/profiles");
+  }
+  createProfile(req: UpsertProfileRequest): Promise<ProfileDto> {
+    return this.request("POST", "/api/v1/me/profiles", req);
+  }
+  updateProfile(profileId: string, req: UpsertProfileRequest): Promise<ProfileDto> {
+    return this.request("PUT", `/api/v1/me/profiles/${profileId}`, req);
+  }
+  deleteProfile(profileId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/me/profiles/${profileId}`);
+  }
+  selectProfile(req: SelectProfileRequest): Promise<ProfileListResponse> {
+    return this.request("POST", "/api/v1/me/profiles/select", req);
+  }
+  getRestrictions(): Promise<EffectiveRestrictionsDto> {
+    return this.request("GET", "/api/v1/me/restrictions");
+  }
+
+  // Collections / box sets
+  listCollections(): Promise<CollectionDto[]> {
+    return this.request("GET", "/api/v1/collections");
+  }
+  createCollection(req: UpsertCollectionRequest): Promise<CollectionDetailResponse> {
+    return this.request("POST", "/api/v1/collections", req);
+  }
+  getCollection(collectionId: string): Promise<CollectionDetailResponse> {
+    return this.request("GET", `/api/v1/collections/${collectionId}`);
+  }
+  updateCollection(collectionId: string, req: UpsertCollectionRequest): Promise<CollectionDetailResponse> {
+    return this.request("PUT", `/api/v1/collections/${collectionId}`, req);
+  }
+  deleteCollection(collectionId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/collections/${collectionId}`);
+  }
+  addCollectionItem(collectionId: string, itemId: string, position?: number | null): Promise<CollectionDetailResponse> {
+    return this.request("POST", `/api/v1/collections/${collectionId}/items`, { item_id: itemId, position: position ?? null });
+  }
+  removeCollectionItem(collectionId: string, itemId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/collections/${collectionId}/items/${itemId}`);
   }
 
   // Intro / credits / recap markers

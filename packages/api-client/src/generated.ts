@@ -878,6 +878,11 @@ export interface components {
         /** @enum {string} */
         S3FilenameMode: "plaintext" | "object_id";
         SelectProfileRequest: {
+            /**
+             * @description Account password: required to leave a restricted profile for a less restricted one
+             *     that has no PIN of its own (e.g. back to the main profile).
+             */
+            password?: string | null;
             pin?: string | null;
             /**
              * Format: uuid
@@ -1226,6 +1231,8 @@ export interface components {
             library_id: string;
         };
         WatchHomeResponse: {
+            /** @description Collections / box sets with at least one title visible to the caller. */
+            collections?: components["schemas"]["CollectionDto"][];
             continue_watching: components["schemas"]["MediaItemSummaryDto"][];
             featured?: null | components["schemas"]["MediaItemSummaryDto"];
             /** Format: int64 */

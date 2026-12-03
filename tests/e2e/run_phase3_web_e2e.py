@@ -45,9 +45,12 @@ import threading  # noqa: E402
 
 SYNC_SPREAD_LIMIT_MS = 300
 MOVIES = {
-    # filename stem keyword -> TMDB mock movie
-    "prism sync": {"id": 7001, "title": "Prism Sync Test", "release_date": "2024-02-02"},
-    "cipher party": {"id": 7002, "title": "Cipher Party", "release_date": "2024-03-03"},
+    # filename stem keyword -> TMDB mock movie (US certification, optional TMDB collection)
+    "prism sync": {"id": 7001, "title": "Prism Sync Test", "release_date": "2024-02-02", "cert": "PG-13"},
+    "cipher party": {"id": 7002, "title": "Cipher Party", "release_date": "2024-03-03", "cert": "PG-13"},
+    "sunny hills": {"id": 7101, "title": "Sunny Hills", "release_date": "2020-05-01", "cert": "G", "collection": 7900},
+    "sunny hills 2": {"id": 7102, "title": "Sunny Hills 2", "release_date": "2022-05-01", "cert": "G", "collection": 7900},
+    "night terror": {"id": 7103, "title": "Night Terror", "release_date": "2021-10-31", "cert": "R"},
 }
 
 SAMPLE_JS = """() => {
@@ -85,15 +88,16 @@ def start_mock_tmdb(port: int):
                 return
             if parsed.path == "/search/movie":
                 q = qs.get("query", [""])[0].lower()
+                # Longest matching key first, so "sunny hills 2" never resolves to "Sunny Hills".
                 results = [
                     {
                         "id": m["id"], "title": m["title"], "overview": f"{m['title']} fixture.",
                         "release_date": m["release_date"], "popularity": 10.0,
                         "poster_path": f"{base}/img/{m['id']}.png", "backdrop_path": f"{base}/img/{m['id']}.png",
                     }
-                    for key, m in MOVIES.items()
+                    for key, m in sorted(MOVIES.items(), key=lambda kv: -len(kv[0]))
                     if key in q
-                ]
+                ][:1]
                 self._json({"results": results})
                 return
             for m in MOVIES.values():
@@ -104,6 +108,12 @@ def start_mock_tmdb(port: int):
                         "runtime": 2, "vote_average": 7.0,
                         "poster_path": f"{base}/img/{m['id']}.png", "backdrop_path": f"{base}/img/{m['id']}.png",
                         "genres": [{"id": 18, "name": "Drama"}],
+                        "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": m["cert"]}]}]},
+                        "belongs_to_collection": (
+                            {"id": m["collection"], "name": "Sunny Hills Collection",
+                             "poster_path": f"{base}/img/{m['collection']}.png", "backdrop_path": None}
+                            if m.get("collection") else None
+                        ),
                     })
                     return
             if parsed.path in ("/search/tv", "/ws/2/recording", "/ws/2/release", "/search.json"):
@@ -128,6 +138,24 @@ def make_sync_movie(path: Path, seconds: int = 90):
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
             "-t", str(seconds),
             "-c:v", "libvpx-vp9", "-b:v", "160k", "-deadline", "realtime", "-cpu-used", "8", "-g", "48",
+            "-c:a", "libopus", "-b:a", "48k",
+            str(path),
+        ],
+        check=True,
+    )
+
+
+def make_clip(path: Path, size: str, bitrate: str, seconds: int = 4):
+    """Short VP9/Opus clip at a fixed bitrate (versions / kids-profile fixtures)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=24,noise=alls=60:allf=t",
+            "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000",
+            "-t", str(seconds),
+            "-c:v", "libvpx-vp9", "-b:v", bitrate, "-minrate", bitrate, "-maxrate", bitrate,
+            "-deadline", "realtime", "-cpu-used", "8", "-g", "24",
             "-c:a", "libopus", "-b:a", "48k",
             str(path),
         ],
@@ -285,6 +313,13 @@ def main():
                        check=True, stdout=subprocess.DEVNULL)
         intro_truth = json.loads((intro_fx / "ground_truth.json").read_text())
         shutil.move(str(intro_fx / "TV"), str(media_dir / "TV"))
+        # Collections / versions / kids-profile fixtures: one G movie in two versions (2 Mbps 360p +
+        # 60 kbps 90p), its G sequel (same TMDB collection), and an R-rated film.
+        sunny = media_dir / "Movies" / "Sunny Hills (2020)"
+        make_clip(sunny / "Sunny Hills (2020) - 1080p.webm", "640x360", "2M")
+        make_clip(sunny / "Sunny Hills (2020) - 480p.webm", "160x90", "60k")
+        make_clip(media_dir / "Movies" / "Sunny Hills 2 (2022)" / "Sunny Hills 2 (2022).webm", "160x90", "60k")
+        make_clip(media_dir / "Movies" / "Night Terror (2021)" / "Night Terror (2021).webm", "160x90", "60k")
         source_snapshot = snapshot_tree(media_dir)
         print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
 
@@ -450,9 +485,19 @@ def main():
                     out[ep["title"]] = (item, ms)
                 return out
 
-            # Ingestion (probe, trickplay, intro/credits detection of the TV season) settles before the
-            # timing-sensitive Watch Party measurements below.
+            # Ingestion (probe, trickplay, intro/credits detection of the TV season, version merging and
+            # TMDB collection grouping) settles before the timing-sensitive Watch Party measurements below.
             detected = wait_until(season_markers, 120, "season 1 intro/credits detection")
+
+            def sunny_ready():
+                movies = {m["title"]: m for m in api("GET", f"/api/v1/libraries/{lib['id']}/items?kind=movie")}
+                if not {"Sunny Hills", "Sunny Hills 2", "Night Terror"} <= set(movies):
+                    return None
+                files = api("GET", f"/api/v1/items/{movies['Sunny Hills']['id']}")["files"]
+                colls = [c for c in api("GET", "/api/v1/watch/home")["collections"] if c["kind"] == "tmdb" and c["item_count"] == 2]
+                return (movies, files, colls) if len(files) == 2 and colls else None
+
+            movies_by_title, sunny_files, _ = wait_until(sunny_ready, 90, "Sunny Hills versions merged + TMDB collection")
             for ep in intro_truth["season1"]:
                 _, ms = detected[ep["title"]]
                 for kind in ("intro", "credits"):
@@ -1046,6 +1091,93 @@ def main():
                 assert cms[kind]["source"] == "chapter", cms
                 assert abs(cms[kind]["start_ms"] - ch[kind][0] * 1000) <= 1000 and abs(cms[kind]["end_ms"] - ch[kind][1] * 1000) <= 1000, cms[kind]
             print("[ok] Chaptered episode: recap/intro/credits from container chapters")
+
+            # ---- F. Collections, version switcher, kids profile (server-side enforcement) ----------
+            alice.get_by_test_id("nav-watch").click()
+            alice.locator('[data-testid="collection-card-Sunny Hills Collection"][data-count="2"]').wait_for(timeout=15_000)
+            alice.get_by_test_id("collection-card-Sunny Hills Collection").click()
+            alice.get_by_test_id("collection-item-Sunny Hills").wait_for(timeout=10_000)
+            alice.get_by_test_id("collection-item-Sunny Hills 2").wait_for(timeout=10_000)
+            alice.get_by_test_id("close-collection-btn").click()
+            alice.get_by_test_id("new-collection-btn").click()
+            alice.get_by_test_id("new-collection-name").fill("Movie Night")
+            alice.get_by_test_id("new-collection-item-Night Terror").check()
+            alice.get_by_test_id("new-collection-item-Sunny Hills").check()
+            alice.get_by_test_id("create-collection-btn").click()
+            alice.locator('[data-testid="collection-card-Movie Night"][data-count="2"]').wait_for(timeout=10_000)
+            print("[ok] Collections: TMDB auto-grouped box set (2 films) + manual 'Movie Night' created in the Watch tab")
+
+            WIDTH_JS = "() => document.querySelector('[data-testid=\"prism-video-element\"]')?.videoWidth || 0"
+            alice.get_by_test_id("media-card-Sunny Hills").click()
+            alice.get_by_test_id("video-player-modal").wait_for(timeout=8000)
+            versions = alice.get_by_test_id("version-select")
+            versions.wait_for(timeout=10_000)
+            labels = sorted(versions.locator("option").all_inner_texts())
+            assert [l.split(" ·")[0] for l in labels] == ["1080p", "480p"], labels
+            wait_until(lambda: alice.evaluate(WIDTH_JS) > 0, 20, "first version decoded")
+            first_w = alice.evaluate(WIDTH_JS)
+            other = next(f for f in sunny_files if f["id"] != alice.get_by_test_id("playback-delivery-badge").get_attribute("data-file-id"))
+            versions.select_option(other["id"])
+            alice.locator(f'[data-testid="playback-delivery-badge"][data-file-id="{other["id"]}"]').wait_for(timeout=10_000)
+            wait_until(lambda: alice.evaluate(WIDTH_JS) not in (0, first_w), 20, "switched version decoded")
+            print(f"[ok] Version switcher: {first_w}px -> {alice.evaluate(WIDTH_JS)}px ({other['version_label']})")
+            alice.get_by_test_id("close-player-btn").click()
+
+            # Kids profile: PG ceiling, unrated hidden, 500 kbps cap.
+            alice.get_by_test_id("profile-switcher-btn").click()
+            alice.get_by_test_id("manage-profiles-btn").click()
+            alice.get_by_test_id("new-profile-name").fill("Kiddo")
+            assert alice.get_by_test_id("new-profile-kids").is_checked()
+            alice.get_by_test_id("new-profile-rating").select_option("PG")
+            alice.get_by_test_id("new-profile-bitrate").select_option("500000")
+            alice.get_by_test_id("create-profile-btn").click()
+            alice.get_by_test_id("profile-row-Kiddo").wait_for(timeout=10_000)
+            alice.get_by_test_id("close-profiles-dialog").click()
+            alice.get_by_test_id("profile-switcher-btn").click()
+            alice.get_by_test_id("profile-option-Kiddo").click()
+            alice.locator('[data-testid="profile-switcher-btn"][data-active-profile="Kiddo"]').wait_for(timeout=10_000)
+            alice.get_by_test_id("media-card-Sunny Hills").wait_for(timeout=15_000)
+            alice.locator('[data-testid="collection-card-Movie Night"][data-count="1"]').wait_for(timeout=10_000)
+            for hidden in ("Night Terror", "Prism Sync Test", "Cipher Party", "Prism Signal"):
+                assert alice.get_by_test_id(f"media-card-{hidden}").count() == 0, f"kids profile sees {hidden}"
+            for nav in ("nav-admin", "nav-pending", "nav-import"):
+                assert alice.get_by_test_id(nav).count() == 0, f"kids profile sees {nav}"
+            # The same session token is restricted server-side, whatever client calls the API.
+            assert api("GET", "/api/v1/search?q=night") == [], "search leaked a restricted title"
+            night_id = movies_by_title["Night Terror"]["id"]
+            for path in (f"/api/v1/items/{night_id}", f"/api/v1/items/{night_id}/markers"):
+                try:
+                    api("GET", path)
+                    raise AssertionError(f"{path} visible to the kids profile")
+                except urllib.error.HTTPError as e:
+                    assert e.code == 404, (path, e.code)
+            print("[ok] Kids profile: restricted titles, series, admin/pending tabs hidden; search + detail 404 server-side")
+
+            hi = next(f for f in sunny_files if f["version_label"] == "1080p")
+            alice.get_by_test_id("media-card-Sunny Hills").click()
+            alice.get_by_test_id("version-select").wait_for(timeout=10_000)
+            badge = alice.get_by_test_id("playback-delivery-badge")
+            if badge.get_attribute("data-file-id") != hi["id"]:
+                alice.get_by_test_id("version-select").select_option(hi["id"])
+            capped = alice.locator(f'[data-testid="playback-delivery-badge"][data-file-id="{hi["id"]}"]')
+            capped.wait_for(timeout=10_000)
+            reason = capped.get_attribute("data-reason")
+            assert "500 kbps bitrate cap" in reason and "Worker HLS" in capped.inner_text(), (reason, capped.inner_text())
+            print(f"[ok] Kids profile bitrate cap: 2 Mbps version transcoded ({reason})")
+            alice.get_by_test_id("close-player-btn").click()
+
+            # Leaving the kids profile needs the account password.
+            alice.get_by_test_id("profile-switcher-btn").click()
+            alice.get_by_test_id("profile-option-main").click()
+            alice.get_by_test_id("profile-password-input").fill("wrong-password")
+            alice.get_by_test_id("profile-unlock-submit").click()
+            alice.get_by_test_id("profile-switch-error").wait_for(timeout=10_000)
+            alice.get_by_test_id("profile-password-input").fill("prism-p3-pass-123")
+            alice.get_by_test_id("profile-unlock-submit").click()
+            alice.locator('[data-testid="profile-switcher-btn"][data-active-profile="main"]').wait_for(timeout=10_000)
+            alice.get_by_test_id("media-card-Night Terror").wait_for(timeout=15_000)
+            alice.get_by_test_id("nav-admin").wait_for(timeout=5000)
+            print("[ok] Back to the main profile only with the account password; restricted titles visible again")
 
             browser.close()
 

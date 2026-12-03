@@ -231,6 +231,45 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - **Verification:**
   - Rust authorization tests: a kids profile can't list, search or play over-rating items through any endpoint.
   - Playwright check that switching profile hides restricted items.
+- **Delivered:**
+  - Content ratings are now populated:
+    - TMDB movie certifications (`release_dates`, US preferred, else the first non-empty one) and TV `content_ratings`.
+    - `.nfo` `<mpaa>` values (`US:`/`Rated` prefixes stripped).
+    - Episodes and seasons inherit their show's rating through `media_item_effective_ratings`.
+  - Server-side enforcement (`profiles::visibility_predicate`, applied in SQL so LIMITed home rows are never starved):
+    - Covered paths: library listings, search, the Watch/Listen/Read home rows and continue rows, series/season children, item detail, byte-range stream, subtitles, progress writes, playback sessions, markers, annotations, collections, and Watch Party create/join.
+    - Restricted titles return 404 (Watch Party returns 403), so their existence isn't confirmed.
+    - The pending queue is hidden from restricted profiles.
+    - The bitrate cap is the stricter of the account cap and the profile cap. A file over the cap is transcoded to fit, and the decision reason says "transcoding to fit the N kbps bitrate cap".
+  - Profiles API (`routes/profiles.rs`):
+    - Endpoints: list/create/update/delete, `select`, and `GET /me/restrictions`.
+    - Kids profiles require a rating ceiling and hide unrated titles by default.
+    - PINs are 4–8 digits, hashed with Argon2id via the new `prism_crypto::password::hash_secret`.
+    - Switching:
+      - Into a profile that has a PIN: the PIN or the account password.
+      - Out of a restricted profile otherwise: the account password.
+      - The active profile survives token refresh.
+    - Sub-profiles cannot use admin endpoints, manage profiles, or edit collections.
+  - Collections (`routes/collections.rs`, `collections.rs`):
+    - Manual collections: full CRUD plus item add/remove. Admin-created and TMDB collections are shared; other users' collections are private. Writes are limited to the owner or an admin; TMDB collections are admin-only.
+    - TMDB `belongs_to_collection` auto-grouping caches the collection poster, behind the `tmdb_collection_grouping_enabled` flag (default on).
+    - Item counts and contents are filtered per viewer, and empty collections are hidden.
+    - `WatchHomeResponse.collections` feeds a Collections row.
+  - Versions:
+    - A second automatically identified file of an automatically identified movie in the same library becomes a `version` file of that item. Manual and pre-identified items are left as curated.
+    - Labels come from a ` - Label` filename suffix or the resolution.
+    - Playback accepts only primary/version files.
+    - Upload completion reports the surviving item id.
+  - Episode `.nfo` `<mpaa>` support and the `<showtitle>` series name (from Cycle 6) feed the same rating path.
+  - Web:
+    - `ProfileSwitcher`: profile menu, PIN/password unlock dialog, and a "Manage profiles" dialog with rating, bitrate and PIN fields. Dialogs are portaled out of the header, whose backdrop filter would otherwise contain fixed overlays.
+    - Switching profiles resets the query cache and stops audio.
+    - Pending, Import and Admin tabs are hidden on sub-profiles.
+    - Watch tab: a Collections row with a detail sheet and a "New collection" dialog.
+    - Video player: a version picker (re-negotiates the session at the current position). The delivery badge exposes the decision reason.
+  - Tests:
+    - `profiles_collections_test.rs`: every listing, search, home, detail, children, stream, playback, progress, markers, annotations and Watch Party path checked under a kids profile; bitrate-capped transcode; admin and profile-management lockout; PIN/password switching; refresh persistence; TMDB and manual collections with privacy and permissions; version merge and per-version playback.
+    - Phase 3 E2E Section F runs the same flow in the UI: TMDB collection row, manual collection, version switch (640 → 160 px), and creating and switching to a kids profile. Restricted titles, series and admin tabs disappear, search and detail return 404 server-side, the 2 Mbps version is transcoded under the 500 kbps cap, and returning to the main profile requires the password.
 
 ### Cycle 8: Opt-in AcoustID & keyframe hashing
 - Pure-Rust Chromaprint-compatible fingerprints plus an AcoustID client (configurable URL, mocked).
@@ -259,6 +298,6 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - [x] **Cycle 4:** Playlists / smart / collaborative, history & stats, R128 + normalization, Listen UI + E2E.
 - [x] **Cycle 5:** Annotations + Markdown export, bookshelves, goals, series progress, cross-context E2E.
 - [x] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
-- [ ] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
+- [x] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
 - [ ] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.
 - [ ] **Cycle 9:** `run_phase3_acceptance.sh` green, disk < 25 GB, zero leaks, clean git status.

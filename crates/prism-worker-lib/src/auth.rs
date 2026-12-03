@@ -80,6 +80,12 @@ impl FromRequestParts<WorkerState> for AdminUser {
         if !auth.user.is_admin && !auth.user.is_owner {
             return Err(AppError(PrismError::Forbidden("admin privileges required".into())));
         }
+        // Sub-profiles (e.g. a kids profile on an admin's account) never act as admin.
+        if auth.active_profile_id(state).await.map_err(AppError)?.is_some() {
+            return Err(AppError(PrismError::Forbidden(
+                "switch to the account's main profile for admin actions".into(),
+            )));
+        }
         Ok(AdminUser(auth))
     }
 }

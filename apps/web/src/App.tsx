@@ -19,6 +19,7 @@ import { ListenTab } from "./components/ListenTab";
 import { MiniPlayer } from "./components/MiniPlayer";
 import { PdfReaderModal } from "./components/PdfReaderModal";
 import { PendingTab } from "./components/PendingTab";
+import { ProfileSwitcher, useRestrictions } from "./components/ProfileSwitcher";
 import { ReadTab } from "./components/ReadTab";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
@@ -48,6 +49,9 @@ export function App() {
     party?: WatchPartyRoomDto | null;
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
+  const restrictionsQuery = useRestrictions();
+  // A sub-profile (kids / parental) only browses; management tabs belong to the main profile.
+  const onSubProfile = Boolean(restrictionsQuery.data?.profile_id);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -81,13 +85,14 @@ export function App() {
     icon: typeof Film;
     badge?: string;
     adminOnly?: boolean;
+    mainProfileOnly?: boolean;
   }[] = [
     { id: "watch", label: "Watch", icon: Film },
     { id: "listen", label: "Listen", icon: Headphones },
     { id: "read", label: "Read", icon: BookOpen },
-    { id: "pending", label: "Pending", icon: Inbox },
-    { id: "import", label: "Import All", icon: Upload },
-    { id: "admin", label: "Admin", icon: Settings, adminOnly: true },
+    { id: "pending", label: "Pending", icon: Inbox, mainProfileOnly: true },
+    { id: "import", label: "Import All", icon: Upload, mainProfileOnly: true },
+    { id: "admin", label: "Admin", icon: Settings, adminOnly: true, mainProfileOnly: true },
   ];
 
   return (
@@ -101,6 +106,7 @@ export function App() {
             <nav className="flex items-center gap-1">
               {navItems
                 .filter((i) => !i.adminOnly || user.is_admin || user.is_owner)
+                .filter((i) => !i.mainProfileOnly || !onSubProfile)
                 .map((item) => {
                   const Icon = item.icon;
                   const active = tab === item.id;
@@ -121,7 +127,14 @@ export function App() {
             </nav>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <Badge variant="secondary">{user.display_name}</Badge>
+            <ProfileSwitcher
+              displayName={user.display_name}
+              onSwitched={() => {
+                setActivePlayback(null);
+                setActiveBook(null);
+                setTab("watch");
+              }}
+            />
             <Button
               variant="ghost"
               size="icon"
@@ -155,9 +168,9 @@ export function App() {
             onGoPending={() => setTab("pending")}
           />
         )}
-        {tab === "pending" && <PendingTab onPlayItem={setActivePlayback} />}
-        {tab === "import" && <ImportAllTab />}
-        {tab === "admin" && (user.is_admin || user.is_owner) && <AdminTab />}
+        {tab === "pending" && !onSubProfile && <PendingTab onPlayItem={setActivePlayback} />}
+        {tab === "import" && !onSubProfile && <ImportAllTab />}
+        {tab === "admin" && !onSubProfile && (user.is_admin || user.is_owner) && <AdminTab />}
       </main>
 
       {activePlayback && (

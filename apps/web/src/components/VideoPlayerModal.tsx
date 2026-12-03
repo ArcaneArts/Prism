@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
 import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
@@ -45,6 +46,11 @@ export function VideoPlayerModal({
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
   const [error, setError] = useState<string | null>(null);
   const { prefs, update: updatePrefs } = usePlaybackPreferences();
+  // Multi-version items (1080p / 4K / editions): switching re-negotiates at the current position.
+  const [versionFileId, setVersionFileId] = useState<string | null>(null);
+  const resumeMsRef = useRef<number | null>(null);
+  const detailQuery = useQuery({ queryKey: ["item-detail", itemId], queryFn: () => prismClient.getItemDetail(itemId) });
+  const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
 
   useEffect(() => {
     let cancelled = false;
@@ -54,13 +60,13 @@ export function VideoPlayerModal({
     let activeDelivery: string | null = null;
 
     const inParty = Boolean(initialPartyRef.current);
-    const effectiveStartMs = inParty ? 0 : startPositionMs;
+    const effectiveStartMs = inParty ? 0 : (resumeMsRef.current ?? startPositionMs);
 
     async function boot() {
       try {
         const res = await prismClient.createPlaybackSession({
           item_id: itemId,
-          media_file_id: initialPartyRef.current?.media_file_id ?? null,
+          media_file_id: initialPartyRef.current?.media_file_id ?? versionFileId,
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: null,
           subtitle_stream_index: null,
@@ -171,7 +177,7 @@ export function VideoPlayerModal({
         void prismClient.stopTranscode(activeSessionId);
       }
     };
-  }, [itemId, startPositionMs, accessToken, workerId]);
+  }, [itemId, startPositionMs, accessToken, workerId, versionFileId]);
 
   return (
     <div
@@ -185,6 +191,9 @@ export function VideoPlayerModal({
             <Badge
               variant={session.delivery === "s3_direct" ? "success" : "secondary"}
               data-testid="playback-delivery-badge"
+              data-reason={session.decision_reason}
+              data-file-id={session.media_file_id}
+              title={session.decision_reason}
             >
               {session.delivery === "s3_direct" ? (
                 <span className="inline-flex items-center gap-1">
@@ -204,6 +213,25 @@ export function VideoPlayerModal({
           <div className="hidden sm:flex mr-2">
             <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
           </div>
+          {!partyRoom && versions.length > 1 && (
+            <select
+              aria-label="Version"
+              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+              value={versionFileId ?? session?.media_file_id ?? ""}
+              onChange={(e) => {
+                resumeMsRef.current = Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
+                setVersionFileId(e.target.value);
+              }}
+              data-testid="version-select"
+            >
+              {versions.map((f) => (
+                <option key={f.id} value={f.id} data-testid={`version-option-${f.version_label ?? f.filename}`}>
+                  {f.version_label ?? f.filename}
+                  {f.height ? ` · ${f.height}p` : ""}
+                </option>
+              ))}
+            </select>
+          )}
           {!partyRoom && session && (
             <Button
               variant="outline"

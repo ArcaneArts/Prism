@@ -260,6 +260,7 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     if let Some(nfo) = nfo_meta {
         if let Some(tmdb_id) = nfo.tmdb_id {
             let kind = nfo.kind.unwrap_or(parsed.inferred_kind);
+            let nfo_rating = nfo.content_rating.clone();
             // An episode NFO's `<title>` names the episode; the series comes from `<showtitle>`
             // or, failing that, the parsed file/folder name.
             let (req_title, episode_title) = if kind == ItemKind::Episode {
@@ -281,19 +282,19 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
                 episode_number: nfo.episode_number.or(parsed.episode_number),
             };
             for (item_id, _) in &pending_items {
-                if apply_identification_to_item(state, *item_id, &req, false)
-                    .await
-                    .is_ok()
-                {
+                if let Ok(final_id) = apply_identification_to_item(state, *item_id, &req, false).await {
                     matched_any = true;
                     // Local NFO metadata wins over the provider's (or the "Episode N" fallback).
                     if let Some(ref ep_title) = episode_title {
                         sqlx::query("UPDATE media_items SET title = $2, updated_at = NOW() WHERE id = $1")
-                            .bind(item_id)
+                            .bind(final_id)
                             .bind(ep_title)
                             .execute(state.db.pool())
                             .await
                             .map_err(|e| PrismError::Database(format!("set NFO episode title failed: {e}")))?;
+                    }
+                    if let Some(ref cert) = nfo_rating {
+                        set_content_rating(state, final_id, cert).await?;
                     }
                 }
             }
@@ -486,6 +487,26 @@ pub async fn apply_identification_to_item(
 
             if let Some(ref d) = details {
                 attach_genres(state, item_id, &d.genres).await?;
+                if let Some(ref cert) = d.content_rating {
+                    set_content_rating(state, item_id, cert).await?;
+                }
+            }
+
+            // A second automatically identified file of an automatically identified movie becomes a
+            // version of that item. Manual identifications (and uploads pre-identified by the user)
+            // stay exactly as curated.
+            let item_id = if is_manual {
+                item_id
+            } else {
+                crate::collections::merge_movie_versions(state, item.library_id, item_id, &req.provider, &req.external_id).await?
+            };
+
+            if let (Some(d), Some(tmdb)) = (&details, &tmdb_opt) {
+                if let Some(ref c) = d.collection {
+                    if let Err(e) = crate::collections::group_into_tmdb_collection(state, tmdb, item_id, c).await {
+                        tracing::warn!(%item_id, error = %e, "TMDB collection grouping failed");
+                    }
+                }
             }
 
             mark_linked_objects_ready(state, item_id).await?;
@@ -551,6 +572,9 @@ pub async fn apply_identification_to_item(
 
             if let Some(ref d) = tv_details {
                 attach_genres(state, series_id, &d.genres).await?;
+                if let Some(ref cert) = d.content_rating {
+                    set_content_rating(state, series_id, cert).await?;
+                }
             }
 
             let season_num = req.season_number.unwrap_or(1);
@@ -676,6 +700,17 @@ pub async fn apply_identification_to_item(
             other.as_str()
         ))),
     }
+}
+
+/// Stores a certification (`PG-13`, `TV-MA`, ...) used by parental restrictions.
+async fn set_content_rating(state: &WorkerState, item_id: Uuid, rating: &str) -> Result<()> {
+    sqlx::query("UPDATE media_items SET content_rating = $2, updated_at = NOW() WHERE id = $1")
+        .bind(item_id)
+        .bind(rating.trim())
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("set content_rating failed: {e}")))?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -852,7 +887,7 @@ async fn mark_linked_objects_ready(state: &WorkerState, item_id: Uuid) -> Result
     Ok(())
 }
 
-async fn cache_remote_artwork(
+pub(crate) async fn cache_remote_artwork(
     state: &WorkerState,
     tmdb: &TmdbClient,
     fingerprint: &str,

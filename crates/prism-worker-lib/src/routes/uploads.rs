@@ -390,10 +390,14 @@ pub async fn complete_upload(
     for lib in libs {
         let (item_id, _) =
             catalog_repo::ensure_pending_item_for_object(state.db.pool(), lib.id, &so_row).await?;
+        let mut final_id = item_id;
         if let Some(ref id_req) = pre_id_req {
-            let _ = apply_identification_to_item(&state, item_id, id_req, true).await;
+            // Identification may fold the item into an existing one; report the survivor.
+            if let Ok(id) = apply_identification_to_item(&state, item_id, id_req, true).await {
+                final_id = id;
+            }
         }
-        created_item_ids.push(item_id);
+        created_item_ids.push(final_id);
     }
 
     if pre_id_req.is_none() {

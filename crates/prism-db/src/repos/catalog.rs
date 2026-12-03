@@ -1,3 +1,4 @@
+use crate::repos::profiles::{visibility_predicate, ContentRestrictions};
 use chrono::{DateTime, Utc};
 use prism_core::{
     ArtifactKind, CipherSuite, ClientTab, DetectedKind, IdentificationState, ItemKind,
@@ -573,8 +574,10 @@ pub async fn list_items_for_library(
     library_id: Uuid,
     tab: Option<&str>,
     kind: Option<&str>,
+    restrictions: &ContentRestrictions,
 ) -> Result<Vec<MediaItemRow>> {
-    sqlx::query_as::<_, MediaItemRow>(
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_as::<_, MediaItemRow>(&format!(
         r#"
         SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
                title, sort_title, original_title, overview, release_date, year, duration_ms,
@@ -585,20 +588,25 @@ pub async fn list_items_for_library(
         WHERE library_id = $1
           AND ($2::text IS NULL OR client_tab = $2)
           AND ($3::text IS NULL OR item_kind = $3)
+          AND {}
         ORDER BY added_at DESC
         LIMIT 200
         "#,
-    )
+        visibility_predicate("media_items.id", 4)
+    ))
     .bind(library_id)
     .bind(tab)
     .bind(kind)
+    .bind(rank)
+    .bind(unrated)
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("list_items_for_library failed: {e}")))
 }
 
-pub async fn list_children_items(pool: &PgPool, parent_id: Uuid) -> Result<Vec<MediaItemRow>> {
-    sqlx::query_as::<_, MediaItemRow>(
+pub async fn list_children_items(pool: &PgPool, parent_id: Uuid, restrictions: &ContentRestrictions) -> Result<Vec<MediaItemRow>> {
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_as::<_, MediaItemRow>(&format!(
         r#"
         SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
                mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
@@ -608,13 +616,16 @@ pub async fn list_children_items(pool: &PgPool, parent_id: Uuid) -> Result<Vec<M
         FROM media_items mi
         LEFT JOIN season_details sd ON sd.item_id = mi.id
         LEFT JOIN episode_details ed ON ed.item_id = mi.id
-        WHERE mi.parent_id = $1
+        WHERE mi.parent_id = $1 AND {}
         ORDER BY COALESCE(sd.season_number, ed.season_number, 0) ASC,
                  COALESCE(ed.episode_number, 0) ASC,
                  mi.sort_title ASC
         "#,
-    )
+        visibility_predicate("mi.id", 2)
+    ))
     .bind(parent_id)
+    .bind(rank)
+    .bind(unrated)
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("list_children_items failed: {e}")))
@@ -625,12 +636,14 @@ pub async fn search_items(
     library_ids: &[Uuid],
     query: &str,
     tab: Option<&str>,
+    restrictions: &ContentRestrictions,
 ) -> Result<Vec<MediaItemRow>> {
     if library_ids.is_empty() || query.trim().is_empty() {
         return Ok(Vec::new());
     }
     let pattern = format!("%{}%", query.trim());
-    sqlx::query_as::<_, MediaItemRow>(
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_as::<_, MediaItemRow>(&format!(
         r#"
         SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
                title, sort_title, original_title, overview, release_date, year, duration_ms,
@@ -644,14 +657,18 @@ pub async fn search_items(
               search_tsv @@ plainto_tsquery('simple', $3)
               OR title ILIKE $4
           )
+          AND {}
         ORDER BY added_at DESC
         LIMIT 50
         "#,
-    )
+        visibility_predicate("media_items.id", 5)
+    ))
     .bind(library_ids)
     .bind(tab)
     .bind(query.trim())
     .bind(&pattern)
+    .bind(rank)
+    .bind(unrated)
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("search_items failed: {e}")))

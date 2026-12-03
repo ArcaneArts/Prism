@@ -9,10 +9,15 @@ pub fn hash_password(password: &str) -> Result<String> {
             "password must be at least 6 characters".into(),
         ));
     }
+    hash_secret(password)
+}
+
+/// Argon2id PHC hash of any secret, without the account-password length policy (profile PINs
+/// are validated as 4–8 digits by their own endpoint). Verify with [`verify_password`].
+pub fn hash_secret(secret: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
-    let argon2 = Argon2::default();
-    argon2
-        .hash_password(password.as_bytes(), &salt)
+    Argon2::default()
+        .hash_password(secret.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| PrismError::Crypto(format!("password hashing failed: {e}")))
 }
@@ -34,5 +39,8 @@ mod tests {
         let hash = hash_password("prism-secret-pw").unwrap();
         assert!(verify_password("prism-secret-pw", &hash).unwrap());
         assert!(!verify_password("wrong-password", &hash).unwrap());
+        let pin = super::hash_secret("4321").unwrap();
+        assert!(verify_password("4321", &pin).unwrap() && !verify_password("4322", &pin).unwrap());
+        assert!(hash_password("4321").is_err());
     }
 }

@@ -4,6 +4,8 @@ import { Film, Play, Tv, Users, X } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { Badge, Button, Card, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
+import { CollectionsRow } from "./CollectionsRow";
+import { useRestrictions } from "./ProfileSwitcher";
 
 interface WatchTabProps {
   onPlayItem: (item: {
@@ -64,6 +66,7 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
   });
 
   const home = homeQuery.data;
+  const restrictions = useRestrictions();
 
   function posterUrl(item: MediaItemSummaryDto): string | null {
     return item.poster_artifact_id
@@ -232,6 +235,22 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
             ))}
           </div>
         </section>
+      )}
+
+      {/* Collections / Box Sets */}
+      {home && (
+        <CollectionsRow
+          collections={home.collections ?? []}
+          movies={home.recent_movies}
+          canEdit={restrictions.isSuccess && !restrictions.data.profile_id}
+          onPlay={(item) =>
+            onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms })
+          }
+          onOpenSeries={(item) => {
+            setSelectedSeasonId(null);
+            setSelectedSeries(item);
+          }}
+        />
       )}
 
       {/* TV Shows Swimlane */}

@@ -249,6 +249,25 @@ pub async fn item_allowed(pool: &PgPool, item_id: Uuid, restrictions: &ContentRe
     .map(|v| v.unwrap_or(false))
 }
 
+/// SQL predicate that passes when the item in column `item_col` satisfies the restrictions bound
+/// as `$rank_param` (INT rank ceiling, NULL = unrestricted) and `$rank_param + 1` (BOOL
+/// allow-unrated). Bind them with [`ContentRestrictions::sql_binds`].
+pub fn visibility_predicate(item_col: &str, rank_param: usize) -> String {
+    let (r, u) = (rank_param, rank_param + 1);
+    format!(
+        "(${r}::int IS NULL OR EXISTS (SELECT 1 FROM media_item_effective_ratings er WHERE er.item_id = {item_col} \
+         AND CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN ${u}::bool \
+         ELSE prism_rating_rank(er.effective_rating) <= ${r}::int END))"
+    )
+}
+
+impl ContentRestrictions {
+    /// `(rank ceiling, allow_unrated)` for [`visibility_predicate`].
+    pub fn sql_binds(&self) -> (Option<i32>, bool) {
+        (self.max_rank(), self.allow_unrated)
+    }
+}
+
 pub async fn sql_rating_rank(pool: &PgPool, rating: Option<&str>) -> Result<i32> {
     sqlx::query_scalar::<_, i32>("SELECT prism_rating_rank($1)")
         .bind(rating)

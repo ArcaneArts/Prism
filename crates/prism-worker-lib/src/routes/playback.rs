@@ -39,10 +39,12 @@ pub async fn create_playback_session(
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
+    // Rating ceiling + bitrate cap of the account and its active (kids) profile.
+    let restrictions = crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
 
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item.id).await?;
     let primary_file = if let Some(fid) = req.media_file_id {
-        files.iter().find(|f| f.id == fid)
+        files.iter().find(|f| f.id == fid && (f.role == "primary" || f.role == "version"))
     } else {
         files
             .iter()
@@ -60,9 +62,9 @@ pub async fn create_playback_session(
         DriverKind::LocalFs
     };
 
-    // Enforce optional user bitrate cap
+    // Enforce the account / profile bitrate cap (transcode ceiling when the file exceeds it).
     let mut effective_caps = req.capabilities.clone();
-    if let Some(user_cap) = auth.user.max_bitrate_bps {
+    if let Some(user_cap) = restrictions.max_bitrate_bps {
         effective_caps.max_bitrate_bps = Some(match effective_caps.max_bitrate_bps {
             Some(client_cap) => client_cap.min(user_cap),
             None => user_cap,
@@ -315,6 +317,7 @@ pub async fn serve_subtitle(
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
+    crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
     let source = storage_repo::get_source(state.db.pool(), file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
