@@ -1,0 +1,104 @@
+use chrono::{DateTime, Utc};
+use prism_core::{JobType, PrismError, Result};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct JobRow {
+    pub id: Uuid,
+    pub job_type: String,
+    pub payload: serde_json::Value,
+    pub state: String,
+    pub progress_pct: f32,
+    pub attempts: i32,
+    pub error_message: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+pub async fn enqueue_job(
+    pool: &PgPool,
+    job_type: JobType,
+    payload: serde_json::Value,
+) -> Result<JobRow> {
+    let id = prism_core::new_id();
+    sqlx::query_as::<_, JobRow>(
+        r#"
+        INSERT INTO jobs (id, job_type, payload, state)
+        VALUES ($1, $2, $3, 'queued')
+        RETURNING id, job_type, payload, state, progress_pct, attempts, error_message, created_at, started_at, finished_at
+        "#,
+    )
+    .bind(id)
+    .bind(job_type.as_str())
+    .bind(payload)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("enqueue_job failed: {e}")))
+}
+
+/// Atomically claims the next runnable job using PostgreSQL `FOR UPDATE SKIP LOCKED`.
+pub async fn claim_next_job(pool: &PgPool) -> Result<Option<JobRow>> {
+    sqlx::query_as::<_, JobRow>(
+        r#"
+        WITH next_job AS (
+            SELECT id
+            FROM jobs
+            WHERE state = 'queued' AND run_after <= NOW()
+            ORDER BY created_at ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+        )
+        UPDATE jobs
+        SET state = 'running',
+            attempts = attempts + 1,
+            started_at = NOW()
+        FROM next_job
+        WHERE jobs.id = next_job.id
+        RETURNING jobs.id, jobs.job_type, jobs.payload, jobs.state, jobs.progress_pct,
+                  jobs.attempts, jobs.error_message, jobs.created_at, jobs.started_at, jobs.finished_at
+        "#,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("claim_next_job failed: {e}")))
+}
+
+pub async fn complete_job(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = 'succeeded', progress_pct = 100.0, finished_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("complete_job failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn fail_job(pool: &PgPool, id: Uuid, error: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = 'failed', error_message = $2, finished_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(error)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("fail_job failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn list_recent_jobs(pool: &PgPool, limit: i64) -> Result<Vec<JobRow>> {
+    sqlx::query_as::<_, JobRow>(
+        r#"
+        SELECT id, job_type, payload, state, progress_pct, attempts, error_message, created_at, started_at, finished_at
+        FROM jobs
+        ORDER BY created_at DESC
+        LIMIT $1
+        "#,
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_recent_jobs failed: {e}")))
+}

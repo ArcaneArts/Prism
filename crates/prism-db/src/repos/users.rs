@@ -1,0 +1,277 @@
+use chrono::{DateTime, Utc};
+use prism_core::{LibraryAccessLevel, PrismError, Result};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct UserRow {
+    pub id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub password_hash: String,
+    pub is_admin: bool,
+    pub is_owner: bool,
+    pub is_disabled: bool,
+    pub max_bitrate_bps: Option<i64>,
+    pub content_rating_limit: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct UserLibraryPermissionRow {
+    pub user_id: Uuid,
+    pub library_id: Uuid,
+    pub access_level: String,
+    pub can_delete: bool,
+    pub can_download: bool,
+}
+
+impl UserLibraryPermissionRow {
+    pub fn parsed_access_level(&self) -> LibraryAccessLevel {
+        match self.access_level.as_str() {
+            "read_write" => LibraryAccessLevel::ReadWrite,
+            _ => LibraryAccessLevel::Read,
+        }
+    }
+}
+
+pub async fn count_users(pool: &PgPool) -> Result<i64> {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("count_users failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_user(
+    pool: &PgPool,
+    username: &str,
+    display_name: &str,
+    password_hash: &str,
+    is_admin: bool,
+    is_owner: bool,
+    max_bitrate_bps: Option<i64>,
+    content_rating_limit: Option<&str>,
+) -> Result<UserRow> {
+    let id = prism_core::new_id();
+    sqlx::query_as::<_, UserRow>(
+        r#"
+        INSERT INTO users (id, username, display_name, password_hash, is_admin, is_owner, max_bitrate_bps, content_rating_limit)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        RETURNING id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
+                  max_bitrate_bps, content_rating_limit, created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(username.trim())
+    .bind(display_name.trim())
+    .bind(password_hash)
+    .bind(is_admin)
+    .bind(is_owner)
+    .bind(max_bitrate_bps)
+    .bind(content_rating_limit)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| {
+        if let sqlx::Error::Database(ref db_err) = e {
+            if db_err.code().as_deref() == Some("23505") {
+                return PrismError::Conflict(format!("username '{username}' already exists"));
+            }
+        }
+        PrismError::Database(format!("create_user failed: {e}"))
+    })
+}
+
+pub async fn get_user_by_username(pool: &PgPool, username: &str) -> Result<Option<UserRow>> {
+    sqlx::query_as::<_, UserRow>(
+        r#"
+        SELECT id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
+               max_bitrate_bps, content_rating_limit, created_at, updated_at
+        FROM users
+        WHERE LOWER(username) = LOWER($1)
+        "#,
+    )
+    .bind(username.trim())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_user_by_username failed: {e}")))
+}
+
+pub async fn get_user_by_id(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>> {
+    sqlx::query_as::<_, UserRow>(
+        r#"
+        SELECT id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
+               max_bitrate_bps, content_rating_limit, created_at, updated_at
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_user_by_id failed: {e}")))
+}
+
+pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>> {
+    sqlx::query_as::<_, UserRow>(
+        r#"
+        SELECT id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
+               max_bitrate_bps, content_rating_limit, created_at, updated_at
+        FROM users
+        ORDER BY created_at ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_users failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_user(
+    pool: &PgPool,
+    id: Uuid,
+    display_name: Option<&str>,
+    password_hash: Option<&str>,
+    is_admin: Option<bool>,
+    is_disabled: Option<bool>,
+    max_bitrate_bps: Option<i64>,
+    content_rating_limit: Option<&str>,
+) -> Result<UserRow> {
+    sqlx::query_as::<_, UserRow>(
+        r#"
+        UPDATE users
+        SET display_name = COALESCE($2, display_name),
+            password_hash = COALESCE($3, password_hash),
+            is_admin = COALESCE($4, is_admin),
+            is_disabled = COALESCE($5, is_disabled),
+            max_bitrate_bps = COALESCE($6, max_bitrate_bps),
+            content_rating_limit = COALESCE($7, content_rating_limit),
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
+                  max_bitrate_bps, content_rating_limit, created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(display_name)
+    .bind(password_hash)
+    .bind(is_admin)
+    .bind(is_disabled)
+    .bind(max_bitrate_bps)
+    .bind(content_rating_limit)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("update_user failed: {e}")))?
+    .ok_or_else(|| PrismError::NotFound(format!("user {id} not found")))
+}
+
+pub async fn delete_user(pool: &PgPool, id: Uuid) -> Result<()> {
+    let user = get_user_by_id(pool, id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound(format!("user {id} not found")))?;
+    if user.is_owner {
+        return Err(PrismError::Forbidden("cannot delete owner account".into()));
+    }
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("delete_user failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn set_user_library_permissions(
+    pool: &PgPool,
+    user_id: Uuid,
+    permissions: &[(Uuid, LibraryAccessLevel, bool, bool)],
+) -> Result<()> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
+
+    sqlx::query("DELETE FROM user_library_permissions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PrismError::Database(format!("clear permissions failed: {e}")))?;
+
+    for (library_id, level, can_delete, can_download) in permissions {
+        sqlx::query(
+            r#"
+            INSERT INTO user_library_permissions (user_id, library_id, access_level, can_delete, can_download)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(user_id)
+        .bind(library_id)
+        .bind(level.as_str())
+        .bind(can_delete)
+        .bind(can_download)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PrismError::Database(format!("insert permission failed: {e}")))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit permissions failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn list_user_library_permissions(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Vec<UserLibraryPermissionRow>> {
+    sqlx::query_as::<_, UserLibraryPermissionRow>(
+        r#"
+        SELECT user_id, library_id, access_level, can_delete, can_download
+        FROM user_library_permissions
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_user_library_permissions failed: {e}")))
+}
+
+/// Checks whether a user has the required access level on a given library.
+/// Admins always have full ReadWrite access; Members require an explicit permission row.
+pub async fn check_library_access(
+    pool: &PgPool,
+    user: &UserRow,
+    library_id: Uuid,
+    require_write: bool,
+) -> Result<bool> {
+    if user.is_disabled {
+        return Ok(false);
+    }
+    if user.is_admin || user.is_owner {
+        return Ok(true);
+    }
+    let row = sqlx::query_as::<_, UserLibraryPermissionRow>(
+        r#"
+        SELECT user_id, library_id, access_level, can_delete, can_download
+        FROM user_library_permissions
+        WHERE user_id = $1 AND library_id = $2
+        "#,
+    )
+    .bind(user.id)
+    .bind(library_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("check_library_access failed: {e}")))?;
+
+    Ok(match row {
+        None => false,
+        Some(perm) => {
+            if require_write {
+                perm.parsed_access_level().can_write()
+            } else {
+                true
+            }
+        }
+    })
+}

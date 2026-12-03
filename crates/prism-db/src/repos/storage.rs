@@ -1,0 +1,307 @@
+use chrono::{DateTime, Utc};
+use prism_core::{AccessMode, ContentType, DriverKind, PrismError, Result, S3FilenameMode};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct StorageConnectionRow {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub endpoint_url: Option<String>,
+    pub region: String,
+    pub bucket: String,
+    pub encrypted_credentials_blob: Vec<u8>,
+    pub path_style: bool,
+    pub presign_public_endpoint_url: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SourceRow {
+    pub id: Uuid,
+    pub name: String,
+    pub driver_kind: String,
+    pub storage_connection_id: Option<Uuid>,
+    pub encrypt_s3: bool,
+    pub s3_filename_mode: String,
+    pub root_path_or_prefix: String,
+    pub canonical_locator: String,
+    pub access_mode: String,
+    pub watch_enabled: bool,
+    pub scan_interval_secs: Option<i32>,
+    pub last_scanned_at: Option<DateTime<Utc>>,
+    pub status: String,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LibraryRow {
+    pub id: Uuid,
+    pub name: String,
+    pub content_type: String,
+    pub description: Option<String>,
+    pub default_upload_source_id: Option<Uuid>,
+    pub default_upload_subpath: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LibrarySourceRow {
+    pub library_id: Uuid,
+    pub source_id: Uuid,
+    pub priority: i32,
+    pub include_globs: serde_json::Value,
+    pub exclude_globs: serde_json::Value,
+    pub allow_uploads: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_storage_connection(
+    pool: &PgPool,
+    name: &str,
+    endpoint_url: Option<&str>,
+    region: &str,
+    bucket: &str,
+    encrypted_credentials_blob: &[u8],
+    path_style: bool,
+    presign_public_endpoint_url: Option<&str>,
+) -> Result<StorageConnectionRow> {
+    let id = prism_core::new_id();
+    sqlx::query_as::<_, StorageConnectionRow>(
+        r#"
+        INSERT INTO storage_connections (id, name, kind, endpoint_url, region, bucket, encrypted_credentials_blob, path_style, presign_public_endpoint_url)
+        VALUES ($1, $2, 's3', $3, $4, $5, $6, $7, $8)
+        RETURNING id, name, kind, endpoint_url, region, bucket, encrypted_credentials_blob, path_style, presign_public_endpoint_url, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(endpoint_url)
+    .bind(region)
+    .bind(bucket)
+    .bind(encrypted_credentials_blob)
+    .bind(path_style)
+    .bind(presign_public_endpoint_url)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("create_storage_connection failed: {e}")))
+}
+
+pub async fn get_storage_connection(pool: &PgPool, id: Uuid) -> Result<Option<StorageConnectionRow>> {
+    sqlx::query_as::<_, StorageConnectionRow>(
+        r#"
+        SELECT id, name, kind, endpoint_url, region, bucket, encrypted_credentials_blob, path_style, presign_public_endpoint_url, created_at
+        FROM storage_connections
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_storage_connection failed: {e}")))
+}
+
+pub async fn list_storage_connections(pool: &PgPool) -> Result<Vec<StorageConnectionRow>> {
+    sqlx::query_as::<_, StorageConnectionRow>(
+        r#"
+        SELECT id, name, kind, endpoint_url, region, bucket, encrypted_credentials_blob, path_style, presign_public_endpoint_url, created_at
+        FROM storage_connections
+        ORDER BY created_at ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_storage_connections failed: {e}")))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_source(
+    pool: &PgPool,
+    name: &str,
+    driver_kind: DriverKind,
+    storage_connection_id: Option<Uuid>,
+    encrypt_s3: bool,
+    s3_filename_mode: S3FilenameMode,
+    root_path_or_prefix: &str,
+    canonical_locator: &str,
+    access_mode: AccessMode,
+    watch_enabled: bool,
+) -> Result<SourceRow> {
+    let id = prism_core::new_id();
+    let effective_encrypt = matches!(driver_kind, DriverKind::S3) && encrypt_s3;
+    sqlx::query_as::<_, SourceRow>(
+        r#"
+        INSERT INTO sources (id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode, root_path_or_prefix, canonical_locator, access_mode, watch_enabled)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode,
+                  root_path_or_prefix, canonical_locator, access_mode, watch_enabled,
+                  scan_interval_secs, last_scanned_at, status, last_error, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(driver_kind.as_str())
+    .bind(storage_connection_id)
+    .bind(effective_encrypt)
+    .bind(s3_filename_mode.as_str())
+    .bind(root_path_or_prefix)
+    .bind(canonical_locator)
+    .bind(access_mode.as_str())
+    .bind(watch_enabled)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("create_source failed: {e}")))
+}
+
+pub async fn get_source(pool: &PgPool, id: Uuid) -> Result<Option<SourceRow>> {
+    sqlx::query_as::<_, SourceRow>(
+        r#"
+        SELECT id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode,
+               root_path_or_prefix, canonical_locator, access_mode, watch_enabled,
+               scan_interval_secs, last_scanned_at, status, last_error, created_at
+        FROM sources
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_source failed: {e}")))
+}
+
+pub async fn list_sources(pool: &PgPool) -> Result<Vec<SourceRow>> {
+    sqlx::query_as::<_, SourceRow>(
+        r#"
+        SELECT id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode,
+               root_path_or_prefix, canonical_locator, access_mode, watch_enabled,
+               scan_interval_secs, last_scanned_at, status, last_error, created_at
+        FROM sources
+        ORDER BY created_at ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_sources failed: {e}")))
+}
+
+pub async fn create_library(
+    pool: &PgPool,
+    name: &str,
+    content_type: ContentType,
+    description: Option<&str>,
+    default_upload_source_id: Option<Uuid>,
+    default_upload_subpath: Option<&str>,
+) -> Result<LibraryRow> {
+    let id = prism_core::new_id();
+    sqlx::query_as::<_, LibraryRow>(
+        r#"
+        INSERT INTO libraries (id, name, content_type, description, default_upload_source_id, default_upload_subpath)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING id, name, content_type, description, default_upload_source_id, default_upload_subpath, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(content_type.as_str())
+    .bind(description)
+    .bind(default_upload_source_id)
+    .bind(default_upload_subpath)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("create_library failed: {e}")))
+}
+
+#[derive(Debug, Clone)]
+pub struct LibrarySourceInput {
+    pub source_id: Uuid,
+    pub priority: i32,
+    pub include_globs: Vec<String>,
+    pub exclude_globs: Vec<String>,
+    pub allow_uploads: bool,
+}
+
+pub async fn set_library_sources(
+    pool: &PgPool,
+    library_id: Uuid,
+    attachments: &[LibrarySourceInput],
+) -> Result<()> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
+
+    sqlx::query("DELETE FROM library_sources WHERE library_id = $1")
+        .bind(library_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PrismError::Database(format!("delete library_sources failed: {e}")))?;
+
+    for att in attachments {
+        sqlx::query(
+            r#"
+            INSERT INTO library_sources (library_id, source_id, priority, include_globs, exclude_globs, allow_uploads)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+        )
+        .bind(library_id)
+        .bind(att.source_id)
+        .bind(att.priority)
+        .bind(serde_json::json!(&att.include_globs))
+        .bind(serde_json::json!(&att.exclude_globs))
+        .bind(att.allow_uploads)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PrismError::Database(format!("insert library_sources failed: {e}")))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit library_sources failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn list_library_sources(pool: &PgPool, library_id: Uuid) -> Result<Vec<LibrarySourceRow>> {
+    sqlx::query_as::<_, LibrarySourceRow>(
+        r#"
+        SELECT library_id, source_id, priority, include_globs, exclude_globs, allow_uploads
+        FROM library_sources
+        WHERE library_id = $1
+        ORDER BY priority ASC, added_at ASC
+        "#,
+    )
+    .bind(library_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_library_sources failed: {e}")))
+}
+
+pub async fn list_libraries_for_source(pool: &PgPool, source_id: Uuid) -> Result<Vec<LibraryRow>> {
+    sqlx::query_as::<_, LibraryRow>(
+        r#"
+        SELECT l.id, l.name, l.content_type, l.description, l.default_upload_source_id, l.default_upload_subpath, l.created_at
+        FROM libraries l
+        JOIN library_sources ls ON ls.library_id = l.id
+        WHERE ls.source_id = $1
+        ORDER BY l.created_at ASC
+        "#,
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_libraries_for_source failed: {e}")))
+}
+
+pub async fn list_all_libraries(pool: &PgPool) -> Result<Vec<LibraryRow>> {
+    sqlx::query_as::<_, LibraryRow>(
+        r#"
+        SELECT id, name, content_type, description, default_upload_source_id, default_upload_subpath, created_at
+        FROM libraries
+        ORDER BY created_at ASC
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_all_libraries failed: {e}")))
+}

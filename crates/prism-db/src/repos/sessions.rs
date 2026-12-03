@@ -1,0 +1,242 @@
+use chrono::{DateTime, Duration, Utc};
+use prism_core::{Platform, PrismError, Result};
+use prism_crypto::{generate_opaque_token, generate_relay_linkage_key, hash_token, RelayLinkageMaterial};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SessionRow {
+    pub id: Uuid,
+    pub family_id: Uuid,
+    pub user_id: Uuid,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub relay_linkage_key_id: Option<Uuid>,
+    pub expires_at: DateTime<Utc>,
+    pub rotated_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct RelayLinkageKeyRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub device_id: String,
+    pub key_id: String,
+    pub key_hash: Vec<u8>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct CreatedSession {
+    pub session: SessionRow,
+    pub refresh_token: String,
+    pub relay_linkage: RelayLinkageMaterial,
+}
+
+pub async fn create_session(
+    pool: &PgPool,
+    user_id: Uuid,
+    device_id: &str,
+    device_name: &str,
+    platform: Platform,
+    ip_addr: Option<&str>,
+    ttl_days: i64,
+) -> Result<CreatedSession> {
+    let session_id = prism_core::new_id();
+    let family_id = prism_core::new_id();
+    let refresh_token = generate_opaque_token();
+    let refresh_hash = hash_token(&refresh_token);
+    let expires_at = Utc::now() + Duration::days(ttl_days);
+
+    let relay_linkage = generate_relay_linkage_key();
+    let rlk_id = prism_core::new_id();
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO relay_linkage_keys (id, user_id, device_id, key_id, key_hash)
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(rlk_id)
+    .bind(user_id)
+    .bind(device_id)
+    .bind(&relay_linkage.key_id)
+    .bind(&relay_linkage.key_hash)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert relay_linkage_key failed: {e}")))?;
+
+    let session = sqlx::query_as::<_, SessionRow>(
+        r#"
+        INSERT INTO sessions (id, family_id, user_id, refresh_token_hash, device_id, device_name, platform, relay_linkage_key_id, ip_addr, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        RETURNING id, family_id, user_id, device_id, device_name, platform, relay_linkage_key_id, expires_at, rotated_at, revoked_at
+        "#,
+    )
+    .bind(session_id)
+    .bind(family_id)
+    .bind(user_id)
+    .bind(&refresh_hash)
+    .bind(device_id)
+    .bind(device_name)
+    .bind(platform.as_str())
+    .bind(rlk_id)
+    .bind(ip_addr)
+    .bind(expires_at)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert session failed: {e}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit session failed: {e}")))?;
+
+    Ok(CreatedSession {
+        session,
+        refresh_token,
+        relay_linkage,
+    })
+}
+
+/// Rotates a refresh token. If an already-rotated token is presented (replay attack),
+/// the entire session family is immediately revoked!
+pub async fn rotate_refresh_token(
+    pool: &PgPool,
+    presented_refresh_token: &str,
+    ttl_days: i64,
+) -> Result<(SessionRow, String)> {
+    let presented_hash = hash_token(presented_refresh_token);
+
+    let existing = sqlx::query_as::<_, SessionRow>(
+        r#"
+        SELECT id, family_id, user_id, device_id, device_name, platform, relay_linkage_key_id, expires_at, rotated_at, revoked_at
+        FROM sessions
+        WHERE refresh_token_hash = $1
+        "#,
+    )
+    .bind(&presented_hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("lookup refresh token failed: {e}")))?
+    .ok_or_else(|| PrismError::Unauthorized("invalid refresh token".into()))?;
+
+    if existing.rotated_at.is_some() {
+        // Replay detected: revoke the entire session family and its relay linkage key!
+        revoke_session_family(pool, existing.family_id).await?;
+        return Err(PrismError::Unauthorized(
+            "refresh token reuse detected; session family revoked".into(),
+        ));
+    }
+
+    if existing.revoked_at.is_some() || existing.expires_at < Utc::now() {
+        return Err(PrismError::Unauthorized("session expired or revoked".into()));
+    }
+
+    let new_session_id = prism_core::new_id();
+    let new_refresh_token = generate_opaque_token();
+    let new_hash = hash_token(&new_refresh_token);
+    let new_expires = Utc::now() + Duration::days(ttl_days);
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin rotate tx failed: {e}")))?;
+
+    sqlx::query("UPDATE sessions SET rotated_at = NOW(), last_seen_at = NOW() WHERE id = $1")
+        .bind(existing.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PrismError::Database(format!("mark rotated failed: {e}")))?;
+
+    let new_row = sqlx::query_as::<_, SessionRow>(
+        r#"
+        INSERT INTO sessions (id, family_id, user_id, refresh_token_hash, device_id, device_name, platform, relay_linkage_key_id, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING id, family_id, user_id, device_id, device_name, platform, relay_linkage_key_id, expires_at, rotated_at, revoked_at
+        "#,
+    )
+    .bind(new_session_id)
+    .bind(existing.family_id)
+    .bind(existing.user_id)
+    .bind(&new_hash)
+    .bind(&existing.device_id)
+    .bind(&existing.device_name)
+    .bind(&existing.platform)
+    .bind(existing.relay_linkage_key_id)
+    .bind(new_expires)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert rotated session failed: {e}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit rotate tx failed: {e}")))?;
+
+    Ok((new_row, new_refresh_token))
+}
+
+pub async fn revoke_session_family(pool: &PgPool, family_id: Uuid) -> Result<()> {
+    sqlx::query(
+        r#"
+        UPDATE relay_linkage_keys
+        SET revoked_at = NOW()
+        WHERE id IN (SELECT relay_linkage_key_id FROM sessions WHERE family_id = $1 AND relay_linkage_key_id IS NOT NULL)
+        "#,
+    )
+    .bind(family_id)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("revoke relay key failed: {e}")))?;
+
+    sqlx::query("UPDATE sessions SET revoked_at = NOW() WHERE family_id = $1")
+        .bind(family_id)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("revoke session family failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn revoke_session_by_id(pool: &PgPool, session_id: Uuid) -> Result<()> {
+    let family_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT family_id FROM sessions WHERE id = $1")
+            .bind(session_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| PrismError::Database(format!("lookup session family failed: {e}")))?;
+    if let Some(fid) = family_id {
+        revoke_session_family(pool, fid).await?;
+    }
+    Ok(())
+}
+
+pub async fn is_session_active(pool: &PgPool, session_id: Uuid) -> Result<bool> {
+    let active: Option<bool> = sqlx::query_scalar(
+        "SELECT (revoked_at IS NULL AND expires_at > NOW()) FROM sessions WHERE id = $1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("is_session_active failed: {e}")))?;
+    Ok(active.unwrap_or(false))
+}
+
+pub async fn list_active_relay_keys(pool: &PgPool) -> Result<Vec<RelayLinkageKeyRow>> {
+    sqlx::query_as::<_, RelayLinkageKeyRow>(
+        r#"
+        SELECT id, user_id, device_id, key_id, key_hash, revoked_at, created_at
+        FROM relay_linkage_keys
+        WHERE revoked_at IS NULL
+        ORDER BY created_at DESC
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_active_relay_keys failed: {e}")))
+}
