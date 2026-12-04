@@ -73,7 +73,7 @@ export function StatsView() {
         <div className="text-sm font-medium flex items-center gap-1">
           <History className="h-4 w-4" /> Recently played
         </div>
-        <ul className="text-sm divide-y divide-border">
+        <ul className="text-sm space-y-0.5">
           {historyQuery.data?.map((h) => (
             <li key={h.id} className="flex justify-between py-1.5" data-testid={`history-entry-${h.item.title}`}>
               <span className="truncate">{h.item.title}</span>

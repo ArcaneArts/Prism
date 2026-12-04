@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileAudio, FileVideo, Fingerprint, Play, Sparkles } from "lucide-react";
+import { FileAudio, FileVideo, Fingerprint, Inbox, Play, Sparkles } from "lucide-react";
 import type { IdentifyCandidateDto, IdentifySuggestionDto, PendingObjectDto } from "@prism/api-client";
-import { Badge, Button, Card } from "@prism/ui";
+import { Badge, Button, EmptyState, List, ListRow } from "@prism/ui";
 import { invalidateMediaHomes, runAction, usePendingItems } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { IdentifyModal } from "./IdentifyModal";
@@ -58,46 +58,29 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
       </div>
 
       {pendingQuery.data && pendingQuery.data.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground">
-          Nothing pending.
-        </Card>
+        <EmptyState icon={Inbox} title="Nothing pending" />
       ) : (
-        <div className="space-y-2">
+        <List>
           {pendingQuery.data?.map((obj) => (
-            <Card
+            <ListRow
               key={`${obj.source_object_id}:${obj.library_id ?? ""}`}
-              className="p-3.5 flex flex-wrap items-center justify-between gap-3"
+              icon={obj.detected_kind === "audio" ? FileAudio : FileVideo}
+              title={<span className="truncate">{obj.filename}</span>}
+              detail={`${obj.relative_path} · ${(obj.size_bytes / 1024).toFixed(1)} KB`}
               data-testid={`pending-row-${obj.filename}`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                {obj.detected_kind === "audio" ? (
-                  <FileAudio className="h-5 w-5 text-tint-400 shrink-0" />
-                ) : (
-                  <FileVideo className="h-5 w-5 text-tint-400 shrink-0" />
-                )}
-                <div className="min-w-0">
-                  <div className="font-medium text-sm truncate">{obj.filename}</div>
-                  <div className="text-xs text-muted-foreground truncate">
-                    {obj.relative_path} · {(obj.size_bytes / 1024).toFixed(1)} KB
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Badge variant="outline">{obj.detected_kind}</Badge>
-                <Badge
-                  variant={obj.processing_state === "uncategorized" ? "warning" : "secondary"}
-                >
-                  {obj.processing_state}
-                </Badge>
-                {(obj.suggestion_count ?? 0) > 0 && (
-                  <Badge variant="success" data-testid={`pending-suggestions-${obj.filename}`}>
-                    <Fingerprint className="h-3 w-3 mr-1" />
-                    {obj.suggestion_count} {obj.suggestion_count === 1 ? "match" : "matches"}
+              trailing={
+                <>
+                  <Badge variant="outline">{obj.detected_kind}</Badge>
+                  <Badge variant={obj.processing_state === "uncategorized" ? "warning" : "secondary"}>
+                    {obj.processing_state}
                   </Badge>
-                )}
-                {obj.item_id && (obj.detected_kind === "video" || obj.detected_kind === "audio") && (
-                  <>
-                    {obj.detected_kind === "video" && (
+                  {(obj.suggestion_count ?? 0) > 0 && (
+                    <Badge variant="success" data-testid={`pending-suggestions-${obj.filename}`}>
+                      <Fingerprint className="h-3 w-3 mr-1" />
+                      {obj.suggestion_count} {obj.suggestion_count === 1 ? "match" : "matches"}
+                    </Badge>
+                  )}
+                  {obj.item_id && obj.detected_kind === "video" && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -106,20 +89,17 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
                     >
                       <Play className="h-3.5 w-3.5 fill-current" /> Play
                     </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      onClick={() => setMatchingObj(obj)}
-                      data-testid={`pending-identify-${obj.filename}`}
-                    >
+                  )}
+                  {obj.item_id && (obj.detected_kind === "video" || obj.detected_kind === "audio") && (
+                    <Button size="sm" onClick={() => setMatchingObj(obj)} data-testid={`pending-identify-${obj.filename}`}>
                       <Sparkles className="h-3.5 w-3.5" /> Identify
                     </Button>
-                  </>
-                )}
-              </div>
-            </Card>
+                  )}
+                </>
+              }
+            />
           ))}
-        </div>
+        </List>
       )}
 
       {matchingObj && (

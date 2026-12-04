@@ -292,7 +292,7 @@ function ManageProfilesDialog({ profiles, onClose }: { profiles: ProfileDto[]; o
           {profiles.map((p) => (
             <ListRow
               key={p.id}
-              leading={p.is_kids ? <Baby className="h-4 w-4" /> : <UserRound className="h-4 w-4" />}
+              icon={p.is_kids ? Baby : UserRound}
               title={
                 <>
                   {p.name}

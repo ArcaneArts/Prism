@@ -8,7 +8,7 @@ import type {
   SmartSort,
 } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
-import { ActionButton, Badge, Button, Card, Checkbox, Dialog, Field, IconButton, Input, Menu, MenuItem, PageActions, Select, errorText, toast } from "@prism/ui";
+import { ActionButton, Badge, Button, Checkbox, Dialog, EmptyState, Field, IconButton, Input, List, ListAvatarButton, ListRow, Menu, MenuItem, PageActions, Select, errorText, toast } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { queryKeys, runAction, useAppMutation, usePlaylist, usePlaylists } from "../lib/queries";
 import { prismClient } from "../lib/store";
@@ -54,32 +54,33 @@ export function PlaylistsView() {
           }}
         />
       )}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {playlistsQuery.data?.map((p) => (
-          <Card
-            key={p.id}
-            className="p-4 cursor-pointer hover:bg-zinc-900/70 space-y-1"
-            onClick={() => setSelectedId(p.id)}
-            data-testid={`playlist-card-${p.name}`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium truncate">{p.name}</span>
-              <Badge variant={p.kind === "smart" ? "default" : "secondary"}>
-                {p.kind === "smart" ? <Sparkles className="h-3 w-3 mr-1" /> : null}
-                {p.kind}
-              </Badge>
-            </div>
-            <div className="text-xs text-muted-foreground">
-              {p.item_count} items · {formatDurationMs(p.total_duration_ms)}
-              {!p.is_owner && ` · by ${p.owner_display_name}`}
-              {p.collaborators.length > 0 && ` · ${p.collaborators.length} collaborator(s)`}
-            </div>
-          </Card>
-        ))}
-        {playlistsQuery.data?.length === 0 && (
-          <p className="text-sm text-muted-foreground">No playlists yet.</p>
-        )}
-      </div>
+      {playlistsQuery.data?.length === 0 ? (
+        <EmptyState icon={ListMusic} title="No playlists yet" />
+      ) : (
+        <List>
+          {playlistsQuery.data?.map((p) => (
+            <ListRow
+              key={p.id}
+              icon={p.kind === "smart" ? Sparkles : ListMusic}
+              onClick={() => setSelectedId(p.id)}
+              data-testid={`playlist-card-${p.name}`}
+              title={
+                <>
+                  <span className="truncate">{p.name}</span>
+                  {p.kind === "smart" && <Badge variant="default">smart</Badge>}
+                </>
+              }
+              detail={
+                <>
+                  {p.item_count} items · {formatDurationMs(p.total_duration_ms)}
+                  {!p.is_owner && ` · by ${p.owner_display_name}`}
+                  {p.collaborators.length > 0 && ` · ${p.collaborators.length} collaborator(s)`}
+                </>
+              }
+            />
+          ))}
+        </List>
+      )}
     </div>
   );
 }
@@ -272,46 +273,51 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
         </Button>
       </div>
 
-      <Card className="divide-y divide-border overflow-hidden">
-        {entries.map((e, idx) => (
-          <div
-            key={e.entry_id ?? `${e.item.id}-${idx}`}
-            className="flex items-center justify-between gap-3 px-4 py-2"
-            data-testid={`playlist-entry-${e.item.title}`}
-            data-position={idx}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => playQueue(items, idx)} data-testid={`playlist-play-${idx}`}>
-                <Play className="h-4 w-4 fill-current" />
-              </Button>
-              <div className="min-w-0">
-                <div className="text-sm font-medium truncate">{e.item.title}</div>
-                <div className="text-xs text-muted-foreground truncate">{e.item.author_or_artist ?? ""}</div>
-              </div>
-            </div>
-            {playlist.can_edit && playlist.kind === "manual" && e.entry_id && (
-              <div className="flex items-center gap-1">
-                <Button size="icon" variant="ghost" className="h-8 w-8" disabled={idx === 0} onClick={() => move(idx, -1)} data-testid={`playlist-move-up-${idx}`}>
-                  <ArrowUp className="h-4 w-4" />
-                </Button>
-                <Button size="icon" variant="ghost" className="h-8 w-8" disabled={idx === entries.length - 1} onClick={() => move(idx, 1)} data-testid={`playlist-move-down-${idx}`}>
-                  <ArrowDown className="h-4 w-4" />
-                </Button>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-8 w-8"
-                  onClick={() => apply.mutate(() => prismClient.removePlaylistEntry(id, e.entry_id!))}
-                  data-testid={`playlist-remove-${idx}`}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            )}
-          </div>
-        ))}
-        {entries.length === 0 && <p className="p-4 text-sm text-muted-foreground">Nothing here yet.</p>}
-      </Card>
+      {entries.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Nothing here yet.</p>
+      ) : (
+        <List>
+          {entries.map((e, idx) => (
+            <ListRow
+              key={e.entry_id ?? `${e.item.id}-${idx}`}
+              data-testid={`playlist-entry-${e.item.title}`}
+              data-position={idx}
+              leading={
+                <ListAvatarButton
+                  icon={Play}
+                  label={`Play ${e.item.title}`}
+                  onClick={() => playQueue(items, idx)}
+                  data-testid={`playlist-play-${idx}`}
+                />
+              }
+              title={<span className="truncate">{e.item.title}</span>}
+              detail={e.item.author_or_artist ?? undefined}
+              trailing={
+                playlist.can_edit && playlist.kind === "manual" && e.entry_id ? (
+                  <>
+                    <Button size="icon" variant="ghost" className="h-8 w-8" aria-label="Move up" disabled={idx === 0} onClick={() => move(idx, -1)} data-testid={`playlist-move-up-${idx}`}>
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                    <Button size="icon" variant="ghost" className="h-8 w-8" aria-label="Move down" disabled={idx === entries.length - 1} onClick={() => move(idx, 1)} data-testid={`playlist-move-down-${idx}`}>
+                      <ArrowDown className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-8 w-8"
+                      aria-label="Remove"
+                      onClick={() => apply.mutate(() => prismClient.removePlaylistEntry(id, e.entry_id!))}
+                      data-testid={`playlist-remove-${idx}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </>
+                ) : undefined
+              }
+            />
+          ))}
+        </List>
+      )}
 
       {playlist.is_owner && (
         <PageActions>
@@ -359,9 +365,9 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
           </div>
         </Field>
         {playlist.collaborators.length > 0 && (
-          <ul className="divide-y divide-border rounded-md border border-border text-sm">
+          <ul className="-mx-3 space-y-0.5 text-sm">
             {playlist.collaborators.map((c) => (
-              <li key={c.user_id} className="flex items-center gap-2 px-3 py-2" data-testid={`playlist-collaborator-${c.username}`}>
+              <li key={c.user_id} className="flex items-center gap-2 rounded-lg px-3 py-2" data-testid={`playlist-collaborator-${c.username}`}>
                 <span className="min-w-0 flex-1 truncate">
                   {c.display_name} <span className="text-xs text-muted-foreground">@{c.username}</span>
                 </span>

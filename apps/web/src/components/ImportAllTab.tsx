@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { IdentifyCandidateDto } from "@prism/api-client";
 import { encryptAllWebCrypto } from "@prism/player";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Checkbox, Select } from "@prism/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Checkbox, List, ListRow, Select } from "@prism/ui";
 import { invalidateMediaHomes, useLibraries, useSources } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { IdentifyModal, inferIdentifyKindFromFilename } from "./IdentifyModal";
@@ -285,88 +285,86 @@ export function ImportAllTab() {
       )}
 
       {queue.length > 0 && (
-        <div className="space-y-2">
+        <List>
           {queue.map((item) => (
-            <Card
+            <ListRow
               key={item.id}
-              className="p-3.5 flex flex-wrap items-center justify-between gap-3"
               data-testid={`import-row-${item.file.name}`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                {item.match?.poster_url ? (
-                  <img
-                    src={item.match.poster_url}
-                    alt={item.match.title}
-                    className="h-12 w-8 rounded object-cover shrink-0"
-                  />
+              leading={
+                item.match?.poster_url ? (
+                  <img src={item.match.poster_url} alt={item.match.title} className="h-14 w-10 rounded-md object-cover" />
                 ) : (
-                  <div className="h-12 w-8 rounded bg-zinc-900 flex items-center justify-center shrink-0">
-                    <ShieldCheck className="h-4 w-4 text-zinc-600" />
+                  <div className="grid h-14 w-10 place-items-center rounded-md bg-tint-950 text-tint-300">
+                    <ShieldCheck className="h-[18px] w-[18px]" />
                   </div>
-                )}
-                <div className="min-w-0">
-                  <div className="font-medium text-sm truncate">
-                    {item.match ? `${item.match.title}${item.match.year ? ` (${item.match.year})` : ""}` : item.file.name}
-                  </div>
-                  <div className="text-xs text-muted-foreground truncate">
-                    {item.relativePath} · {(item.file.size / 1024).toFixed(1)} KB
-                  </div>
-                  {item.error && <div className="text-xs text-red-400">{item.error}</div>}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {item.status === "identified" && (
-                  <Badge variant="success">
-                    <CheckCircle2 className="h-3 w-3 mr-1" /> Ready
-                  </Badge>
-                )}
-                {item.status === "unidentified" && (
-                  <>
-                    <Badge variant="warning">Unidentified</Badge>
-                    <Button
-                      size="sm"
-                      onClick={() => setResolvingEntry(item)}
-                      data-testid={`import-resolve-${item.file.name}`}
-                    >
-                      <Search className="h-3.5 w-3.5" /> Identify
-                    </Button>
-                    <Checkbox
-                        className="text-xs text-muted-foreground"
-                        label="Upload anyway"
-                        checked={item.allowUnidentified}
-                        onChange={(e) =>
-                          setQueue((prev) =>
-                            prev.map((q) =>
-                              q.id === item.id
-                                ? { ...q, allowUnidentified: e.target.checked }
-                                : q
+                )
+              }
+              title={
+                <span className="truncate">
+                  {item.match ? `${item.match.title}${item.match.year ? ` (${item.match.year})` : ""}` : item.file.name}
+                </span>
+              }
+              detail={
+                <>
+                  {item.relativePath} · {(item.file.size / 1024).toFixed(1)} KB
+                  {item.error && <span className="block text-red-400">{item.error}</span>}
+                </>
+              }
+              trailing={
+                <>
+                  {item.status === "identified" && (
+                    <Badge variant="success">
+                      <CheckCircle2 className="h-3 w-3 mr-1" /> Ready
+                    </Badge>
+                  )}
+                  {item.status === "unidentified" && (
+                    <>
+                      <Badge variant="warning">Unidentified</Badge>
+                      <Button
+                        size="sm"
+                        onClick={() => setResolvingEntry(item)}
+                        data-testid={`import-resolve-${item.file.name}`}
+                      >
+                        <Search className="h-3.5 w-3.5" /> Identify
+                      </Button>
+                      <Checkbox
+                          className="text-xs text-muted-foreground"
+                          label="Upload anyway"
+                          checked={item.allowUnidentified}
+                          onChange={(e) =>
+                            setQueue((prev) =>
+                              prev.map((q) =>
+                                q.id === item.id
+                                  ? { ...q, allowUnidentified: e.target.checked }
+                                  : q
+                              )
                             )
-                          )
-                        }
-                      />
-                  </>
-                )}
-                {item.status === "uploading" && (
-                  <Badge variant="default">Uploading {item.progressPct}%</Badge>
-                )}
-                {item.status === "done" && (
-                  <Badge variant="success" data-testid={`import-done-${item.file.name}`}>
-                    Uploaded
-                  </Badge>
-                )}
-                {item.status === "probing" && <Badge variant="secondary">Identifying…</Badge>}
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  onClick={() => setQueue((prev) => prev.filter((q) => q.id !== item.id))}
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            </Card>
+                          }
+                        />
+                    </>
+                  )}
+                  {item.status === "uploading" && (
+                    <Badge variant="default">Uploading {item.progressPct}%</Badge>
+                  )}
+                  {item.status === "done" && (
+                    <Badge variant="success" data-testid={`import-done-${item.file.name}`}>
+                      Uploaded
+                    </Badge>
+                  )}
+                  {item.status === "probing" && <Badge variant="secondary">Identifying…</Badge>}
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Remove"
+                    onClick={() => setQueue((prev) => prev.filter((q) => q.id !== item.id))}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </>
+              }
+            />
           ))}
-        </div>
+        </List>
       )}
 
       {resolvingEntry && (

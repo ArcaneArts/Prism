@@ -279,7 +279,7 @@ function SourcesList({ sources, conns, onAdd }: { sources?: SourceDto[]; conns?:
       {sources.map((s) => (
         <ListRow
           key={s.id}
-          leading={s.driver_kind === "s3" ? <Cloud className="h-4 w-4" /> : <Folder className="h-4 w-4" />}
+          icon={s.driver_kind === "s3" ? Cloud : Folder}
           title={
             <>
               {s.name}
@@ -315,7 +315,7 @@ function ConnectionsList({ conns }: { conns?: StorageConnectionDto[] }) {
         {conns.map((c) => (
           <ListRow
             key={c.id}
-            leading={<Cloud className="h-4 w-4" />}
+            icon={Cloud}
             title={c.name}
             detail={`${c.bucket} · ${c.endpoint_url ?? c.region}`}
             trailing={
@@ -554,7 +554,7 @@ function LibrariesList({ libs, sources, onAdd }: { libs?: LibraryDto[]; sources?
       {libs.map((l) => (
         <ListRow
           key={l.id}
-          leading={<Library className="h-4 w-4" />}
+          icon={Library}
           title={
             <>
               {l.name}
@@ -635,11 +635,11 @@ function LibraryDialog({ sources, onClose, onAddSource }: { sources: SourceDto[]
             </Button>
           </div>
         ) : (
-          <div className="divide-y divide-border rounded-md border border-border">
+          <div className="-mx-3 space-y-0.5">
             {sources.map((s) => (
               <Checkbox
                 key={s.id}
-                className="flex w-full gap-3 px-3 py-2"
+                className="flex w-full gap-3 rounded-lg px-3 py-2 hover:bg-white/[0.04]"
                 checked={picked.includes(s.id)}
                 onChange={(e) => setPicked((prev) => (e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)))}
                 label={<span className="block font-medium">{s.name}</span>}

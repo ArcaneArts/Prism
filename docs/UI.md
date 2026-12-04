@@ -45,7 +45,7 @@ Use the theme names, never raw colors, for anything that should follow the accen
 | `Tabs`, `CountBadge` | Header section tabs with the sliding pill. |
 | `Field`, `Input`, `Select`, `Segmented` | Form fields. `Select` keeps the native picker (better on phones); `compact` matches small toolbar buttons. |
 | `Checkbox`, `Switch` | Booleans. `Switch` for settings that apply right away, `Checkbox` for choices inside a form or list. Both render a real checkbox, and `data-testid` lands on the input. |
-| `List`, `ListRow`, `SectionHeader`, `Toolbar` | Settings and admin lists, collection contents, any row-based view. |
+| `List`, `ListRow`, `ListAvatarButton`, `SectionHeader`, `Toolbar` | Any row-based view: pending files, tracks, playlists, settings and admin lists. Flat tiles, see [Lists](#lists). |
 | `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` lifts and glows in the accent on hover; `ArtPlaceholder` gives missing art a stable per-title gradient. |
 | `EmptyState`, `Skeleton`, `ProgressBar` | Empty, loading and progress states. |
 | `BarBlur`, `ProgressiveBlur` | Edge blur: a blur whose radius thins out at an edge. `BarBlur` is a blurred bar's material. See [EDGE_BLUR.md](EDGE_BLUR.md). |
@@ -67,6 +67,24 @@ All TanStack Query keys and domain hooks live in `apps/web/src/lib/queries.ts`.
 - **Mutations & async actions:** Use `useAppMutation` (for TanStack mutations) or `runAction` (for
   async click/submit handlers). Both guarantee errors are surfaced via `toast(errorText(err), "error")`
   or routed into a dialog's inline `error` state (`onError` / `setError`) — never silently dropped.
+
+## Lists
+
+Rows are flat list tiles, like Material's: no card per row, no border around the list, no
+divider lines. Rows are separated by their own padding (at least 56px tall) and a 2px gap. Use
+`List` + `ListRow` for every list of rows; don't build rows out of `Card`s or `divide-y`.
+
+- **Leading:** `icon={Cloud}` puts the icon in a 40px round avatar tinted with the section accent.
+  `leading` takes anything else (artwork, or a `ListAvatarButton` for the row's main action, e.g.
+  play).
+- **Text:** `title` (14px medium) and `detail` (12px muted, one line, truncates).
+- **Trailing:** badges and buttons on the right. When the row is too narrow (text would drop under
+  14rem), they wrap below the text, still right-aligned.
+- **States:** a row with `onClick` becomes a keyboard button (Enter/Space) with a subtle hover
+  layer (white 4%); `active` tints it with the accent. Rows without `onClick` have no hover.
+- **Alignment:** `List` pulls its rows out by 0.75rem (`-mx-3`), so row text lines up with the
+  page's content edge and the hover layer has room on both sides.
+- Cards stay for things that are cards: artwork (`PosterCard`) and grouped forms or summaries.
 
 ## Scrollbars
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { BookHeadphones, Disc3, Headphones, ListOrdered, Mic, Play, Plus } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
-import { Badge, Button, Card, Dialog, EmptyState } from "@prism/ui";
+import { Badge, Button, Dialog, EmptyState, List, ListAvatarButton, ListRow } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { useItemChildren, useItemDetail, useListenHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
@@ -119,56 +119,44 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
                   Play all
                 </Button>
               </div>
-              <Card className="divide-y divide-border overflow-hidden">
+              <List>
                 {home.recent_tracks.map((track, idx) => (
-                  <div
+                  <ListRow
                     key={track.id}
-                    className="flex items-center justify-between px-4 py-2.5 hover:bg-zinc-900/70 transition-colors gap-3"
                     data-testid={`track-row-${track.title}`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-8 w-8 shrink-0"
-                        onClick={() =>
-                          playQueue(
-                            home.recent_tracks.map(toQueueItem),
-                            idx
-                          )
-                        }
+                    leading={
+                      <ListAvatarButton
+                        icon={Play}
+                        label={`Play ${track.title}`}
+                        onClick={() => playQueue(home.recent_tracks.map(toQueueItem), idx)}
                         data-testid={`play-track-${idx}`}
-                      >
-                        <Play className="h-4 w-4 fill-current" />
-                      </Button>
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{track.title}</div>
-                        <div className="text-xs text-muted-foreground truncate">
-                          {track.author_or_artist ?? "Unknown artist"}
-                          {track.subtitle ? ` — ${track.subtitle}` : ""}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-3 shrink-0">
-                      {track.duration_ms ? (
-                        <span className="text-xs text-muted-foreground tabular-nums">
-                          {formatDurationMs(track.duration_ms)}
-                        </span>
-                      ) : null}
-                      <AddToPlaylistButton item={track} />
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="h-8 w-8"
-                        title="Add to queue"
-                        onClick={() => enqueue(toQueueItem(track))}
-                      >
-                        <Plus className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
+                      />
+                    }
+                    title={<span className="truncate">{track.title}</span>}
+                    detail={`${track.author_or_artist ?? "Unknown artist"}${track.subtitle ? ` — ${track.subtitle}` : ""}`}
+                    trailing={
+                      <>
+                        {track.duration_ms ? (
+                          <span className="mr-1.5 text-xs text-muted-foreground tabular-nums">
+                            {formatDurationMs(track.duration_ms)}
+                          </span>
+                        ) : null}
+                        <AddToPlaylistButton item={track} />
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8"
+                          title="Add to queue"
+                          aria-label="Add to queue"
+                          onClick={() => enqueue(toQueueItem(track))}
+                        >
+                          <Plus className="h-4 w-4" />
+                        </Button>
+                      </>
+                    }
+                  />
                 ))}
-              </Card>
+              </List>
             </section>
           ) : (
             home && home.recent_albums.length === 0 && <EmptyState icon={Headphones} title="No music yet" />
@@ -198,40 +186,24 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
       {subView === "podcasts" && (
         <section className="space-y-3">
           {home && home.recent_audio_podcasts.length > 0 ? (
-            <Card className="divide-y divide-border overflow-hidden">
+            <List>
               {home.recent_audio_podcasts.map((ep, idx) => (
-                <div
+                <ListRow
                   key={ep.id}
-                  className="flex items-center justify-between px-4 py-3 hover:bg-zinc-900/70 gap-3"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Button
-                      size="icon"
-                      variant="secondary"
-                      className="h-9 w-9 shrink-0"
-                      onClick={() =>
-                        playQueue(
-                          home.recent_audio_podcasts.map(toQueueItem),
-                          idx
-                        )
-                      }
+                  leading={
+                    <ListAvatarButton
+                      icon={Play}
+                      label={`Play ${ep.title}`}
+                      onClick={() => playQueue(home.recent_audio_podcasts.map(toQueueItem), idx)}
                       data-testid={`play-podcast-${idx}`}
-                    >
-                      <Play className="h-4 w-4 fill-current" />
-                    </Button>
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium truncate">{ep.title}</div>
-                      <div className="text-xs text-muted-foreground truncate">
-                        {ep.author_or_artist ?? "Podcast"}
-                      </div>
-                    </div>
-                  </div>
-                  {ep.duration_ms ? (
-                    <Badge variant="outline">{formatDurationMs(ep.duration_ms)}</Badge>
-                  ) : null}
-                </div>
+                    />
+                  }
+                  title={<span className="truncate">{ep.title}</span>}
+                  detail={ep.author_or_artist ?? "Podcast"}
+                  trailing={ep.duration_ms ? <Badge variant="outline">{formatDurationMs(ep.duration_ms)}</Badge> : undefined}
+                />
               ))}
-            </Card>
+            </List>
           ) : (
             home && <EmptyState icon={Mic} title="No podcasts yet" />
           )}
@@ -241,31 +213,23 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
       {subView === "queue" && (
         <section className="space-y-3">
           {queue.length > 0 ? (
-            <Card className="divide-y divide-border overflow-hidden">
+            <List>
               {queue.map((item, idx) => (
-                <button
+                <ListRow
                   key={`${item.id}-${idx}`}
-                  type="button"
+                  active={idx === currentIndex}
                   onClick={() => selectIndex(idx)}
-                  className={`w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-zinc-900/70 ${
-                    idx === currentIndex ? "bg-tint-950/40 text-tint-200" : ""
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium truncate">
+                  title={
+                    <span className="truncate">
                       {idx === currentIndex ? "▶ " : `${idx + 1}. `}
                       {item.title}
-                    </div>
-                    {item.authorOrArtist && (
-                      <div className="text-xs text-muted-foreground truncate">
-                        {item.authorOrArtist}
-                      </div>
-                    )}
-                  </div>
-                  <Badge variant="outline">{item.itemKind}</Badge>
-                </button>
+                    </span>
+                  }
+                  detail={item.authorOrArtist || undefined}
+                  trailing={<Badge variant="outline">{item.itemKind}</Badge>}
+                />
               ))}
-            </Card>
+            </List>
           ) : (
             <EmptyState icon={ListOrdered} title="Queue is empty" />
           )}
@@ -299,28 +263,29 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
               {selectedAlbum.author_or_artist ?? "Album"}
               {selectedAlbum.year ? ` · ${selectedAlbum.year}` : ""}
             </p>
-            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+            <List>
               {albumTracksQuery.data?.map((track, idx) => (
-                <button
+                <ListRow
                   key={track.id}
-                  type="button"
+                  className="min-h-11"
                   onClick={() => {
                     playQueue(albumTracksQuery.data!.map(toQueueItem), idx);
                     setSelectedAlbum(null);
                   }}
-                  className="w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-zinc-900"
-                >
-                  <span className="text-sm truncate">
-                    {idx + 1}. {track.title}
-                  </span>
-                  {track.duration_ms ? (
-                    <span className="text-xs text-muted-foreground">
-                      {formatDurationMs(track.duration_ms)}
+                  title={
+                    <span className="truncate font-normal">
+                      <span className="mr-2 tabular-nums text-muted-foreground">{idx + 1}</span>
+                      {track.title}
                     </span>
-                  ) : null}
-                </button>
+                  }
+                  trailing={
+                    track.duration_ms ? (
+                      <span className="text-xs text-muted-foreground tabular-nums">{formatDurationMs(track.duration_ms)}</span>
+                    ) : undefined
+                  }
+                />
               ))}
-            </div>
+            </List>
         </Dialog>
       )}
 
@@ -359,34 +324,27 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                   Chapters ({audiobookDetailQuery.data?.chapters?.length ?? 0})
                 </h4>
-                <div className="divide-y divide-border rounded-lg border border-border overflow-hidden">
+                <List>
                   {audiobookDetailQuery.data?.chapters?.map((ch) => (
-                    <button
+                    <ListRow
                       key={ch.id}
-                      type="button"
+                      className="min-h-11"
                       onClick={() => {
-                        playQueue(
-                          [
-                            {
-                              ...toQueueItem(selectedAudiobook),
-                              startPositionMs: ch.start_ms,
-                            },
-                          ],
-                          0
-                        );
+                        playQueue([{ ...toQueueItem(selectedAudiobook), startPositionMs: ch.start_ms }], 0);
                         setSelectedAudiobook(null);
                       }}
-                      className="w-full flex items-center justify-between px-3 py-2 text-left text-sm hover:bg-zinc-900"
-                    >
-                      <span className="truncate">
-                        {ch.chapter_index + 1}. {ch.title}
-                      </span>
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {formatDurationMs(ch.start_ms)}
-                      </span>
-                    </button>
+                      title={
+                        <span className="truncate font-normal">
+                          <span className="mr-2 tabular-nums text-muted-foreground">{ch.chapter_index + 1}</span>
+                          {ch.title}
+                        </span>
+                      }
+                      trailing={
+                        <span className="text-xs text-muted-foreground tabular-nums">{formatDurationMs(ch.start_ms)}</span>
+                      }
+                    />
                   ))}
-                </div>
+                </List>
               </div>
             </div>
         </Dialog>

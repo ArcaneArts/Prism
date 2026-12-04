@@ -55,7 +55,7 @@ export function AnnotationsPanel({ title, author, api, onJump, onClose, editId, 
         )}
       </div>
       {api.error && <div className="px-3 py-1.5 text-xs text-amber-300">{api.error}</div>}
-      <ul className="flex-1 overflow-y-auto divide-y divide-zinc-800/70">
+      <ul className="flex-1 overflow-y-auto space-y-1 p-1">
         {api.annotations.length === 0 && (
           <li className="p-4 text-xs text-muted-foreground">
             Select text to highlight it.
@@ -68,7 +68,7 @@ export function AnnotationsPanel({ title, author, api, onJump, onClose, editId, 
           return (
             <li
               key={a.id}
-              className="p-3 space-y-1.5 text-sm"
+              className="rounded-lg p-3 space-y-1.5 text-sm hover:bg-white/[0.03]"
               data-testid={`annotation-${a.id}`}
               data-kind={a.kind}
               data-note={a.note_markdown ?? ""}

@@ -462,13 +462,13 @@ export function MiniPlayer() {
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Chapters ({chapters.length})
                   </h3>
-                  <div className="max-h-56 overflow-y-auto divide-y divide-border">
+                  <div className="max-h-56 overflow-y-auto space-y-0.5">
                     {chapters.map((ch) => (
                       <button
                         key={ch.id}
                         type="button"
                         onClick={() => requestSeekMs(ch.start_ms)}
-                        className={`w-full flex items-center justify-between py-2 px-2 text-left text-sm rounded ${
+                        className={`w-full flex items-center justify-between py-2 px-2 text-left text-sm rounded-lg ${
                           activeChapter?.id === ch.id
                             ? "bg-tint-950/60 text-tint-200 font-medium"
                             : "hover:bg-zinc-800/60"
