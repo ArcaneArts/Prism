@@ -1,2 +1,2 @@
 export { ListenTab } from "./ListenTab";
-export { MiniPlayer } from "./player";
+export { MINI_BAR_HEIGHT, MiniPlayer } from "./player";

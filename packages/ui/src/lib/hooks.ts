@@ -81,3 +81,30 @@ export function useScrolled(threshold = 1): boolean {
   }, [threshold]);
   return scrolled;
 }
+
+/**
+ * True while page content continues more than `threshold` px past the bottom of the viewport, i.e.
+ * something is under a bottom bar. The bottom-edge counterpart of {@link useScrolled}: a bottom
+ * bar's taper overhangs only while this is true, so the last row stays sharp once scrolled to the end.
+ * Re-measures on scroll, resize and when the page's content changes size.
+ */
+export function useContentBelow(threshold = 1): boolean {
+  const [below, setBelow] = React.useState(false);
+  React.useEffect(() => {
+    const update = () => {
+      const doc = document.documentElement;
+      setBelow(doc.scrollHeight - (window.scrollY + window.innerHeight) > threshold);
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    observer?.observe(document.body);
+    return () => {
+      window.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, [threshold]);
+  return below;
+}

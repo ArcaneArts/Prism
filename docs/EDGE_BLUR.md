@@ -4,10 +4,12 @@ How Prism does a blur that tapers off at an edge (the bar's "edge blur"), why it
 when to use it, and the locked-in values. Read this before adding any blurred surface.
 
 Code: `packages/ui/src/components/progressive-blur.tsx` (`ProgressiveBlur`, `BarBlur`,
-`EDGE_BLUR`, `BAR_TINT`, `progressiveBlurLayers`), hook `useScrolled` in
+`EDGE_BLUR`, `BAR_TINT`, `progressiveBlurLayers`), hooks `useScrolled` and `useContentBelow` in
 `packages/ui/src/lib/hooks.ts`, all exported from `@prism/ui`. Tests:
-`packages/ui/src/__tests__/progressive-blur.test.tsx`. Reference use: the app header in
-`apps/web/src/App.tsx`.
+`packages/ui/src/__tests__/progressive-blur.test.tsx` and `hooks.test.tsx`. Reference uses: the app
+header in `apps/web/src/App.tsx`, the phone tab bar (`BottomTabBar` in
+`apps/web/src/components/Navigation.tsx`) and the mini player bar
+(`apps/web/src/features/listen/player/MiniBar.tsx`).
 
 ## The goal
 
@@ -125,6 +127,7 @@ show dozens of cards, so they use fewer passes than a bar.
 | --- | --- |
 | `edge` | `"bottom"` (top bar, tapers below it) or `"top"` (bottom bar, tapers above it). |
 | `overhang` | `true`: the element is `calc(100% + 3rem)`; `false`: `100%` (taper stays inside the bar). |
+| `taper` | `true`; `false`: one full-strength layer over the bar, no taper, `overhang` ignored (a bar with another blurred bar against its edge). |
 | `tint` | `BAR_TINT` |
 | Overhang transition | `transition-[height] duration-300 ease-out` |
 | Position | `absolute inset-x-0 -z-10`, plus `top-0` or `bottom-0` from `edge` |
@@ -133,6 +136,12 @@ show dozens of cards, so they use fewer passes than a bar.
 `overhang`, so the taper only reaches past the bar once content is under the bar. At rest the
 taper sits inside the bar over the plain page background, where it's invisible. That keeps the
 "N pending" chip and the top of the hero, which sit right below the bar, sharp.
+
+`useContentBelow(threshold = 1)` is the bottom-edge counterpart: true while the page continues more
+than 1px past the bottom of the viewport. Bottom bars pass it as `overhang`, so the taper reaches
+above the bar only while content is under it. Scrolled to the end, the last row sits above the bar
+(the page's bottom padding is under it) and stays sharp. It re-measures on scroll, resize and when
+the page's content changes size.
 
 How the values were chosen: the candidates were rendered side by side in headless Chromium over
 sharp, high-contrast text and colour blocks, against a single masked blur.
@@ -154,8 +163,13 @@ sharp, high-contrast text and colour blocks, against a single masked blur.
    - Taper that blur back into the sharp image, optionally with a tint fading back to the image.
    - This replaces both the hard-edged blur box and the flat dark gradient scrim. The text gets a
      calm, legible background, and the artwork stays full bleed.
-4. **Bottom bars** use `BarBlur edge="top"`; **side panels** use `ProgressiveBlur` with `left` or
-   `right`. Same values, other direction.
+4. **Bottom bars** use `<BarBlur edge="top" overhang={useContentBelow()} />`; **side panels** use
+   `ProgressiveBlur` with `left` or `right`. Same values, other direction.
+5. **Stacked bars are one surface.** When the mini player sits on the phone tab bar, only the top
+   one (the mini bar) carries the taper. The tab bar renders `BarBlur taper={false}`: one 16px
+   layer and the tint over the whole bar, with no taper inside it (a tapering bar would let content
+   show through sharp at its top edge) and no overhang into the mini bar. Both use `BAR_TINT`, so
+   there's no seam between them.
 
 When not to use it:
 - Behind something that isn't over moving or detailed content (it costs GPU for no visible effect).
@@ -184,11 +198,14 @@ const scrolled = useScrolled();
 
 The bar element itself has no background, blur, filter, opacity or mask.
 
-**A bottom bar:**
+**A bottom bar** (reference: `BottomTabBar`):
 
 ```tsx
+import { BarBlur, useContentBelow } from "@prism/ui";
+
+const contentBelow = useContentBelow();
 <nav className="fixed inset-x-0 bottom-0 z-40 pb-[env(safe-area-inset-bottom)]">
-  <BarBlur edge="top" />
+  <BarBlur edge="top" overhang={contentBelow} />
   {/* tabs */}
 </nav>
 ```
@@ -235,6 +252,8 @@ when the component can't express the shape. Keep the `EDGE_BLUR` values.
 - `packages/ui` tests cover the radius sequence, the cumulative mask order, `fade` stops, the locked
   defaults, `BarBlur` overhang and edge placement, and that the component doesn't catch pointer
   events.
-- `scripts/ui-shots.py` captures `watch-home` both at rest and scrolled
-  (`*-watch-home-scrolled.png`). Review those when touching the bar.
+- `scripts/ui-shots.py` captures `watch-home` and `listen-music` at rest, scrolled
+  (`*-scrolled.png`) and scrolled to the end (`*-end.png`), plus `*-listen-mini-player-scrolled.png`.
+  On phones those show the tab bar and mini bar tapers over content and inside the bar at the end.
+  Review them when touching a bar.
 - Phase 1 Playwright E2E passes with the new header.

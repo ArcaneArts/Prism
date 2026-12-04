@@ -52,6 +52,18 @@ describe("BarBlur", () => {
     expect(el().style.height).toBe("calc(100% + 3rem)");
     expect(el().className).toContain("bottom-0");
   });
+
+  it("without a taper is one full-strength layer filling the bar, even when asked to overhang", () => {
+    const { container } = render(<BarBlur edge="top" taper={false} overhang />);
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.style.height).toBe("100%");
+    const [layer, tint] = Array.from(root.children) as HTMLElement[];
+    expect(root.children).toHaveLength(2);
+    expect(layer!.style.backdropFilter).toBe(`blur(${EDGE_BLUR.maxBlur}px)`);
+    // Every mask and tint stop sits at the weak edge, so the whole bar is full blur and full tint.
+    expect(layer!.style.maskImage).toContain("black calc(100% - 0px * 1), transparent calc(100% - 0px * 0)");
+    expect(tint!.style.backgroundImage).toContain("85%");
+  });
 });
 
 describe("ProgressiveBlur", () => {

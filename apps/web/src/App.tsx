@@ -6,7 +6,7 @@ import { BarBlur, Button, PageActionsSlot, Toaster, useScrolled } from "@prism/u
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
 import { ImportAllTab } from "./components/ImportAllTab";
-import { ListenTab, MiniPlayer } from "./features/listen";
+import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
 import { BookReader, ReadTab } from "./features/read";
 import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
 import { PendingTab } from "./components/PendingTab";
@@ -62,6 +62,7 @@ export function App() {
   const [actionsEl, setActionsEl] = useState<HTMLDivElement | null>(null);
   const wide = useMediaQuery("(min-width: 768px)");
   const queueLength = useAudioStore((s) => s.queue.length);
+  const audioActive = useAudioStore((s) => s.queue[s.currentIndex] != null);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -167,7 +168,7 @@ export function App() {
       <PageActionsSlot.Provider value={actionsEl}>
       <main
         className="mx-auto w-full max-w-7xl flex-1 px-3 py-4 md:p-6"
-        style={{ paddingBottom: "calc(var(--prism-bottom-bar, 0px) + 1.5rem)" }}
+        style={{ paddingBottom: `calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"} + 1.5rem)` }}
       >
         {mode === "watch" && (
           <WatchTab section={section} onPlayItem={setActivePlayback} onGoPending={goPending} />
@@ -180,7 +181,7 @@ export function App() {
       </main>
       </PageActionsSlot.Provider>
 
-      {!wide && <BottomTabBar {...sectionNav} />}
+      {!wide && <BottomTabBar {...sectionNav} taper={!audioActive} />}
 
       {activePlayback && (
         <VideoPlayerModal

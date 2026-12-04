@@ -183,6 +183,12 @@ export interface BarBlurProps {
    * background, where it's invisible.
    */
   overhang?: boolean;
+  /**
+   * `false`: full blur over the whole bar with no taper at all (one layer, `overhang` ignored). For a
+   * bar with another blurred bar directly against its tapering edge, e.g. the phone tab bar under
+   * the mini player, which carries the taper for both.
+   */
+  taper?: boolean;
   /** Defaults to {@link BAR_TINT}. */
   tint?: string;
   className?: string;
@@ -193,17 +199,18 @@ export interface BarBlurProps {
  * one edge with the locked {@link EDGE_BLUR} values. Put it first inside a positioned bar (sticky
  * or fixed) that has no background, blur, filter, opacity or mask of its own.
  */
-export function BarBlur({ edge = "bottom", overhang = true, tint = BAR_TINT, className }: BarBlurProps) {
+export function BarBlur({ edge = "bottom", overhang = true, taper = true, tint = BAR_TINT, className }: BarBlurProps) {
   return (
     <ProgressiveBlur
       direction={edge === "bottom" ? "down" : "up"}
       tint={tint}
+      {...(taper ? {} : { layers: 1, fade: "0px" })}
       className={cn(
         "absolute inset-x-0 -z-10 transition-[height] duration-300 ease-out",
         edge === "bottom" ? "top-0" : "bottom-0",
         className,
       )}
-      style={{ height: overhang ? `calc(100% + ${EDGE_BLUR.fade})` : "100%" }}
+      style={{ height: taper && overhang ? `calc(100% + ${EDGE_BLUR.fade})` : "100%" }}
     />
   );
 }

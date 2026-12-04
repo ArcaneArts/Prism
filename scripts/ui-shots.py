@@ -244,8 +244,9 @@ DRILLS = [
     ("read", "library", "shelf-chip-Favorites", "shelf-empty", "shelf", [("delete-shelf-btn", "delete-shelf")]),
 ]
 
-# Sections also captured scrolled down, with content under the header.
-SCROLLED = {("watch", "home")}
+# Sections also captured scrolled down (content under the header, and on phones under the bottom
+# tab bar) and scrolled to the end (nothing under the bottom bar, so its taper stays inside it).
+SCROLLED = {("watch", "home"), ("listen", "music")}
 
 
 def open_dialog(page, button: str, path: Path):
@@ -266,6 +267,12 @@ def shoot_player(page, name: str, out: Path):
     page.get_by_test_id("mini-player").wait_for(timeout=8000)
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / f"{name}-listen-mini-player.png"))
+    # Tracks under the mini bar: its taper reaches above it.
+    page.mouse.wheel(0, 400)
+    page.wait_for_timeout(500)
+    page.screenshot(path=str(out / f"{name}-listen-mini-player-scrolled.png"))
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(350)
     page.get_by_test_id("mini-player-expand").click()
     page.get_by_test_id("synced-lyrics-panel").wait_for(timeout=8000)
     page.wait_for_timeout(500)
@@ -337,6 +344,9 @@ def shoot(base: str, auth: dict, out: Path, only: str | None):
                         page.mouse.wheel(0, 320)
                         page.wait_for_timeout(500)
                         page.screenshot(path=str(out / f"{name}-{mode}-{section}-scrolled.png"))
+                        page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+                        page.wait_for_timeout(500)
+                        page.screenshot(path=str(out / f"{name}-{mode}-{section}-end.png"))
                         page.evaluate("window.scrollTo(0, 0)")
                         page.wait_for_timeout(350)
                     for d_mode, d_section, button, label in DIALOGS:

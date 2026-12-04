@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
-import { IconButton, cn } from "@prism/ui";
+import { BarBlur, IconButton, cn, useContentBelow } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { Transport } from "./Transport";
 import type { PlayerEngine } from "./usePlayerEngine";
@@ -12,15 +12,18 @@ export const MINI_BAR_HEIGHT = "4.25rem";
 export function MiniBar({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
   const { positionMs, durationMs, expanded, setExpanded, stop } = useAudioStore();
   const { currentItem: item, activeChapter, errorMsg, deliveryLabel } = engine;
+  const contentBelow = useContentBelow();
   if (!item) return null;
   const pct = durationMs > 0 ? Math.min(100, (positionMs / durationMs) * 100) : 0;
 
   return (
     <div
-      className="fixed inset-x-0 z-40 bg-[color-mix(in_oklab,var(--color-background)_95%,transparent)] backdrop-blur-md"
+      className="fixed inset-x-0 z-40"
       style={{ bottom: "var(--prism-bottom-bar, 0px)", height: MINI_BAR_HEIGHT }}
       data-testid="mini-player"
     >
+      {/* Tapers above the bar while content (or the open now-playing sheet) is under it. */}
+      <BarBlur edge="top" overhang={contentBelow || expanded} />
       <div className="h-1 w-full bg-muted">
         <div className="h-full bg-tint-500 transition-[width]" style={{ width: `${pct}%` }} />
       </div>
