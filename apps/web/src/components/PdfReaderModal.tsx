@@ -287,7 +287,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100"
+      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       data-testid="pdf-reader-modal"
     >
       <div className="flex items-center justify-between px-4 h-12 border-b border-zinc-800 bg-zinc-950 shrink-0 gap-2">
@@ -312,7 +312,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
             size="icon"
             variant="ghost"
             onClick={() => setScale((s) => Math.max(0.6, Math.round((s - 0.2) * 10) / 10))}
-            title="Zoom Out"
+            title="Zoom out"
           >
             <ZoomOut className="h-4 w-4" />
           </Button>
@@ -321,7 +321,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
             size="icon"
             variant="ghost"
             onClick={() => setScale((s) => Math.min(3.0, Math.round((s + 0.2) * 10) / 10))}
-            title="Zoom In"
+            title="Zoom in"
           >
             <ZoomIn className="h-4 w-4" />
           </Button>
@@ -329,7 +329,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
             size="icon"
             variant={twoPageSpread ? "secondary" : "ghost"}
             onClick={() => setTwoPageSpread(!twoPageSpread)}
-            title="Two-Page Spread"
+            title="Two pages"
           >
             <Columns2 className="h-4 w-4" />
           </Button>
@@ -356,7 +356,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
             size="icon"
             variant={invertDark ? "secondary" : "ghost"}
             onClick={() => setInvertDark(!invertDark)}
-            title="Dark / Invert Mode"
+            title="Invert colors"
           >
             <Moon className="h-4 w-4" />
           </Button>
@@ -380,7 +380,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
           </div>
         ) : !pdfDoc ? (
           <div className="text-sm text-muted-foreground pt-16">
-            Loading progressive PDF...
+            Loading…
           </div>
         ) : (
           <div

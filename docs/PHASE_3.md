@@ -385,6 +385,15 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
   - Ctrl+C during the build exits 0, and a bad simulator or AVD exits 1. In every case the ports are freed, no processes are left and neither native config has a `server.url`.
   - `build:ios` and `build:android` still pass.
 
+### Added between cycles: mode menu navigation
+- The top-left menu switches between modes: Watch, Listen, Read, Import (main profile only) and Admin (admins only).
+- Each mode has its own sections. Phones show them in a bottom tab bar; wider screens show them in the header. Picking a mode returns to the section you last used there; the choice is stored per device.
+  - Watch: Home, Movies, Shows, Podcasts. Listen: Music, Audiobooks, Podcasts, Playlists, Queue, Stats. Read: Library, Progress. Import: Pending, Upload. Admin: Settings, Storage, Libraries, Users.
+- `prism:navigate` from the desktop tray still accepts the old tab names (`pending` opens Import > Pending, `admin` opens Admin > Settings).
+- Explanatory subtext is gone from page headers, cards and empty states. Library chips only appear when there is more than one library.
+- Phones: form fields are 16px so iOS doesn't zoom into them. The app draws edge to edge (`viewport-fit=cover`, iOS `contentInset: "never"`), and the header, tab bar, mini player and overlays pad themselves with `env(safe-area-inset-*)`.
+- The web E2E suites navigate through the mode menu. The kids-profile check opens the menu and confirms Admin and Import are missing from it.
+
 ### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
 - `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
 - It finishes with the disk-budget assertion and the full cleanup audit.

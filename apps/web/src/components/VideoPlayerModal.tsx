@@ -181,7 +181,7 @@ export function VideoPlayerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-black/95"
+      className="fixed inset-0 z-50 flex flex-col bg-black/95 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       data-testid="video-player-modal"
     >
       <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/90">
@@ -257,7 +257,7 @@ export function VideoPlayerModal({
               data-testid="watch-party-btn"
             >
               <Users className="h-4 w-4" />
-              <span className="hidden sm:inline">Watch Together</span>
+              <span className="hidden sm:inline">Watch together</span>
             </Button>
           )}
           <Button
@@ -271,7 +271,7 @@ export function VideoPlayerModal({
             data-testid="minimize-to-audio-btn"
           >
             <Headphones className="h-4 w-4" />
-            <span className="hidden sm:inline">Minimize to Audio</span>
+            <span className="hidden sm:inline">Audio only</span>
           </Button>
           <Button variant="ghost" size="icon" onClick={onClose} data-testid="close-player-btn">
             <X className="h-5 w-5" />

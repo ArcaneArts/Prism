@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  BarChart3,
+  BookHeadphones,
+  BookOpen,
+  Clapperboard,
+  Disc3,
+  Film,
+  HardDrive,
+  Headphones,
+  Home,
+  Inbox,
+  Library,
+  ListMusic,
+  ListOrdered,
+  Mic,
+  Settings,
+  SlidersHorizontal,
+  Target,
+  Tv,
+  Upload,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+
+/** Top-level areas, picked from the mode menu (top left). Each has its own sections. */
+export type Mode = "watch" | "listen" | "read" | "import" | "admin";
+
+/** App-wide accent color; `on` is the text color used on top of it (buttons, badges). */
+export interface Accent {
+  color: string;
+  on: string;
+}
+
+const PRISM: Accent = { color: "#8b5cf6", on: "#ffffff" };
+const MOVIES: Accent = { color: "#e3242b", on: "#ffffff" }; // kiosk red
+const SHOWS: Accent = { color: "#1ce783", on: "#04140b" }; // streaming green
+const PODCASTS: Accent = { color: "#b150e2", on: "#ffffff" }; // podcast purple
+const MUSIC: Accent = { color: "#1ed760", on: "#04140b" }; // music green
+const AUDIOBOOKS: Accent = { color: "#f7991c", on: "#1a0e00" }; // audiobook orange
+const BOOKS: Accent = { color: "#3b82f6", on: "#ffffff" };
+
+export interface SectionDef {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  /** Overrides the mode's accent while this section is open. */
+  accent?: Accent;
+}
+
+export interface ModeDef {
+  id: Mode;
+  label: string;
+  icon: LucideIcon;
+  accent: Accent;
+  sections: SectionDef[];
+}
+
+export const MODES: ModeDef[] = [
+  {
+    id: "watch",
+    label: "Watch",
+    icon: Film,
+    accent: PRISM,
+    sections: [
+      { id: "home", label: "Home", icon: Home },
+      { id: "movies", label: "Movies", icon: Clapperboard, accent: MOVIES },
+      { id: "shows", label: "Shows", icon: Tv, accent: SHOWS },
+      { id: "podcasts", label: "Podcasts", icon: Mic, accent: PODCASTS },
+    ],
+  },
+  {
+    id: "listen",
+    label: "Listen",
+    icon: Headphones,
+    accent: MUSIC,
+    sections: [
+      { id: "music", label: "Music", icon: Disc3 },
+      { id: "audiobooks", label: "Audiobooks", icon: BookHeadphones, accent: AUDIOBOOKS },
+      { id: "podcasts", label: "Podcasts", icon: Mic, accent: PODCASTS },
+      { id: "playlists", label: "Playlists", icon: ListMusic },
+      { id: "queue", label: "Queue", icon: ListOrdered },
+      { id: "stats", label: "Stats", icon: BarChart3 },
+    ],
+  },
+  {
+    id: "read",
+    label: "Read",
+    icon: BookOpen,
+    accent: BOOKS,
+    sections: [
+      { id: "library", label: "Library", icon: Library },
+      { id: "progress", label: "Progress", icon: Target },
+    ],
+  },
+  {
+    id: "import",
+    label: "Import",
+    icon: Upload,
+    accent: PRISM,
+    sections: [
+      { id: "pending", label: "Pending", icon: Inbox },
+      { id: "upload", label: "Upload", icon: Upload },
+    ],
+  },
+  {
+    id: "admin",
+    label: "Admin",
+    icon: Settings,
+    accent: PRISM,
+    sections: [
+      { id: "settings", label: "Settings", icon: SlidersHorizontal },
+      { id: "storage", label: "Storage", icon: HardDrive },
+      { id: "libraries", label: "Libraries", icon: Library },
+      { id: "users", label: "Users", icon: Users },
+    ],
+  },
+];
+
+export const modeDef = (mode: Mode): ModeDef => MODES.find((m) => m.id === mode)!;
+
+export function accentFor(mode: Mode, section: string): Accent {
+  const m = modeDef(mode);
+  return m.sections.find((s) => s.id === section)?.accent ?? m.accent;
+}
+
+/** Sets the app-wide accent; index.css crossfades `--accent` / `--accent-on` between values. */
+export function applyAccent(accent: Accent | null) {
+  const root = document.documentElement.style;
+  if (accent) {
+    root.setProperty("--accent", accent.color);
+    root.setProperty("--accent-on", accent.on);
+  } else {
+    root.removeProperty("--accent");
+    root.removeProperty("--accent-on");
+  }
+}
+
+/** Where `prism:navigate` (the desktop tray) and older tab names land. */
+const LEGACY_TARGETS: Record<string, [Mode, string?]> = {
+  watch: ["watch"],
+  listen: ["listen"],
+  read: ["read"],
+  pending: ["import", "pending"],
+  import: ["import", "upload"],
+  admin: ["admin", "settings"],
+};
+
+export function resolveTarget(name: string): [Mode, string?] | null {
+  return LEGACY_TARGETS[name] ?? null;
+}
+
+interface NavState {
+  mode: Mode;
+  /** The last section opened in each mode, so switching back returns there. */
+  sections: Record<Mode, string>;
+}
+
+const STORAGE_KEY = "prism_nav_v1";
+
+function defaults(): NavState {
+  return {
+    mode: "watch",
+    sections: Object.fromEntries(MODES.map((m) => [m.id, m.sections[0]!.id])) as Record<Mode, string>,
+  };
+}
+
+function load(): NavState {
+  const base = defaults();
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return base;
+    const saved = JSON.parse(raw) as Partial<NavState>;
+    const mode = MODES.some((m) => m.id === saved.mode) ? (saved.mode as Mode) : base.mode;
+    const sections = { ...base.sections };
+    for (const m of MODES) {
+      const s = saved.sections?.[m.id];
+      if (s && m.sections.some((d) => d.id === s)) sections[m.id] = s;
+    }
+    return { mode, sections };
+  } catch {
+    return base;
+  }
+}
+
+/** Current mode + section, remembered across reloads (per browser / device). */
+export function useNavigation(allowed: Mode[]) {
+  const [state, setState] = useState<NavState>(load);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // storage unavailable (private mode); navigation still works for this session
+    }
+  }, [state]);
+
+  const mode = allowed.includes(state.mode) ? state.mode : "watch";
+  const section = state.sections[mode];
+
+  const go = useCallback((next: Mode, nextSection?: string) => {
+    setState((s) => ({
+      mode: next,
+      sections: nextSection ? { ...s.sections, [next]: nextSection } : s.sections,
+    }));
+  }, []);
+
+  return { mode, section, go };
+}
+
+/** Tracks a CSS media query. */
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mql = window.matchMedia(query);
+    const onChange = () => setMatches(mql.matches);
+    onChange();
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [query]);
+  return matches;
+}

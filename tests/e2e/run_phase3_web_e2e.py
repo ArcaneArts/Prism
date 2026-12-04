@@ -67,6 +67,15 @@ MELODY = ("0.35*sin(2*PI*220*pow(2,mod(floor(t*3)*7,12)/12)*t)"
           "+0.25*sin(2*PI*330*pow(2,mod(floor(t*2)*5,12)/12)*t)")
 
 
+def go(page, mode, section=None):
+    """Opens a mode from the top-left mode menu, then (optionally) one of its sections."""
+    page.get_by_test_id("mode-switch").click()
+    page.get_by_test_id(f"nav-{mode}").click()
+    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
+    if section:
+        page.get_by_test_id(f"{mode}-sub-{section}").click()
+
+
 def decode_chromaprint(encoded: str):
     """chromaprint_decode_fingerprint: base64url -> (algorithm, [u32 sub-fingerprints]); strict."""
     data = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
@@ -587,7 +596,7 @@ def main():
 
             # Encrypted upload of the second copy through the real Import All UI.
             alice.reload(wait_until="networkidle")
-            alice.get_by_test_id("nav-import").click()
+            go(alice, "import", "upload")
             alice.get_by_test_id("import-file-input").set_input_files([str(upload_movie)])
             alice.get_by_test_id("start-import-upload-btn").click()
             alice.get_by_test_id(f"import-done-{upload_movie.name}").wait_for(timeout=30_000)
@@ -693,13 +702,13 @@ def main():
                 )
 
             def open_movie(pg, title):
-                pg.get_by_test_id("nav-watch").click()
+                go(pg, "watch", "home")
                 pg.get_by_test_id(f"media-card-{title}").wait_for(timeout=10_000)
                 pg.get_by_test_id(f"media-card-{title}").click()
                 pg.get_by_test_id("video-player-modal").wait_for(timeout=8000)
 
             def join(pg, code):
-                pg.get_by_test_id("nav-watch").click()
+                go(pg, "watch", "home")
                 pg.get_by_test_id("join-watch-party-input").fill(code)
                 pg.get_by_test_id("join-watch-party-btn").click()
                 pg.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
@@ -893,7 +902,7 @@ def main():
             assert tagged["method"] == "tags" and abs(tagged["track_gain_db"] - -3.5) < 0.01, tagged
             print("[ok] R128 (pure Rust) measured untagged tones within ±0.5 LU; ReplayGain tags preferred when present")
 
-            alice.get_by_test_id("nav-listen").click()
+            go(alice, "listen")
             alice.get_by_test_id("listen-sub-playlists").click()
             alice.get_by_test_id("new-playlist-btn").click()
             alice.get_by_test_id("new-playlist-name").fill("Road Trip")
@@ -918,7 +927,7 @@ def main():
             alice.get_by_test_id("playlist-collaborator-bob").wait_for(timeout=10_000)
             print("[ok] Manual playlist built via add-to-playlist, reordered, and shared with Bob (can edit)")
 
-            bob.get_by_test_id("nav-listen").click()
+            go(bob, "listen")
             bob.get_by_test_id("listen-sub-playlists").click()
             bob.get_by_test_id("playlist-card-Road Trip").click()
             bob.get_by_test_id("playlist-entry-Loud Tone").wait_for(timeout=10_000)
@@ -990,7 +999,7 @@ def main():
             assert {"Saga One", "Saga Two", "Saga Three", "Field Guide"} <= set(book_ids), book_ids
 
             # Goals first, so the reading below counts toward them.
-            alice.get_by_test_id("nav-read").click()
+            go(alice, "read", "progress")
             alice.get_by_test_id("reading-goals").wait_for(timeout=10_000)
             for target, metric, period in (("5", "books", "year"), ("20", "pages", "week")):
                 alice.get_by_test_id("goal-target").fill(target)
@@ -1001,7 +1010,7 @@ def main():
 
             _, tablet = login("alice-tablet", "alice")  # Alice's second device
             for pg in (alice, tablet):
-                pg.get_by_test_id("nav-read").click()
+                go(pg, "read", "library")
                 pg.get_by_test_id("book-card-Saga One").last.click()
                 pg.wait_for_function(
                     "() => document.querySelector('[data-testid=\"epub-content-viewport\"]')?.innerText.includes('Prism keeps your books')",
@@ -1093,7 +1102,7 @@ def main():
             print(f"[ok] PDF text-layer highlight stored as normalized page rect {[round(v, 3) for v in rect]} and synced")
 
             # Audiobook timestamp bookmark from the persistent player.
-            alice.get_by_test_id("nav-listen").click()
+            go(alice, "listen")
             alice.get_by_test_id("listen-sub-audiobooks").click()
             alice.get_by_test_id("audio-card-The Long Listen").click()
             alice.get_by_test_id("play-audiobook-btn").click()
@@ -1113,7 +1122,7 @@ def main():
             print(f"[ok] Audiobook timestamp bookmark at {marks[0]['locator']['position_ms']} ms")
 
             # Bookshelves, goals and series progress in the Read tab.
-            alice.get_by_test_id("nav-read").click()
+            go(alice, "read", "library")
             alice.get_by_test_id("new-shelf-name").fill("Favorites")
             alice.get_by_test_id("create-shelf-btn").click()
             alice.get_by_test_id("shelf-empty").wait_for(timeout=10_000)
@@ -1132,6 +1141,7 @@ def main():
             alice.get_by_test_id("shelf-error").wait_for(timeout=10_000)
             alice.get_by_test_id("shelf-chip-all").click()
             print("[ok] Bookshelves: create, add from book cards, filter, remove, duplicate-name rejection")
+            alice.get_by_test_id("read-sub-progress").click()
 
             alice.wait_for_function(
                 "() => Number(document.querySelector('[data-testid=\"goal-books-year\"]')?.dataset.current) >= 1"
@@ -1161,7 +1171,7 @@ def main():
             VIDEO_JS = "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && { t: v.currentTime * 1000, ready: v.readyState, paused: v.paused, auto: v.dataset.autoSkipped || '' }; }"
 
             def open_episode(code):
-                alice.get_by_test_id("nav-watch").click()
+                go(alice, "watch", "home")
                 alice.get_by_test_id("media-card-Prism Signal").click()
                 alice.get_by_test_id(f"season-tab-Season {int(code[1:3])}").click()
                 alice.get_by_test_id(f"play-episode-{code}").click()
@@ -1223,7 +1233,7 @@ def main():
             print("[ok] Chaptered episode: recap/intro/credits from container chapters")
 
             # ---- F. Collections, version switcher, kids profile (server-side enforcement) ----------
-            alice.get_by_test_id("nav-watch").click()
+            go(alice, "watch", "home")
             alice.locator('[data-testid="collection-card-Sunny Hills Collection"][data-count="2"]').wait_for(timeout=15_000)
             alice.get_by_test_id("collection-card-Sunny Hills Collection").click()
             alice.get_by_test_id("collection-item-Sunny Hills").wait_for(timeout=10_000)
@@ -1270,8 +1280,12 @@ def main():
             alice.locator('[data-testid="collection-card-Movie Night"][data-count="1"]').wait_for(timeout=10_000)
             for hidden in ("Night Terror", "Prism Sync Test", "Cipher Party", "Prism Signal"):
                 assert alice.get_by_test_id(f"media-card-{hidden}").count() == 0, f"kids profile sees {hidden}"
-            for nav in ("nav-admin", "nav-pending", "nav-import"):
+            alice.get_by_test_id("mode-switch").click()
+            alice.get_by_test_id("nav-watch").wait_for(timeout=5000)  # the mode menu is open
+            for nav in ("nav-admin", "nav-import"):
                 assert alice.get_by_test_id(nav).count() == 0, f"kids profile sees {nav}"
+            alice.keyboard.press("Escape")
+            assert alice.get_by_test_id("import-sub-pending").count() == 0, "kids profile sees Pending"
             # The same session token is restricted server-side, whatever client calls the API.
             assert api("GET", "/api/v1/search?q=night") == [], "search leaked a restricted title"
             night_id = movies_by_title["Night Terror"]["id"]
@@ -1306,7 +1320,9 @@ def main():
             alice.get_by_test_id("profile-unlock-submit").click()
             alice.locator('[data-testid="profile-switcher-btn"][data-active-profile="main"]').wait_for(timeout=10_000)
             alice.get_by_test_id("media-card-Night Terror").wait_for(timeout=15_000)
+            alice.get_by_test_id("mode-switch").click()
             alice.get_by_test_id("nav-admin").wait_for(timeout=5000)
+            alice.keyboard.press("Escape")
             print("[ok] Back to the main profile only with the account password; restricted titles visible again")
 
             # ---- G. Opt-in fingerprint identification (AcoustID + keyframe hashes) ---------------
@@ -1332,7 +1348,7 @@ def main():
             assert not off["acoustid_enabled"] and not off["keyframe_hashing_enabled"], off
             print("[ok] Fingerprint helpers are off by default: VID_0042 waits in Pending with no suggestions")
 
-            alice.get_by_test_id("nav-admin").click()
+            go(alice, "admin", "settings")
             alice.get_by_test_id("feature-settings-card").wait_for(timeout=10_000)
             assert not alice.get_by_test_id("feature-acoustid-toggle").is_checked()
             assert not alice.get_by_test_id("feature-keyframe-toggle").is_checked()
@@ -1355,7 +1371,7 @@ def main():
                 return p if v and t and v["suggestion_count"] > 0 and t["suggestion_count"] > 0 else None
 
             pending = wait_until(suggested, 120, "fingerprint suggestions for VID_0042 and track01")
-            alice.get_by_test_id("nav-pending").click()
+            go(alice, "import", "pending")
             alice.get_by_test_id("pending-refresh-btn").click()
             alice.get_by_test_id("pending-suggestions-VID_0042.webm").wait_for(timeout=10_000)
             alice.get_by_test_id("pending-suggestions-track01.mp3").wait_for(timeout=10_000)

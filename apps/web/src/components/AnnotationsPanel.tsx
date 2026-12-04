@@ -58,7 +58,7 @@ export function AnnotationsPanel({ title, author, api, onJump, onClose, editId, 
       <ul className="flex-1 overflow-y-auto divide-y divide-zinc-800/70">
         {api.annotations.length === 0 && (
           <li className="p-4 text-xs text-muted-foreground">
-            Select text to highlight it, or add a bookmark. Everything syncs to your other devices.
+            Select text to highlight it.
           </li>
         )}
         {api.annotations.map((a) => {
@@ -86,7 +86,7 @@ export function AnnotationsPanel({ title, author, api, onJump, onClose, editId, 
               {a.selected_text && (
                 <button
                   type="button"
-                  className="block w-full text-left border-l-2 border-violet-500/70 pl-2 italic text-zinc-200 hover:text-white"
+                  className="block w-full text-left border-l-2 border-tint-500/70 pl-2 italic text-zinc-200 hover:text-white"
                   onClick={() => onJump?.(a)}
                   data-testid="annotation-jump"
                 >
@@ -94,7 +94,7 @@ export function AnnotationsPanel({ title, author, api, onJump, onClose, editId, 
                 </button>
               )}
               {!a.selected_text && onJump && (
-                <button type="button" className="text-xs text-violet-300 hover:underline" onClick={() => onJump(a)} data-testid="annotation-jump">
+                <button type="button" className="text-xs text-tint-300 hover:underline" onClick={() => onJump(a)} data-testid="annotation-jump">
                   Go to {a.kind}
                 </button>
               )}

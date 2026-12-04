@@ -6,8 +6,6 @@
   --color-foreground: #fafafa;
   --color-card: #111114;
   --color-card-foreground: #fafafa;
-  --color-primary: #8b5cf6;
-  --color-primary-foreground: #ffffff;
   --color-secondary: #1e1e24;
   --color-secondary-foreground: #e4e4e7;
   --color-muted: #18181b;
@@ -18,7 +16,51 @@
   --color-destructive-foreground: #ffffff;
   --color-border: #27272a;
   --color-input: #27272a;
-  --color-ring: #8b5cf6;
+}
+
+/*
+ * Accent: set per mode/section from lib/navigation.ts (applyAccent). Registered as <color> so a
+ * change crossfades instead of snapping. `primary`, `ring` and the `tint-*` shades all derive from it.
+ */
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #8b5cf6;
+}
+@property --accent-on {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffffff;
+}
+:root {
+  transition:
+    --accent 450ms ease,
+    --accent-on 450ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    transition: none;
+  }
+}
+
+@theme inline {
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-on);
+  --color-ring: var(--accent);
+  --color-tint-200: color-mix(in oklab, var(--accent) 45%, white);
+  --color-tint-300: color-mix(in oklab, var(--accent) 65%, white);
+  --color-tint-400: color-mix(in oklab, var(--accent) 85%, white);
+  --color-tint-500: var(--accent);
+  --color-tint-950: color-mix(in oklab, var(--accent) 28%, #09090b);
+}
+
+/* iOS zooms the page into any focused field under 16px and leaves it zoomed; phones get 16px fields. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 /* pdf.js text layer (selection only; glyphs stay on the canvas). Mirrors pdfjs-dist/web/pdf_viewer.css. */

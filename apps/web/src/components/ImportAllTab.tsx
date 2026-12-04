@@ -214,23 +214,14 @@ export function ImportAllTab() {
 
   return (
     <div className="space-y-6" data-testid="import-all-tab">
-      <div>
-        <h1 className="text-xl font-bold">Import All — Identify Before Upload</h1>
-        <p className="text-xs text-muted-foreground">
-          Prism identifies your files locally before uploading a single byte. Unidentified files are
-          held for review, and S3 destinations automatically encrypt each file with a unique
-          AES-256-GCM key.
-        </p>
-      </div>
-
       <Card>
         <CardHeader>
-          <CardTitle className="text-sm">1. Destination & Files</CardTitle>
+          <CardTitle className="text-sm">Destination</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Target Library</label>
+              <label className="text-xs text-muted-foreground">Library</label>
               <select
                 className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                 value={effectiveLibId}
@@ -245,7 +236,7 @@ export function ImportAllTab() {
               </select>
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Destination Source</label>
+              <label className="text-xs text-muted-foreground">Source</label>
               <select
                 className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                 value={effectiveSourceId}
@@ -264,7 +255,7 @@ export function ImportAllTab() {
           <div className="flex flex-wrap gap-3">
             <label className="inline-flex items-center gap-2 rounded-md border border-dashed border-zinc-700 bg-zinc-900/50 px-4 py-2.5 text-sm cursor-pointer hover:border-primary">
               <FolderUp className="h-4 w-4 text-primary" />
-              <span>Select Media Files</span>
+              <span>Choose files</span>
               <input
                 type="file"
                 multiple
@@ -281,8 +272,8 @@ export function ImportAllTab() {
             >
               <Upload className="h-4 w-4" />
               {uploading
-                ? "Encrypting & Uploading..."
-                : `Upload ${readyToUpload.length} Ready File(s)`}
+                ? "Uploading…"
+                : `Upload ${readyToUpload.length} file${readyToUpload.length === 1 ? "" : "s"}`}
             </Button>
           </div>
         </CardContent>
@@ -296,12 +287,9 @@ export function ImportAllTab() {
           <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
           <div>
             <div className="font-semibold">
-              {blockedUnidentified.length} file(s) could not be automatically identified
+              {blockedUnidentified.length} unidentified file{blockedUnidentified.length === 1 ? "" : "s"} won't upload
             </div>
-            <p className="text-xs text-amber-300/80 mt-0.5">
-              They will NOT be uploaded until you identify them via Search Metadata (or explicitly
-              confirm uploading unidentified).
-            </p>
+            <p className="text-xs text-amber-300/80 mt-0.5">Identify them, or tick "Upload anyway".</p>
           </div>
         </div>
       )}
@@ -376,10 +364,10 @@ export function ImportAllTab() {
                 )}
                 {item.status === "done" && (
                   <Badge variant="success" data-testid={`import-done-${item.file.name}`}>
-                    Uploaded & Cataloged
+                    Uploaded
                   </Badge>
                 )}
-                {item.status === "probing" && <Badge variant="secondary">Identifying...</Badge>}
+                {item.status === "probing" && <Badge variant="secondary">Identifying…</Badge>}
                 <Button
                   size="icon"
                   variant="ghost"

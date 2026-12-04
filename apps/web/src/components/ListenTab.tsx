@@ -1,29 +1,19 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  BarChart3,
-  BookHeadphones,
-  Disc3,
-  Headphones,
-  ListMusic,
-  ListPlus,
-  Mic,
-  Play,
-  Plus,
-  X,
-} from "lucide-react";
+import { BookHeadphones, Disc3, Headphones, ListOrdered, Mic, Play, Plus, X } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
 import { Badge, Button, Card } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient } from "../lib/store";
+import { EmptyState, LibraryFilter } from "./LibraryFilter";
 import { AddToPlaylistButton, PlaylistsView } from "./PlaylistsView";
 import { StatsView } from "./StatsView";
 
-type ListenSubView = "music" | "audiobooks" | "podcasts" | "playlists" | "stats" | "queue";
-
 interface ListenTabProps {
-  onGoPending: () => void;
+  section: string;
+  /** Absent on sub-profiles, which have no Import mode. */
+  onGoPending?: () => void;
 }
 
 function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
@@ -39,18 +29,12 @@ function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
   };
 }
 
-export function ListenTab({ onGoPending }: ListenTabProps) {
-  const [subView, setSubView] = useState<ListenSubView>("music");
+export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
   const [selectedAlbum, setSelectedAlbum] = useState<MediaItemSummaryDto | null>(null);
   const [selectedAudiobook, setSelectedAudiobook] = useState<MediaItemSummaryDto | null>(null);
 
   const { queue, currentIndex, playQueue, enqueue, selectIndex } = useAudioStore();
-
-  const libsQuery = useQuery({
-    queryKey: ["libraries"],
-    queryFn: () => prismClient.getLibraries(),
-  });
 
   const homeQuery = useQuery({
     queryKey: ["listen-home", selectedLibraryId],
@@ -79,68 +63,23 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
 
   return (
     <div className="space-y-6 pb-24" data-testid="listen-tab">
-      {/* Sub-view & Library Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
-          {(
-            [
-              { id: "music", label: "Music", icon: Disc3 },
-              { id: "audiobooks", label: "Audiobooks", icon: BookHeadphones },
-              { id: "podcasts", label: "Audio Podcasts", icon: Mic },
-              { id: "playlists", label: "Playlists", icon: ListPlus },
-              { id: "stats", label: "Stats", icon: BarChart3 },
-              { id: "queue", label: `Queue (${queue.length})`, icon: ListMusic },
-            ] as const
-          ).map((sv) => {
-            const Icon = sv.icon;
-            return (
-              <Button
-                key={sv.id}
-                size="sm"
-                variant={subView === sv.id ? "default" : "outline"}
-                onClick={() => setSubView(sv.id)}
-                data-testid={`listen-sub-${sv.id}`}
-              >
-                <Icon className="h-4 w-4" />
-                <span>{sv.label}</span>
-              </Button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant={!selectedLibraryId ? "secondary" : "ghost"}
-            onClick={() => setSelectedLibraryId(undefined)}
-          >
-            All Libraries
-          </Button>
-          {libsQuery.data?.map((lib) => (
-            <Button
-              key={lib.id}
-              size="sm"
-              variant={selectedLibraryId === lib.id ? "secondary" : "ghost"}
-              onClick={() => setSelectedLibraryId(lib.id)}
-            >
-              {lib.name}
-            </Button>
-          ))}
-          {home && home.pending_count > 0 && (
-            <Button size="sm" variant="outline" onClick={onGoPending}>
-              {home.pending_count} Pending
+      {(subView === "music" || subView === "audiobooks" || subView === "podcasts") && (
+        <div className="flex flex-wrap items-center gap-2">
+          <LibraryFilter value={selectedLibraryId} onChange={setSelectedLibraryId} />
+          {onGoPending && home && home.pending_count > 0 && (
+            <Button size="sm" variant="secondary" onClick={onGoPending}>
+              {home.pending_count} pending
             </Button>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Continue Listening Shelf */}
       {subView === "playlists" && <PlaylistsView />}
       {subView === "stats" && <StatsView />}
 
       {home && home.continue_listening.length > 0 && (subView === "music" || subView === "audiobooks" || subView === "podcasts") && (
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Continue Listening</h2>
+          <h2 className="text-lg font-semibold">Continue listening</h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
             {home.continue_listening.map((item) => (
               <AudioCard
@@ -154,7 +93,6 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
         </section>
       )}
 
-      {/* MUSIC SUB-VIEW */}
       {subView === "music" && (
         <div className="space-y-6">
           {home && home.recent_albums.length > 0 && (
@@ -189,7 +127,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
                   data-testid="play-all-tracks-btn"
                 >
                   <Play className="h-3.5 w-3.5 fill-current" />
-                  Play All
+                  Play all
                 </Button>
               </div>
               <Card className="divide-y divide-border overflow-hidden">
@@ -217,7 +155,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
                       <div className="min-w-0">
                         <div className="text-sm font-medium truncate">{track.title}</div>
                         <div className="text-xs text-muted-foreground truncate">
-                          {track.author_or_artist ?? "Unknown Artist"}
+                          {track.author_or_artist ?? "Unknown artist"}
                           {track.subtitle ? ` — ${track.subtitle}` : ""}
                         </div>
                       </div>
@@ -244,21 +182,13 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
               </Card>
             </section>
           ) : (
-            <Card className="p-10 text-center space-y-2">
-              <Headphones className="h-10 w-10 mx-auto text-muted-foreground" />
-              <h3 className="text-base font-semibold">No music scanned yet</h3>
-              <p className="text-sm text-muted-foreground">
-                Attach a Music folder in Admin or upload FLAC/MP3/Opus files via Import All.
-              </p>
-            </Card>
+            home && home.recent_albums.length === 0 && <EmptyState icon={Headphones} title="No music yet" />
           )}
         </div>
       )}
 
-      {/* AUDIOBOOKS SUB-VIEW */}
       {subView === "audiobooks" && (
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Audiobooks</h2>
           {home && home.recent_audiobooks.length > 0 ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
               {home.recent_audiobooks.map((ab) => (
@@ -271,22 +201,13 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
               ))}
             </div>
           ) : (
-            <Card className="p-10 text-center space-y-2">
-              <BookHeadphones className="h-10 w-10 mx-auto text-muted-foreground" />
-              <h3 className="text-base font-semibold">No audiobooks yet</h3>
-              <p className="text-sm text-muted-foreground">
-                Drop M4B or multi-file audiobook folders into a source — Prism merges chapters
-                virtually without moving files.
-              </p>
-            </Card>
+            home && <EmptyState icon={BookHeadphones} title="No audiobooks yet" />
           )}
         </section>
       )}
 
-      {/* AUDIO-ONLY PODCASTS SUB-VIEW */}
       {subView === "podcasts" && (
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Owned Audio Podcasts</h2>
           {home && home.recent_audio_podcasts.length > 0 ? (
             <Card className="divide-y divide-border overflow-hidden">
               {home.recent_audio_podcasts.map((ep, idx) => (
@@ -312,7 +233,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
                     <div className="min-w-0">
                       <div className="text-sm font-medium truncate">{ep.title}</div>
                       <div className="text-xs text-muted-foreground truncate">
-                        {ep.author_or_artist ?? "Owned Podcast"}
+                        {ep.author_or_artist ?? "Podcast"}
                       </div>
                     </div>
                   </div>
@@ -323,22 +244,13 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
               ))}
             </Card>
           ) : (
-            <Card className="p-10 text-center space-y-2">
-              <Mic className="h-10 w-10 mx-auto text-muted-foreground" />
-              <h3 className="text-base font-semibold">No audio podcasts stored yet</h3>
-              <p className="text-sm text-muted-foreground">
-                Audio-only podcast files appear here; video podcasts appear in Watch with
-                minimize-to-audio support.
-              </p>
-            </Card>
+            home && <EmptyState icon={Mic} title="No podcasts yet" />
           )}
         </section>
       )}
 
-      {/* ACTIVE QUEUE SUB-VIEW */}
       {subView === "queue" && (
         <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Playback Queue</h2>
           {queue.length > 0 ? (
             <Card className="divide-y divide-border overflow-hidden">
               {queue.map((item, idx) => (
@@ -347,7 +259,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
                   type="button"
                   onClick={() => selectIndex(idx)}
                   className={`w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-zinc-900/70 ${
-                    idx === currentIndex ? "bg-violet-950/40 text-violet-200" : ""
+                    idx === currentIndex ? "bg-tint-950/40 text-tint-200" : ""
                   }`}
                 >
                   <div className="min-w-0">
@@ -366,16 +278,14 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
               ))}
             </Card>
           ) : (
-            <Card className="p-8 text-center text-sm text-muted-foreground">
-              Queue is empty. Play any track, audiobook, or podcast to start listening.
-            </Card>
+            <EmptyState icon={ListOrdered} title="Queue is empty" />
           )}
         </section>
       )}
 
       {/* Album Tracklist Modal */}
       {selectedAlbum && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
           <Card className="w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800">
             <div className="flex items-center justify-between border-b border-border p-4">
               <div>
@@ -395,7 +305,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
                     }}
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
-                    Play Album
+                    Play album
                   </Button>
                 )}
                 <Button variant="ghost" size="icon" onClick={() => setSelectedAlbum(null)}>
@@ -431,7 +341,7 @@ export function ListenTab({ onGoPending }: ListenTabProps) {
 
       {/* Audiobook Detail & Virtual Chapters Modal */}
       {selectedAudiobook && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
           <Card className="w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800">
             <div className="flex items-center justify-between border-b border-border p-4">
               <div>
@@ -519,7 +429,7 @@ function AudioCard({
     <button
       type="button"
       onClick={onClick}
-      className="group text-left rounded-xl overflow-hidden border border-zinc-800/80 bg-zinc-950 hover:border-violet-500/60 transition-all"
+      className="group text-left rounded-xl overflow-hidden border border-zinc-800/80 bg-zinc-950 hover:border-tint-500/60 transition-all"
       data-testid={`audio-card-${item.title}`}
     >
       <div className="aspect-square w-full bg-zinc-900 relative overflow-hidden flex items-center justify-center">

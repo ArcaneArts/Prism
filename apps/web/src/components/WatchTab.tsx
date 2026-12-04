@@ -1,23 +1,26 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Film, Play, Tv, Users, X } from "lucide-react";
+import { Clapperboard, Film, Mic, Play, Tv, Users, X } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { Badge, Button, Card, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 import { CollectionsRow } from "./CollectionsRow";
+import { EmptyState, LibraryFilter } from "./LibraryFilter";
 import { useRestrictions } from "./ProfileSwitcher";
 
 interface WatchTabProps {
+  section: string;
   onPlayItem: (item: {
     id: string;
     title: string;
     startPositionMs?: number;
     party?: WatchPartyRoomDto | null;
   }) => void;
-  onGoPending: () => void;
+  /** Absent on sub-profiles, which have no Import mode. */
+  onGoPending?: () => void;
 }
 
-export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
+export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
   const [selectedSeries, setSelectedSeries] = useState<MediaItemSummaryDto | null>(null);
   const [inviteCode, setInviteCode] = useState("");
@@ -39,11 +42,6 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
       setJoining(false);
     }
   }
-
-  const libsQuery = useQuery({
-    queryKey: ["libraries"],
-    queryFn: () => prismClient.getLibraries(),
-  });
 
   const homeQuery = useQuery({
     queryKey: ["watch-home", selectedLibraryId],
@@ -79,226 +77,147 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
     return id ? prismClient.absoluteUrl(`/api/v1/artifacts/${id}`) : null;
   }
 
+  const play = (item: MediaItemSummaryDto) =>
+    onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms });
+  const openSeries = (series: MediaItemSummaryDto) => {
+    setSelectedSeasonId(null);
+    setSelectedSeries(series);
+  };
+  const card = (item: MediaItemSummaryDto, onClick: () => void) => (
+    <MediaPosterCard key={item.id} item={item} poster={posterUrl(item)} onClick={onClick} />
+  );
+
+  const movies = home?.recent_movies ?? [];
+  const series = home?.recent_series ?? [];
+  const videoPodcasts = home?.recent_video_podcasts ?? [];
+  const hasCollections = (home?.collections?.length ?? 0) > 0;
+  const collections = home && (
+    <CollectionsRow
+      collections={home.collections ?? []}
+      movies={home.recent_movies}
+      canEdit={restrictions.isSuccess && !restrictions.data.profile_id}
+      onPlay={play}
+      onOpenSeries={openSeries}
+    />
+  );
+
   return (
     <div className="space-y-8" data-testid="watch-tab">
-      {/* Library Filter Pills */}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          size="sm"
-          variant={!selectedLibraryId ? "default" : "outline"}
-          onClick={() => setSelectedLibraryId(undefined)}
-        >
-          All Libraries
-        </Button>
-        {libsQuery.data?.map((lib) => (
-          <Button
-            key={lib.id}
-            size="sm"
-            variant={selectedLibraryId === lib.id ? "default" : "outline"}
-            onClick={() => setSelectedLibraryId(lib.id)}
+        <LibraryFilter value={selectedLibraryId} onChange={setSelectedLibraryId} />
+        {onGoPending && home && home.pending_count > 0 && (
+          <Button size="sm" variant="secondary" onClick={onGoPending}>
+            {home.pending_count} pending
+          </Button>
+        )}
+        {section === "home" && (
+          <form
+            className="ml-auto flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void joinParty();
+            }}
           >
-            {lib.name}
-          </Button>
-        ))}
-        <form
-          className="ml-auto flex items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void joinParty();
-          }}
-        >
-          <Input
-            className="h-8 w-36 font-mono uppercase"
-            placeholder="Invite code"
-            value={inviteCode}
-            maxLength={12}
-            onChange={(e) => setInviteCode(e.target.value)}
-            data-testid="join-watch-party-input"
-          />
-          <Button size="sm" type="submit" variant="outline" disabled={joining} data-testid="join-watch-party-btn">
-            <Users className="h-4 w-4" /> Join party
-          </Button>
-        </form>
+            <Input
+              className="h-8 w-36 font-mono uppercase"
+              placeholder="Invite code"
+              value={inviteCode}
+              maxLength={12}
+              onChange={(e) => setInviteCode(e.target.value)}
+              data-testid="join-watch-party-input"
+            />
+            <Button size="sm" type="submit" variant="outline" disabled={joining} data-testid="join-watch-party-btn">
+              <Users className="h-4 w-4" /> Join
+            </Button>
+          </form>
+        )}
         {joinError && (
           <span className="w-full text-right text-xs text-red-300" data-testid="join-watch-party-error">
             {joinError}
           </span>
         )}
-        {home && home.pending_count > 0 && (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={onGoPending}
-          >
-            {home.pending_count} Pending / Uncategorized
-          </Button>
-        )}
       </div>
 
-      {/* Netflix-style Hero Spotlight */}
-      {home?.featured ? (
-        <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 min-h-[280px] flex items-end">
-          {backdropUrl(home.featured) && (
-            <img
-              src={backdropUrl(home.featured)!}
-              alt={home.featured.title}
-              className="absolute inset-0 h-full w-full object-cover opacity-35"
-            />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/65 to-transparent" />
-          <div className="relative z-10 p-6 md:p-8 max-w-2xl space-y-3">
-            <div className="flex items-center gap-2">
-              <Badge variant="default">Featured</Badge>
-              {home.featured.year && <Badge variant="secondary">{home.featured.year}</Badge>}
-              {home.featured.rating_community && (
-                <Badge variant="outline">★ {home.featured.rating_community.toFixed(1)}</Badge>
+      {section === "home" && (
+        <>
+          {home?.featured ? (
+            <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 min-h-[240px] md:min-h-[280px] flex items-end">
+              {backdropUrl(home.featured) && (
+                <img
+                  src={backdropUrl(home.featured)!}
+                  alt={home.featured.title}
+                  className="absolute inset-0 h-full w-full object-cover opacity-35"
+                />
               )}
+              <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/65 to-transparent" />
+              <div className="relative z-10 p-5 md:p-8 max-w-2xl space-y-3">
+                <div className="flex items-center gap-2">
+                  {home.featured.year && <Badge variant="secondary">{home.featured.year}</Badge>}
+                  {home.featured.rating_community && (
+                    <Badge variant="outline">★ {home.featured.rating_community.toFixed(1)}</Badge>
+                  )}
+                </div>
+                <h1 className="text-2xl md:text-4xl font-bold tracking-tight">{home.featured.title}</h1>
+                {home.featured.overview && (
+                  <p className="text-sm text-zinc-300 line-clamp-2 md:line-clamp-3">{home.featured.overview}</p>
+                )}
+                <div className="pt-1">
+                  <Button
+                    size="lg"
+                    onClick={() =>
+                      home.featured!.item_kind === "series" ? openSeries(home.featured!) : play(home.featured!)
+                    }
+                    data-testid="hero-play-btn"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    {home.featured.item_kind === "series" ? "Episodes" : "Play"}
+                  </Button>
+                </div>
+              </div>
             </div>
-            <h1 className="text-3xl md:text-4xl font-bold tracking-tight">
-              {home.featured.title}
-            </h1>
-            {home.featured.overview && (
-              <p className="text-sm text-zinc-300 line-clamp-3">{home.featured.overview}</p>
-            )}
-            <div className="pt-1">
-              <Button
-                size="lg"
-                onClick={() =>
-                  home.featured!.item_kind === "series"
-                    ? setSelectedSeries(home.featured!)
-                    : onPlayItem({
-                        id: home.featured!.id,
-                        title: home.featured!.title,
-                        startPositionMs: home.featured!.progress?.position_ms,
-                      })
-                }
-                data-testid="hero-play-btn"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                {home.featured.item_kind === "series" ? "Browse Episodes" : "Play Now"}
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <Card className="p-10 text-center space-y-3">
-          <Film className="h-10 w-10 mx-auto text-muted-foreground" />
-          <h2 className="text-lg font-semibold">Your Watch library is ready</h2>
-          <p className="text-sm text-muted-foreground max-w-md mx-auto">
-            Add a Local Folder or Encrypted S3 Source in Admin, or use Import All to identify and
-            upload Movies & TV Shows.
-          </p>
-        </Card>
+          ) : (
+            home && <EmptyState icon={Film} title="Nothing to watch yet" />
+          )}
+
+          {home && home.continue_watching.length > 0 && (
+            <Row title="Continue watching">{home.continue_watching.map((item) => card(item, () => play(item)))}</Row>
+          )}
+          {movies.length > 0 && <Row title="Movies">{movies.map((item) => card(item, () => play(item)))}</Row>}
+          {hasCollections && collections}
+          {series.length > 0 && <Row title="Shows">{series.map((item) => card(item, () => openSeries(item)))}</Row>}
+          {videoPodcasts.length > 0 && (
+            <Row title="Podcasts" testid="watch-video-podcasts-section">
+              {videoPodcasts.map((item) => card(item, () => play(item)))}
+            </Row>
+          )}
+        </>
       )}
 
-      {/* Continue Watching Swimlane */}
-      {home && home.continue_watching.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Continue Watching</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
-            {home.continue_watching.map((item) => (
-              <MediaPosterCard
-                key={item.id}
-                item={item}
-                poster={posterUrl(item)}
-                onClick={() =>
-                  onPlayItem({
-                    id: item.id,
-                    title: item.title,
-                    startPositionMs: item.progress?.position_ms,
-                  })
-                }
-              />
-            ))}
-          </div>
-        </section>
+      {section === "movies" && (
+        <>
+          {home && (movies.length > 0 ? <Grid>{movies.map((item) => card(item, () => play(item)))}</Grid> : <EmptyState icon={Clapperboard} title="No movies" />)}
+          {(hasCollections || movies.length > 0) && collections}
+        </>
       )}
 
-      {/* Movies Swimlane */}
-      {home && home.recent_movies.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold">Movies</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
-            {home.recent_movies.map((item) => (
-              <MediaPosterCard
-                key={item.id}
-                item={item}
-                poster={posterUrl(item)}
-                onClick={() =>
-                  onPlayItem({
-                    id: item.id,
-                    title: item.title,
-                    startPositionMs: item.progress?.position_ms,
-                  })
-                }
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      {section === "shows" &&
+        home &&
+        (series.length > 0 ? (
+          <Grid>{series.map((item) => card(item, () => openSeries(item)))}</Grid>
+        ) : (
+          <EmptyState icon={Tv} title="No shows" />
+        ))}
 
-      {/* Collections / Box Sets */}
-      {home && (
-        <CollectionsRow
-          collections={home.collections ?? []}
-          movies={home.recent_movies}
-          canEdit={restrictions.isSuccess && !restrictions.data.profile_id}
-          onPlay={(item) =>
-            onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms })
-          }
-          onOpenSeries={(item) => {
-            setSelectedSeasonId(null);
-            setSelectedSeries(item);
-          }}
-        />
-      )}
+      {section === "podcasts" &&
+        home &&
+        (videoPodcasts.length > 0 ? (
+          <Grid testid="watch-video-podcasts-section">{videoPodcasts.map((item) => card(item, () => play(item)))}</Grid>
+        ) : (
+          <EmptyState icon={Mic} title="No video podcasts" />
+        ))}
 
-      {/* TV Shows Swimlane */}
-      {home && home.recent_series.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold">TV Shows</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
-            {home.recent_series.map((series) => (
-              <MediaPosterCard
-                key={series.id}
-                item={series}
-                poster={posterUrl(series)}
-                onClick={() => {
-                  setSelectedSeasonId(null);
-                  setSelectedSeries(series);
-                }}
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Video Podcasts Swimlane (Owned media — minimize to background audio supported!) */}
-      {home && home.recent_video_podcasts && home.recent_video_podcasts.length > 0 && (
-        <section className="space-y-3" data-testid="watch-video-podcasts-section">
-          <h2 className="text-lg font-semibold">Video Podcasts</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
-            {home.recent_video_podcasts.map((pod) => (
-              <MediaPosterCard
-                key={pod.id}
-                item={pod}
-                poster={posterUrl(pod)}
-                onClick={() =>
-                  onPlayItem({
-                    id: pod.id,
-                    title: pod.title,
-                    startPositionMs: pod.progress?.position_ms,
-                  })
-                }
-              />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Series Season/Episode Drawer Modal */}
       {selectedSeries && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
           <Card className="w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800">
             <div className="flex items-center justify-between border-b border-border p-4">
               <div>
@@ -366,6 +285,29 @@ export function WatchTab({ onPlayItem, onGoPending }: WatchTabProps) {
           </Card>
         </div>
       )}
+    </div>
+  );
+}
+
+/** One horizontally scrolling shelf of posters. */
+function Row({ title, testid, children }: { title: string; testid?: string; children: ReactNode }) {
+  return (
+    <section className="space-y-3" data-testid={testid}>
+      <h2 className="text-lg font-semibold">{title}</h2>
+      <div className="-mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-2 md:mx-0 md:px-0 [&>*]:w-32 [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-40">
+        {children}
+      </div>
+    </section>
+  );
+}
+
+function Grid({ testid, children }: { testid?: string; children: ReactNode }) {
+  return (
+    <div
+      className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6"
+      data-testid={testid}
+    >
+      {children}
     </div>
   );
 }

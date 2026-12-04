@@ -1,26 +1,24 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, BookOpen, Download, FileText, Library, Plus, Target, Trash2, X } from "lucide-react";
 import type { GoalMetric, GoalPeriod, MediaItemSummaryDto } from "@prism/api-client";
 import { Badge, Button, Card, Input } from "@prism/ui";
+import { EmptyState, LibraryFilter } from "./LibraryFilter";
 import { prismClient } from "../lib/store";
 import { downloadText } from "../lib/useAnnotations";
 
 type ReadFilter = "all" | "epub" | "pdf";
 
 interface ReadTabProps {
+  section: string;
   onOpenBook: (book: MediaItemSummaryDto) => void;
-  onGoPending: () => void;
+  /** Absent on sub-profiles, which have no Import mode. */
+  onGoPending?: () => void;
 }
 
-export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
+export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
   const [filter, setFilter] = useState<ReadFilter>("all");
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
-
-  const libsQuery = useQuery({
-    queryKey: ["libraries"],
-    queryFn: () => prismClient.getLibraries(),
-  });
 
   const homeQuery = useQuery({
     queryKey: ["read-home", selectedLibraryId],
@@ -68,62 +66,58 @@ export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
       : null;
   }
 
+  if (section === "progress") {
+    return (
+      <div className="space-y-4" data-testid="read-tab">
+        <div className="grid gap-4 md:grid-cols-2">
+          <ReadingGoalsCard />
+          <SeriesProgressCard books={home?.all_books ?? []} onOpenBook={onOpenBook} />
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={async () => downloadText("prism-annotations.md", await prismClient.exportAllAnnotations())}
+          data-testid="export-all-annotations-btn"
+        >
+          <Download className="h-3.5 w-3.5 mr-1" /> Export all notes
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-8 pb-24" data-testid="read-tab">
-      {/* Filter & Library Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-6" data-testid="read-tab">
+      <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5">
           {(
             [
-              { id: "all", label: `All Books (${home?.all_books.length ?? 0})` },
-              { id: "epub", label: `EPUB (${home?.recent_epubs.length ?? 0})` },
-              { id: "pdf", label: `PDF (${home?.recent_pdfs.length ?? 0})` },
+              { id: "all", label: `All ${home?.all_books.length ?? 0}` },
+              { id: "epub", label: `EPUB ${home?.recent_epubs.length ?? 0}` },
+              { id: "pdf", label: `PDF ${home?.recent_pdfs.length ?? 0}` },
             ] as const
           ).map((f) => (
             <Button
               key={f.id}
               size="sm"
               variant={filter === f.id ? "default" : "outline"}
-              onClick={() => setFilter(f.id)}
+              onClick={() => {
+                setFilter(f.id);
+                setShelfId(null);
+              }}
               data-testid={`read-filter-${f.id}`}
             >
               {f.label}
             </Button>
           ))}
         </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant={!selectedLibraryId ? "secondary" : "ghost"}
-            onClick={() => setSelectedLibraryId(undefined)}
-          >
-            All Libraries
+        <LibraryFilter value={selectedLibraryId} onChange={setSelectedLibraryId} />
+        {onGoPending && home && home.pending_count > 0 && (
+          <Button size="sm" variant="secondary" onClick={onGoPending}>
+            {home.pending_count} pending
           </Button>
-          {libsQuery.data?.map((lib) => (
-            <Button
-              key={lib.id}
-              size="sm"
-              variant={selectedLibraryId === lib.id ? "secondary" : "ghost"}
-              onClick={() => setSelectedLibraryId(lib.id)}
-            >
-              {lib.name}
-            </Button>
-          ))}
-          {home && home.pending_count > 0 && (
-            <Button size="sm" variant="outline" onClick={onGoPending}>
-              {home.pending_count} Pending
-            </Button>
-          )}
-        </div>
+        )}
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <ReadingGoalsCard />
-        <SeriesProgressCard books={home?.all_books ?? []} onOpenBook={onOpenBook} />
-      </div>
-
-      {/* Bookshelves */}
       <section className="space-y-2" data-testid="bookshelves">
         <div className="flex flex-wrap items-center gap-1.5">
           <Library className="h-4 w-4 text-muted-foreground" />
@@ -133,7 +127,7 @@ export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
             onClick={() => setShelfId(null)}
             data-testid="shelf-chip-all"
           >
-            Whole library
+            All books
           </Button>
           {shelvesQuery.data?.map((shelf) => (
             <Button
@@ -155,13 +149,13 @@ export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
             }}
           >
             <Input
-              className="h-8 w-36 text-xs"
-              placeholder="New shelf…"
+              className="h-8 w-32 text-xs"
+              placeholder="New shelf"
               value={newShelf}
               onChange={(e) => setNewShelf(e.target.value)}
               data-testid="new-shelf-name"
             />
-            <Button size="sm" variant="outline" type="submit" data-testid="create-shelf-btn">
+            <Button size="sm" variant="outline" type="submit" title="Create shelf" data-testid="create-shelf-btn">
               <Plus className="h-3.5 w-3.5" />
             </Button>
           </form>
@@ -180,15 +174,6 @@ export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
               <Trash2 className="h-3.5 w-3.5 mr-1" /> Delete shelf
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="ghost"
-            className="ml-auto"
-            onClick={async () => downloadText("prism-annotations.md", await prismClient.exportAllAnnotations())}
-            data-testid="export-all-annotations-btn"
-          >
-            <Download className="h-3.5 w-3.5 mr-1" /> Export all notes
-          </Button>
         </div>
         {shelfError && (
           <p className="text-xs text-red-300" data-testid="shelf-error">
@@ -197,30 +182,23 @@ export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
         )}
       </section>
 
-      {/* Currently Reading Shelf */}
-      {!shelfId && home && home.currently_reading.length > 0 && (
+      {!shelfId && filter === "all" && home && home.currently_reading.length > 0 && (
         <section className="space-y-3" data-testid="currently-reading-section">
-          <h2 className="text-lg font-semibold">Currently Reading</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
+          <h2 className="text-lg font-semibold">Currently reading</h2>
+          <BookGrid>
             {home.currently_reading.map((book) => (
-              <BookCard
-                key={book.id}
-                book={book}
-                cover={coverUrl(book)}
-                onClick={() => onOpenBook(book)}
-              />
+              <BookCard key={book.id} book={book} cover={coverUrl(book)} onClick={() => onOpenBook(book)} />
             ))}
-          </div>
+          </BookGrid>
         </section>
       )}
 
-      {/* Main Bookshelf Grid */}
       <section className="space-y-3">
-        <h2 className="text-lg font-semibold">
-          {activeShelf ? activeShelf.name : filter === "epub" ? "EPUB Books" : filter === "pdf" ? "PDF Documents" : "Bookshelf"}
-        </h2>
+        {!shelfId && filter === "all" && home && home.currently_reading.length > 0 && visibleBooks.length > 0 && (
+          <h2 className="text-lg font-semibold">All books</h2>
+        )}
         {visibleBooks.length > 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-4">
+          <BookGrid>
             {visibleBooks.map((book) => (
               <BookCard
                 key={book.id}
@@ -232,24 +210,19 @@ export function ReadTab({ onOpenBook, onGoPending }: ReadTabProps) {
                 onShelfChange={refreshShelves}
               />
             ))}
-          </div>
+          </BookGrid>
         ) : shelfId ? (
-          <Card className="p-8 text-center text-sm text-muted-foreground" data-testid="shelf-empty">
-            This shelf is empty. Use the shelf button on any book to add it here.
-          </Card>
+          <EmptyState icon={Library} title="Empty shelf" testid="shelf-empty" />
         ) : (
-          <Card className="p-10 text-center space-y-2">
-            <BookOpen className="h-10 w-10 mx-auto text-muted-foreground" />
-            <h3 className="text-base font-semibold">No ebooks in your library yet</h3>
-            <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              Add a folder containing EPUB or PDF files in Admin, or upload them encrypted to S3 via
-              Import All.
-            </p>
-          </Card>
+          home && <EmptyState icon={BookOpen} title="No books yet" />
         )}
       </section>
     </div>
   );
+}
+
+function BookGrid({ children }: { children: ReactNode }) {
+  return <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6">{children}</div>;
 }
 
 function BookCard({
@@ -271,7 +244,7 @@ function BookCard({
   const fmt = (book.ebook_format ?? "epub").toUpperCase();
   const [menuOpen, setMenuOpen] = useState(false);
   return (
-    <div className="relative rounded-xl overflow-hidden border border-zinc-800/80 bg-zinc-950 hover:border-violet-500/60 transition-all">
+    <div className="relative rounded-xl overflow-hidden border border-zinc-800/80 bg-zinc-950 hover:border-tint-500/60 transition-all">
     <button
       type="button"
       onClick={onClick}
@@ -299,7 +272,7 @@ function BookCard({
         </div>
         {pct > 0 && (
           <div className="absolute bottom-0 inset-x-0 h-1.5 bg-zinc-800">
-            <div className="h-full bg-violet-500" style={{ width: `${pct}%` }} />
+            <div className="h-full bg-tint-500" style={{ width: `${pct}%` }} />
           </div>
         )}
       </div>
@@ -341,7 +314,7 @@ function BookCard({
         )}
         {menuOpen && !activeShelfId && (
           <div className="absolute right-0 mt-1 w-44 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-xl z-10">
-            {shelves.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">Create a shelf first</div>}
+            {shelves.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">No shelves yet</div>}
             {shelves.map((s) => (
               <button
                 key={s.id}
@@ -380,7 +353,6 @@ function ReadingGoalsCard() {
       <div className="flex items-center gap-2 text-sm font-semibold">
         <Target className="h-4 w-4" /> Reading goals
       </div>
-      {goalsQuery.data?.length === 0 && <p className="text-xs text-muted-foreground">No goals yet — set one below.</p>}
       {goalsQuery.data?.map((g) => {
         const pct = Math.min(100, Math.round((g.current / g.target) * 100));
         return (
@@ -408,7 +380,7 @@ function ReadingGoalsCard() {
               </button>
             </div>
             <div className="h-1.5 rounded bg-zinc-800">
-              <div className="h-full rounded bg-violet-500" style={{ width: `${pct}%` }} />
+              <div className="h-full rounded bg-tint-500" style={{ width: `${pct}%` }} />
             </div>
           </div>
         );
@@ -471,7 +443,7 @@ function SeriesProgressCard({
       <div className="flex items-center gap-2 text-sm font-semibold">
         <BookOpen className="h-4 w-4" /> Series
       </div>
-      {seriesQuery.data?.length === 0 && <p className="text-xs text-muted-foreground">No series detected yet.</p>}
+      {seriesQuery.data?.length === 0 && <p className="text-xs text-muted-foreground">No series yet.</p>}
       {seriesQuery.data?.map((s) => {
         const next = books.find((b) => b.id === s.next_item_id);
         const pct = Math.round((s.completed_items / Math.max(1, s.total_items)) * 100);
@@ -495,7 +467,7 @@ function SeriesProgressCard({
             {s.next_item_title && (
               <button
                 type="button"
-                className="text-xs text-violet-300 hover:underline disabled:opacity-50"
+                className="text-xs text-tint-300 hover:underline disabled:opacity-50"
                 disabled={!next}
                 onClick={() => next && onOpenBook(next)}
                 data-testid={`series-next-${s.series_name}`}

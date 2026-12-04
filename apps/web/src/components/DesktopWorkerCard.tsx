@@ -49,7 +49,7 @@ export function DesktopWorkerCard() {
     <Card data-testid="desktop-worker-card">
       <CardHeader>
         <CardTitle className="text-sm flex items-center gap-2">
-          <MonitorCog className="h-4 w-4" /> This computer's worker
+          <MonitorCog className="h-4 w-4" /> This computer
           {s && (
             <Badge variant={s.worker_running ? "success" : "outline"}>{s.worker_running ? "running" : "stopped"}</Badge>
           )}
@@ -89,7 +89,7 @@ export function DesktopWorkerCard() {
                   onChange={(e) => void act("Saved", () => api.setAutostart(e.target.checked))}
                   data-testid="desktop-autostart"
                 />
-                Start at login (in the tray)
+                Start at login
               </label>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -103,9 +103,6 @@ export function DesktopWorkerCard() {
                 <FolderOpen className="h-3.5 w-3.5" /> Open data folder
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Closing the window keeps the worker running in the menu bar / system tray. Quit from the tray to stop it.
-            </p>
           </>
         )}
       </CardContent>

@@ -123,11 +123,11 @@ export function IdentifyModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
       <Card className="w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden border-zinc-800 bg-zinc-950">
         <div className="flex items-center justify-between border-b border-border p-4">
           <div>
-            <h2 className="text-base font-semibold">Identify Media</h2>
+            <h2 className="text-base font-semibold">Identify</h2>
             <p className="text-xs text-muted-foreground truncate max-w-lg">{filename}</p>
           </div>
           <Button variant="ghost" size="icon" onClick={onClose}>
@@ -227,9 +227,7 @@ export function IdentifyModal({
                   {cand.year && <Badge variant="secondary">{cand.year}</Badge>}
                   <Badge variant="outline">{cand.provider.toUpperCase()}</Badge>
                 </div>
-                <p className="text-xs text-muted-foreground line-clamp-3">
-                  {cand.overview || "No description available."}
-                </p>
+                {cand.overview && <p className="text-xs text-muted-foreground line-clamp-3">{cand.overview}</p>}
               </div>
             </button>
           ))}

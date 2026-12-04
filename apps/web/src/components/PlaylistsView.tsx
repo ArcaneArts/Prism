@@ -44,8 +44,7 @@ export function PlaylistsView() {
 
   return (
     <div className="space-y-4" data-testid="playlists-view">
-      <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold">Playlists</h2>
+      <div className="flex items-center justify-end">
         <Button size="sm" onClick={() => setCreating((c) => !c)} data-testid="new-playlist-btn">
           {creating ? <X className="h-4 w-4" /> : <ListMusic className="h-4 w-4" />}
           {creating ? "Cancel" : "New playlist"}

@@ -133,14 +133,11 @@ export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProp
 
       {/* Portaled: the header's backdrop-filter would otherwise contain these fixed overlays. */}
       {target && createPortal(
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
           <Card className="w-full max-w-sm p-5 space-y-3 bg-zinc-950 border-zinc-800" data-testid="profile-unlock-dialog">
             <h3 className="font-semibold">
               Switch to {target.profile?.name ?? displayName}
             </h3>
-            <p className="text-xs text-muted-foreground">
-              {target.needs === "pin" ? "Enter this profile's PIN." : "Enter the account password to leave this profile."}
-            </p>
             <form
               className="space-y-3"
               onSubmit={(e) => {
@@ -155,6 +152,7 @@ export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProp
               <Input
                 type="password"
                 inputMode={target.needs === "pin" ? "numeric" : undefined}
+                placeholder={target.needs === "pin" ? "PIN" : "Account password"}
                 autoFocus
                 value={secret}
                 onChange={(e) => setSecret(e.target.value)}
@@ -195,7 +193,7 @@ function ManageProfilesDialog({ profiles, onClose }: { profiles: ProfileDto[]; o
   const refresh = () => qc.invalidateQueries({ queryKey: ["profiles"] });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <Card className="w-full max-w-md p-5 space-y-4 bg-zinc-950 border-zinc-800" data-testid="profiles-dialog">
         <div className="flex items-center justify-between">
           <h3 className="font-semibold">Profiles</h3>

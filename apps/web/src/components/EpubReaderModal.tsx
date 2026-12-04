@@ -292,7 +292,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100"
+      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
       data-testid="epub-reader-modal"
     >
       {/* Top Toolbar */}
@@ -302,7 +302,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
             size="icon"
             variant={showToc ? "secondary" : "ghost"}
             onClick={() => setShowToc(!showToc)}
-            title="Table of Contents"
+            title="Contents"
             data-testid="epub-toc-btn"
           >
             <List className="h-4 w-4" />
@@ -357,7 +357,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
             size="icon"
             variant={showTypography ? "secondary" : "ghost"}
             onClick={() => setShowTypography(!showTypography)}
-            title="Typography & Theme"
+            title="Appearance"
             data-testid="epub-typography-btn"
           >
             <Type className="h-4 w-4" />
@@ -430,7 +430,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
         {showToc && parsed && (
           <aside className="w-64 border-r border-zinc-800 bg-zinc-950 overflow-y-auto p-3 space-y-1 shrink-0">
             <h3 className="text-xs font-semibold uppercase text-muted-foreground px-2 pb-1">
-              Table of Contents
+              Contents
             </h3>
             {parsed.toc.map((entry, idx) => (
               <button
@@ -442,7 +442,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
                 }}
                 className={`w-full text-left px-2 py-1.5 rounded text-sm truncate ${
                   entry.chapterIndex === chapterIdx
-                    ? "bg-violet-950/60 text-violet-200 font-medium"
+                    ? "bg-tint-950/60 text-tint-200 font-medium"
                     : "hover:bg-zinc-900"
                 }`}
               >
@@ -455,7 +455,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
         {showSearch && parsed && (
           <aside className="w-72 border-r border-zinc-800 bg-zinc-950 overflow-y-auto p-3 space-y-2 shrink-0">
             <Input
-              placeholder="Search inside book..."
+              placeholder="Search this book"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               data-testid="epub-search-input"
@@ -471,7 +471,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
                   }}
                   className="w-full text-left p-2 rounded border border-zinc-800 hover:bg-zinc-900 text-xs space-y-0.5"
                 >
-                  <div className="font-semibold text-violet-300">{h.title}</div>
+                  <div className="font-semibold text-tint-300">{h.title}</div>
                   <div className="text-muted-foreground line-clamp-2">...{h.snippet}...</div>
                 </button>
               ))}
@@ -494,7 +494,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
             </div>
           ) : !parsed ? (
             <div className="text-center text-sm opacity-60 pt-16">
-              Loading & decrypting EPUB...
+              Loading…
             </div>
           ) : layout === "scroll" ? (
             <div

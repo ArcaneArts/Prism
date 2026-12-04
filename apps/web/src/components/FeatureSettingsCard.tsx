@@ -28,7 +28,7 @@ const FLAGS: { key: FlagKey; testid: string; label: string; hint: string }[] = [
   {
     key: "intro_detection_enabled",
     testid: "feature-intro-toggle",
-    label: "Intro / credits detection",
+    label: "Intro and credits detection",
     hint: "Chapter markers and cross-episode audio matching for Skip Intro / Skip Credits.",
   },
   {
@@ -76,7 +76,7 @@ export function FeatureSettingsCard() {
     <Card data-testid="feature-settings-card">
       <CardHeader>
         <CardTitle className="text-sm flex items-center gap-2">
-          <Fingerprint className="h-4 w-4" /> Analysis & identification helpers
+          <Fingerprint className="h-4 w-4" /> Analysis
           {message && <Badge variant="success">{message}</Badge>}
         </CardTitle>
       </CardHeader>
@@ -87,10 +87,9 @@ export function FeatureSettingsCard() {
           <>
             <div className="grid gap-3 md:grid-cols-2">
               {FLAGS.map((f) => (
-                <label key={f.key} className="flex items-start gap-2 text-sm">
+                <label key={f.key} className="flex items-center gap-2 text-sm" title={f.hint}>
                   <input
                     type="checkbox"
-                    className="mt-1"
                     checked={Boolean(settings[f.key])}
                     onChange={(e) => {
                       // Optimistic, so the toggle reflects the click immediately.
@@ -99,10 +98,7 @@ export function FeatureSettingsCard() {
                     }}
                     data-testid={f.testid}
                   />
-                  <span>
-                    <span className="font-medium">{f.label}</span>
-                    <span className="block text-xs text-muted-foreground">{f.hint}</span>
-                  </span>
+                  <span className="font-medium">{f.label}</span>
                 </label>
               ))}
             </div>
@@ -127,7 +123,7 @@ export function FeatureSettingsCard() {
                 />
               </label>
               <label className="text-xs space-y-1">
-                <span className="text-muted-foreground">AcoustID base URL (blank = api.acoustid.org)</span>
+                <span className="text-muted-foreground">AcoustID base URL</span>
                 <Input
                   placeholder="https://api.acoustid.org"
                   value={baseUrl}
@@ -157,7 +153,6 @@ export function FeatureSettingsCard() {
               >
                 Analyze library now
               </Button>
-              <span className="text-xs text-muted-foreground">Analysis only reads your files; nothing is moved or modified.</span>
             </div>
           </>
         )}

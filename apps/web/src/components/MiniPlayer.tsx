@@ -352,10 +352,13 @@ export function MiniPlayer() {
         }}
       />
 
-      {/* Expandable Now Playing Sheet */}
       {expanded && (
         <div
-          className="fixed inset-x-0 bottom-20 top-14 z-30 bg-zinc-950/95 backdrop-blur-lg border-t border-zinc-800 overflow-y-auto p-6"
+          className="fixed inset-x-0 z-30 bg-zinc-950/95 backdrop-blur-lg border-t border-zinc-800 overflow-y-auto p-4 md:p-6"
+          style={{
+            top: "calc(3.5rem + env(safe-area-inset-top))",
+            bottom: "calc(5rem + var(--prism-bottom-bar, 0px))",
+          }}
           data-testid="now-playing-sheet"
         >
           <div className="mx-auto max-w-5xl grid md:grid-cols-2 gap-6">
@@ -439,7 +442,7 @@ export function MiniPlayer() {
                     variant={sleepEndOfChapter ? "default" : "outline"}
                     onClick={() => setSleepEndOfChapter(!sleepEndOfChapter)}
                   >
-                    End of Chapter
+                    End of chapter
                   </Button>
                 )}
               </div>
@@ -470,7 +473,7 @@ export function MiniPlayer() {
                         onClick={() => requestSeekMs(ch.start_ms)}
                         className={`w-full flex items-center justify-between py-2 px-2 text-left text-sm rounded ${
                           activeChapter?.id === ch.id
-                            ? "bg-violet-950/60 text-violet-200 font-medium"
+                            ? "bg-tint-950/60 text-tint-200 font-medium"
                             : "hover:bg-zinc-800/60"
                         }`}
                       >
@@ -490,7 +493,7 @@ export function MiniPlayer() {
               {lrcLines.length > 0 && (
                 <Card className="p-4 space-y-2 bg-zinc-900/60" data-testid="synced-lyrics-panel">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Synced Lyrics
+                    Lyrics
                   </h3>
                   <div className="max-h-56 overflow-y-auto space-y-1.5">
                     {lrcLines.map((line, i) => (
@@ -500,7 +503,7 @@ export function MiniPlayer() {
                         onClick={() => requestSeekMs(line.timeMs)}
                         className={`block w-full text-left text-sm transition-colors ${
                           i === activeLyricIdx
-                            ? "text-violet-300 font-semibold"
+                            ? "text-tint-300 font-semibold"
                             : "text-zinc-400 hover:text-zinc-200"
                         }`}
                       >
@@ -515,13 +518,14 @@ export function MiniPlayer() {
         </div>
       )}
 
-      {/* Persistent Bottom Mini-Player Bar */}
+      {/* Sits on top of the phone tab bar when there is one. */}
       <div
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-zinc-800 bg-zinc-950/95 backdrop-blur-md"
+        className="fixed inset-x-0 z-40 border-t border-zinc-800 bg-zinc-950/95 backdrop-blur-md"
+        style={{ bottom: "var(--prism-bottom-bar, 0px)" }}
         data-testid="mini-player"
       >
         <div className="h-1 w-full bg-zinc-800">
-          <div className="h-full bg-violet-500 transition-all" style={{ width: `${pct}%` }} />
+          <div className="h-full bg-tint-500 transition-all" style={{ width: `${pct}%` }} />
         </div>
         <div className="mx-auto max-w-7xl px-4 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -608,7 +612,7 @@ export function MiniPlayer() {
               variant="ghost"
               className="h-8 w-8"
               onClick={() => setExpanded(!expanded)}
-              title="Expand Now Playing"
+              title="Now playing"
               data-testid="mini-player-expand"
             >
               {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}

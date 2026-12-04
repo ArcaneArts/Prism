@@ -42,7 +42,7 @@ export function CollectionsRow({ collections, movies, canEdit, onPlay, onOpenSer
               data-count={c.item_count}
               className="text-left rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900/70 hover:border-primary/70 transition-colors"
             >
-              <div className="aspect-[2/3] w-full bg-gradient-to-br from-violet-950 to-zinc-900 flex items-center justify-center">
+              <div className="aspect-[2/3] w-full bg-gradient-to-br from-tint-950 to-zinc-900 flex items-center justify-center">
                 {c.poster_artifact_id ? (
                   <img
                     src={prismClient.absoluteUrl(`/api/v1/artifacts/${c.poster_artifact_id}`)}
@@ -50,7 +50,7 @@ export function CollectionsRow({ collections, movies, canEdit, onPlay, onOpenSer
                     className="h-full w-full object-cover"
                   />
                 ) : (
-                  <Layers className="h-10 w-10 text-violet-300/60" />
+                  <Layers className="h-10 w-10 text-tint-300/60" />
                 )}
               </div>
               <div className="p-2.5">
@@ -97,7 +97,7 @@ function CollectionSheet({
   const [error, setError] = useState<string | null>(null);
   const detail = q.data;
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
       <Card className="w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800" data-testid="collection-modal">
         <div className="flex items-center justify-between border-b border-border p-4">
           <div className="min-w-0">
@@ -159,7 +159,7 @@ function NewCollectionDialog({ movies, onClose }: { movies: MediaItemSummaryDto[
   const [picked, setPicked] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <Card className="w-full max-w-md p-5 space-y-3 bg-zinc-950 border-zinc-800" data-testid="new-collection-dialog">
         <h3 className="font-semibold">New collection</h3>
         <Input placeholder="Collection name" value={name} onChange={(e) => setName(e.target.value)} data-testid="new-collection-name" />

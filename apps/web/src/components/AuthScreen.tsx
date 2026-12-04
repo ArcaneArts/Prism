@@ -62,15 +62,10 @@ export function AuthScreen() {
             </CardTitle>
             {infoQuery.data && (
               <Badge variant={isBootstrap ? "warning" : "success"}>
-                {isBootstrap ? "First-Run Setup" : infoQuery.data.display_name}
+                {isBootstrap ? "First-run setup" : infoQuery.data.display_name}
               </Badge>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">
-            {isBootstrap
-              ? "Create the owner administrator account for this Prism Worker."
-              : "Sign in to your Prism Worker."}
-          </p>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="space-y-1.5">
@@ -102,7 +97,7 @@ export function AuthScreen() {
             {isBootstrap && (
               <div className="space-y-1">
                 <label className="text-xs font-medium text-muted-foreground">
-                  Worker Name
+                  Worker name
                 </label>
                 <Input
                   value={workerName}
@@ -123,7 +118,7 @@ export function AuthScreen() {
             {isBootstrap && (
               <div className="space-y-1">
                 <label className="text-xs font-medium text-muted-foreground">
-                  Display Name
+                  Display name
                 </label>
                 <Input
                   value={displayName}

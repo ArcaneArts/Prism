@@ -6,7 +6,7 @@ import { prismClient } from "../lib/store";
 import { DesktopWorkerCard } from "./DesktopWorkerCard";
 import { FeatureSettingsCard } from "./FeatureSettingsCard";
 
-export function AdminTab() {
+export function AdminTab({ section }: { section: string }) {
   const qc = useQueryClient();
   const [tmdbKey, setTmdbKey] = useState("");
   const [relayUrl, setRelayUrl] = useState("");
@@ -71,7 +71,7 @@ export function AdminTab() {
       tmdb_api_key: tmdbKey,
     });
     setTmdbKey("");
-    setNotice("TMDB API key saved.");
+    setNotice("TMDB key saved");
     await qc.invalidateQueries({ queryKey: ["admin-providers"] });
   }
 
@@ -83,7 +83,7 @@ export function AdminTab() {
       worker_secret: relaySecret || null,
       connected: false,
     });
-    setNotice("Relay settings updated.");
+    setNotice("Relay saved");
     await qc.invalidateQueries({ queryKey: ["admin-relay"] });
   }
 
@@ -99,7 +99,7 @@ export function AdminTab() {
       path_style: true,
       presign_public_endpoint_url: null,
     });
-    setNotice("S3 storage connection created.");
+    setNotice("Connection added");
     await qc.invalidateQueries({ queryKey: ["admin-conns"] });
   }
 
@@ -118,7 +118,7 @@ export function AdminTab() {
     });
     setSrcName("");
     setSrcRoot("");
-    setNotice("Source created.");
+    setNotice("Source added");
     await qc.invalidateQueries({ queryKey: ["admin-sources"] });
   }
 
@@ -140,7 +140,7 @@ export function AdminTab() {
     });
     setLibName("");
     setLibSourceIds([]);
-    setNotice("Library created and scan queued.");
+    setNotice("Library created; scanning");
     await qc.invalidateQueries({ queryKey: ["libraries"] });
     await qc.invalidateQueries({ queryKey: ["pending"] });
     await qc.invalidateQueries({ queryKey: ["watch-home"] });
@@ -158,37 +158,38 @@ export function AdminTab() {
     });
     setNewUsername("");
     setNewPassword("");
-    setNotice("User created.");
+    setNotice("User added");
     await qc.invalidateQueries({ queryKey: ["admin-users"] });
   }
 
   return (
     <div className="space-y-6" data-testid="admin-tab">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-bold">Worker Admin Console</h1>
-        {notice && <Badge variant="success">{notice}</Badge>}
-      </div>
+      {notice && (
+        <div className="flex justify-end">
+          <Badge variant="success">{notice}</Badge>
+        </div>
+      )}
 
-      <DesktopWorkerCard />
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* TMDB & Relay Settings */}
+      {section === "settings" && (
+        <>
+          <DesktopWorkerCard />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">Metadata & Optional 1:1 Relay</CardTitle>
+            <CardTitle className="text-sm">Metadata</CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="space-y-3">
             <form onSubmit={saveTmdb} className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium">TMDB API Key</label>
+                <label className="text-xs font-medium">TMDB API key</label>
                 <Badge variant={provQ.data?.tmdb_configured ? "success" : "warning"}>
-                  {provQ.data?.tmdb_configured ? "Configured" : "Not Set"}
+                  {provQ.data?.tmdb_configured ? "Configured" : "Not set"}
                 </Badge>
               </div>
               <div className="flex gap-2">
                 <Input
                   type="password"
-                  placeholder="Enter TMDB v3 key or v4 token"
+                  placeholder="API key or read access token"
                   value={tmdbKey}
                   onChange={(e) => setTmdbKey(e.target.value)}
                   data-testid="admin-tmdb-input"
@@ -199,11 +200,18 @@ export function AdminTab() {
               </div>
             </form>
 
-            <form onSubmit={saveRelay} className="space-y-2 pt-2 border-t border-border">
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Relay</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <form onSubmit={saveRelay} className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium">Optional 1:1 Relay</label>
+                <label className="text-xs font-medium">Relay URL</label>
                 <Badge variant={relayQ.data?.enabled ? "default" : "outline"}>
-                  {relayQ.data?.enabled ? "Enabled" : "Direct Only"}
+                  {relayQ.data?.enabled ? "On" : "Off"}
                 </Badge>
               </div>
               <Input
@@ -214,7 +222,7 @@ export function AdminTab() {
               <div className="flex gap-2 items-center">
                 <Input
                   type="password"
-                  placeholder="Shared worker relay secret"
+                  placeholder="Relay secret"
                   value={relaySecret}
                   onChange={(e) => setRelaySecret(e.target.value)}
                 />
@@ -233,71 +241,22 @@ export function AdminTab() {
             </form>
           </CardContent>
         </Card>
+          </div>
+          <FeatureSettingsCard />
+        </>
+      )}
 
-        {/* S3 Storage Connections */}
+      {section === "storage" && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">S3 Storage Connections</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <form onSubmit={createConn} className="grid grid-cols-2 gap-2">
-              <Input placeholder="Name" value={connName} onChange={(e) => setConnName(e.target.value)} />
-              <Input placeholder="Bucket" value={connBucket} onChange={(e) => setConnBucket(e.target.value)} />
-              <Input
-                className="col-span-2"
-                placeholder="Endpoint URL (e.g. http://127.0.0.1:9000)"
-                value={connEndpoint}
-                onChange={(e) => setConnEndpoint(e.target.value)}
-              />
-              <Input placeholder="Access Key" value={connAccess} onChange={(e) => setConnAccess(e.target.value)} />
-              <Input
-                type="password"
-                placeholder="Secret Key"
-                value={connSecret}
-                onChange={(e) => setConnSecret(e.target.value)}
-              />
-              <Button type="submit" size="sm" className="col-span-2">
-                Add S3 Connection
-              </Button>
-            </form>
-            <div className="space-y-1.5">
-              {connsQ.data?.map((c) => (
-                <div key={c.id} className="flex items-center justify-between text-xs border border-border rounded p-2">
-                  <span>
-                    <strong>{c.name}</strong> · {c.bucket}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      const res = await prismClient.testStorageConnection(c.id);
-                      setNotice(res.message);
-                      setCorsPreview(JSON.stringify(res.recommended_cors_json, null, 2));
-                    }}
-                  >
-                    Test & CORS
-                  </Button>
-                </div>
-              ))}
-            </div>
-            {corsPreview && (
-              <pre className="text-[10px] bg-zinc-900 p-2 rounded overflow-x-auto max-h-32">
-                {corsPreview}
-              </pre>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Sources */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm">Sources (Local Folders & S3 Prefixes)</CardTitle>
+            <CardTitle className="text-sm">Sources</CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
             <form onSubmit={createSource} className="space-y-2">
               <div className="flex gap-2">
                 <Input
-                  placeholder="Source Name"
+                  placeholder="Name"
                   value={srcName}
                   onChange={(e) => setSrcName(e.target.value)}
                   required
@@ -308,8 +267,8 @@ export function AdminTab() {
                   value={srcDriver}
                   onChange={(e) => setSrcDriver(e.target.value as "local_fs" | "s3")}
                 >
-                  <option value="local_fs">Local Folder</option>
-                  <option value="s3">S3 Prefix</option>
+                  <option value="local_fs">Folder</option>
+                  <option value="s3">S3 prefix</option>
                 </select>
               </div>
               {srcDriver === "s3" && (
@@ -331,7 +290,7 @@ export function AdminTab() {
                       checked={srcEncrypt}
                       onChange={(e) => setSrcEncrypt(e.target.checked)}
                     />
-                    Encrypt S3
+                    Encrypt
                   </label>
                 </div>
               )}
@@ -344,7 +303,7 @@ export function AdminTab() {
                   data-testid="admin-source-root"
                 />
                 <Button type="submit" size="sm" data-testid="admin-source-submit">
-                  Add Source
+                  Add
                 </Button>
               </div>
             </form>
@@ -372,17 +331,72 @@ export function AdminTab() {
             </div>
           </CardContent>
         </Card>
-
-        {/* Libraries & Users */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">Libraries & Users</CardTitle>
+            <CardTitle className="text-sm">S3 connections</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <form onSubmit={createConn} className="grid grid-cols-2 gap-2">
+              <Input placeholder="Name" value={connName} onChange={(e) => setConnName(e.target.value)} />
+              <Input placeholder="Bucket" value={connBucket} onChange={(e) => setConnBucket(e.target.value)} />
+              <Input
+                className="col-span-2"
+                placeholder="Endpoint URL"
+                value={connEndpoint}
+                onChange={(e) => setConnEndpoint(e.target.value)}
+              />
+              <Input placeholder="Access key" value={connAccess} onChange={(e) => setConnAccess(e.target.value)} />
+              <Input
+                type="password"
+                placeholder="Secret key"
+                value={connSecret}
+                onChange={(e) => setConnSecret(e.target.value)}
+              />
+              <Button type="submit" size="sm" className="col-span-2">
+                Add connection
+              </Button>
+            </form>
+            <div className="space-y-1.5">
+              {connsQ.data?.map((c) => (
+                <div key={c.id} className="flex items-center justify-between text-xs border border-border rounded p-2">
+                  <span>
+                    <strong>{c.name}</strong> · {c.bucket}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      const res = await prismClient.testStorageConnection(c.id);
+                      setNotice(res.message);
+                      setCorsPreview(JSON.stringify(res.recommended_cors_json, null, 2));
+                    }}
+                  >
+                    Test
+                  </Button>
+                </div>
+              ))}
+            </div>
+            {corsPreview && (
+              <pre className="text-[10px] bg-zinc-900 p-2 rounded overflow-x-auto max-h-32">
+                {corsPreview}
+              </pre>
+            )}
+          </CardContent>
+        </Card>
+        </div>
+      )}
+
+      {section === "libraries" && (
+        <div className="max-w-2xl">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Libraries</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <form onSubmit={createLib} className="space-y-2">
               <div className="flex gap-2">
                 <Input
-                  placeholder="Library Name"
+                  placeholder="Name"
                   value={libName}
                   onChange={(e) => setLibName(e.target.value)}
                   required
@@ -395,7 +409,7 @@ export function AdminTab() {
                 >
                   <option value="mixed">Mixed</option>
                   <option value="movies">Movies</option>
-                  <option value="tv">TV Shows</option>
+                  <option value="tv">TV shows</option>
                 </select>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -415,15 +429,47 @@ export function AdminTab() {
                 ))}
               </div>
               <Button type="submit" size="sm" data-testid="admin-lib-submit">
-                Create Library
+                Create library
               </Button>
             </form>
 
-            <div className="pt-3 border-t border-border space-y-2">
+            <div className="space-y-1.5">
+              {libsQ.data?.map((l) => (
+                <div key={l.id} className="flex items-center justify-between text-xs border border-border rounded p-2">
+                  <span>
+                    <strong>{l.name}</strong> · {l.content_type}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      await prismClient.scanLibrary(l.id);
+                      setNotice(`Scanning ${l.name}`);
+                      await qc.invalidateQueries({ queryKey: ["pending"] });
+                    }}
+                  >
+                    <RefreshCw className="h-3 w-3" /> Scan
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+        </div>
+      )}
+
+      {section === "users" && (
+        <div className="max-w-2xl">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Users</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="space-y-2">
               <form onSubmit={createUser} className="flex flex-wrap gap-2 items-center">
                 <Input
                   className="flex-1 min-w-[120px]"
-                  placeholder="New username"
+                  placeholder="Username"
                   value={newUsername}
                   onChange={(e) => setNewUsername(e.target.value)}
                   required
@@ -446,7 +492,7 @@ export function AdminTab() {
                   Admin
                 </label>
                 <Button type="submit" size="sm">
-                  Add User
+                  Add user
                 </Button>
               </form>
               <div className="space-y-1">
@@ -472,10 +518,10 @@ export function AdminTab() {
                                 can_download: true,
                               })),
                             });
-                            setNotice(`Granted Read access on all libraries to ${u.username}.`);
+                            setNotice(`${u.username} can read all libraries`);
                           }}
                         >
-                          Grant All Read
+                          Grant read access
                         </Button>
                       )}
                     </div>
@@ -485,9 +531,8 @@ export function AdminTab() {
             </div>
           </CardContent>
         </Card>
-      </div>
-
-      <FeatureSettingsCard />
+        </div>
+      )}
     </div>
   );
 }

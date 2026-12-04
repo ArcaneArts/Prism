@@ -26,6 +26,15 @@ TINY_PNG = bytes([
 ])
 
 
+def go(page, mode, section=None):
+    """Opens a mode from the top-left mode menu, then (optionally) one of its sections."""
+    page.get_by_test_id("mode-switch").click()
+    page.get_by_test_id(f"nav-{mode}").click()
+    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
+    if section:
+        page.get_by_test_id(f"{mode}-sub-{section}").click()
+
+
 def pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -199,22 +208,24 @@ def main():
             page.get_by_test_id("watch-tab").wait_for(timeout=10000)
 
             # 2. Configure TMDB key, Local Mixed Source & Library via Admin Console
-            page.get_by_test_id("nav-admin").click()
+            go(page, "admin", "settings")
             page.get_by_test_id("admin-tmdb-input").fill("mock-tmdb-key")
             page.get_by_test_id("admin-tmdb-save").click()
             page.get_by_text("Configured").wait_for(timeout=5000)
 
+            page.get_by_test_id("admin-sub-storage").click()
             page.get_by_test_id("admin-source-name").fill("Local Mixed")
             page.get_by_test_id("admin-source-root").fill(str(media_dir))
             page.get_by_test_id("admin-source-submit").click()
             page.get_by_text("Local Mixed").first.wait_for(timeout=5000)
 
+            page.get_by_test_id("admin-sub-libraries").click()
             page.get_by_test_id("admin-lib-name").fill("Everything")
             page.locator("label", has_text="Local Mixed").locator("input[type=checkbox]").check()
             page.get_by_test_id("admin-lib-submit").click()
 
             # 3. Switch to Watch tab and verify auto-identified Movies & TV Shows appear!
-            page.get_by_test_id("nav-watch").click()
+            go(page, "watch", "home")
             page.get_by_test_id("media-card-Big Buck Bunny").wait_for(timeout=15000)
             page.get_by_test_id("media-card-Sherlock Holmes").wait_for(timeout=15000)
 
@@ -225,7 +236,7 @@ def main():
             page.get_by_test_id("close-player-btn").click()
 
             # 5. Open Pending tab -> verify mystery_clip_01.mp4 is listed -> manually identify via cover-art modal!
-            page.get_by_test_id("nav-pending").click()
+            go(page, "import", "pending")
             page.get_by_test_id("pending-row-mystery_clip_01.mp4").wait_for(timeout=10000)
             page.get_by_test_id("pending-identify-mystery_clip_01.mp4").click()
             page.get_by_test_id("identify-search-input").fill("Night of the Living Dead")
@@ -233,11 +244,11 @@ def main():
             page.get_by_test_id("identify-result-10331").click()
 
             # Verify Night of the Living Dead now appears in Watch!
-            page.get_by_test_id("nav-watch").click()
+            go(page, "watch", "home")
             page.get_by_test_id("media-card-Night of the Living Dead").wait_for(timeout=10000)
 
             # 6. Open Import All -> select mystery_clip_01.mp4 -> verify warning banner -> resolve -> upload!
-            page.get_by_test_id("nav-import").click()
+            go(page, "import", "upload")
             page.get_by_test_id("import-file-input").set_input_files(
                 str(media_dir / "Unsorted/mystery_clip_01.mp4")
             )

@@ -46,14 +46,7 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
 
   return (
     <div className="space-y-4" data-testid="pending-tab">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-bold">Pending Processing & Uncategorized</h1>
-          <p className="text-xs text-muted-foreground">
-            Files are playable immediately by filename while background identification runs. Prism
-            never moves or renames your source files.
-          </p>
-        </div>
+      <div className="flex items-center justify-end">
         <Button size="sm" variant="outline" onClick={() => pendingQuery.refetch()} data-testid="pending-refresh-btn">
           Refresh
         </Button>
@@ -61,7 +54,7 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
 
       {pendingQuery.data && pendingQuery.data.length === 0 ? (
         <Card className="p-8 text-center text-sm text-muted-foreground">
-          All discovered files have been categorized.
+          Nothing pending.
         </Card>
       ) : (
         <div className="space-y-2">
@@ -73,9 +66,9 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
             >
               <div className="flex items-center gap-3 min-w-0">
                 {obj.detected_kind === "audio" ? (
-                  <FileAudio className="h-5 w-5 text-violet-400 shrink-0" />
+                  <FileAudio className="h-5 w-5 text-tint-400 shrink-0" />
                 ) : (
-                  <FileVideo className="h-5 w-5 text-violet-400 shrink-0" />
+                  <FileVideo className="h-5 w-5 text-tint-400 shrink-0" />
                 )}
                 <div className="min-w-0">
                   <div className="font-medium text-sm truncate">{obj.filename}</div>

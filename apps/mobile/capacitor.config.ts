@@ -17,7 +17,8 @@ const config: CapacitorConfig = {
     ? { url: devServerUrl, cleartext: true, androidScheme: "https" }
     : { androidScheme: "https" },
   ios: {
-    contentInset: "automatic",
+    // The web UI pads itself with env(safe-area-inset-*) (viewport-fit=cover).
+    contentInset: "never",
     backgroundColor: "#09090b",
   },
   android: {

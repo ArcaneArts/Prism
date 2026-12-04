@@ -29,6 +29,15 @@ TINY_PNG = bytes([
 ])
 
 
+def go(page, mode, section=None):
+    """Opens a mode from the top-left mode menu, then (optionally) one of its sections."""
+    page.get_by_test_id("mode-switch").click()
+    page.get_by_test_id(f"nav-{mode}").click()
+    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
+    if section:
+        page.get_by_test_id(f"{mode}-sub-{section}").click()
+
+
 def pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -456,7 +465,7 @@ def main():
             print("[ok] Watch Video Podcast opened and minimized cleanly to persistent MiniPlayer")
 
             # B. LISTEN TAB: Verify Music + Synced Lyrics + Speed + Audiobooks w/ Chapters + Audio Podcasts!
-            page.get_by_test_id("nav-listen").click()
+            go(page, "listen", "music")
             page.get_by_test_id("listen-tab").wait_for(timeout=8000)
             page.get_by_test_id("track-row-Moonlight Sonata").wait_for(timeout=8000)
             page.get_by_test_id("track-row-Moonlight Sonata").locator("button").first.click()
@@ -478,7 +487,7 @@ def main():
             print("[ok] Listen Tab verified (Music + synced .lrc lyrics + 1.5x speed + 2-chapter Audiobook + Audio Podcast)")
 
             # C. READ TAB: Verify EPUB 3 Reader (chapters + navigation) & local PDF Reader (3 pages)!
-            page.get_by_test_id("nav-read").click()
+            go(page, "read", "library")
             page.get_by_test_id("read-tab").wait_for(timeout=8000)
             page.get_by_test_id("book-card-A Tale of Prism").click()
             page.get_by_test_id("epub-reader-modal").wait_for(timeout=8000)
@@ -495,7 +504,7 @@ def main():
             print("[ok] Read Tab EPUB 3 reader verified (multi-chapter navigation & CFI sync)")
 
             # D. UNIFIED 6-TYPE IMPORT ALL: Stage FLAC + misnamed mystery_book.pdf -> manual OpenLibrary match -> Encrypted S3 Upload!
-            page.get_by_test_id("nav-import").click()
+            go(page, "import", "upload")
             page.get_by_test_id("import-file-input").set_input_files([
                 str(upload_dir / "02 - Moonlight Sonata.flac"),
                 str(upload_dir / "mystery_book.pdf"),
@@ -541,7 +550,7 @@ def main():
             # E0. DIRECT ENCRYPTED S3 VIDEO (Watch): WebCrypto-decrypted from presigned MinIO URL.
             minio_requests.clear()
             worker_stream_requests.clear()
-            page.get_by_test_id("nav-watch").click()
+            go(page, "watch", "home")
             page.get_by_test_id("media-card-Elephants Dream").wait_for(timeout=10_000)
             page.get_by_test_id("media-card-Elephants Dream").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
@@ -568,7 +577,7 @@ def main():
             # E1. DIRECT ENCRYPTED S3 AUDIO (Listen): persistent MiniPlayer plays the decrypted FLAC.
             minio_requests.clear()
             worker_stream_requests.clear()
-            page.get_by_test_id("nav-listen").click()
+            go(page, "listen", "music")
             page.get_by_test_id("listen-sub-music").click()
             page.get_by_test_id("track-row-Encrypted Nocturne").wait_for(timeout=10_000)
             page.get_by_test_id("track-row-Encrypted Nocturne").locator("button").first.click()
@@ -595,7 +604,7 @@ def main():
             # E2. DIRECT ENCRYPTED S3 EPUB (Read).
             minio_requests.clear()
             worker_stream_requests.clear()
-            page.get_by_test_id("nav-read").click()
+            go(page, "read", "library")
             page.get_by_test_id("book-card-The Encrypted Codex").wait_for(timeout=10_000)
             page.get_by_test_id("book-card-The Encrypted Codex").click()
             page.get_by_test_id("epub-reader-modal").wait_for(timeout=8000)
@@ -612,7 +621,7 @@ def main():
             # E. PROGRESSIVE RANGED ENCRYPTED-S3 PDF DIRECT READ (ZERO WORKER MEDIA BYTES!)
             minio_requests.clear()
             worker_stream_requests.clear()
-            page.get_by_test_id("nav-read").click()
+            go(page, "read", "library")
             page.get_by_test_id("book-card-Dune").wait_for(timeout=10_000)
             page.get_by_test_id("book-card-Dune").click()
             page.get_by_test_id("pdf-reader-modal").wait_for(timeout=10_000)
