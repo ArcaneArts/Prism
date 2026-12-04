@@ -6,8 +6,9 @@ Read this before building any list, grid or rail.
 Code: `packages/ui/src/components/list.tsx` (`List`, `ListRow`, `ListAvatarButton`) and
 `packages/ui/src/components/media.tsx` (`PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder`), all
 exported from `@prism/ui`. Tests: `packages/ui/src/__tests__/list.test.tsx` and `media.test.tsx`.
-Reference uses: `PendingTab.tsx` (tiles with actions), `ListenTab.tsx` (album cards above track
-tiles), `PlaylistsView.tsx` (clickable tiles, tiles with a play button).
+Reference uses: `components/PendingTab.tsx` (tiles with actions), `features/listen/MusicSection.tsx`
+(album cards above track tiles), `features/listen/playlists/PlaylistDetail.tsx` (tiles with a play
+button and reorder/remove actions).
 
 ## The rule
 
@@ -255,6 +256,22 @@ use `Card` with `divide-y` as a list container. That is the pattern this doc rep
   in `corner`, or in the detail dialog the card opens, which can use tiles.
 - Don't add a hover highlight to rows that do nothing when clicked.
 - Don't hard-code colors in avatars or highlights; they follow the section accent.
+
+## Where Prism is today
+
+| Screen | Tiles | Cards |
+| --- | --- | --- |
+| Import: pending, upload queue | Files with identify/remove actions; poster thumbnail as `leading` | — |
+| Listen: music | Tracks (`track-row-*`), with play, add-to-queue and add-to-playlist | Albums (`AudioCard`, text below) |
+| Listen: audiobooks, podcasts | Podcast episodes; the album and audiobook dialogs list tracks and chapters | Audiobooks and continue listening (text below) |
+| Listen: queue, playlists, stats | Queue entries, playlists, playlist entries, collaborators, smart preview, top artists/tracks, history | Stats numbers and ranked lists sit in `Card` surfaces |
+| Listen: now playing | Chapters (current one tinted), bookmarks | — (lyrics are plain lines, not tiles) |
+| Read: library | — | Books (`BookCard`, text below, poster shape) |
+| Read: progress | — | Goals and series are `Card` surfaces |
+| Readers | Contents and search hits (EPUB), notes & highlights (EPUB, PDF, audio bookmarks) | — |
+| Admin | Sources, libraries, users, settings | Forms in `Card` |
+
+`grep -rn "divide-y" apps/web/src/features` returns nothing.
 
 ## Checks
 

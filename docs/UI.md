@@ -56,6 +56,25 @@ Hooks in `@prism/ui`: `useEscape`, `useOutsidePointer`, `useScrollLock` (ref-cou
 dialogs are fine), `useReducedMotion`, `useLatest`, `useScrolled` (true once the window has
 scrolled; used to show a bar's scroll-edge effect only while content is under it).
 
+## Feature folders
+
+Each mode's screens live in `apps/web/src/features/<mode>/`, split into small components (aim for
+under ~300 lines a file). A folder's `index.ts` is its public surface; `App.tsx` and other
+features import from there, not from the files inside.
+
+| Folder | What's in it |
+| --- | --- |
+| `features/watch/` | In progress (Cycle 5): Watch still lives in `components/WatchTab.tsx` on main; the folder will hold `WatchTab`, `WatchHero`, `WatchCard`, `CollectionsRow`, `SeriesDialog`, `JoinPartyDialog` |
+| `features/listen/` | `ListenTab` (shell), `MusicSection`, `LibrarySections` (continue listening, audiobooks, podcasts, queue), `AudioCard`, `AlbumDialog`, `AudiobookDialog`, `StatsView`, `audio.ts` (queue item and cover helpers) |
+| `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
+| `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
+| `features/read/` | `ReadTab` (shell), `LibrarySection` (formats, shelves, grids), `ProgressSection`, `BookCard`, `ShelfDialogs` (new, delete), `ReadingGoals` (card and add-goal dialog), `SeriesProgressCard`, `read.ts` |
+| `features/read/readers/` | `BookReader` (picks EPUB or PDF), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`) |
+
+Shared pieces stay outside the features: `components/` (navigation, `LibraryFilter`, the video
+player, import and admin screens) and `lib/` (queries, stores, annotations, reading sessions).
+Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature import.
+
 ## Data layer
 
 All TanStack Query keys and domain hooks live in `apps/web/src/lib/queries.ts`.
@@ -145,13 +164,17 @@ and exposed through accent-aware, reduced-motion-aware, lazy wrappers in `apps/w
 
 | Component | Wrapper | Where used | Why |
 | --- | --- | --- | --- |
-| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Auth screen backdrop, Watch hero ambient layer | Gives a cinema-like moving light field derived from the active section `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
-| `depth-card-tw` | `TiltFeatureCard` (0 extra deps) | Featured/spotlight cards on Watch & Listen | Subtle 3D perspective tilt on pointer hover; disabled automatically on mobile/touch and reduced motion. |
-| `staggered-text-tw` | `HeroTitleReveal` (lazy `motion` chunk) | Watch hero title | Clean word-stagger headline reveal when featured media changes. |
-| `luminous-type-tw` | `LuminousHeading` (0 extra deps) | Auth wordmark, Listening Stats hero numbers | Drifting accent-tinted spotlight shimmer without adding any runtime dependency. |
+| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Watch hero ambient layer (lands with the Cycle 5 Watch folder) | Gives a cinema-like moving light field derived from the active section `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
+| `depth-card-tw` | `TiltFeatureCard` (0 extra deps) | Not used yet (meant for a featured card) | Subtle 3D perspective tilt on pointer hover; disabled automatically on mobile/touch and reduced motion. |
+| `staggered-text-tw` | `HeroTitleReveal` (lazy `motion` chunk) | Watch hero title (lands with the Cycle 5 Watch folder) | Clean word-stagger headline reveal when featured media changes. |
+| `luminous-type-tw` | `LuminousHeading` (0 extra deps) | Not used yet (meant for a display heading) | Drifting accent-tinted spotlight shimmer without adding any runtime dependency. |
 
 `<EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={...}>` in `App.tsx`
 is the single switch that pauses/unmounts ambient effects during playback, Watch Party, or reading.
+
+Listen and Read use no effects on purpose: their screens are lists, covers and widgets, and the
+readers must stay effect-free. Stat numbers and shelf names are also asserted as plain text by the
+E2E suites, which a split-letter text effect would break.
 
 ## Tests
 

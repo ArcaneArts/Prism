@@ -211,9 +211,14 @@ import { MediaGrid, PosterCard, Rail } from "@prism/ui";
   user-chosen and the art is borrowed.
 - **Watch video podcasts:** overlay. Episodes of one show share art, so they should be list tiles,
   or `text="below"` when browsing shows.
-- **Listen albums and audiobooks** (`AudioCard` in `ListenTab.tsx`) and **Read books** (`BookCard`
-  in `ReadTab.tsx`): hand-built cards with text below. They should move to
-  `PosterCard text="below"` so hover, focus, progress and spacing match.
+- **Listen albums, audiobooks and continue listening** (`AudioCard` in `features/listen/`):
+  `PosterCard text="below"`, square (audio covers are square). Albums show the artist with the year
+  as `meta`; audiobooks show the author and progress. Placeholder icon by kind.
+- **Read books** (`BookCard` in `features/read/`): `PosterCard text="below"`, poster shape (book
+  covers are portrait). Author below, read percentage as `meta`, progress on the cover's edge,
+  format/DRM badges top-left and the shelf menu top-right in `corner`.
+- **Tracks, podcast episodes, chapters, playlist entries, annotations:** list tiles, per "Beside the
+  art". Podcast shows have no card of their own yet; episodes are listed directly.
 
 ## Checks
 
