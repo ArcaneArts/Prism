@@ -456,7 +456,7 @@ def main():
         ], check=True, stdout=subprocess.DEVNULL)
         for _ in range(60):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{minio_port}/minio/health/live", timeout=2) as r:
+                with urllib.request.urlopen(f"http://127.0.0.1:{minio_port}/minio/health/ready", timeout=2) as r:
                     if r.status == 200:
                         break
             except Exception:
@@ -464,7 +464,15 @@ def main():
         else:
             raise RuntimeError("MinIO failed to start")
         bucket_name = "prism-p3-e2e-bucket"
-        sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", bucket_name, "prismminio", "prismminiosecret")
+        # MinIO can answer health checks a moment before its S3 API accepts requests (503).
+        for attempt in range(40):
+            try:
+                sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", bucket_name, "prismminio", "prismminiosecret")
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 503 or attempt == 39:
+                    raise
+                time.sleep(0.25)
 
         # 3. prism-worker with the embedded web UI.
         env = os.environ.copy()

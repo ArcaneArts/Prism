@@ -1,3 +1,4 @@
+pub mod cloud;
 pub mod driver;
 pub mod encrypted_s3;
 pub mod local;

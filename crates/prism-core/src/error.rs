@@ -42,6 +42,11 @@ pub enum PrismError {
 
     #[error("internal error: {0}")]
     Internal(String),
+
+    /// The work needs a file that is only in the cloud (a synced-folder placeholder); the job is
+    /// handed to the worker's one-at-a-time cloud download lane instead of failing.
+    #[error("needs a cloud download: {0}")]
+    NeedsCloudDownload(String),
 }
 
 impl PrismError {
@@ -60,6 +65,7 @@ impl PrismError {
             Self::Transcode(_) => "transcode_error",
             Self::Provider(_) => "provider_error",
             Self::Internal(_) => "internal_error",
+            Self::NeedsCloudDownload(_) => "needs_cloud_download",
         }
     }
 
@@ -71,6 +77,7 @@ impl PrismError {
             Self::NotFound(_) => 404,
             Self::Conflict(_) => 409,
             Self::Provider(_) => 502,
+            Self::NeedsCloudDownload(_) => 503,
             Self::Storage(_)
             | Self::Crypto(_)
             | Self::Database(_)

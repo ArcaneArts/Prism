@@ -4572,6 +4572,7 @@ dependencies = [
  "futures",
  "hex",
  "notify",
+ "objc2-foundation",
  "prism-core",
  "prism-crypto",
  "serde",

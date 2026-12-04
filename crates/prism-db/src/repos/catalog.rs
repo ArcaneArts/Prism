@@ -161,6 +161,25 @@ pub struct UploadSessionRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// Whether two scans saw the same version of a file. Local files are versioned `size:mtime_ns`;
+/// synced folders (iCloud Drive and other File Providers) hand back the modification time with
+/// sub-millisecond jitter after a file is downloaded or evicted, so local versions within 1 ms
+/// are the same file. Anything else (S3 ETags) must match exactly.
+fn same_file_version(stored: Option<&str>, seen: Option<&str>) -> bool {
+    if stored == seen {
+        return true;
+    }
+    let parse = |v: Option<&str>| -> Option<(u64, i128)> {
+        let (len, ns) = v?.split_once(':')?;
+        Some((len.parse().ok()?, ns.parse().ok()?))
+    };
+    match (parse(stored), parse(seen)) {
+        (Some((a_len, a_ns)), Some((b_len, b_ns))) => a_len == b_len && (a_ns - b_ns).abs() < 1_000_000,
+        _ => false,
+    }
+}
+
+
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_discovered_object(
     pool: &PgPool,
@@ -189,7 +208,7 @@ pub async fn upsert_discovered_object(
     .map_err(|e| PrismError::Database(format!("lookup source_object failed: {e}")))?;
 
     if let Some(row) = existing {
-        let changed = row.etag_or_mtime.as_deref() != etag_or_mtime || row.size_bytes != size_bytes;
+        let changed = !same_file_version(row.etag_or_mtime.as_deref(), etag_or_mtime) || row.size_bytes != size_bytes;
         if changed || row.is_missing {
             let updated = sqlx::query_as::<_, SourceObjectRow>(
                 r#"
@@ -892,4 +911,21 @@ pub async fn update_upload_session_progress(
     .await
     .map_err(|e| PrismError::Database(format!("update_upload_session_progress failed: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::same_file_version;
+
+    #[test]
+    fn local_versions_tolerate_sync_mtime_jitter() {
+        // Observed on iCloud Drive after a download + eviction round trip.
+        assert!(same_file_version(Some("1509091:1796361612533599976"), Some("1509091:1796361612533600091")));
+        assert!(!same_file_version(Some("1509091:1796361612533599976"), Some("1509091:1796361612535599976")));
+        assert!(!same_file_version(Some("1509091:1796361612533599976"), Some("1509092:1796361612533599976")));
+        assert!(same_file_version(Some("\"abc\""), Some("\"abc\"")));
+        assert!(!same_file_version(Some("\"abc\""), Some("\"abd\"")));
+        assert!(!same_file_version(None, Some("1:2")));
+        assert!(same_file_version(None, None));
+    }
 }

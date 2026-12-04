@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod auth;
+pub mod cloud_files;
 pub mod collections;
 pub mod error;
 pub mod fingerprinting;

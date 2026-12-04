@@ -328,6 +328,30 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
       - Both are identified from the Identify modal's suggestions. The Python AcoustID mock strictly decodes the Chromaprint and compares it with a `prism-fpcalc` reference.
       - The source snapshot includes the new fixtures.
 
+### Added between cycles: cloud-only files (iCloud Drive & other File Providers)
+- **Request:** scanning a synced folder such as iCloud Drive must not download its cloud-only files. Prism catalogs them anyway, downloading one file at a time only when its contents are needed and removing the download afterwards.
+- **Delivered:**
+  - `prism_storage::cloud` (macOS):
+    - Placeholders are detected from `SF_DATALESS` (metadata only, so the check never downloads).
+    - Downloads use `startDownloadingUbiquitousItemAtURL` and poll until the file is local, so the wait can be cancelled.
+    - Downloads are removed with `evictUbiquitousItemAtURL` (Finder's "Remove Download"). On other platforms nothing is a placeholder.
+    - `examples/prism-cloudfile` inspects, downloads or evicts files the same way.
+  - `crates/prism-worker-lib/src/cloud_files.rs`, with a second job loop (the **cloud lane**):
+    - The main queue never downloads. A cloud-only video is identified from its filename or `.nfo` right away. Work that needs a file's contents returns `NeedsCloudDownload`, and the job moves to the cloud lane (`payload.cloud_lane`).
+    - The cloud lane takes one job at a time: download, then probe, hashes and trickplay. While the file is local it also caches the intro chapters and prints and runs the file's queued loudness, AcoustID and keyframe jobs, so each file is downloaded once. Then it evicts the file.
+    - Downloads are reference-counted, so a job that starts reading a downloaded file is never cut off by the eviction.
+    - Files that were already downloaded are analyzed in place and never evicted. On shutdown an in-flight download job is requeued. At startup, jobs left `running` by a crash are requeued.
+  - Intro detection caches each file's chapters (in `media_fingerprints.encoded` of the `intro_audio` row), so a cached episode never needs its file again. A cloud deferral is passed up instead of being logged and dropped.
+  - Scans treat local versions (`size:mtime_ns`) within 1 ms as unchanged. iCloud hands back mtimes with sub-microsecond jitter after a download and eviction, which would otherwise re-probe (and re-download) the whole library on every rescan.
+- **Verification:**
+  - `cloud_files_test` (opt-in: `PRISM_TEST_CLOUD_DIR` = a folder in iCloud Drive) runs on real iCloud:
+    - Three evicted movies plus one downloaded movie are identified by name with no download.
+    - The cloud lane then probes every file and caches the intro prints and keyframe hashes, with at most one file local at a time and each file downloaded exactly once.
+    - All three end cloud-only again; the downloaded movie is never evicted.
+    - Size and mtime are unchanged (to 1 ms), and a rescan queues nothing and downloads nothing.
+  - Unit tests cover the version comparison.
+  - The E2E harnesses now wait for MinIO `/minio/health/ready` and retry bucket creation on 503.
+
 ### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
 - `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
 - It finishes with the disk-budget assertion and the full cleanup audit.

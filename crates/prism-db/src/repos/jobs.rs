@@ -40,12 +40,19 @@ pub async fn enqueue_job(
 
 /// Atomically claims the next runnable job using PostgreSQL `FOR UPDATE SKIP LOCKED`.
 pub async fn claim_next_job(pool: &PgPool) -> Result<Option<JobRow>> {
+    claim_next_job_in_lane(pool, false).await
+}
+
+/// Jobs whose payload has `"cloud_lane": true` need a cloud-only file downloaded first. They run
+/// on their own lane, one at a time, so slow downloads never hold up the main job queue.
+pub async fn claim_next_job_in_lane(pool: &PgPool, cloud_lane: bool) -> Result<Option<JobRow>> {
     sqlx::query_as::<_, JobRow>(
         r#"
         WITH next_job AS (
             SELECT id
             FROM jobs
             WHERE state = 'queued' AND run_after <= NOW()
+              AND COALESCE((payload->>'cloud_lane')::boolean, FALSE) = $1
             ORDER BY created_at ASC
             FOR UPDATE SKIP LOCKED
             LIMIT 1
@@ -60,9 +67,43 @@ pub async fn claim_next_job(pool: &PgPool) -> Result<Option<JobRow>> {
                   jobs.attempts, jobs.error_message, jobs.created_at, jobs.started_at, jobs.finished_at
         "#,
     )
+    .bind(cloud_lane)
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("claim_next_job failed: {e}")))
+}
+
+/// Puts a claimed job back in the queue on the cloud download lane (not counted as an attempt).
+pub async fn move_job_to_cloud_lane(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = 'queued', started_at = NULL, attempts = GREATEST(attempts - 1, 0),
+                         payload = payload || '{\"cloud_lane\": true}'::jsonb
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("move_job_to_cloud_lane failed: {e}")))?;
+    Ok(())
+}
+
+/// Puts a claimed job back in the queue unchanged (it was interrupted, not failed).
+pub async fn requeue_job(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query("UPDATE jobs SET state = 'queued', started_at = NULL, attempts = GREATEST(attempts - 1, 0) WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("requeue_job failed: {e}")))?;
+    Ok(())
+}
+
+/// At startup no job can still be running: requeues the ones a previous run left mid-way.
+pub async fn requeue_interrupted_jobs(pool: &PgPool) -> Result<u64> {
+    let r = sqlx::query("UPDATE jobs SET state = 'queued', started_at = NULL WHERE state = 'running'")
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("requeue_interrupted_jobs failed: {e}")))?;
+    Ok(r.rows_affected())
 }
 
 pub async fn complete_job(pool: &PgPool, id: Uuid) -> Result<()> {

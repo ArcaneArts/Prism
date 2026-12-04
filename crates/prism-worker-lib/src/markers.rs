@@ -111,6 +111,8 @@ pub async fn run_marker_job(state: &WorkerState, payload: &serde_json::Value) ->
         match analyze_item(state, item_id).await {
             Ok(Some(a)) => analyzed.push(a),
             Ok(None) => {}
+            // A cloud-only episode: the whole season job moves to the cloud lane.
+            Err(e @ PrismError::NeedsCloudDownload(_)) => return Err(e),
             Err(e) => warn!(%item_id, error = %e, "intro/credits analysis failed for item"),
         }
     }
@@ -154,17 +156,11 @@ async fn analyze_item(state: &WorkerState, item_id: Uuid) -> Result<Option<Analy
     let Some(file) = files.iter().find(|f| f.role == "primary").or_else(|| files.first()) else {
         return Ok(None);
     };
-
-    let cached = fingerprints_repo::get_fingerprint(pool, file.source_object_id, PRINT_KIND)
-        .await?
-        .filter(|f| f.algorithm_version == PRINT_VERSION)
-        .and_then(|f| Some((f.duration_ms?, decode_prints(&f.data)?)));
-
-    let materialized = crate::analysis::materialize_media_file(state, file).await?;
-    let path = materialized.path().to_path_buf();
+    let Some(ObjectAnalysis { duration_ms, head, tail, chapters }) = object_analysis(state, file).await? else {
+        return Ok(None);
+    };
 
     // 1. Container chapters.
-    let chapters = intro::probe_chapters(&path).await.unwrap_or_default();
     markers_repo::delete_markers(pool, item_id, Some("chapter")).await?;
     let mut chapter_types = Vec::new();
     for ch in &chapters {
@@ -176,9 +172,59 @@ async fn analyze_item(state: &WorkerState, item_id: Uuid) -> Result<Option<Analy
             .await?;
         chapter_types.push(kind.as_str());
     }
+    Ok(Some(Analyzed { item_id, media_file_id: file.id, duration_ms, head, tail, chapter_types }))
+}
 
-    // 2. Head / tail audio prints (cached per source object).
-    let (duration_ms, (head, tail)) = match cached {
+/// What intro detection needs from one file: its chapters and head / tail audio prints.
+struct ObjectAnalysis {
+    duration_ms: i64,
+    head: AudioPrint,
+    tail: AudioPrint,
+    chapters: Vec<intro::ProbedChapter>,
+}
+
+fn encode_chapters(chapters: &[intro::ProbedChapter]) -> String {
+    serde_json::Value::Array(
+        chapters
+            .iter()
+            .map(|c| serde_json::json!({ "title": c.title, "start_ms": c.start_ms, "end_ms": c.end_ms }))
+            .collect(),
+    )
+    .to_string()
+}
+
+fn decode_chapters(json: &str) -> Option<Vec<intro::ProbedChapter>> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.as_array()?
+        .iter()
+        .map(|c| {
+            Some(intro::ProbedChapter {
+                title: c.get("title")?.as_str()?.to_string(),
+                start_ms: c.get("start_ms")?.as_i64()?,
+                end_ms: c.get("end_ms")?.as_i64()?,
+            })
+        })
+        .collect()
+}
+
+/// Chapters + head / tail prints of a file, cached per source object in `media_fingerprints`
+/// (prints in `data`, chapters as JSON in `encoded`). The file is only opened on a cache miss,
+/// so a cloud-only file analyzed once never has to be downloaded again for intro detection.
+async fn object_analysis(state: &WorkerState, file: &catalog_repo::MediaFileJoinedRow) -> Result<Option<ObjectAnalysis>> {
+    let pool = state.db.pool();
+    let cached = fingerprints_repo::get_fingerprint(pool, file.source_object_id, PRINT_KIND)
+        .await?
+        .filter(|f| f.algorithm_version == PRINT_VERSION);
+    let cached_prints = cached.as_ref().and_then(|f| Some((f.duration_ms?, decode_prints(&f.data)?)));
+    let cached_chapters = cached.as_ref().and_then(|f| decode_chapters(f.encoded.as_deref()?));
+    if let (Some((duration_ms, (head, tail))), Some(chapters)) = (cached_prints.clone(), cached_chapters) {
+        return Ok(Some(ObjectAnalysis { duration_ms, head, tail, chapters }));
+    }
+
+    let materialized = crate::analysis::materialize_media_file(state, file).await?;
+    let path = materialized.path().to_path_buf();
+    let chapters = intro::probe_chapters(&path).await.unwrap_or_default();
+    let (duration_ms, (head, tail)) = match cached_prints {
         Some(c) => c,
         None => {
             let duration_ms = match prism_media::probe_local_file(&path).await?.duration_ms {
@@ -194,24 +240,43 @@ async fn analyze_item(state: &WorkerState, item_id: Uuid) -> Result<Option<Analy
             })
             .await
             .map_err(|e| PrismError::Internal(format!("intro fingerprint panicked: {e}")))?;
-            let data = encode_prints(&prints.0, &prints.1);
-            let frames = (prints.0.hashes.len() + prints.1.hashes.len()) as i32;
-            fingerprints_repo::upsert_fingerprint(
-                pool,
-                file.source_object_id,
-                PRINT_KIND,
-                PRINT_VERSION,
-                Some(duration_ms),
-                Some(frames),
-                &data,
-                None,
-            )
-            .await?;
             (duration_ms, prints)
         }
     };
     drop(materialized);
-    Ok(Some(Analyzed { item_id, media_file_id: file.id, duration_ms, head, tail, chapter_types }))
+    let frames = (head.hashes.len() + tail.hashes.len()) as i32;
+    fingerprints_repo::upsert_fingerprint(
+        pool,
+        file.source_object_id,
+        PRINT_KIND,
+        PRINT_VERSION,
+        Some(duration_ms),
+        Some(frames),
+        &encode_prints(&head, &tail),
+        Some(&encode_chapters(&chapters)),
+    )
+    .await?;
+    Ok(Some(ObjectAnalysis { duration_ms, head, tail, chapters }))
+}
+
+/// Caches a video's intro-detection inputs while it is local (used while a cloud-only file is
+/// downloaded for its probe, so the later season job does not download it again).
+pub async fn prepare_object(state: &WorkerState, source_object_id: Uuid) -> Result<()> {
+    if !crate::fingerprinting::feature_settings(state).await?.intro_detection_enabled {
+        return Ok(());
+    }
+    let Some(file) = crate::analysis::primary_file_for_object(state, source_object_id).await? else {
+        return Ok(());
+    };
+    let kind: Option<String> = sqlx::query_scalar("SELECT item_kind FROM media_items WHERE id = $1")
+        .bind(file.item_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("prepare_object kind: {e}")))?;
+    if matches!(kind.as_deref(), Some("episode" | "movie")) {
+        object_analysis(state, &file).await?;
+    }
+    Ok(())
 }
 
 /// `u32 LE head length` + head print bytes + tail print bytes.

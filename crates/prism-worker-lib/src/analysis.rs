@@ -4,7 +4,8 @@
 //! Local files are analyzed in place (opened read-only, never moved or modified). Objects on S3
 //! are fetched — and for encrypted sources decrypted in memory chunk by chunk — into a private
 //! temp file under the worker data directory that is deleted when the [`MaterializedFile`] drops.
-//! Plaintext never goes back to S3.
+//! Plaintext never goes back to S3. Cloud-only local files (iCloud Drive and similar) are
+//! downloaded only on the cloud lane and evicted again afterwards (see [`crate::cloud_files`]).
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,8 @@ pub struct MaterializedFile {
     path: PathBuf,
     /// Present when `path` is a temp copy that must be removed.
     temp: Option<tempfile::TempPath>,
+    /// Removes the download again if a cloud-only local file was downloaded for this analysis.
+    _cloud: crate::cloud_files::CloudLease,
 }
 
 impl MaterializedFile {
@@ -84,7 +87,9 @@ pub async fn materialize_media_file(
     let driver = state.resolve_source_driver(&source).await?;
     if let ResolvedDriver::Local(local) = &driver {
         let path = local.resolve_existing(&RelPath::parse(&file.storage_key)?)?;
-        return Ok(MaterializedFile { path, temp: None });
+        // Cloud-only files are downloaded only on the cloud lane (one at a time) and evicted after.
+        let cloud = crate::cloud_files::ensure_local(&path).await?;
+        return Ok(MaterializedFile { path, temp: None, _cloud: cloud });
     }
 
     let tmp_dir = state.config.data_dir.join("tmp").join("analysis");
@@ -119,7 +124,7 @@ pub async fn materialize_media_file(
         offset += chunk.len() as u64;
     }
     out.flush().await.map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
-    Ok(MaterializedFile { path: temp.to_path_buf(), temp: Some(temp) })
+    Ok(MaterializedFile { path: temp.to_path_buf(), temp: Some(temp), _cloud: Default::default() })
 }
 
 pub(crate) async fn primary_file_for_object(

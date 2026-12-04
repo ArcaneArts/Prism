@@ -31,7 +31,30 @@ pub async fn build_tmdb_client(state: &WorkerState) -> Result<Option<TmdbClient>
 /// Runs `ffprobe`, computes fast content fingerprint + OpenSubtitles 64-bit hash, updates
 /// `source_objects` & `media_files`, generates trickplay for local videos, and runs
 /// automatic TMDB / `.nfo` identification if not yet manually matched!
+///
+/// Cloud-only local files (iCloud Drive and similar): outside the cloud lane a video is identified
+/// from its filename / `.nfo` without downloading anything, and the content work is then handed to
+/// the cloud lane ([`PrismError::NeedsCloudDownload`]). On the cloud lane the file is downloaded,
+/// probed, its other pending analyses run while it is local, and the download is removed again.
 pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uuid) -> Result<()> {
+    let mut lease = crate::cloud_files::CloudLease::default();
+    let result = probe_and_identify_inner(state, source_object_id, &mut lease).await;
+    if result.is_ok() && lease.downloaded() {
+        // Everything else that needs this file runs now, so it is downloaded only once.
+        if let Err(e) = crate::markers::prepare_object(state, source_object_id).await {
+            warn!(%source_object_id, error = %e, "intro analysis of downloaded cloud file failed");
+        }
+        crate::worker_loop::run_queued_jobs_for_object(state, source_object_id).await;
+    }
+    drop(lease);
+    result
+}
+
+async fn probe_and_identify_inner(
+    state: &WorkerState,
+    source_object_id: Uuid,
+    lease: &mut crate::cloud_files::CloudLease,
+) -> Result<()> {
     let Some(obj) = catalog_repo::get_source_object(state.db.pool(), source_object_id).await?
     else {
         return Ok(());
@@ -58,23 +81,37 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     let driver = state.resolve_source_driver(&source).await?;
     let rel_path = RelPath::parse(&obj.relative_path)?;
 
+    // Set when a cloud-only video is cataloged by name only; its contents are analyzed later.
+    let mut cloud_only_video = false;
+    let mut local_full: Option<std::path::PathBuf> = None;
     let (fingerprint, os_hash, probe_opt, local_path_opt) = match driver {
         ResolvedDriver::Local(local) => {
             let full = local.resolve_existing(&rel_path)?;
-            let (os_h, fp) = compute_opensubtitles_hash_from_file(&full)?;
-            // Avoid spawning ffprobe for pure audio files (handled in pure Rust by lofty/symphonia!)
-            let probe = if obj.detected_kind == "video" {
-                match probe_local_file(&full).await {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        debug!(error = %e, file = %full.display(), "ffprobe skipped/failed on file");
-                        None
-                    }
-                }
+            local_full = Some(full.clone());
+            if obj.detected_kind == "video"
+                && crate::cloud_files::is_cloud_only(&full)
+                && !crate::cloud_files::in_cloud_lane()
+            {
+                cloud_only_video = true;
+                (None, None, None, None)
             } else {
-                None
-            };
-            (fp, Some(os_h), probe, Some(full))
+                // Errors with NeedsCloudDownload outside the cloud lane (audio / ebooks need their tags).
+                *lease = crate::cloud_files::ensure_local(&full).await?;
+                let (os_h, fp) = compute_opensubtitles_hash_from_file(&full)?;
+                // Avoid spawning ffprobe for pure audio files (handled in pure Rust by lofty/symphonia!)
+                let probe = if obj.detected_kind == "video" {
+                    match probe_local_file(&full).await {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            debug!(error = %e, file = %full.display(), "ffprobe skipped/failed on file");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                (Some(fp), Some(os_h), probe, Some(full))
+            }
         }
         ResolvedDriver::S3(s3) => {
             let size = obj.size_bytes as u64;
@@ -96,7 +133,7 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
             };
             let fp = compute_fast_fingerprint_bytes(size, &head, &[], &tail);
             let os_h = compute_opensubtitles_hash(size, &head, &tail);
-            (fp, Some(os_h), None, None)
+            (Some(fp), Some(os_h), None, None)
         }
     };
 
@@ -105,8 +142,8 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
         state.db.pool(),
         obj.id,
         ProcessingState::Identifying,
-        Some(&fingerprint),
-        Some(&hashes_json),
+        fingerprint.as_deref(),
+        os_hash.is_some().then_some(&hashes_json),
         None,
     )
     .await?;
@@ -162,9 +199,9 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
 
     // Generate trickplay sprite + VTT for local video files (deduplicated by content_fingerprint)
     if obj.detected_kind == "video" {
-        if let (Some(ref local_path), Some(ref probe)) = (&local_path_opt, &probe_opt) {
+        if let (Some(ref local_path), Some(ref probe), Some(ref fingerprint)) = (&local_path_opt, &probe_opt, &fingerprint) {
             if let Some(dur) = probe.duration_ms {
-                let _ = ensure_trickplay_artifacts(state, obj.id, &fingerprint, local_path, dur)
+                let _ = ensure_trickplay_artifacts(state, obj.id, fingerprint, local_path, dur)
                     .await;
             }
         }
@@ -187,6 +224,9 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     .map_err(|e| PrismError::Database(format!("fetch pending items failed: {e}")))?;
 
     if pending_items.is_empty() {
+        if cloud_only_video {
+            return Err(PrismError::NeedsCloudDownload(obj.relative_path.clone()));
+        }
         catalog_repo::update_source_object_processing(
             state.db.pool(),
             obj.id,
@@ -200,10 +240,11 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     }
 
     // Phase 2 pure-Rust Audio (Music, Audiobooks, Audio Podcasts) & Ebook (EPUB/PDF) ingestion!
+    let fp = fingerprint.as_deref().unwrap_or_default();
     if obj.detected_kind == "audio" {
         if let Some(ref lp) = local_path_opt {
             if let Ok(true) =
-                crate::phase2_ingest::ingest_local_audio_object(state, &obj, lp, &fingerprint, &pending_items).await
+                crate::phase2_ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items).await
             {
                 return Ok(());
             }
@@ -211,7 +252,7 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     } else if obj.detected_kind == "ebook" {
         if let Some(ref lp) = local_path_opt {
             if let Ok(true) =
-                crate::phase2_ingest::ingest_local_ebook_object(state, &obj, lp, &fingerprint, &pending_items).await
+                crate::phase2_ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items).await
             {
                 return Ok(());
             }
@@ -243,11 +284,9 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
     }
 
     // Check optional local .nfo sidecar first
-    let nfo_meta = if let Some(ref lp) = local_path_opt {
-        let nfo_path = lp.with_extension("nfo");
-        tokio::fs::read_to_string(&nfo_path)
+    let nfo_meta = if let Some(ref lp) = local_full {
+        crate::cloud_files::read_small_text(&lp.with_extension("nfo"))
             .await
-            .ok()
             .and_then(|xml| parse_nfo_xml(&xml))
     } else {
         None
@@ -368,6 +407,10 @@ pub async fn probe_and_identify_object(state: &WorkerState, source_object_id: Uu
         state: final_state,
     });
 
+    if cloud_only_video {
+        // Cataloged by name; probing, hashes and trickplay wait for the cloud lane.
+        return Err(PrismError::NeedsCloudDownload(obj.relative_path.clone()));
+    }
     Ok(())
 }
 

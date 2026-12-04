@@ -2,49 +2,123 @@ use std::time::Duration;
 
 use prism_db::repos::jobs as jobs_repo;
 use tokio::sync::watch;
-use tracing::{debug, warn};
+use prism_core::PrismError;
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::scanner;
 use crate::state::WorkerState;
 
-/// Durable background job loop polling PostgreSQL `FOR UPDATE SKIP LOCKED`.
-pub fn spawn_job_worker(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+/// Durable background job loops polling PostgreSQL `FOR UPDATE SKIP LOCKED`: the main queue, plus
+/// the cloud lane that downloads cloud-only files one at a time (see [`crate::cloud_files`]).
+pub fn spawn_job_worker(state: WorkerState, shutdown_rx: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        loop {
-            if *shutdown_rx.borrow() {
-                break;
-            }
-            match jobs_repo::claim_next_job(state.db.pool()).await {
-                Ok(Some(job)) => {
-                    let result = execute_job(&state, &job).await;
-                    match result {
-                        Ok(()) => {
-                            let _ = jobs_repo::complete_job(state.db.pool(), job.id).await;
-                        }
-                        Err(err) => {
-                            warn!(job_id = %job.id, job_type = %job.job_type, error = %err, "background job failed");
-                            let _ = jobs_repo::fail_job(state.db.pool(), job.id, &err.to_string()).await;
-                        }
-                    }
-                }
-                Ok(None) => {
+        // Nothing can be running yet: jobs a previous run left mid-way go back in the queue.
+        match jobs_repo::requeue_interrupted_jobs(state.db.pool()).await {
+            Ok(n) if n > 0 => info!(jobs = n, "requeued jobs interrupted by the previous shutdown"),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "could not requeue interrupted jobs"),
+        }
+        let cloud = tokio::spawn(run_lane(state.clone(), shutdown_rx.clone(), true));
+        run_lane(state, shutdown_rx, false).await;
+        let _ = cloud.await;
+    })
+}
+
+async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, cloud_lane: bool) {
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        match jobs_repo::claim_next_job_in_lane(state.db.pool(), cloud_lane).await {
+            Ok(Some(job)) => {
+                let result = if cloud_lane {
+                    // A download can take minutes: shutdown interrupts it and requeues the job.
+                    let run = crate::cloud_files::on_cloud_lane(execute_job(&state, &job));
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-                        _ = shutdown_rx.changed() => {
-                            if *shutdown_rx.borrow() {
-                                break;
-                            }
-                        }
+                        r = run => Some(r),
+                        _ = wait_for_shutdown(&mut shutdown_rx) => None,
                     }
+                } else {
+                    Some(execute_job(&state, &job).await)
+                };
+                finish_job(&state, &job, result).await;
+            }
+            Ok(None) => {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = wait_for_shutdown(&mut shutdown_rx) => break,
                 }
-                Err(e) => {
-                    debug!(error = %e, "job poll error");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
+            }
+            Err(e) => {
+                debug!(error = %e, "job poll error");
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
-    })
+    }
+}
+
+async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Records a job's outcome. `None` means it was interrupted by shutdown.
+async fn finish_job(state: &WorkerState, job: &jobs_repo::JobRow, result: Option<prism_core::Result<()>>) {
+    let pool = state.db.pool();
+    match result {
+        None => {
+            let _ = jobs_repo::requeue_job(pool, job.id).await;
+        }
+        Some(Ok(())) => {
+            let _ = jobs_repo::complete_job(pool, job.id).await;
+        }
+        Some(Err(PrismError::NeedsCloudDownload(file))) if !crate::cloud_files::in_cloud_lane() && !is_cloud_job(job) => {
+            info!(job_id = %job.id, job_type = %job.job_type, %file, "file is cloud-only; job moved to the cloud download lane");
+            let _ = jobs_repo::move_job_to_cloud_lane(pool, job.id).await;
+        }
+        Some(Err(err)) => {
+            warn!(job_id = %job.id, job_type = %job.job_type, error = %err, "background job failed");
+            let _ = jobs_repo::fail_job(pool, job.id, &err.to_string()).await;
+        }
+    }
+}
+
+fn is_cloud_job(job: &jobs_repo::JobRow) -> bool {
+    job.payload.get("cloud_lane").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// While the cloud lane has a file downloaded, runs that file's other queued analysis jobs
+/// (loudness, AcoustID, keyframe hashing) right away so it is downloaded only once.
+pub(crate) async fn run_queued_jobs_for_object(state: &WorkerState, source_object_id: Uuid) {
+    let pool = state.db.pool();
+    let claimed: Vec<jobs_repo::JobRow> = match sqlx::query_as(
+        "UPDATE jobs SET state = 'running', attempts = attempts + 1, started_at = NOW()
+         WHERE state = 'queued' AND payload->>'source_object_id' = $1
+           AND job_type IN ('analyze_loudness', 'fingerprint_audio', 'hash_keyframes')
+         RETURNING id, job_type, payload, state, progress_pct, attempts, error_message, created_at, started_at, finished_at",
+    )
+    .bind(source_object_id.to_string())
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(%source_object_id, error = %e, "could not claim the downloaded file's analysis jobs");
+            return;
+        }
+    };
+    for job in claimed {
+        // Boxed: the probe job that calls this is itself an `execute_job` future.
+        let result = Box::pin(execute_job(state, &job)).await;
+        finish_job(state, &job, Some(result)).await;
+    }
 }
 
 async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core::Result<()> {
