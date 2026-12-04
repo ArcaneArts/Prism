@@ -256,6 +256,31 @@ def open_dialog(page, button: str, path: Path):
     page.locator('[role="dialog"]').wait_for(state="detached", timeout=5000)
 
 
+def shoot_player(page, name: str, out: Path):
+    """The mini player and the now-playing sheet: a track with synced lyrics, an audiobook with chapters."""
+    go(page, "listen", "music")
+    # Recent tracks are capped, so reach the track through its album (works with --extra music too).
+    page.get_by_test_id("audio-card-Piano Sonatas").click()
+    page.get_by_test_id("album-dialog").get_by_text("Moonlight Sonata").click()
+    page.get_by_test_id("mini-player").wait_for(timeout=8000)
+    page.wait_for_timeout(500)
+    page.screenshot(path=str(out / f"{name}-listen-mini-player.png"))
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("synced-lyrics-panel").wait_for(timeout=8000)
+    page.wait_for_timeout(500)
+    page.screenshot(path=str(out / f"{name}-listen-now-playing-track.png"))
+    page.get_by_test_id("mini-player-expand").click()
+    go(page, "listen", "audiobooks")
+    page.get_by_test_id("audio-card-The Time Machine").click()
+    page.get_by_test_id("play-audiobook-btn").click()
+    page.locator('[role="dialog"]').wait_for(state="detached", timeout=5000)
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-chapters").wait_for(timeout=8000)
+    page.wait_for_timeout(500)
+    page.screenshot(path=str(out / f"{name}-listen-now-playing-audiobook.png"))
+    page.get_by_test_id("mini-player-toggle").click()
+
+
 def shoot(base: str, auth: dict, out: Path, only: str | None):
     errors: list[str] = []
     with sync_playwright() as p:
@@ -297,6 +322,7 @@ def shoot(base: str, auth: dict, out: Path, only: str | None):
                         for button, d_label in dialogs:
                             open_dialog(page, button, out / f"{name}-dialog-{d_label}.png")
                         go(page, mode, section)
+            shoot_player(page, name, out)
             ctx.close()
         # Signed-out screen.
         ctx = browser.new_context(**VIEWPORTS["desktop"])

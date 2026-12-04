@@ -1,0 +1,297 @@
+import { useEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
+import type { LoudnessDto } from "@prism/api-client";
+import {
+  cacheFileDecryptionKey,
+  fetchAndDecryptDirectS3ToBlobUrl,
+  findActiveChapter,
+  normalizationGainDb,
+  type NormalizationMode,
+} from "@prism/player";
+import { useAudioStore } from "../../../lib/audioStore";
+import { AudioNormalizer } from "../../../lib/normalizer";
+import { usePlaybackPreferences } from "../../../lib/queries";
+import { prismClient, useAuthStore } from "../../../lib/store";
+
+const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
+
+/** Lock-screen / OS media metadata for the current item (15s/30s skip for spoken word). */
+function nowPlayingExtras(itemKind: string, fallbackDurationMs: number | null | undefined) {
+  const s = useAudioStore.getState();
+  return {
+    durationMs: s.durationMs > 0 ? s.durationMs : fallbackDurationMs ?? null,
+    positionMs: s.positionMs,
+    playbackRate: s.playbackRate,
+    spokenWord: SPOKEN_WORD_KINDS.has(itemKind),
+  };
+}
+
+/**
+ * Drives the single `<audio>` element from the audio store: negotiates the playback session
+ * (worker stream, direct S3, or direct encrypted S3 decrypted in the browser), loudness
+ * normalization, play/pause, speed, seeks across multi-file audiobook chapters, the sleep timer
+ * and progress sync. Returns the element's ref and handlers plus what the UI shows about it.
+ */
+export function usePlayerEngine() {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const { accessToken, workerId } = useAuthStore();
+  const {
+    queue,
+    currentIndex,
+    isPlaying,
+    positionMs,
+    durationMs,
+    playbackRate,
+    sleepEndOfChapter,
+    chapters,
+    activeChapterFileId,
+    seekRequestMs,
+    setPlaying,
+    next,
+    setPositionMs,
+    setDurationMs,
+    clearSeekRequest,
+    setSleepEndOfChapter,
+    setItemMetadata,
+    setActiveChapterFileId,
+  } = useAudioStore();
+
+  const currentItem = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
+  const [deliveryLabel, setDeliveryLabel] = useState<string>("");
+  const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const normalizerRef = useRef<AudioNormalizer | null>(null);
+  const prefsQuery = usePlaybackPreferences(Boolean(accessToken));
+  const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
+  const gainDb = normalizationGainDb(loudness, normalizationMode);
+  const activeChapter = useMemo(() => findActiveChapter(chapters, positionMs), [chapters, positionMs]);
+
+  // Load detail + negotiate playback session whenever currentItem or activeChapterFileId changes
+  useEffect(() => {
+    if (!currentItem || !accessToken) return;
+    let cancelled = false;
+    let blobUrlToRevoke: string | null = null;
+
+    async function loadAudio() {
+      if (!currentItem) return;
+      setErrorMsg(null);
+      setDeliveryLabel("");
+      try {
+        setLoudness(null);
+        const [detail, itemLoudness] = await Promise.all([
+          prismClient.getItemDetail(currentItem.id),
+          prismClient.getItemLoudness(currentItem.id).catch(() => null),
+        ]);
+        if (cancelled) return;
+        setLoudness(itemLoudness);
+        const chs = detail.chapters ?? [];
+        const lrc = detail.track_meta?.lyrics_lrc ?? null;
+        setItemMetadata(chs, lrc);
+
+        // Multi-file folder audiobooks play one file per chapter.
+        const initialChapter = findActiveChapter(chs, currentItem.startPositionMs ?? 0);
+        const mediaFileId = activeChapterFileId ?? initialChapter?.media_file_id ?? detail.files[0]?.id ?? null;
+
+        const sess = await prismClient.createPlaybackSession({
+          item_id: currentItem.id,
+          media_file_id: mediaFileId,
+          start_position_ms: currentItem.startPositionMs ?? null,
+          audio_stream_index: null,
+          subtitle_stream_index: null,
+          capabilities: {
+            video_codecs: ["h264"],
+            audio_codecs: ["mp3", "aac", "flac", "opus", "vorbis", "pcm"],
+            containers: ["mp3", "flac", "mp4", "m4a", "m4b", "opus", "ogg", "wav", "webm"],
+            supports_s3_direct_decrypt: true,
+            max_bitrate_bps: null,
+          },
+        });
+        if (cancelled) return;
+
+        let resolvedUrl: string;
+        if (sess.delivery === "s3_direct") {
+          setDeliveryLabel(sess.decryption ? "Direct Encrypted S3" : "Direct S3");
+          if (sess.decryption) {
+            if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
+            const platform = window.__PRISM_PLATFORM__;
+            if (platform?.resolveEncryptedStreamUrl) {
+              resolvedUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "audio/mpeg");
+            } else {
+              blobUrlToRevoke = await fetchAndDecryptDirectS3ToBlobUrl(sess.stream_url, sess.decryption, "audio/mpeg");
+              resolvedUrl = blobUrlToRevoke;
+            }
+          } else {
+            resolvedUrl = sess.stream_url;
+          }
+        } else {
+          setDeliveryLabel("Worker Stream");
+          resolvedUrl = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+        }
+
+        if (cancelled) return;
+        const audio = audioRef.current;
+        if (!audio) return;
+        normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
+        normalizerRef.current.prepareSource(resolvedUrl);
+        audio.src = resolvedUrl;
+        audio.playbackRate = useAudioStore.getState().playbackRate;
+        const startOffsetMs =
+          initialChapter && initialChapter.media_file_id
+            ? Math.max(0, (currentItem.startPositionMs ?? 0) - initialChapter.start_ms)
+            : currentItem.startPositionMs ?? 0;
+        if (startOffsetMs > 0) {
+          audio.currentTime = startOffsetMs / 1000;
+        }
+        if (detail.summary.duration_ms) {
+          setDurationMs(detail.summary.duration_ms);
+        }
+        if (useAudioStore.getState().isPlaying) {
+          audio.play().catch(() => {
+            // Autoplay may be blocked in headless environments until interaction
+          });
+        }
+        void window.__PRISM_PLATFORM__?.updateNowPlaying?.(
+          currentItem.title,
+          currentItem.authorOrArtist ?? null,
+          true,
+          nowPlayingExtras(currentItem.itemKind, detail.summary.duration_ms ?? currentItem.durationMs),
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : "Audio playback failed");
+        }
+      }
+    }
+
+    void loadAudio();
+
+    return () => {
+      cancelled = true;
+      if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
+    };
+  }, [currentItem?.id, activeChapterFileId, accessToken, workerId]);
+
+  // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentItem) return;
+    normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
+    normalizerRef.current.apply(gainDb);
+  }, [gainDb, currentItem]);
+
+  // Sync play/pause state with <audio> element
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentItem) return;
+    if (isPlaying) {
+      normalizerRef.current?.resume();
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+    void window.__PRISM_PLATFORM__?.updateNowPlaying?.(
+      currentItem.title,
+      currentItem.authorOrArtist ?? null,
+      isPlaying,
+      nowPlayingExtras(currentItem.itemKind, currentItem.durationMs),
+    );
+  }, [isPlaying, currentItem]);
+
+  // Sync playbackRate with <audio> element
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (audio) audio.playbackRate = playbackRate;
+  }, [playbackRate]);
+
+  // Apply explicit seek requests, including jumps across multi-file audiobook chapters
+  useEffect(() => {
+    if (seekRequestMs === null) return;
+    const audio = audioRef.current;
+    const ch = findActiveChapter(chapters, seekRequestMs);
+    if (ch && ch.media_file_id && ch.media_file_id !== activeChapterFileId) {
+      setActiveChapterFileId(ch.media_file_id);
+      if (audio) {
+        audio.currentTime = Math.max(0, seekRequestMs - ch.start_ms) / 1000;
+      }
+    } else if (audio) {
+      const baseMs = ch && ch.media_file_id ? ch.start_ms : 0;
+      audio.currentTime = Math.max(0, seekRequestMs - baseMs) / 1000;
+    }
+    clearSeekRequest();
+  }, [seekRequestMs, chapters, activeChapterFileId, setActiveChapterFileId, clearSeekRequest]);
+
+  // Sleep timer + periodic progress sync to Worker
+  useEffect(() => {
+    if (!currentItem) return;
+    const timer = window.setInterval(() => {
+      const state = useAudioStore.getState();
+      if (state.sleepTimerEndAt && Date.now() >= state.sleepTimerEndAt) {
+        state.setPlaying(false);
+        state.setSleepTimerMinutes(null);
+      }
+      if (state.isPlaying && state.durationMs > 0) {
+        const pct = Math.min(1, state.positionMs / state.durationMs);
+        void prismClient.updateProgress(currentItem.id, {
+          position_ms: Math.floor(state.positionMs),
+          percent_complete: pct,
+          playback_rate: state.playbackRate,
+          completed: pct >= 0.95,
+          selected_audio_stream: null,
+          selected_subtitle_stream: null,
+          ebook_locator: null,
+        });
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [currentItem]);
+
+  const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
+    onTimeUpdate: (e) => {
+      const fileMs = Math.floor(e.currentTarget.currentTime * 1000);
+      const ch = activeChapterFileId ? chapters.find((c) => c.media_file_id === activeChapterFileId) : null;
+      const absMs = ch ? ch.start_ms + fileMs : fileMs;
+      setPositionMs(absMs);
+      if (sleepEndOfChapter && activeChapter && absMs >= activeChapter.end_ms - 300) {
+        setPlaying(false);
+        setSleepEndOfChapter(false);
+      }
+    },
+    onLoadedMetadata: (e) => {
+      const el = e.currentTarget;
+      if (Number.isFinite(el.duration) && el.duration > 0 && durationMs === 0) {
+        setDurationMs(Math.floor(el.duration * 1000));
+      }
+    },
+    onEnded: () => {
+      // A multi-file audiobook moves on to the next chapter's file.
+      if (activeChapterFileId && chapters.length > 1) {
+        const idx = chapters.findIndex((c) => c.media_file_id === activeChapterFileId);
+        const nextCh = idx >= 0 ? chapters[idx + 1] : null;
+        if (nextCh?.media_file_id) {
+          if (sleepEndOfChapter) {
+            setPlaying(false);
+            setSleepEndOfChapter(false);
+            return;
+          }
+          setActiveChapterFileId(nextCh.media_file_id);
+          return;
+        }
+      }
+      next();
+    },
+  };
+
+  return {
+    audioRef,
+    audioProps,
+    currentItem,
+    activeChapter,
+    deliveryLabel,
+    errorMsg,
+    loudness,
+    gainDb,
+    normalizationMode,
+    preferences: prefsQuery.data,
+  };
+}
+
+export type PlayerEngine = ReturnType<typeof usePlayerEngine>;

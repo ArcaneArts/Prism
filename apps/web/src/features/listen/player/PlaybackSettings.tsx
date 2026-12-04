@@ -1,0 +1,73 @@
+import { Moon } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { PlaybackPreferencesDto } from "@prism/api-client";
+import { Button, Select } from "@prism/ui";
+import { useAudioStore } from "../../../lib/audioStore";
+import { queryKeys, useAppMutation } from "../../../lib/queries";
+import { prismClient } from "../../../lib/store";
+import type { PlayerEngine } from "./usePlayerEngine";
+
+const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+
+const DEFAULT_PREFS: PlaybackPreferencesDto = { auto_skip_intro: false, auto_skip_credits: false, normalization: "track" };
+
+/** Loudness normalization, speed and sleep timer for the now-playing sheet. */
+export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
+  const { playbackRate, setPlaybackRate, sleepTimerEndAt, setSleepTimerMinutes, sleepEndOfChapter, setSleepEndOfChapter, chapters } =
+    useAudioStore();
+  const qc = useQueryClient();
+  const savePrefs = useAppMutation({
+    mutationFn: (normalization: string) =>
+      prismClient.setPlaybackPreferences({ ...(engine.preferences ?? DEFAULT_PREFS), normalization }),
+    onSuccess: (saved) => {
+      qc.setQueryData(queryKeys.playbackPreferences(), saved);
+    },
+  });
+  const { loudness, gainDb } = engine;
+
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-2">
+      <Select
+        compact
+        aria-label="Loudness normalization"
+        value={engine.normalizationMode}
+        onChange={(e) => savePrefs.mutate(e.target.value)}
+        className="w-auto"
+        data-testid="normalization-select"
+        title={loudness ? `${loudness.method === "r128" ? "EBU R128" : "ReplayGain"}: ${gainDb} dB` : "No loudness data"}
+      >
+        <option value="track">Normalize: Track</option>
+        <option value="album">Normalize: Album</option>
+        <option value="off">Normalize: Off</option>
+      </Select>
+      <Select
+        compact
+        aria-label="Playback speed"
+        value={playbackRate}
+        onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
+        className="w-auto"
+        data-testid="audio-speed-select"
+      >
+        {SPEED_OPTIONS.map((sp) => (
+          <option key={sp} value={sp}>
+            {sp}x speed
+          </option>
+        ))}
+      </Select>
+      <Button
+        size="sm"
+        variant={sleepTimerEndAt ? "default" : "outline"}
+        onClick={() => setSleepTimerMinutes(sleepTimerEndAt ? null : 15)}
+        data-testid="sleep-timer-btn"
+      >
+        <Moon className="h-3.5 w-3.5" />
+        {sleepTimerEndAt ? "Sleep in 15m" : "Sleep 15m"}
+      </Button>
+      {chapters.length > 0 && (
+        <Button size="sm" variant={sleepEndOfChapter ? "default" : "outline"} onClick={() => setSleepEndOfChapter(!sleepEndOfChapter)}>
+          End of chapter
+        </Button>
+      )}
+    </div>
+  );
+}

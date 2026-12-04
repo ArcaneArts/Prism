@@ -1,8 +1,8 @@
 import { BookmarkPlus } from "lucide-react";
 import { formatTimestamp } from "@prism/player";
-import { Button, Card } from "@prism/ui";
-import { useAnnotations } from "../lib/useAnnotations";
-import { AnnotationsPanel } from "./AnnotationsPanel";
+import { Button } from "@prism/ui";
+import { AnnotationsPanel } from "../../../components/AnnotationsPanel";
+import { useAnnotations } from "../../../lib/useAnnotations";
 
 interface AudioBookmarksProps {
   itemId: string;
@@ -17,9 +17,9 @@ interface AudioBookmarksProps {
 export function AudioBookmarks({ itemId, title, author, positionMs, chapterTitle, onSeek }: AudioBookmarksProps) {
   const api = useAnnotations(itemId);
   return (
-    <Card className="p-0 overflow-hidden bg-zinc-900/60" data-testid="audio-bookmarks">
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-zinc-800">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex-1">Bookmarks</h3>
+    <section className="space-y-1" data-testid="audio-bookmarks">
+      <div className="flex min-h-8 items-center justify-between gap-3">
+        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Bookmarks</h2>
         <Button
           size="sm"
           variant="outline"
@@ -35,18 +35,18 @@ export function AudioBookmarks({ itemId, title, author, positionMs, chapterTitle
           }
           data-testid="audio-bookmark-btn"
         >
-          <BookmarkPlus className="h-3.5 w-3.5 mr-1" /> Bookmark {formatTimestamp(positionMs)}
+          <BookmarkPlus className="h-3.5 w-3.5" /> Bookmark {formatTimestamp(positionMs)}
         </Button>
       </div>
       <AnnotationsPanel
         title={title}
         author={author}
         api={api}
-        className="w-full max-h-72 border-l-0"
+        className="w-full max-h-72 rounded-lg border-l-0"
         onJump={(a) => {
           if (a.locator.type === "audio_time") onSeek(a.locator.position_ms);
         }}
       />
-    </Card>
+    </section>
   );
 }
