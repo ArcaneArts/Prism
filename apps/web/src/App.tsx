@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { Button, PageActionsSlot, Toaster } from "@prism/ui";
+import { Button, PageActionsSlot, ProgressiveBlur, Toaster, useScrolled } from "@prism/ui";
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
 import { EpubReaderModal } from "./components/EpubReaderModal";
@@ -24,6 +24,7 @@ import { prismClient, useAuthStore } from "./lib/store";
 
 export function App() {
   const qc = useQueryClient();
+  const scrolled = useScrolled();
   // Closing a reader flushes its reading session; refresh goals / series / shelves once it lands.
   const closeReader = () => {
     setActiveBook(null);
@@ -127,7 +128,19 @@ export function App() {
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
     <div className="min-h-screen bg-background text-foreground flex flex-col">
-      <header className="sticky top-0 z-30 bg-background/85 backdrop-blur pt-[var(--app-inset-top)]">
+      <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
+        {/*
+          The bar's material: full blur behind the bar, its radius thinning out over 3rem below it.
+          The tail only reaches past the bar once content scrolls under it; at the top it stays
+          inside the bar, so nothing below the bar is blurred at rest.
+        */}
+        <ProgressiveBlur
+          className="absolute inset-x-0 top-0 -z-10 transition-[height] duration-300 ease-out"
+          style={{ height: scrolled ? "calc(100% + 3rem)" : "100%" }}
+          fade="3rem"
+          maxBlur={16}
+          tint="color-mix(in oklab, var(--color-background) 85%, transparent)"
+        />
         <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-3 md:px-4">
           <ModeSwitcher
             modes={MODES.filter((m) => allowedModes.includes(m.id))}

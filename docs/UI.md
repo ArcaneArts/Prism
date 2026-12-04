@@ -48,11 +48,13 @@ Use the theme names, never raw colors, for anything that should follow the accen
 | `List`, `ListRow`, `SectionHeader`, `Toolbar` | Settings and admin lists, collection contents, any row-based view. |
 | `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` lifts and glows in the accent on hover; `ArtPlaceholder` gives missing art a stable per-title gradient. |
 | `EmptyState`, `Skeleton`, `ProgressBar` | Empty, loading and progress states. |
+| `ProgressiveBlur` | Blur whose radius thins out towards one edge (bars over scrolling content). See below. |
 | `Toaster`, `toast`, `errorText` | Transient feedback. Put `errorText(err)` in a dialog's `error` when the user can fix it, and in a toast otherwise. |
 | `PageActionsSlot`, `PageActions` | Header actions, portaled into the app header. |
 
 Hooks in `@prism/ui`: `useEscape`, `useOutsidePointer`, `useScrollLock` (ref-counted, so stacked
-dialogs are fine), `useReducedMotion`, `useLatest`.
+dialogs are fine), `useReducedMotion`, `useLatest`, `useScrolled` (true once the window has
+scrolled; used to show a bar's scroll-edge effect only while content is under it).
 
 ## Data layer
 
@@ -74,6 +76,43 @@ grid fade in one after another). `prefers-reduced-motion` turns all of them off.
 
 Effects are welcome here; this is a media app. Keep them away from places where they cost
 something: readers keep effects off, and the video player pauses them while playing.
+
+### Progressive blur (`ProgressiveBlur`)
+
+A single `backdrop-filter` faded out with a mask doesn't taper: it crossfades a full-strength blur
+with the sharp backdrop, so you see sharp edges ghosting through. `ProgressiveBlur` makes the radius
+itself thin out, the way Apple's bars do:
+
+- It stacks `layers` (default 8) backdrop-blurred layers. Radius `k` is `maxBlur * ((k+1)/n)^curve`
+  (default 16px, curve 2: 0.25px … 16px).
+- Layer `k` is masked to cover the element from the strong edge up to its own point, then ramps to
+  transparent over one step. Drawn weakest first, any point shows exactly two neighbouring radii
+  crossfading, so the visible blur goes smoothly from `maxBlur` down to nothing.
+- `fade` limits the taper to the last part of the element (any CSS length); before it the blur stays
+  at `maxBlur`. `tint` adds a colour that fades out with it on an eased curve (no band where it
+  ends). `direction` is the side it fades towards: `down`, `up`, `left`, `right`.
+
+It blurs what's behind it, so use it as a background layer (`absolute … -z-10` inside a positioned
+container) and let it overhang the edge that should fade. Don't nest it inside anything with
+`backdrop-filter`, `filter`, `opacity < 1` or a mask: those isolate the backdrop and the blur sees
+nothing. The app header in `App.tsx` is the reference use:
+
+```tsx
+const scrolled = useScrolled();
+<header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
+  <ProgressiveBlur
+    className="absolute inset-x-0 top-0 -z-10 transition-[height] duration-300 ease-out"
+    style={{ height: scrolled ? "calc(100% + 3rem)" : "100%" }}
+    fade="3rem"
+    maxBlur={16}
+    tint="color-mix(in oklab, var(--color-background) 85%, transparent)"
+  />
+  …
+</header>
+```
+
+The tail only overhangs the bar once the page scrolls, so content sitting just below the bar at
+rest isn't blurred. A bottom bar would use `direction="up"` and overhang upward.
 
 ### React Bits Starter effects (`apps/web/src/effects/`)
 

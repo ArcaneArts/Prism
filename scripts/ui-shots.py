@@ -214,6 +214,10 @@ def go(page, mode: str, section: str):
     page.wait_for_timeout(700)  # accent crossfade + enter animations
 
 
+# Sections also captured scrolled down, with content under the header.
+SCROLLED = {("watch", "home")}
+
+
 def shoot(base: str, auth: dict, out: Path, only: str | None):
     errors: list[str] = []
     with sync_playwright() as p:
@@ -234,6 +238,13 @@ def shoot(base: str, auth: dict, out: Path, only: str | None):
                 for section in sections:
                     go(page, mode, section)
                     page.screenshot(path=str(out / f"{name}-{mode}-{section}.png"))
+                    if (mode, section) in SCROLLED:
+                        # Content under the header (its progressive blur tail).
+                        page.mouse.wheel(0, 320)
+                        page.wait_for_timeout(500)
+                        page.screenshot(path=str(out / f"{name}-{mode}-{section}-scrolled.png"))
+                        page.evaluate("window.scrollTo(0, 0)")
+                        page.wait_for_timeout(350)
                     for d_mode, d_section, button, label in DIALOGS:
                         if (d_mode, d_section) != (mode, section):
                             continue

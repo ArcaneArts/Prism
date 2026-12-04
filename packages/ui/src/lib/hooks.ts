@@ -66,3 +66,18 @@ export function useReducedMotion(): boolean {
   }, []);
   return reduced;
 }
+
+/**
+ * True once the window has scrolled more than `threshold` px, e.g. to show a bar's scroll-edge
+ * effect only while content is actually under the bar.
+ */
+export function useScrolled(threshold = 1): boolean {
+  const [scrolled, setScrolled] = React.useState(() => typeof window !== "undefined" && window.scrollY > threshold);
+  React.useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > threshold);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [threshold]);
+  return scrolled;
+}

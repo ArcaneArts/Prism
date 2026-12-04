@@ -13,6 +13,7 @@ export * from "./components/menu";
 export * from "./components/tabs";
 export * from "./components/list";
 export * from "./components/feedback";
+export * from "./components/progressive-blur";
 export * from "./components/media";
 export * from "./components/toaster";
 export * from "./components/page-actions";
