@@ -372,22 +372,32 @@ function SourceDialog({ conns, onClose, onAddConnection }: { conns: StorageConne
   const [encrypt, setEncrypt] = useState(true);
   const pickFolder = window.__PRISM_PLATFORM__?.pickLocalFolder;
 
-  const { busy, error, submit } = useSubmit(async () => {
+  // Closes right away; the worker checks the folder in the background (a synced folder can take a
+  // while to answer) and the result arrives as a toast.
+  const submit = () => {
     const path = root.trim();
-    const created = await prismClient.createSource({
-      name: name.trim() || baseName(path) || "Media",
-      driver_kind: kind,
-      storage_connection_id: kind === "s3" ? connId || null : null,
-      encrypt_s3: kind === "s3" && encrypt,
-      s3_filename_mode: "object_id",
-      root_path_or_prefix: path,
-      access_mode: "read_write",
-      watch_enabled: kind === "local_fs",
-    });
-    await qc.invalidateQueries({ queryKey: queryKeys.admin.sources() });
-    toast(`Added ${created.name}`);
+    const label = name.trim() || baseName(path) || "Media";
     onClose();
-  });
+    toast(`Adding ${label}…`);
+    prismClient
+      .createSource({
+        name: label,
+        driver_kind: kind,
+        storage_connection_id: kind === "s3" ? connId || null : null,
+        encrypt_s3: kind === "s3" && encrypt,
+        s3_filename_mode: "object_id",
+        root_path_or_prefix: path,
+        access_mode: "read_write",
+        watch_enabled: kind === "local_fs",
+      })
+      .then(
+        async (created) => {
+          await qc.invalidateQueries({ queryKey: queryKeys.admin.sources() });
+          toast(`Added ${created.name}`);
+        },
+        (err: unknown) => toast(`Couldn't add ${label}: ${errorText(err)}`, "error"),
+      );
+  };
 
   return (
     <Dialog
@@ -395,8 +405,7 @@ function SourceDialog({ conns, onClose, onAddConnection }: { conns: StorageConne
       onClose={onClose}
       title="Add source"
       onSubmit={submit}
-      error={error}
-      footer={<DialogFooter onClose={onClose} busy={busy} label="Add" testid="admin-source-submit" />}
+      footer={<DialogFooter onClose={onClose} busy={false} label="Add" testid="admin-source-submit" />}
       data-testid="admin-source-dialog"
     >
       <Segmented

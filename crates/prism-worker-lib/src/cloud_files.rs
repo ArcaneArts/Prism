@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use prism_core::{PrismError, Result};
 use prism_storage::cloud;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 tokio::task_local! {
     static CLOUD_LANE: bool;
@@ -49,6 +49,50 @@ fn download_timeout(path: &Path) -> Duration {
 static DOWNLOADED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
 > = std::sync::LazyLock::new(Default::default);
+
+/// Analysis downloads waiting to be removed. Taking a new lease on one cancels its removal.
+static PENDING_EVICT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Removal attempts before giving up; the delay between them doubles from 500 ms (~15 s total).
+const EVICT_ATTEMPTS: u32 = 6;
+
+fn pending_evict() -> std::sync::MutexGuard<'static, std::collections::HashSet<PathBuf>> {
+    PENDING_EVICT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Removes an analysis download, retrying while macOS refuses ("The file couldn't be locked":
+/// the provider is still finishing the download, or a reader still has the file open). Runs on
+/// a blocking thread. Stops early when a new lease took the file back.
+fn evict_with_retry(path: PathBuf) {
+    let mut delay = Duration::from_millis(500);
+    for attempt in 1..=EVICT_ATTEMPTS {
+        if !pending_evict().contains(&path) {
+            debug!(file = %path.display(), "analysis download is in use again; not removing it");
+            return;
+        }
+        if cloud::is_cloud_placeholder(&path) {
+            pending_evict().remove(&path);
+            return;
+        }
+        match cloud::evict_blocking(&path) {
+            Ok(()) => {
+                pending_evict().remove(&path);
+                info!(file = %path.display(), "removed the analysis download; the file is cloud-only again");
+                return;
+            }
+            Err(e) if attempt < EVICT_ATTEMPTS => {
+                debug!(file = %path.display(), error = %e, attempt, "removing the analysis download failed; retrying");
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(e) => {
+                pending_evict().remove(&path);
+                warn!(file = %path.display(), error = %e, attempts = EVICT_ATTEMPTS, "could not remove the analysis download");
+            }
+        }
+    }
+}
 
 /// Keeps a file local while held. If the file was cloud-only, it was downloaded for analysis and
 /// the download is removed when the last lease on it drops (also on errors and cancellation), so
@@ -105,13 +149,14 @@ impl Drop for CloudLease {
         if cloud::is_cloud_placeholder(&path) {
             return;
         }
-        match cloud::evict_blocking(&path) {
-            Ok(()) => {
-                info!(file = %path.display(), "removed the analysis download; the file is cloud-only again")
+        pending_evict().insert(path.clone());
+        // Eviction is a coordinated file operation that can block for a while; never on the
+        // async runtime (this drop usually runs at the end of a job).
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn_blocking(move || evict_with_retry(path));
             }
-            Err(e) => {
-                warn!(file = %path.display(), error = %e, "could not remove the analysis download")
-            }
+            Err(_) => evict_with_retry(path),
         }
     }
 }
@@ -120,8 +165,13 @@ impl Drop for CloudLease {
 /// the cloud lane; anywhere else this returns [`PrismError::NeedsCloudDownload`] so the job moves
 /// to the cloud lane instead of downloading in the main queue.
 pub async fn ensure_local(path: &Path) -> Result<CloudLease> {
+    let removal_cancelled = pending_evict().remove(path);
     if let Some(shared) = CloudLease::share(path) {
         return Ok(shared);
+    }
+    if removal_cancelled && !cloud::is_cloud_placeholder(path) {
+        // Still our analysis download: keep it for this job, then remove it after.
+        return Ok(CloudLease::first(path));
     }
     if !cloud::is_cloud_placeholder(path) {
         return Ok(CloudLease::default());
@@ -146,4 +196,53 @@ pub async fn read_small_text(path: &Path) -> Option<String> {
         let _ = tokio::task::spawn_blocking(move || cloud::evict_blocking(&p)).await;
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_new_lease_cancels_a_pending_removal_and_keeps_tracking_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("movie.mkv");
+        std::fs::write(&file, b"local now").unwrap();
+        pending_evict().insert(file.clone());
+
+        let mut lease = ensure_local(&file).await.unwrap();
+        assert!(
+            !pending_evict().contains(&file),
+            "removal was not cancelled"
+        );
+        assert!(
+            lease.downloaded(),
+            "the re-taken download must be removed after this job"
+        );
+
+        // Release the tracking without starting a real eviction of the temp file.
+        DOWNLOADED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&file);
+        lease.downloaded = None;
+    }
+
+    #[test]
+    fn removal_stops_when_the_file_is_no_longer_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song.flac");
+        std::fs::write(&file, b"in use").unwrap();
+        let started = std::time::Instant::now();
+        evict_with_retry(file.clone());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(file.exists());
+    }
+
+    #[tokio::test]
+    async fn local_files_get_an_untracked_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("local.mkv");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!ensure_local(&file).await.unwrap().downloaded());
+    }
 }

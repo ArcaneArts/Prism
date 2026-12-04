@@ -191,12 +191,18 @@ pub async fn create_source(
     let (normalized_root, canonical_locator) = match req.driver_kind {
         DriverKind::LocalFs => {
             let p = expand_home(req.root_path_or_prefix.trim());
-            let canon = std::fs::canonicalize(&p).map_err(|e| {
-                PrismError::BadRequest(format!(
-                    "local source folder '{}' cannot be accessed: {e}",
-                    p.display()
-                ))
-            })?;
+            // Off the async runtime: in a synced folder (iCloud Drive, Dropbox) resolving the
+            // path can wait on the file provider.
+            let lookup = p.clone();
+            let canon = tokio::task::spawn_blocking(move || std::fs::canonicalize(&lookup))
+                .await
+                .map_err(|e| PrismError::Internal(format!("resolve source folder: {e}")))?
+                .map_err(|e| {
+                    PrismError::BadRequest(format!(
+                        "local source folder '{}' cannot be accessed: {e}",
+                        p.display()
+                    ))
+                })?;
             let s = canon.to_string_lossy().into_owned();
             (s.clone(), format!("local:{s}"))
         }
