@@ -5,11 +5,15 @@
 //   2. builds and starts prism-worker (embedded PostgreSQL, data in .prism-dev/)
 //   3. starts the Vite dev server (hot reload) once the worker answers; it proxies /api to the worker
 //
+// `pnpm devtop` (`--desktop`): the same, but instead of a standalone worker it builds and opens the
+// Tauri desktop app, which runs the worker inside itself (same .prism-dev/ data) and puts Prism in
+// the system tray. Its window shows the Vite dev server, so web changes still hot-reload.
+//
 // Ctrl+C (or SIGTERM / SIGHUP) stops everything: the worker gets SIGTERM so it shuts down its
 // embedded PostgreSQL cleanly, Vite gets SIGTERM, and whatever is still alive after a grace period
 // is SIGKILLed by process group. If either service exits on its own, the other is stopped too.
 //
-// Options: `pnpm dev --release` builds the worker in release mode.
+// Options: `--release` builds the worker / desktop app in release mode.
 // Environment: PRISM_DATA_DIR, PRISM_BIND_ADDR and any other PRISM_* variable pass through.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -20,6 +24,8 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const release = process.argv.includes("--release");
+const desktop = process.argv.includes("--desktop");
+const desktopManifest = path.join(root, "apps/desktop/src-tauri/Cargo.toml");
 const bind = process.env.PRISM_BIND_ADDR ?? "127.0.0.1:8420";
 const dataDir = path.resolve(root, process.env.PRISM_DATA_DIR ?? ".prism-dev");
 const GRACE_MS = 15_000;
@@ -121,10 +127,10 @@ process.on("exit", () => {
   for (const child of children.values()) signalGroup(child, "SIGKILL");
 });
 
-async function waitForWorker(workerExited) {
-  const url = `http://${bind.replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:")}/api/v1/info`;
+/** Polls `url` until it answers, the process behind `exited` stops, or shutdown starts. */
+async function waitForUrl(url, exited) {
   let gone = false;
-  workerExited.then(() => (gone = true));
+  exited.then(() => (gone = true));
   while (!gone && !shuttingDown) {
     try {
       const r = await fetch(url, { signal: AbortSignal.timeout(2000) });
@@ -135,6 +141,35 @@ async function waitForWorker(workerExited) {
   return false;
 }
 
+/** Stops everything when a long-running service exits on its own. */
+function stopWhenExited(name, exited) {
+  exited.then(({ code, signal }) => {
+    if (!shuttingDown) void shutdown(`${name} exited (${signal ?? `code ${code}`})`, code || 1);
+  });
+}
+
+async function build(label, args) {
+  log(`building ${label}${release ? " (release)" : ""}…`);
+  const b = run("cargo", "cargo", ["build", ...args, ...(release ? ["--release"] : [])]);
+  const built = await b.exited;
+  if (shuttingDown) return false;
+  if (built.code !== 0) {
+    log(`building ${label} failed`);
+    process.exit(built.code ?? 1);
+  }
+  return true;
+}
+
+function startWeb(workerUrl) {
+  const web = run("web", process.execPath, [path.join(root, "apps/web/node_modules/vite/bin/vite.js"), "--strictPort"], {
+    cwd: path.join(root, "apps/web"),
+    env: { PRISM_WORKER_URL: workerUrl },
+    prefix: color("32", "[web]"),
+  });
+  stopWhenExited("web dev server", web.exited);
+  return web;
+}
+
 async function main() {
   if (!existsSync(path.join(root, "apps/web/node_modules"))) {
     log("installing JS dependencies (pnpm install)…");
@@ -142,37 +177,40 @@ async function main() {
     if (r.status !== 0) process.exit(r.status ?? 1);
   }
 
-  log(`building prism-worker${release ? " (release)" : ""}…`);
-  const build = run("cargo", "cargo", ["build", "--bin", "prism-worker", ...(release ? ["--release"] : [])]);
-  const built = await build.exited;
-  if (shuttingDown) return;
-  if (built.code !== 0) {
-    log("cargo build failed");
-    process.exit(built.code ?? 1);
+  const localBind = bind.replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:");
+  const workerUrl = `http://${localBind}`;
+  const shownDataDir = path.relative(root, dataDir).startsWith("..") ? dataDir : path.relative(root, dataDir);
+
+  if (desktop) {
+    if (!(await build("the desktop app", ["--manifest-path", desktopManifest]))) return;
+    // The desktop window loads the Vite dev server, so Vite comes up first.
+    log("starting the web dev server…");
+    const web = startWeb(workerUrl);
+    if (!(await waitForUrl("http://localhost:5173/", web.exited))) return;
+    const bin = path.join(root, "apps/desktop/src-tauri/target", release ? "release" : "debug", "prism-desktop");
+    log(`opening the desktop app (worker on ${bind}, data: ${shownDataDir})`);
+    const app = run("desktop", bin, [], {
+      env: { PRISM_BIND_ADDR: bind, PRISM_DATA_DIR: dataDir, PRISM_WORKER_DATA_DIR: dataDir },
+      prefix: color("36", "[desktop]"),
+    });
+    stopWhenExited("desktop app", app.exited);
+    if (!(await waitForUrl(`${workerUrl}/api/v1/info`, app.exited))) return;
+    log("desktop app is running; Prism is also in the menu bar / system tray (Ctrl+C stops everything)");
+    return;
   }
 
+  if (!(await build("prism-worker", ["--bin", "prism-worker"]))) return;
   const bin = path.join(root, "target", release ? "release" : "debug", "prism-worker");
-  const shownDataDir = path.relative(root, dataDir);
-  log(`starting prism-worker on ${bind} (data: ${shownDataDir.startsWith("..") ? dataDir : shownDataDir})`);
+  log(`starting prism-worker on ${bind} (data: ${shownDataDir})`);
   const worker = run("worker", bin, [], {
     env: { PRISM_BIND_ADDR: bind, PRISM_DATA_DIR: dataDir, PRISM_DISPLAY_NAME: process.env.PRISM_DISPLAY_NAME ?? "Prism Dev" },
     prefix: color("36", "[worker]"),
   });
-  worker.exited.then(({ code, signal }) => {
-    if (!shuttingDown) void shutdown(`worker exited (${signal ?? `code ${code}`})`, code || 1);
-  });
+  stopWhenExited("worker", worker.exited);
 
-  if (!(await waitForWorker(worker.exited))) return;
+  if (!(await waitForUrl(`${workerUrl}/api/v1/info`, worker.exited))) return;
   log("worker is up; starting the web dev server…");
-  const workerUrl = `http://${bind.replace(/^(0\.0\.0\.0|\[::\]):/, "127.0.0.1:")}`;
-  const web = run("web", process.execPath, [path.join(root, "apps/web/node_modules/vite/bin/vite.js"), "--strictPort"], {
-    cwd: path.join(root, "apps/web"),
-    env: { PRISM_WORKER_URL: workerUrl },
-    prefix: color("32", "[web]"),
-  });
-  web.exited.then(({ code, signal }) => {
-    if (!shuttingDown) void shutdown(`web dev server exited (${signal ?? `code ${code}`})`, code || 1);
-  });
+  startWeb(workerUrl);
   log(`open ${color("1", "http://localhost:5173")} (Ctrl+C stops everything)`);
 }
 

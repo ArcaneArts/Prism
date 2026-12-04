@@ -8,6 +8,7 @@
     "build": "pnpm -r run build",
     "test": "pnpm -r run test",
     "dev": "node scripts/dev.mjs",
+    "devtop": "node scripts/dev.mjs --desktop",
     "dev:web": "pnpm --filter @prism/web dev"
   },
   "devDependencies": {

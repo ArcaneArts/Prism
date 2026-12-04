@@ -352,6 +352,27 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
   - Unit tests cover the version comparison.
   - The E2E harnesses now wait for MinIO `/minio/health/ready` and retry bucket creation on 503.
 
+### Added between cycles: desktop dev loop & tray worker management
+- **`pnpm dev`:** builds and runs the standalone worker (data in `.prism-dev/`) plus Vite. Ctrl+C stops both cleanly.
+- **`pnpm devtop`:** the same, except it builds and opens the Tauri desktop app instead of the standalone worker.
+  - The app runs the worker inside itself, on the same `.prism-dev/` data via `PRISM_WORKER_DATA_DIR`.
+  - Its window shows the Vite dev server, so web edits hot-reload.
+  - `PRISM_DESKTOP_TRAY=1` starts it in the tray only.
+- **Tray menu** (a left or right click opens it):
+  - Live status lines: the worker address and job counts, including jobs waiting for a cloud download and recent failures.
+  - Open Prism, Worker Admin… and Pending Files…, which open the GUI on that tab through a `prism:navigate` window event.
+  - Pause Background Jobs: the worker's job loops honour `WorkerState.jobs_paused`.
+  - Rescan All Sources, Restart Worker and Open Worker Data Folder.
+  - Start at Login and Quit.
+- **Admin tab:** inside the desktop app it shows the same controls in a "This computer's worker" card.
+- **Lifecycle:**
+  - Closing the window hides it to the tray. On macOS the app is accessory-only (no Dock icon, no focus taken) while hidden; clicking the Dock icon reopens the window.
+  - Quit, Cmd+Q, Ctrl+C and SIGTERM all exit through `RunEvent::Exit`, which stops the worker and its embedded PostgreSQL.
+- **Verification:**
+  - `pnpm devtop` (tray mode): the worker answers directly and through Vite, the macOS status item is present, and no app takes focus.
+  - Ctrl+C exits 0 with PostgreSQL shut down cleanly, ports freed and no leftover processes.
+  - The desktop smoke tests cover job counts, rescan and pause/resume. `cargo check --features tauri/custom-protocol` passes for the bundled build.
+
 ### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
 - `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
 - It finishes with the disk-budget assertion and the full cleanup audit.

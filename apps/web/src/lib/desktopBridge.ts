@@ -10,6 +10,46 @@ declare global {
   }
 }
 
+export interface DesktopJobSummary {
+  queued: number;
+  running: number;
+  cloud_waiting: number;
+  failed_last_hour: number;
+}
+
+export interface DesktopStatus {
+  worker_running: boolean;
+  worker_url: string;
+  loopback_url: string;
+  jobs_paused: boolean;
+  autostart_enabled: boolean;
+  data_dir: string;
+  jobs: DesktopJobSummary | null;
+}
+
+/** Controls for the worker embedded in the desktop app (`null` outside the desktop app). */
+export interface DesktopWorkerApi {
+  status(): Promise<DesktopStatus>;
+  setJobsPaused(paused: boolean): Promise<boolean>;
+  setAutostart(enabled: boolean): Promise<boolean>;
+  rescanAllSources(): Promise<number>;
+  restartWorker(): Promise<string>;
+  openDataFolder(): Promise<void>;
+}
+
+export function desktopWorkerApi(): DesktopWorkerApi | null {
+  const tauri = typeof window === "undefined" ? undefined : window.__TAURI_INTERNALS__;
+  if (!tauri || typeof tauri.invoke !== "function") return null;
+  return {
+    status: () => tauri.invoke<DesktopStatus>("get_desktop_status"),
+    setJobsPaused: (paused) => tauri.invoke<boolean>("toggle_jobs_paused", { paused }),
+    setAutostart: (enabled) => tauri.invoke<boolean>("toggle_autostart", { enabled }),
+    rescanAllSources: () => tauri.invoke<number>("rescan_all_sources"),
+    restartWorker: () => tauri.invoke<string>("restart_worker"),
+    openDataFolder: () => tauri.invoke<void>("open_worker_data_folder"),
+  };
+}
+
 /**
  * When running inside the Prism Tauri v2 Desktop WebView, installs a native PlatformAdapter
  * backed by the local Rust loopback AES-256-GCM decryptor, offline decrypted cache,

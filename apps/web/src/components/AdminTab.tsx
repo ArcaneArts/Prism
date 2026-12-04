@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
+import { DesktopWorkerCard } from "./DesktopWorkerCard";
 import { FeatureSettingsCard } from "./FeatureSettingsCard";
 
 export function AdminTab() {
@@ -167,6 +168,8 @@ export function AdminTab() {
         <h1 className="text-xl font-bold">Worker Admin Console</h1>
         {notice && <Badge variant="success">{notice}</Badge>}
       </div>
+
+      <DesktopWorkerCard />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* TMDB & Relay Settings */}

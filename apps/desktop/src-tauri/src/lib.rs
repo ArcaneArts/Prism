@@ -10,9 +10,9 @@ use daemon::{DesktopDaemonStatus, DesktopWorkerDaemon};
 use loopback_decrypt::LoopbackDecryptorServer;
 use media_controls::OsMediaControls;
 use prism_protocol::S3DecryptionParamsDto;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, State, WindowEvent};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Mutex;
@@ -20,6 +20,9 @@ use tracing::info;
 
 pub struct DesktopAppState {
     pub worker_daemon: Arc<Mutex<Option<DesktopWorkerDaemon>>>,
+    /// Where the worker keeps its data (and embedded PostgreSQL); reused by Restart Worker.
+    pub worker_dir: PathBuf,
+    pub bind_addr: SocketAddr,
     pub loopback: Arc<Mutex<Option<LoopbackDecryptorServer>>>,
     pub media_controls: Arc<std::sync::Mutex<OsMediaControls>>,
     pub worker_url: Arc<std::sync::RwLock<String>>,
@@ -31,29 +34,73 @@ async fn get_desktop_status(
     app: tauri::AppHandle,
     state: State<'_, DesktopAppState>,
 ) -> Result<DesktopDaemonStatus, String> {
-    let worker_url = state
-        .worker_url
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-    let loopback_url = state
-        .loopback_url
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default();
+    Ok(desktop_status(&app, &state).await)
+}
+
+async fn desktop_status(app: &AppHandle, state: &DesktopAppState) -> DesktopDaemonStatus {
+    let worker_url = state.worker_url.read().map(|s| s.clone()).unwrap_or_default();
+    let loopback_url = state.loopback_url.read().map(|s| s.clone()).unwrap_or_default();
     let daemon_guard = state.worker_daemon.lock().await;
-    let (worker_running, jobs_paused) = match daemon_guard.as_ref() {
-        Some(d) => (true, d.is_jobs_paused()),
-        None => (false, false),
+    let (worker_running, jobs_paused, jobs) = match daemon_guard.as_ref() {
+        Some(d) => (true, d.is_jobs_paused(), d.job_summary().await),
+        None => (false, false, None),
     };
-    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
-    Ok(DesktopDaemonStatus {
+    DesktopDaemonStatus {
         worker_running,
         worker_url,
         loopback_url,
         jobs_paused,
-        autostart_enabled,
-    })
+        autostart_enabled: app.autolaunch().is_enabled().unwrap_or(false),
+        data_dir: state.worker_dir.display().to_string(),
+        jobs,
+    }
+}
+
+#[tauri::command]
+async fn rescan_all_sources(state: State<'_, DesktopAppState>) -> Result<usize, String> {
+    let guard = state.worker_daemon.lock().await;
+    let Some(d) = guard.as_ref() else { return Err("the worker is not running".into()) };
+    d.rescan_all_sources().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn restart_worker(state: State<'_, DesktopAppState>) -> Result<String, String> {
+    restart_worker_daemon(&state).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn open_worker_data_folder(state: State<'_, DesktopAppState>) -> Result<(), String> {
+    open_in_file_manager(&state.worker_dir).map_err(|e| e.to_string())
+}
+
+/// Stops the embedded worker (and its PostgreSQL) and starts it again on the same data folder
+/// and address. Job pausing carries over.
+async fn restart_worker_daemon(state: &DesktopAppState) -> anyhow::Result<String> {
+    let mut guard = state.worker_daemon.lock().await;
+    let paused = guard.as_ref().is_some_and(|d| d.is_jobs_paused());
+    if let Some(d) = guard.take() {
+        d.shutdown().await;
+    }
+    let d = DesktopWorkerDaemon::start(state.worker_dir.clone(), state.bind_addr).await?;
+    d.set_jobs_paused(paused);
+    let url = d.worker_url();
+    if let Ok(mut w) = state.worker_url.write() {
+        *w = url.clone();
+    }
+    *guard = Some(d);
+    info!(%url, "worker restarted");
+    Ok(url)
+}
+
+fn open_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(path).spawn().map(|_| ())
 }
 
 #[tauri::command]
@@ -108,14 +155,16 @@ async fn toggle_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, 
 
 #[tauri::command]
 async fn toggle_jobs_paused(
+    app: tauri::AppHandle,
     state: State<'_, DesktopAppState>,
     paused: bool,
 ) -> Result<bool, String> {
-    let guard = state.worker_daemon.lock().await;
-    if let Some(d) = guard.as_ref() {
-        return Ok(d.set_jobs_paused(paused));
-    }
-    Ok(false)
+    let result = match state.worker_daemon.lock().await.as_ref() {
+        Some(d) => d.set_jobs_paused(paused),
+        None => false,
+    };
+    refresh_tray(&app).await;
+    Ok(result)
 }
 
 #[tauri::command]
@@ -137,24 +186,247 @@ fn default_desktop_data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".prism-desktop-data"))
 }
 
+/// Tray menu entries whose text / check state follows the worker.
+struct TrayItems {
+    status: MenuItem<Wry>,
+    jobs: MenuItem<Wry>,
+    pause: CheckMenuItem<Wry>,
+    autostart: CheckMenuItem<Wry>,
+}
+
+fn jobs_line(status: &DesktopDaemonStatus) -> String {
+    let Some(j) = &status.jobs else { return "Jobs: unavailable".into() };
+    let mut parts = Vec::new();
+    if j.running > 0 {
+        parts.push(format!("{} running", j.running));
+    }
+    if j.queued > 0 {
+        parts.push(format!("{} queued", j.queued));
+    }
+    if j.cloud_waiting > 0 {
+        parts.push(format!("{} waiting for cloud download", j.cloud_waiting));
+    }
+    if j.failed_last_hour > 0 {
+        parts.push(format!("{} failed (last hour)", j.failed_last_hour));
+    }
+    let body = if parts.is_empty() { "idle".to_string() } else { parts.join(" · ") };
+    if status.jobs_paused { format!("Jobs (paused): {body}") } else { format!("Jobs: {body}") }
+}
+
+/// Updates the tray's status lines and check marks from the worker.
+async fn refresh_tray(app: &AppHandle) {
+    let Some(items) = app.try_state::<TrayItems>() else { return };
+    let state = app.state::<DesktopAppState>();
+    let status = desktop_status(app, &state).await;
+    let worker_line = if status.worker_running {
+        format!("Worker running · {}", status.worker_url.trim_start_matches("http://"))
+    } else {
+        "Worker stopped".to_string()
+    };
+    let _ = items.status.set_text(worker_line);
+    let _ = items.jobs.set_text(jobs_line(&status));
+    let _ = items.pause.set_checked(status.jobs_paused);
+    let _ = items.autostart.set_checked(status.autostart_enabled);
+}
+
+/// macOS: Prism is a menu-bar-only (accessory) app while its window is hidden, so a tray-only
+/// launch (login item, `--tray`) shows no Dock icon and never takes focus.
+fn set_dock_visible(app: &AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let policy = if visible { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+        let _ = app.set_activation_policy(policy);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
+fn show_main_window(app: &AppHandle) {
+    set_dock_visible(app, true);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Shows the GUI on one of its tabs (`watch`, `listen`, `read`, `pending`, `import`, `admin`).
+fn show_tab(app: &AppHandle, tab: &str) {
+    show_main_window(app);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('prism:navigate', {{ detail: {tab:?} }}))"));
+    }
+}
+
+/// Stops the worker (and its embedded PostgreSQL) and the loopback decryptor.
+fn shutdown_services(app: &AppHandle) {
+    let Some(state) = app.try_state::<DesktopAppState>() else { return };
+    let daemon_arc = state.worker_daemon.clone();
+    let loopback_arc = state.loopback.clone();
+    tauri::async_runtime::block_on(async {
+        if let Some(d) = daemon_arc.lock().await.take() {
+            info!("stopping the embedded worker");
+            d.shutdown().await;
+        }
+        if let Some(l) = loopback_arc.lock().await.take() {
+            l.shutdown().await;
+        }
+    });
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "status", "Worker starting…", false, None::<&str>)?;
+    let jobs = MenuItem::with_id(app, "jobs", "Jobs: …", false, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Prism", true, None::<&str>)?;
+    let admin = MenuItem::with_id(app, "admin", "Worker Admin…", true, None::<&str>)?;
+    let pending = MenuItem::with_id(app, "pending", "Pending Files…", true, None::<&str>)?;
+    let pause = CheckMenuItem::with_id(app, "toggle_jobs", "Pause Background Jobs", true, false, None::<&str>)?;
+    let rescan = MenuItem::with_id(app, "rescan", "Rescan All Sources", true, None::<&str>)?;
+    let restart = MenuItem::with_id(app, "restart", "Restart Worker", true, None::<&str>)?;
+    let data = MenuItem::with_id(app, "open_data", "Open Worker Data Folder", true, None::<&str>)?;
+    let autostart = CheckMenuItem::with_id(app, "autostart", "Start at Login", true, false, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Prism", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &status,
+            &jobs,
+            &PredefinedMenuItem::separator(app)?,
+            &open,
+            &admin,
+            &pending,
+            &PredefinedMenuItem::separator(app)?,
+            &pause,
+            &rescan,
+            &restart,
+            &data,
+            &PredefinedMenuItem::separator(app)?,
+            &autostart,
+            &quit,
+        ],
+    )?;
+
+    let mut tray = TrayIconBuilder::with_id("prism")
+        .menu(&menu)
+        // A click (left or right) opens the menu: the GUI and the worker controls in one place.
+        .show_menu_on_left_click(true)
+        .tooltip("Prism")
+        .on_menu_event(|app, event| {
+            let app = app.clone();
+            match event.id.as_ref() {
+                "open" => show_main_window(&app),
+                "admin" => show_tab(&app, "admin"),
+                "pending" => show_tab(&app, "pending"),
+                "toggle_jobs" => {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<DesktopAppState>();
+                        if let Some(d) = state.worker_daemon.lock().await.as_ref() {
+                            d.set_jobs_paused(!d.is_jobs_paused());
+                        }
+                        refresh_tray(&app).await;
+                    });
+                }
+                "rescan" => {
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<DesktopAppState>();
+                        if let Some(d) = state.worker_daemon.lock().await.as_ref() {
+                            match d.rescan_all_sources().await {
+                                Ok(n) => info!(sources = n, "rescan queued from the tray"),
+                                Err(e) => tracing::warn!(error = %e, "rescan from the tray failed"),
+                            }
+                        }
+                        refresh_tray(&app).await;
+                    });
+                }
+                "restart" => {
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(items) = app.try_state::<TrayItems>() {
+                            let _ = items.status.set_text("Worker restarting…");
+                        }
+                        let state = app.state::<DesktopAppState>();
+                        if let Err(e) = restart_worker_daemon(&state).await {
+                            tracing::error!(error = %e, "worker restart failed");
+                        }
+                        refresh_tray(&app).await;
+                    });
+                }
+                "open_data" => {
+                    let state = app.state::<DesktopAppState>();
+                    if let Err(e) = open_in_file_manager(&state.worker_dir) {
+                        tracing::warn!(error = %e, "could not open the data folder");
+                    }
+                }
+                "autostart" => {
+                    let mgr = app.autolaunch();
+                    let _ = if mgr.is_enabled().unwrap_or(false) { mgr.disable() } else { mgr.enable() };
+                    tauri::async_runtime::spawn(async move { refresh_tray(&app).await });
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = event {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    app.manage(TrayItems { status, jobs, pause, autostart });
+    Ok(())
+}
+
+/// Ctrl+C / SIGTERM (e.g. from `pnpm devtop`) quit the app the normal way, so the worker and its
+/// embedded PostgreSQL shut down cleanly instead of being orphaned.
+fn exit_on_termination_signals(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate()).ok();
+            let mut hup = signal(SignalKind::hangup()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async { match term.as_mut() { Some(s) => { s.recv().await; } None => std::future::pending::<()>().await } } => {}
+                _ = async { match hup.as_mut() { Some(s) => { s.recv().await; } None => std::future::pending::<()>().await } } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        info!("termination signal received; quitting");
+        app.exit(0);
+    });
+}
+
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "prism_desktop=info,prism_worker_lib=info".into()),
+                .unwrap_or_else(|_| "prism_desktop=info,prism_desktop_lib=info,prism_worker_lib=info".into()),
         )
         .try_init();
 
-    let start_in_tray = std::env::args().any(|a| a == "--tray");
+    // `--tray` (login item) or PRISM_DESKTOP_TRAY=1: start in the tray without opening the window.
+    let start_in_tray = std::env::args().any(|a| a == "--tray")
+        || std::env::var("PRISM_DESKTOP_TRAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let data_dir = std::env::var("PRISM_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_desktop_data_dir());
+    // `pnpm devtop` points this at the same folder `pnpm dev` uses, so both share one worker.
+    let worker_dir = std::env::var("PRISM_WORKER_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| data_dir.join("worker"));
     let bind_addr: SocketAddr = std::env::var("PRISM_BIND_ADDR")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| "127.0.0.1:8420".parse().expect("valid loopback addr"));
 
-    tauri::Builder::default()
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--tray"]),
@@ -162,19 +434,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let app_handle = app.handle().clone();
-            let worker_dir = data_dir.join("worker");
             let cache_dir = data_dir.join("offline-decrypted-cache");
 
             // Boot background prism-worker daemon (w/ embedded Postgres) + native loopback S3 decryptor
             let (daemon, loopback) = tauri::async_runtime::block_on(async {
-                let d = DesktopWorkerDaemon::start(worker_dir, bind_addr).await?;
+                let d = DesktopWorkerDaemon::start(worker_dir.clone(), bind_addr).await?;
                 let l = LoopbackDecryptorServer::start(cache_dir).await?;
                 Ok::<_, anyhow::Error>((d, l))
             })?;
 
             let worker_url = daemon.worker_url();
             let loopback_url = format!("http://{}", loopback.local_addr);
-            info!(%worker_url, %loopback_url, start_in_tray, "Prism desktop services ready");
+            info!(%worker_url, %loopback_url, data = %worker_dir.display(), start_in_tray, "Prism desktop services ready");
 
             let mc_handle = app_handle.clone();
             let media_controls = OsMediaControls::try_new(move |evt| {
@@ -184,128 +455,28 @@ pub fn run() {
 
             app.manage(DesktopAppState {
                 worker_daemon: Arc::new(Mutex::new(Some(daemon))),
+                worker_dir: worker_dir.clone(),
+                bind_addr,
                 loopback: Arc::new(Mutex::new(Some(loopback))),
                 media_controls: Arc::new(std::sync::Mutex::new(media_controls)),
                 worker_url: Arc::new(std::sync::RwLock::new(worker_url)),
                 loopback_url: Arc::new(std::sync::RwLock::new(loopback_url)),
             });
 
-            // Build system tray menu (Worker status, Open Prism, Pause/Resume Jobs, Quick Add Folder, Start at Login, Quit)
-            let open_item = MenuItem::with_id(app, "open", "Open Prism", true, None::<&str>)?;
-            let status_item = MenuItem::with_id(
-                app,
-                "status",
-                "Worker Running (127.0.0.1:8420)",
-                false,
-                None::<&str>,
-            )?;
-            let pause_item = MenuItem::with_id(
-                app,
-                "toggle_jobs",
-                "Pause / Resume Background Jobs",
-                true,
-                None::<&str>,
-            )?;
-            let add_folder_item = MenuItem::with_id(
-                app,
-                "add_folder",
-                "Quick Add Local Folder...",
-                true,
-                None::<&str>,
-            )?;
-            let autostart_item = MenuItem::with_id(
-                app,
-                "autostart",
-                "Toggle Start at Login",
-                true,
-                None::<&str>,
-            )?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Prism", true, None::<&str>)?;
-
-            let tray_menu = Menu::with_items(
-                app,
-                &[
-                    &status_item,
-                    &open_item,
-                    &pause_item,
-                    &add_folder_item,
-                    &autostart_item,
-                    &quit_item,
-                ],
-            )?;
-
-            let mut tray_builder = TrayIconBuilder::new()
-                .menu(&tray_menu)
-                .tooltip("Prism Media Worker")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "open" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
-                    "toggle_jobs" => {
-                        let state = app.state::<DesktopAppState>();
-                        let daemon_arc = state.worker_daemon.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(d) = daemon_arc.lock().await.as_ref() {
-                                let next = !d.is_jobs_paused();
-                                d.set_jobs_paused(next);
-                            }
-                        });
-                    }
-                    "add_folder" => {
-                        if let Some(folder) = app.dialog().file().blocking_pick_folder() {
-                            let _ = app.emit("prism:quick-add-folder", folder.to_string());
-                        }
-                    }
-                    "autostart" => {
-                        let mgr = app.autolaunch();
-                        if mgr.is_enabled().unwrap_or(false) {
-                            let _ = mgr.disable();
-                        } else {
-                            let _ = mgr.enable();
-                        }
-                    }
-                    "quit" => {
-                        let state = app.state::<DesktopAppState>();
-                        let daemon_arc = state.worker_daemon.clone();
-                        let loopback_arc = state.loopback.clone();
-                        tauri::async_runtime::block_on(async {
-                            if let Some(d) = daemon_arc.lock().await.take() {
-                                d.shutdown().await;
-                            }
-                            if let Some(l) = loopback_arc.lock().await.take() {
-                                l.shutdown().await;
-                            }
-                        });
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                        && let Some(w) = tray.app_handle().get_webview_window("main")
-                    {
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
-                });
-
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
-            let _tray = tray_builder.build(app)?;
+            build_tray(app)?;
+            // Keep the tray's status lines current.
+            let refresh_handle = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    refresh_tray(&refresh_handle).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            });
+            exit_on_termination_signals(app_handle.clone());
 
             // Show window only if NOT launched with `--tray`
-            if !start_in_tray
-                && let Some(w) = app.get_webview_window("main")
-            {
-                let _ = w.show();
+            if !start_in_tray {
+                show_main_window(&app_handle);
             }
 
             Ok(())
@@ -315,6 +486,7 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                set_dock_visible(window.app_handle(), false);
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -324,8 +496,23 @@ pub fn run() {
             pick_local_folder,
             toggle_autostart,
             toggle_jobs_paused,
+            rescan_all_sources,
+            restart_worker,
+            open_worker_data_folder,
             update_now_playing,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Prism desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building Prism desktop application");
+    #[cfg(target_os = "macos")]
+    if start_in_tray {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+
+    app.run(|app, event| match event {
+        RunEvent::Exit => shutdown_services(app),
+        // Clicking the Dock icon brings the window back after it was closed to the tray.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main_window(app),
+        _ => {}
+    });
 }

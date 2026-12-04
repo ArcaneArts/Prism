@@ -37,10 +37,18 @@ async fn desktop_worker_daemon_lifecycle_and_clean_postgres_shutdown() {
     assert_eq!(info.display_name, "Prism Desktop Worker");
     assert!(!info.initialized);
 
-    // Pause / resume jobs toggle
+    // Job counts for the tray, and a rescan of zero sources.
+    let jobs = daemon.job_summary().await.expect("job summary");
+    assert_eq!((jobs.running, jobs.cloud_waiting, jobs.failed_last_hour), (0, 0, 0));
+    assert_eq!(daemon.rescan_all_sources().await.unwrap(), 0);
+
+    // Pause / resume jobs toggle (the worker's job loops honour it)
     assert!(!daemon.is_jobs_paused());
     assert!(daemon.set_jobs_paused(true));
     assert!(daemon.is_jobs_paused());
+    assert!(!daemon.set_jobs_paused(false));
+    assert!(!daemon.is_jobs_paused());
+    daemon.set_jobs_paused(true);
 
     // Shutdown cleanly and confirm postmaster.pid is gone (zero orphan embedded postgres!)
     daemon.shutdown().await;

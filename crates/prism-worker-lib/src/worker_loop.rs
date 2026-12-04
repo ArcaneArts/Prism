@@ -30,6 +30,12 @@ async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, cl
         if *shutdown_rx.borrow() {
             break;
         }
+        if state.jobs_paused.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(500)) => continue,
+                _ = wait_for_shutdown(&mut shutdown_rx) => break,
+            }
+        }
         match jobs_repo::claim_next_job_in_lane(state.db.pool(), cloud_lane).await {
             Ok(Some(job)) => {
                 let result = if cloud_lane {
@@ -159,4 +165,43 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
         }
         _ => Ok(()),
     }
+}
+
+/// Job queue counts for status displays (the desktop tray).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct JobSummary {
+    pub queued: i64,
+    pub running: i64,
+    /// Jobs waiting for (or running on) the cloud download lane.
+    pub cloud_waiting: i64,
+    pub failed_last_hour: i64,
+}
+
+pub async fn job_summary(state: &WorkerState) -> prism_core::Result<JobSummary> {
+    let row: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*) FILTER (WHERE state = 'queued' AND run_after <= NOW()),
+                COUNT(*) FILTER (WHERE state = 'running'),
+                COUNT(*) FILTER (WHERE state IN ('queued', 'running') AND COALESCE((payload->>'cloud_lane')::boolean, FALSE)),
+                COUNT(*) FILTER (WHERE state = 'failed' AND finished_at > NOW() - INTERVAL '1 hour')
+         FROM jobs",
+    )
+    .fetch_one(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("job_summary: {e}")))?;
+    Ok(JobSummary { queued: row.0, running: row.1, cloud_waiting: row.2, failed_last_hour: row.3 })
+}
+
+/// Queues a scan of every source. Returns how many were queued.
+pub async fn rescan_all_sources(state: &WorkerState) -> prism_core::Result<usize> {
+    let sources = prism_db::repos::storage::list_sources(state.db.pool()).await?;
+    for s in &sources {
+        jobs_repo::enqueue_job_unless_pending(
+            state.db.pool(),
+            prism_core::JobType::ScanSource,
+            serde_json::json!({ "source_id": s.id.to_string() }),
+            "source_id",
+        )
+        .await?;
+    }
+    Ok(sources.len())
 }

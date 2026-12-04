@@ -36,6 +36,9 @@ pub struct WorkerState {
     pub setup_token: Option<String>,
     pub relay_connected: Arc<AtomicBool>,
     pub watch_parties: Arc<crate::watch_party::WatchPartyHub>,
+    /// While set, the job loops claim no new jobs (running jobs finish). Toggled by the desktop
+    /// app's tray menu.
+    pub jobs_paused: Arc<AtomicBool>,
 }
 
 impl WorkerState {
@@ -90,6 +93,7 @@ impl WorkerState {
             setup_token,
             relay_connected: Arc::new(AtomicBool::new(false)),
             watch_parties: Arc::new(crate::watch_party::WatchPartyHub::default()),
+            jobs_paused: Arc::new(AtomicBool::new(false)),
         })
     }
 

@@ -75,6 +75,17 @@ export function App() {
     return disconnect;
   }, [accessToken, qc]);
 
+  // The desktop app's tray menu opens the GUI on a tab ("Worker Admin…", "Pending Files…").
+  useEffect(() => {
+    const tabs: NavTab[] = ["watch", "listen", "read", "pending", "import", "admin"];
+    const onNavigate = (e: Event) => {
+      const next = (e as CustomEvent<string>).detail as NavTab;
+      if (tabs.includes(next)) setTab(next);
+    };
+    window.addEventListener("prism:navigate", onNavigate);
+    return () => window.removeEventListener("prism:navigate", onNavigate);
+  }, []);
+
   if (!accessToken || !user) {
     return <AuthScreen />;
   }

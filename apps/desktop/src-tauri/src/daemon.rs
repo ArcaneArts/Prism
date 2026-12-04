@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use prism_core::WorkerRuntimeConfig;
+use prism_worker_lib::worker_loop::{self, JobSummary};
 use prism_worker_lib::PrismWorkerHandle;
 use serde::Serialize;
 
@@ -14,6 +14,8 @@ pub struct DesktopDaemonStatus {
     pub loopback_url: String,
     pub jobs_paused: bool,
     pub autostart_enabled: bool,
+    pub data_dir: String,
+    pub jobs: Option<JobSummary>,
 }
 
 /// Supervises the embedded `prism-worker` daemon (including its managed embedded PostgreSQL
@@ -23,7 +25,6 @@ pub struct DesktopWorkerDaemon {
     handle: Option<PrismWorkerHandle>,
     pub local_addr: SocketAddr,
     pub data_dir: PathBuf,
-    pub jobs_paused: Arc<AtomicBool>,
 }
 
 impl DesktopWorkerDaemon {
@@ -34,6 +35,11 @@ impl DesktopWorkerDaemon {
                 data_dir: data_dir.clone(),
                 database_url: None,
                 display_name: "Prism Desktop Worker".into(),
+                tmdb_api_base_url: std::env::var("PRISM_TMDB_API_BASE_URL").ok(),
+                musicbrainz_api_base_url: std::env::var("PRISM_MUSICBRAINZ_API_BASE_URL").ok(),
+                coverart_api_base_url: std::env::var("PRISM_COVERART_API_BASE_URL").ok(),
+                openlibrary_api_base_url: std::env::var("PRISM_OPENLIBRARY_API_BASE_URL").ok(),
+                audnexus_api_base_url: std::env::var("PRISM_AUDNEXUS_API_BASE_URL").ok(),
                 ..Default::default()
             },
             None,
@@ -42,25 +48,32 @@ impl DesktopWorkerDaemon {
         .map_err(|e| anyhow::anyhow!("failed to start desktop prism-worker daemon: {e}"))?;
 
         let local_addr = handle.local_addr;
-        Ok(Self {
-            handle: Some(handle),
-            local_addr,
-            data_dir,
-            jobs_paused: Arc::new(AtomicBool::new(false)),
-        })
+        Ok(Self { handle: Some(handle), local_addr, data_dir })
     }
 
     pub fn worker_url(&self) -> String {
         format!("http://{}", self.local_addr)
     }
 
+    /// Stops (or resumes) claiming new background jobs; running jobs finish.
     pub fn set_jobs_paused(&self, paused: bool) -> bool {
-        self.jobs_paused.store(paused, Ordering::Relaxed);
+        if let Some(h) = &self.handle {
+            h.state.jobs_paused.store(paused, Ordering::Relaxed);
+        }
         paused
     }
 
     pub fn is_jobs_paused(&self) -> bool {
-        self.jobs_paused.load(Ordering::Relaxed)
+        self.handle.as_ref().is_some_and(|h| h.state.jobs_paused.load(Ordering::Relaxed))
+    }
+
+    pub async fn job_summary(&self) -> Option<JobSummary> {
+        worker_loop::job_summary(&self.handle.as_ref()?.state).await.ok()
+    }
+
+    pub async fn rescan_all_sources(&self) -> anyhow::Result<usize> {
+        let h = self.handle.as_ref().ok_or_else(|| anyhow::anyhow!("worker is not running"))?;
+        worker_loop::rescan_all_sources(&h.state).await.map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     pub async fn shutdown(mut self) {
