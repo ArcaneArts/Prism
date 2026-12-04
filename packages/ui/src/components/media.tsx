@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { cn } from "../lib/utils";
+import { CARD_BLUR_LAYERS, CARD_SCRIM, EDGE_BLUR, ProgressiveBlur } from "./progressive-blur";
 
 type Shape = "poster" | "square" | "wide";
 const ASPECT: Record<Shape, string> = { poster: "aspect-[2/3]", square: "aspect-square", wide: "aspect-video" };
@@ -25,6 +26,16 @@ export function ArtPlaceholder({ seed, icon: Icon, className }: { seed: string; 
   );
 }
 
+/**
+ * Where a card's text goes (see docs/CARD_TEXT.md):
+ * - `overlay`: on the bottom of the art over an edge-blur scrim. Title and progress always show;
+ *   `subtitle`/`meta` unfold on hover. For art-first content where the art identifies the item
+ *   (movies, shows).
+ * - `below`: under the art, all of it always visible. For content where the text matters as much as
+ *   or more than the art (books, albums, podcasts, collections, anything compared by its details).
+ */
+export type CardText = "overlay" | "below";
+
 export interface PosterCardProps {
   title: string;
   subtitle?: React.ReactNode;
@@ -32,8 +43,10 @@ export interface PosterCardProps {
   meta?: React.ReactNode;
   art?: string | null;
   shape?: Shape;
+  /** Where the text goes. Default `overlay`. */
+  text?: CardText;
   placeholderIcon?: React.ComponentType<{ className?: string }>;
-  /** 0..1; shown as a bar along the bottom of the art while between 0 and 0.95. */
+  /** 0..1; shown as a bar while between 0 and 0.95. */
   progress?: number;
   onClick?: () => void;
   /** Top-left overlay (format badge). */
@@ -48,13 +61,69 @@ export interface PosterCardProps {
   dataset?: Record<string, string | number | undefined>;
 }
 
-/** Artwork-first card: art with hover lift and accent glow, text below without a box. */
+const EASE_OUT = "ease-[cubic-bezier(0.2,0.9,0.3,1)]";
+const FG_75 = "text-[color-mix(in_oklab,var(--color-foreground)_75%,transparent)]";
+
+function ProgressBar({ pct, className, track }: { pct: number; className?: string; track: string }) {
+  if (!(pct > 0 && pct < 0.95)) return null;
+  return (
+    <div className={cn("h-1 overflow-hidden rounded-full", track, className)} data-progress={pct}>
+      <div className="h-full rounded-full bg-primary" style={{ width: `${pct * 100}%` }} />
+    </div>
+  );
+}
+
+/**
+ * Details that stay folded to zero height until the card is hovered or focused (always open on
+ * touch screens). Animating the row's height (grid 0fr → 1fr) makes the text above it and the scrim
+ * behind it rise to make room, instead of the details just fading in place.
+ */
+function HoverReveal({ children }: { children: React.ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "grid grid-rows-[0fr] transition-[grid-template-rows] duration-300 motion-reduce:transition-none",
+        EASE_OUT,
+        "group-hover:grid-rows-[1fr] group-focus-within:grid-rows-[1fr] [@media(hover:none)]:grid-rows-[1fr]",
+      )}
+      data-card-details=""
+    >
+      <div className="min-h-0 overflow-hidden">
+        <div
+          className={cn(
+            "translate-y-1.5 opacity-0 transition duration-300 motion-reduce:transition-none",
+            EASE_OUT,
+            "group-hover:translate-y-0 group-hover:opacity-100 group-hover:delay-75 group-focus-within:translate-y-0 group-focus-within:opacity-100",
+            "[@media(hover:none)]:translate-y-0 [@media(hover:none)]:opacity-100",
+          )}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DetailsRow({ subtitle, meta, className }: { subtitle?: React.ReactNode; meta?: React.ReactNode; className?: string }) {
+  return (
+    <div className={cn("flex items-center justify-between gap-2 text-xs", className)}>
+      <span className="truncate">{subtitle}</span>
+      {meta && <span className="shrink-0">{meta}</span>}
+    </div>
+  );
+}
+
+/**
+ * Artwork card: art with hover lift, accent glow and play bubble. Its text goes on the art
+ * (`text="overlay"`, the default) or under it (`text="below"`); see {@link CardText}.
+ */
 export function PosterCard({
   title,
   subtitle,
   meta,
   art,
   shape = "poster",
+  text = "overlay",
   placeholderIcon,
   progress,
   onClick,
@@ -68,8 +137,9 @@ export function PosterCard({
   const [failed, setFailed] = React.useState(false);
   const showArt = art && !failed;
   const pct = progress ?? 0;
+  const hasDetails = Boolean(subtitle || meta);
   return (
-    <div className={cn("group relative min-w-0", className)}>
+    <div className={cn("group relative min-w-0", className)} data-card-text={text}>
       <button
         type="button"
         onClick={onClick}
@@ -91,27 +161,37 @@ export function PosterCard({
             <ArtPlaceholder seed={title} icon={placeholderIcon} />
           )}
           {playable && onClick && (
-            <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-t from-black/60 via-black/10 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100">
+            <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition-opacity duration-300 group-hover:opacity-100">
               <span className="flex h-11 w-11 translate-y-2 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xl transition-transform duration-300 group-hover:translate-y-0">
                 <Play className="ml-0.5 h-5 w-5 fill-current" />
               </span>
             </div>
           )}
-          {pct > 0 && pct < 0.95 && (
-            <div className="absolute inset-x-2 bottom-2 h-1 overflow-hidden rounded-full bg-black/50">
-              <div className="h-full rounded-full bg-primary" style={{ width: `${pct * 100}%` }} />
+          {text === "overlay" ? (
+            // Title and progress on the art, blurred and dimmed behind the text and tapering back to
+            // sharp art above it; the details unfold on hover.
+            <div className="absolute inset-x-0 bottom-0">
+              <ProgressiveBlur direction="up" layers={CARD_BLUR_LAYERS} tint={CARD_SCRIM} className="absolute inset-0" />
+              <div className="relative px-2.5 pb-2.5 [text-shadow:0_1px_2px_color-mix(in_oklab,var(--color-background)_60%,transparent)]" style={{ paddingTop: EDGE_BLUR.fade }}>
+                <div className="truncate text-sm font-medium leading-snug text-foreground">{title}</div>
+                {hasDetails && (
+                  <HoverReveal>
+                    <DetailsRow subtitle={subtitle} meta={meta} className={cn("pt-0.5", FG_75)} />
+                  </HoverReveal>
+                )}
+                <ProgressBar pct={pct} className="mt-1.5" track="bg-[color-mix(in_oklab,var(--color-foreground)_20%,transparent)]" />
+              </div>
             </div>
+          ) : (
+            <ProgressBar pct={pct} className="absolute inset-x-2 bottom-2" track="bg-black/50" />
           )}
         </div>
-        <div className="px-0.5 pt-2">
-          <div className="truncate text-sm font-medium">{title}</div>
-          {(subtitle || meta) && (
-            <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="truncate">{subtitle}</span>
-              {meta && <span className="shrink-0">{meta}</span>}
-            </div>
-          )}
-        </div>
+        {text === "below" && (
+          <div className="px-0.5 pt-2">
+            <div className="truncate text-sm font-medium">{title}</div>
+            {hasDetails && <DetailsRow subtitle={subtitle} meta={meta} className="mt-0.5 text-muted-foreground" />}
+          </div>
+        )}
       </button>
       {badge && <div className="pointer-events-none absolute left-2 top-2">{badge}</div>}
       {corner && <div className="absolute right-2 top-2">{corner}</div>}
@@ -190,6 +270,7 @@ const GRID: Record<Shape, string> = {
   wide: "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
 };
 
-export function MediaGrid({ shape = "poster", className, ...props }: { shape?: Shape } & React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("grid gap-x-3 gap-y-5 md:gap-x-4", GRID[shape], className)} {...props} />;
+/** Grid of cards. Pass the cards' `text` so rows get room for text below the art when there is some. */
+export function MediaGrid({ shape = "poster", text = "overlay", className, ...props }: { shape?: Shape; text?: CardText } & React.HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("grid gap-3 md:gap-4", text === "below" && "gap-y-5 md:gap-y-6", GRID[shape], className)} {...props} />;
 }

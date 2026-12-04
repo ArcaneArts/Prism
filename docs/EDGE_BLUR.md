@@ -113,6 +113,12 @@ These are constants in code. Don't retype the numbers; use the exports.
 `BAR_TINT` = `color-mix(in oklab, var(--color-background) 85%, transparent)`: the bar tint, which
 is the app background at 85% (`--color-background` is `#09090b`).
 
+`CARD_SCRIM` = `color-mix(in oklab, var(--color-background) 45%, transparent)`: the tint behind text
+on artwork. It dims the art in the dark theme and would lighten it in a light one.
+
+`CARD_BLUR_LAYERS` = `5`: layers for in-card scrims (radii 0.64, 2.56, 5.76, 10.24, 16 px). Grids
+show dozens of cards, so they use fewer passes than a bar.
+
 `BarBlur` (a blurred bar's material, built on the above):
 
 | Setting | Value |
@@ -155,9 +161,10 @@ When not to use it:
 - Behind something that isn't over moving or detailed content (it costs GPU for no visible effect).
 - Inside an ancestor that's a backdrop root when the thing you want blurred is *outside* that
   ancestor.
-- Hundreds of times in a long list without checking. Each instance is 8 blur passes. A few visible
-  cards are fine, but this hasn't been measured on a large grid. Measure first, and for dense grids
-  consider a smaller `layers` (e.g. 5) for in-card use.
+- Hundreds of times in a long list without checking. Each instance is one blur pass per layer. In-card
+  scrims use `CARD_BLUR_LAYERS` (5); a 120-card `PosterCard` grid scrolled at 16.7ms per frame in
+  headless Chromium, the same as with the blur off. Measure again before adding blur elsewhere in
+  long lists.
 
 ## Composing it
 
@@ -186,7 +193,10 @@ The bar element itself has no background, blur, filter, opacity or mask.
 </nav>
 ```
 
-**Text over a full-bleed image in a card** (the scrim is strong at the bottom and fades up):
+**Text over a full-bleed image in a card** (the scrim is strong at the bottom and fades up). The
+reference is `PosterCard` in `packages/ui/src/components/media.tsx`, which pads the text block by
+`EDGE_BLUR.fade` on top and puts the blur `absolute inset-0` behind it, so the scrim always fits the
+text and grows with it:
 
 ```tsx
 import { ProgressiveBlur } from "@prism/ui";

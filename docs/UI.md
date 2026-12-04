@@ -46,7 +46,7 @@ Use the theme names, never raw colors, for anything that should follow the accen
 | `Field`, `Input`, `Select`, `Segmented` | Form fields. `Select` keeps the native picker (better on phones); `compact` matches small toolbar buttons. |
 | `Checkbox`, `Switch` | Booleans. `Switch` for settings that apply right away, `Checkbox` for choices inside a form or list. Both render a real checkbox, and `data-testid` lands on the input. |
 | `List`, `ListRow`, `ListAvatarButton`, `SectionHeader`, `Toolbar` | Any row-based view: pending files, tracks, playlists, settings and admin lists. Flat tiles, see [Lists](#lists). |
-| `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` lifts and glows in the accent on hover; `ArtPlaceholder` gives missing art a stable per-title gradient. |
+| `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` lifts and glows in the accent on hover; its text goes on the art (`text="overlay"`, details on hover) or below it (`text="below"`), see [CARD_TEXT.md](CARD_TEXT.md). `ArtPlaceholder` gives missing art a stable per-title gradient. |
 | `EmptyState`, `Skeleton`, `ProgressBar` | Empty, loading and progress states. |
 | `BarBlur`, `ProgressiveBlur` | Edge blur: a blur whose radius thins out at an edge. `BarBlur` is a blurred bar's material. See [EDGE_BLUR.md](EDGE_BLUR.md). |
 | `Toaster`, `toast`, `errorText` | Transient feedback. Put `errorText(err)` in a dialog's `error` when the user can fix it, and in a toast otherwise. |

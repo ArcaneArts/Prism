@@ -186,19 +186,41 @@ or put them in `List`. Same spacing, same hover, no borders.
 
 ## Content cards
 
-A content card is the artwork. `PosterCard` draws the art as the card and puts the text under it,
-without a box.
+A content card is the artwork. `PosterCard` puts its text on the art (`text="overlay"`, the
+default) or below it (`text="below"`). Which one, what is always visible, and what waits for hover:
+[docs/CARD_TEXT.md](CARD_TEXT.md). The values below describe the overlay.
+
+With the overlay, the art is the whole card. The title and the play progress sit on the bottom of
+the art, over an edge-blur scrim. The year and rating unfold under the title on hover. There is no
+text below the card and no box.
 
 | Part | Value |
 | --- | --- |
 | Art | `rounded-xl`, `ring-1 ring-white/5`, `shadow-lg shadow-black/40`, `object-cover` |
 | Shapes | `poster` (2:3; movies, shows, books), `square` (albums, podcasts), `wide` (16:9; episodes, video podcasts) |
-| Hover | lifts 4px, art zooms 5%, accent glow shadow, accent ring; play bubble fades up if `playable` |
-| Focus | 2px accent ring |
-| Text | below the art: title 14px medium (truncates), subtitle and `meta` 12px muted |
-| Progress | thin accent bar along the bottom of the art while 0 < progress < 0.95 |
+| Scrim | `ProgressiveBlur` up from the bottom edge: full blur behind the text, then a 3rem taper back to sharp art. `CARD_BLUR_LAYERS` (5) layers, tint `CARD_SCRIM` (the app background at 45%, so it dims the art in the dark theme and would lighten it in a light one). |
+| At rest | Title only (14px medium, one line, truncates), plus the progress bar when there is one. As short as possible. |
+| Progress | 4px bar under the title, accent fill on a 20% foreground track, shown while 0 < progress < 0.95 |
+| On hover or keyboard focus | Card lifts 4px, art zooms 5%, accent glow and ring, play bubble rises in the middle. The details row (`subtitle` left, `meta` right, 12px at 75%) unfolds under the title. |
+| Unfold motion | The row's height animates (`grid-template-rows` 0fr → 1fr, 300ms, `cubic-bezier(0.2, 0.9, 0.3, 1)`), so the title, progress bar and scrim rise to make room instead of jumping. The text inside slides up 6px and fades in 75ms behind. On leave it folds back with no delay. |
+| Touch screens | `@media (hover: none)`: details are always shown, since there is no hover. |
+| Reduced motion | No transitions; the row opens and closes instantly. |
+| Text color | `--color-foreground` (75% for details) with a soft background-colored text shadow; all theme variables, so a light theme flips it. |
 | Overlays | `badge` top-left (format), `corner` top-right (a menu button, outside the main button) |
-| Missing art | `ArtPlaceholder`, a gradient seeded by the title plus an optional icon |
+| Missing art | `ArtPlaceholder`, a gradient seeded by the title plus an optional icon; the title sits on it the same way |
+
+Overlay grids use the same gap both ways (`gap-3`, `md:gap-4`), since there is no text row under the
+cards. `<MediaGrid text="below">` adds vertical room for cards with text below.
+
+Why it's built this way:
+- **Height, not a crossfade.** Fading the details in place leaves the title sitting still and a gap
+  appearing. Animating the grid row from 0fr to 1fr changes the real layout height, so everything
+  above it, including the blur behind it, moves with it. The overlay is bottom-anchored, so it grows
+  upwards.
+- **One scrim, not a gradient.** The blur makes text readable on any poster, busy or flat, without
+  a flat black band. See `docs/EDGE_BLUR.md`.
+- **Blur cost.** 120 cards scrolled in headless Chromium at 16.7ms per frame, the same as with the
+  blur turned off. Cards use 5 layers instead of the bar's 8.
 
 Lay cards out in one of two containers:
 - **`Rail`**: a titled, horizontally scrolling row with arrow buttons on pointer devices. Use it
@@ -210,8 +232,8 @@ Lay cards out in one of two containers:
 Add `prism-stagger` to the grid for the staggered entrance. Use `TiltFeatureCard` only for one or
 two featured items, not a whole grid.
 
-When a card has text over full-bleed art (a hero, a featured card), use a `ProgressiveBlur` scrim,
-not a flat dark gradient. See `docs/EDGE_BLUR.md`.
+Any other text over full-bleed art (a hero, a featured card) uses the same kind of
+`ProgressiveBlur` scrim, not a flat dark gradient. See `docs/EDGE_BLUR.md`.
 
 ## `Card`, the surface
 

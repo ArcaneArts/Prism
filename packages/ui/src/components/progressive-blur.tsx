@@ -38,6 +38,18 @@ export const EDGE_BLUR = {
 /** Tint of a blurred bar: the app background at 85%, fading out with the blur. */
 export const BAR_TINT = "color-mix(in oklab, var(--color-background) 85%, transparent)";
 
+/**
+ * Scrim behind text on artwork (content cards): the app background at 45%, so it dims the art in
+ * the dark theme and lightens it in a light one, fading out with the blur.
+ */
+export const CARD_SCRIM = "color-mix(in oklab, var(--color-background) 45%, transparent)";
+
+/**
+ * Blur layers for in-card scrims. Grids show dozens of cards, each paying one backdrop blur per
+ * layer, so cards use 5 (radii 0.64, 2.56, 5.76, 10.24, 16 px) instead of the bar's 8.
+ */
+export const CARD_BLUR_LAYERS = 5;
+
 export interface BlurLayer {
   /** Blur radius in px. */
   radius: number;
