@@ -1,0 +1,99 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { IdentifyCandidateDto } from "@prism/api-client";
+import { invalidateMediaHomes } from "../../../lib/queries";
+import { prismClient } from "../../../lib/store";
+import { uploadFile, type UploadTarget } from "./uploadFile";
+
+export interface StagedFile {
+  id: string;
+  file: File;
+  relativePath: string;
+  status: "probing" | "identified" | "unidentified" | "uploading" | "done" | "error";
+  match: IdentifyCandidateDto | null;
+  allowUnidentified: boolean;
+  progressPct: number;
+  error?: string;
+}
+
+/**
+ * The upload queue. Files are identified from their names before a single byte is sent; an
+ * unidentified file only uploads once someone identifies it or allows it through.
+ */
+export function useUploadQueue() {
+  const qc = useQueryClient();
+  const [queue, setQueue] = useState<StagedFile[]>([]);
+  const [uploading, setUploading] = useState(false);
+
+  const patch = (id: string, change: Partial<StagedFile>) =>
+    setQueue((prev) => prev.map((q) => (q.id === id ? { ...q, ...change } : q)));
+
+  async function add(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const staged: StagedFile[] = Array.from(fileList).map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${file.name}`,
+      file,
+      relativePath: (file.webkitRelativePath || file.name).replace(/^\/+/, ""),
+      status: "probing",
+      match: null,
+      allowUnidentified: false,
+      progressPct: 0,
+    }));
+    setQueue((prev) => [...prev, ...staged]);
+    await Promise.all(
+      staged.map(async (entry) => {
+        try {
+          const probe = await prismClient.identifyProbe({
+            filename: entry.file.name,
+            relative_path: entry.relativePath,
+            size_bytes: entry.file.size,
+            opensubtitles_hash: null,
+            hint_kind: null,
+          });
+          const match = probe.confident_match ?? null;
+          patch(entry.id, { status: match ? "identified" : "unidentified", match });
+        } catch {
+          patch(entry.id, { status: "unidentified" });
+        }
+      })
+    );
+  }
+
+  const ready = queue.filter((q) => q.status === "identified" || (q.status === "unidentified" && q.allowUnidentified));
+  const blocked = queue.filter((q) => q.status === "unidentified" && !q.allowUnidentified);
+
+  async function uploadAll(target: UploadTarget) {
+    if (!target.sourceId || ready.length === 0) return;
+    setUploading(true);
+    try {
+      await Promise.all(
+        ready.map(async (entry) => {
+          patch(entry.id, { status: "uploading", progressPct: 5, error: undefined });
+          try {
+            await uploadFile(entry.file, entry.relativePath, entry.match, target, (pct) =>
+              patch(entry.id, { progressPct: pct })
+            );
+            patch(entry.id, { status: "done", progressPct: 100 });
+          } catch (err) {
+            patch(entry.id, { status: "error", error: err instanceof Error ? err.message : "Upload failed" });
+          }
+        })
+      );
+      await invalidateMediaHomes(qc, true);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return {
+    queue,
+    ready,
+    blocked,
+    uploading,
+    add,
+    uploadAll,
+    identify: (id: string, match: IdentifyCandidateDto) => patch(id, { status: "identified", match }),
+    allowUnidentified: (id: string, allow: boolean) => patch(id, { allowUnidentified: allow }),
+    remove: (id: string) => setQueue((prev) => prev.filter((q) => q.id !== id)),
+  };
+}

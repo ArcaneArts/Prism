@@ -6,7 +6,7 @@ Read this before building any list, grid or rail.
 Code: `packages/ui/src/components/list.tsx` (`List`, `ListRow`, `ListAvatarButton`) and
 `packages/ui/src/components/media.tsx` (`PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder`), all
 exported from `@prism/ui`. Tests: `packages/ui/src/__tests__/list.test.tsx` and `media.test.tsx`.
-Reference uses: `components/PendingTab.tsx` (tiles with actions), `features/listen/MusicSection.tsx`
+Reference uses: `features/import/pending/PendingRow.tsx` (tiles with actions), `features/listen/MusicSection.tsx`
 (album cards above track tiles), `features/listen/playlists/PlaylistDetail.tsx` (tiles with a play
 button and reorder/remove actions).
 

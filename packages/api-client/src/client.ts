@@ -393,10 +393,12 @@ export class PrismClient {
   identifyProbe(req: IdentifyProbeRequest): Promise<IdentifyProbeResponse> {
     return this.request("POST", "/api/v1/identify/probe", req);
   }
-  identifySearch(kind: string, query: string): Promise<IdentifyCandidateDto[]> {
+  /** `artist` narrows music by artist and books by author. */
+  identifySearch(kind: string, query: string, artist?: string): Promise<IdentifyCandidateDto[]> {
+    const by = artist?.trim() ? `&artist=${encodeURIComponent(artist.trim())}` : "";
     return this.request(
       "GET",
-      `/api/v1/identify/search?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(query)}`
+      `/api/v1/identify/search?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(query)}${by}`
     );
   }
   identifyItem(itemId: string, req: IdentifyItemRequest): Promise<{ item_id: string }> {

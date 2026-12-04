@@ -1398,10 +1398,12 @@ def main():
             print(f"[ok] Keyframe hashes: VID_0042.webm (VP9 176x132 re-encode) matched Glacier Run at {confidence:.0%}; "
                   "applied from the Identify modal")
 
-            alice.get_by_test_id("pending-identify-track01.mp3").click()
-            rec = alice.get_by_test_id(f"identify-suggestion-{RECORDING_ID}")
+            # The best suggestion is one click away on the Pending row itself.
+            rec = alice.get_by_test_id("pending-accept-track01.mp3")
             rec.wait_for(timeout=10_000)
-            assert "The Tidelines — Low Water" in rec.inner_text() and "AcoustID" in rec.inner_text(), rec.inner_text()
+            hint = rec.get_attribute("title") or ""
+            assert "Glass Harbor" in rec.inner_text(), rec.inner_text()
+            assert "The Tidelines — Low Water" in hint and "AcoustID" in hint, hint
             rec.click()
             alice.get_by_test_id("pending-row-track01.mp3").wait_for(state="detached", timeout=15_000)
             d = api("GET", f"/api/v1/items/{pending['track01.mp3']['item_id']}")
@@ -1409,7 +1411,8 @@ def main():
             assert d["track_meta"]["artist_name"] == "The Tidelines" and d["track_meta"]["album_name"] == "Low Water", d["track_meta"]
             assert ACOUSTID["hits"] >= 1
             print(f"[ok] AcoustID: untagged track01.mp3 fingerprinted (Chromaprint, MP3 96k vs WAV reference) -> "
-                  f"'Glass Harbor' by The Tidelines ({ACOUSTID['hits']} lookup(s) against the offline mock)")
+                  f"'Glass Harbor' by The Tidelines ({ACOUSTID['hits']} lookup(s) against the offline mock), "
+                  "accepted with one click from Pending")
 
             browser.close()
 

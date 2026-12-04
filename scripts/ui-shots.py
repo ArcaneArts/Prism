@@ -96,7 +96,9 @@ def poster_png(key: str, size=(300, 450)) -> bytes:
 
 
 def start_mock_tmdb(port: int):
-    """Answers any movie/TV search with one confident match named after the query."""
+    """Answers any movie/TV search with one confident match named after the query. MusicBrainz
+    offers a three-minute "Night Drive" when asked for it (a suggestion, never applied to the
+    two-second test file) and nothing else; OpenLibrary finds nothing. No test run reaches a real service."""
     base = f"http://127.0.0.1:{port}"
     titles: dict[str, str] = {}
 
@@ -125,6 +127,16 @@ def start_mock_tmdb(port: int):
             parts = url.path.strip("/").split("/")
             if parts[0] == "img":
                 return self._send(poster_png(parts[-1]), "image/png")
+            if url.path == "/ws/2/recording" and "night drive" not in q.lower():
+                return self._json({"recordings": []})
+            if url.path == "/ws/2/recording":
+                return self._json({"recordings": [{
+                    "id": "shots-night-drive", "title": "Night Drive", "length": 180000, "score": 100,
+                    "artist-credit": [{"name": "Lofi Fox", "joinphrase": ""}],
+                    "releases": [{"id": "shots-rel", "title": "Late Hours", "date": "2021-06-04"}],
+                }]})
+            if url.path == "/search.json":
+                return self._json({"docs": [], "numFound": 0})
             if url.path == "/search/movie" and q:
                 n = ident(q)
                 return self._json({"results": [{
@@ -217,6 +229,9 @@ def seed(api: Api, media: Path, extra: list[Path]) -> dict:
     })
     if not tracks:
         print("warning: no tracks indexed in time; the Road Trip playlist is empty", file=sys.stderr)
+    deadline = time.time() + 60
+    while time.time() < deadline and not any(p.get("top_suggestion") for p in api("GET", "/api/v1/pending")):
+        time.sleep(1)
     api("POST", "/api/v1/bookshelves", {"name": "Favorites", "description": None})
     api("PUT", "/api/v1/me/reading-goals", {"metric": "books", "period": "year", "target": 12})
     return auth
@@ -247,6 +262,11 @@ DRILLS = [
 # Sections also captured scrolled down (content under the header, and on phones under the bottom
 # tab bar) and scrolled to the end (nothing under the bottom bar, so its taper stays inside it).
 SCROLLED = {("watch", "home"), ("listen", "music")}
+
+# Pending: open Identify on an unidentified file and run its prefilled search.
+IDENTIFY = [("import", "pending", "pending-identify-mystery_clip_01.mp4", "identify")]
+# Upload: stage these files (relative to the seeded media) to show the queue.
+UPLOAD_FILES = ["Unsorted/mystery_clip_01.mp4", "Music/Public Domain/01 - Test Tone.mp3"]
 
 
 def open_dialog(page, button: str, path: Path):
@@ -329,7 +349,25 @@ def card_dialogs(cards: list[str]) -> list[tuple[str, str, str, str]]:
     return out
 
 
-def shoot(base: str, auth: dict, out: Path, only: str | None, extra_dialogs: list | None = None):
+def shoot_identify(page, button: str, path: Path):
+    page.get_by_test_id(button).click()
+    page.locator('[role="dialog"]').wait_for(timeout=5000)
+    page.get_by_test_id("identify-search-btn").click()
+    page.locator('[data-testid^="identify-result-"]').first.wait_for(timeout=10000)
+    page.wait_for_timeout(400)
+    page.screenshot(path=str(path))
+    page.keyboard.press("Escape")
+    page.locator('[role="dialog"]').wait_for(state="detached", timeout=5000)
+
+
+def shoot_upload_queue(page, media: Path, path: Path):
+    page.get_by_test_id("import-file-input").set_input_files([str(media / f) for f in UPLOAD_FILES])
+    page.locator('[data-testid^="import-row-"]').nth(len(UPLOAD_FILES) - 1).wait_for(timeout=10000)
+    page.wait_for_timeout(1200)  # pre-upload identification
+    page.screenshot(path=str(path))
+
+
+def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra_dialogs: list | None = None):
     extra_dialogs = extra_dialogs or []
     errors: list[str] = []
     with sync_playwright() as p:
@@ -364,6 +402,11 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, extra_dialogs: lis
                         if (d_mode, d_section) != (mode, section):
                             continue
                         open_dialog(page, button, out / f"{name}-dialog-{label}.png")
+                    for d_mode, d_section, button, label in IDENTIFY:
+                        if (d_mode, d_section) == (mode, section):
+                            shoot_identify(page, button, out / f"{name}-dialog-{label}.png")
+                    if (mode, section) == ("import", "upload"):
+                        shoot_upload_queue(page, media, out / f"{name}-import-upload-queue.png")
                     for d_mode, d_section, click, wait, label, dialogs in DRILLS:
                         if (d_mode, d_section) != (mode, section):
                             continue
@@ -406,7 +449,15 @@ def main() -> int:
     try:
         subprocess.run(["bash", str(REPO / "tests/fixtures/generate_fixtures.sh"), str(work / "media")],
                        check=True, stdout=subprocess.DEVNULL)
-        env = {**os.environ, "PRISM_TMDB_API_BASE_URL": f"http://127.0.0.1:{tmdb_port}"}
+        # An untagged song: filed by its name, then a MusicBrainz suggestion puts it in Pending.
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                        "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "64k",
+                        str(work / "media/Unsorted/Lofi Fox - Night Drive.mp3")], check=True)
+        mock = f"http://127.0.0.1:{tmdb_port}"
+        dead = f"http://127.0.0.1:{free_port()}"
+        env = {**os.environ, "PRISM_TMDB_API_BASE_URL": mock, "PRISM_MUSICBRAINZ_API_BASE_URL": f"{mock}/ws/2",
+               "PRISM_OPENLIBRARY_API_BASE_URL": mock, "PRISM_COVERART_API_BASE_URL": dead,
+               "PRISM_AUDNEXUS_API_BASE_URL": dead}
         log = open(work / "worker.log", "wb")
         worker = subprocess.Popen([str(REPO / "target/debug/prism-worker"), "--bind", f"127.0.0.1:{worker_port}",
                                    "--data-dir", str(work / "data"), "--display-name", "Prism"],
@@ -421,7 +472,7 @@ def main() -> int:
                 time.sleep(0.25)
         auth = seed(api, work / "media", [p.resolve() for p in args.extra])
         started = time.time()
-        errors = shoot(base, auth, args.out, args.only, card_dialogs(args.card))
+        errors = shoot(base, auth, args.out, args.only, work / "media", card_dialogs(args.card))
         shots = sorted(args.out.glob("*.png"))
         print(f"{len(shots)} screenshots in {args.out} ({time.time() - started:.0f}s)")
         for e in errors:

@@ -243,6 +243,9 @@ def main():
             go(page, "import", "pending")
             page.get_by_test_id("pending-row-mystery_clip_01.mp4").wait_for(timeout=10000)
             page.get_by_test_id("pending-identify-mystery_clip_01.mp4").click()
+            # The search starts from the parsed title, not the raw file name.
+            prefill = page.get_by_test_id("identify-search-input").input_value()
+            assert prefill and ".mp4" not in prefill and "_" not in prefill, prefill
             page.get_by_test_id("identify-search-input").fill("Night of the Living Dead")
             page.get_by_test_id("identify-search-btn").click()
             page.get_by_test_id("identify-result-10331").click()

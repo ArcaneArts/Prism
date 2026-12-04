@@ -120,7 +120,7 @@ async fn ensure_object_visible(
     Ok(())
 }
 
-fn to_dto(r: &fp_repo::IdentifySuggestionRow) -> IdentifySuggestionDto {
+pub(crate) fn suggestion_dto(r: &fp_repo::IdentifySuggestionRow) -> IdentifySuggestionDto {
     let text = |k: &str| {
         r.payload
             .get(k)
@@ -150,7 +150,7 @@ pub async fn list_suggestions(
     let rows = fp_repo::list_suggestions(state.db.pool(), source_object_id).await?;
     Ok(Json(IdentifySuggestionsResponse {
         source_object_id,
-        suggestions: rows.iter().map(to_dto).collect(),
+        suggestions: rows.iter().map(suggestion_dto).collect(),
         analysis_pending: fingerprinting::analysis_pending(&state, source_object_id).await?,
     }))
 }

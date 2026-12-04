@@ -481,6 +481,17 @@ pub struct PendingObjectDto {
     /// Opt-in fingerprint / keyframe-hash identification suggestions waiting for review.
     #[serde(default)]
     pub suggestion_count: i64,
+    /// What ingest filed the file as, when it has an item: kind, title (from tags or the file
+    /// name) and artist or author. Prefills the Identify search.
+    #[serde(default)]
+    pub item_kind: Option<ItemKind>,
+    #[serde(default)]
+    pub guess_title: Option<String>,
+    #[serde(default)]
+    pub guess_artist: Option<String>,
+    /// The strongest suggestion, offered for one-click accept.
+    #[serde(default)]
+    pub top_suggestion: Option<crate::IdentifySuggestionDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

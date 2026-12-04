@@ -13,7 +13,7 @@ use prism_db::repos::{
 };
 use prism_protocol::{
     AudioTrackMetaDto, AudiobookMetaDto, ChapterDto, EbookLocatorDto, EbookMetaDto, LibraryDto,
-    ListenHomeResponse, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto,
+    ListenHomeResponse, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto,
     PodcastEpisodeMetaDto, ProgressDto, ReadHomeResponse, ServerEvent, TocEntryDto,
     UpdateProgressRequest, WatchHomeResponse,
 };
@@ -93,7 +93,7 @@ fn parse_identification_state(s: &str) -> IdentificationState {
     }
 }
 
-fn parse_detected_kind(s: &str) -> DetectedKind {
+pub(crate) fn parse_detected_kind(s: &str) -> DetectedKind {
     match s {
         "video" => DetectedKind::Video,
         "audio" => DetectedKind::Audio,
@@ -105,7 +105,7 @@ fn parse_detected_kind(s: &str) -> DetectedKind {
     }
 }
 
-fn parse_processing_state(s: &str) -> ProcessingState {
+pub(crate) fn parse_processing_state(s: &str) -> ProcessingState {
     match s {
         "probing" => ProcessingState::Probing,
         "identifying" => ProcessingState::Identifying,
@@ -678,35 +678,6 @@ async fn fetch_tab_items(
     .await
     .map_err(|e| PrismError::Database(format!("fetch_tab_items failed: {e}")))?;
     Ok(rows)
-}
-
-pub async fn list_pending(
-    State(state): State<WorkerState>,
-    auth: AuthUser,
-) -> AppResult<Json<Vec<PendingObjectDto>>> {
-    let lib_ids = state.accessible_library_ids(&auth.user).await?;
-    if auth.restrictions(&state).await?.is_restricted() {
-        return Ok(Json(Vec::new()));
-    }
-    let rows = catalog_repo::list_pending_objects_for_libraries(state.db.pool(), &lib_ids).await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|r| PendingObjectDto {
-                source_object_id: r.source_object_id,
-                item_id: r.item_id,
-                library_id: r.library_id,
-                source_id: r.source_id,
-                filename: r.filename,
-                relative_path: r.relative_path,
-                size_bytes: r.size_bytes,
-                detected_kind: parse_detected_kind(&r.detected_kind),
-                processing_state: parse_processing_state(&r.processing_state),
-                processing_error: r.processing_error,
-                discovered_at: r.discovered_at,
-                suggestion_count: r.suggestion_count,
-            })
-            .collect(),
-    ))
 }
 
 #[derive(Debug, Deserialize)]

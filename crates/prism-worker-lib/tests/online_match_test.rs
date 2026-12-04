@@ -258,6 +258,17 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
         s.suggestions[0].detail.as_deref(),
         Some("TheFatRat feat. Anjulie · Fly Away")
     );
+    // The Pending row carries what ingest parsed and the top suggestion for one-click accept.
+    assert_eq!(fly.item_kind, Some(prism_core::ItemKind::Track));
+    assert_eq!(fly.guess_title.as_deref(), Some("Fly Away (feat. Anjulie)"));
+    assert_eq!(fly.guess_artist.as_deref(), Some("TheFatRat"));
+    assert_eq!(
+        fly.top_suggestion.as_ref().map(|t| t.id),
+        Some(s.suggestions[0].id)
+    );
+    let hobbit_row = pending.iter().find(|p| p.filename == "hobbit.pdf").unwrap();
+    assert_eq!(hobbit_row.guess_title.as_deref(), Some("The Hobbit"));
+    assert_eq!(hobbit_row.guess_artist, None, "no author yet");
 
     // One click: the suggestion applies, the item leaves Pending, the track keeps its album.
     let track_before: MediaItemDetailDto = h
@@ -315,6 +326,19 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
         "only the untitled PDF is left: {pending:?}"
     );
 
+    // A manual Identify search narrows by the parsed artist.
+    let hits: Vec<Value> = h
+        .get("/api/v1/identify/search?kind=track&q=Fly%20Away&artist=TheFatRat")
+        .await;
+    assert_eq!(hits[0]["external_id"], "rec-flyaway");
+    let manual = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(
+        manual
+            .1
+            .contains(r#"recording:"Fly Away" AND artist:"TheFatRat""#),
+        "{manual:?}"
+    );
+
     // What went over the wire.
     let seen = seen.lock().unwrap().clone();
     for (path, query, ua) in &seen {
@@ -329,9 +353,9 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
             "untitled books are not searched: {query}"
         );
     }
-    // Five searches, plus the retry of the one that was told to back off.
+    // Five searches, the retry of the one that was told to back off, and the manual search.
     let searches = seen.iter().filter(|(p, _, _)| p != "/b/id/cover").count();
-    assert_eq!(searches, 6, "{seen:?}");
+    assert_eq!(searches, 7, "{seen:?}");
     let recording_queries: Vec<&String> = seen
         .iter()
         .filter(|(p, _, _)| p == "/recording")

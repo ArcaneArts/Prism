@@ -124,6 +124,9 @@ pub struct PendingJoinedRow {
     pub processing_error: Option<String>,
     pub discovered_at: DateTime<Utc>,
     pub suggestion_count: i64,
+    pub item_kind: Option<String>,
+    pub guess_title: Option<String>,
+    pub guess_artist: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -573,12 +576,20 @@ pub async fn list_pending_objects_for_libraries(
                so.processing_state,
                so.processing_error,
                so.discovered_at,
-               (SELECT COUNT(*) FROM identify_suggestions s WHERE s.source_object_id = so.id) AS suggestion_count
+               (SELECT COUNT(*) FROM identify_suggestions s WHERE s.source_object_id = so.id) AS suggestion_count,
+               m.item_kind,
+               m.title AS guess_title,
+               COALESCE(
+                   (SELECT NULLIF(COALESCE(t.artist_name, t.album_artist), '')
+                      FROM music_track_details t WHERE t.item_id = m.item_id),
+                   (SELECT e.author FROM ebook_details e WHERE e.item_id = m.item_id),
+                   (SELECT a.author FROM audiobook_details a WHERE a.item_id = m.item_id)
+               ) AS guess_artist
         FROM source_objects so
         JOIN library_sources ls ON ls.source_id = so.source_id
         LEFT JOIN (
             SELECT mf.source_object_id, mi.id AS item_id, mi.library_id, mi.client_tab,
-                   mi.identification_state
+                   mi.identification_state, mi.item_kind, mi.title
             FROM media_files mf
             JOIN media_items mi ON mi.id = mf.item_id
         ) m ON m.source_object_id = so.id AND m.library_id = ls.library_id

@@ -6,6 +6,7 @@ pub mod identification;
 pub mod identify;
 pub mod info_auth;
 pub mod markers;
+pub mod pending;
 pub mod playback;
 pub mod playlists;
 pub mod profiles;

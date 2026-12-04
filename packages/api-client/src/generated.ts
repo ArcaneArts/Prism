@@ -667,8 +667,11 @@ export interface components {
             /** Format: date-time */
             discovered_at: string;
             filename: string;
+            guess_artist?: string | null;
+            guess_title?: string | null;
             /** Format: uuid */
             item_id?: string | null;
+            item_kind?: null | components["schemas"]["ItemKind"];
             /** Format: uuid */
             library_id?: string | null;
             processing_error?: string | null;
@@ -685,6 +688,7 @@ export interface components {
              * @description Opt-in fingerprint / keyframe-hash identification suggestions waiting for review.
              */
             suggestion_count?: number;
+            top_suggestion?: null | components["schemas"]["IdentifySuggestionDto"];
         };
         /** @enum {string} */
         Platform: "web" | "desktop" | "ios" | "android" | "tv";

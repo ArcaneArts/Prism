@@ -185,6 +185,8 @@ pub async fn probe_identify(
 pub struct IdentifySearchQuery {
     pub kind: Option<String>,
     pub q: String,
+    /// Artist (music) or author (books) to narrow the search, e.g. parsed from the file name.
+    pub artist: Option<String>,
     pub year: Option<i32>,
     pub season: Option<i32>,
     pub episode: Option<i32>,
@@ -200,22 +202,34 @@ pub async fn search_identify(
     if q.is_empty() {
         return Ok(Json(vec![]));
     }
+    let artist = query
+        .artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    // OpenLibrary searches free text, so an author just joins the query.
+    let book_query = match artist {
+        Some(a) => format!("{q} {a}"),
+        None => q.to_string(),
+    };
     match query.kind.as_deref().unwrap_or("movie") {
         "music" | "album" => {
             let mb = build_musicbrainz_client(&state);
-            Ok(Json(mb.search_releases(q, None).await?))
+            Ok(Json(mb.search_releases(q, artist).await?))
         }
         "track" => {
             let mb = build_musicbrainz_client(&state);
-            Ok(Json(mb.search_recordings(q, None).await?))
+            Ok(Json(mb.search_recordings(q, artist).await?))
         }
         "ebook" | "epub" | "pdf" | "book" => {
             let ol = build_openlibrary_client(&state);
-            Ok(Json(ol.search_books(q, ItemKind::Ebook).await?))
+            Ok(Json(ol.search_books(&book_query, ItemKind::Ebook).await?))
         }
         "audiobook" => {
             let ol = build_openlibrary_client(&state);
-            Ok(Json(ol.search_books(q, ItemKind::Audiobook).await?))
+            Ok(Json(
+                ol.search_books(&book_query, ItemKind::Audiobook).await?,
+            ))
         }
         "podcast" | "podcast_episode" | "video_podcast" | "audio_podcast" => {
             Ok(Json(vec![IdentifyCandidateDto {

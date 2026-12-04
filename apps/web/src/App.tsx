@@ -5,16 +5,15 @@ import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { BarBlur, Button, PageActionsSlot, Toaster, useScrolled } from "@prism/ui";
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
-import { ImportAllTab } from "./components/ImportAllTab";
 import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
 import { BookReader, ReadTab } from "./features/read";
 import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
-import { PendingTab } from "./components/PendingTab";
 import { ProfileSwitcher } from "./components/ProfileSwitcher";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
 import { useAudioStore } from "./lib/audioStore";
 import { EffectsProvider } from "./effects";
+import { PendingSection, UploadSection } from "./features/import";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { invalidateMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
@@ -175,8 +174,8 @@ export function App() {
         )}
         {mode === "listen" && <ListenTab section={section} onGoPending={goPending} />}
         {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
-        {mode === "import" && section === "pending" && <PendingTab onPlayItem={setActivePlayback} />}
-        {mode === "import" && section === "upload" && <ImportAllTab />}
+        {mode === "import" && section === "pending" && <PendingSection onPlayItem={setActivePlayback} />}
+        {mode === "import" && section === "upload" && <UploadSection />}
         {mode === "admin" && <AdminTab section={section} onSection={(s) => go("admin", s)} />}
       </main>
       </PageActionsSlot.Provider>

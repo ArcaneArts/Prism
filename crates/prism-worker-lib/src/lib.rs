@@ -51,7 +51,7 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/watch/home", get(routes::catalog::watch_home))
         .route("/api/v1/listen/home", get(routes::catalog::listen_home))
         .route("/api/v1/read/home", get(routes::catalog::read_home))
-        .route("/api/v1/pending", get(routes::catalog::list_pending))
+        .route("/api/v1/pending", get(routes::pending::list_pending))
         .route(
             "/api/v1/pending/{source_object_id}/suggestions",
             get(routes::fingerprints::list_suggestions),

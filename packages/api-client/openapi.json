@@ -2620,12 +2620,35 @@
           "filename": {
             "type": "string"
           },
+          "guess_artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "guess_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "item_id": {
             "type": [
               "string",
               "null"
             ],
             "format": "uuid"
+          },
+          "item_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemKind",
+                "description": "What ingest filed the file as, when it has an item: kind, title (from tags or the file\nname) and artist or author. Prefills the Identify search."
+              }
+            ]
           },
           "library_id": {
             "type": [
@@ -2662,6 +2685,17 @@
             "type": "integer",
             "format": "int64",
             "description": "Opt-in fingerprint / keyframe-hash identification suggestions waiting for review."
+          },
+          "top_suggestion": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/IdentifySuggestionDto",
+                "description": "The strongest suggestion, offered for one-click accept."
+              }
+            ]
           }
         }
       },
