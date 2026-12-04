@@ -34,7 +34,10 @@ export function MiniBar({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: 
             <div className="truncate text-sm font-medium" data-testid="mini-player-title">
               {item.title}
             </div>
-            <div className={cn("truncate text-xs", errorMsg ? "text-destructive" : "text-muted-foreground")}>
+            <div
+              className={cn("truncate text-xs", errorMsg ? "text-destructive" : "text-muted-foreground")}
+              data-testid="mini-player-subtitle"
+            >
               {errorMsg ?? activeChapter?.title ?? item.authorOrArtist ?? deliveryLabel}
             </div>
           </div>

@@ -305,6 +305,70 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
     );
     assert!(ab_part1.exists() && ab_part2.exists(), "zero files moved!");
 
+    // Each part plays in its own session (chapter by chapter); with no file named, part 1.
+    let audio_caps = ClientCapabilitiesDto {
+        video_codecs: vec![],
+        audio_codecs: vec!["mp3".into(), "aac".into()],
+        containers: vec!["mp3".into()],
+        supports_s3_direct_decrypt: true,
+        max_bitrate_bps: None,
+    };
+    let part_session = |media_file_id: Option<uuid::Uuid>| {
+        http.post(format!("{base}/api/v1/playback/session"))
+            .bearer_auth(&admin.access_token)
+            .json(&CreatePlaybackSessionRequest {
+                item_id: time_machine.id,
+                media_file_id,
+                start_position_ms: None,
+                audio_stream_index: None,
+                subtitle_stream_index: None,
+                capabilities: audio_caps.clone(),
+            })
+            .send()
+    };
+    let mut part_files: Vec<_> = ab_detail
+        .chapters
+        .iter()
+        .filter_map(|c| c.media_file_id)
+        .collect();
+    part_files.dedup();
+    assert_eq!(part_files.len(), 2, "one file per chapter");
+    for fid in &part_files {
+        let sess: PlaybackSessionResponse = part_session(Some(*fid))
+            .await
+            .unwrap()
+            .error_for_status()
+            .expect("audiobook part must be playable")
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(sess.media_file_id, *fid);
+        let bytes = http
+            .get(format!("{base}{}", sess.stream_url))
+            .bearer_auth(&admin.access_token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert!(bytes.len() > 1000, "part streams its audio");
+    }
+    let first: PlaybackSessionResponse = part_session(None)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        first.media_file_id, part_files[0],
+        "default session starts at part 1"
+    );
+
     // Verify Video Podcast routed to Watch, Audio Podcast routed to Listen
     assert!(watch_home
         .recent_video_podcasts

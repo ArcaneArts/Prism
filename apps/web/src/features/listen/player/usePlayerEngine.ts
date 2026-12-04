@@ -60,6 +60,8 @@ export function usePlayerEngine() {
   const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const normalizerRef = useRef<AudioNormalizer | null>(null);
+  // The file the current session plays (an audiobook part even before one was picked).
+  const sessionFileIdRef = useRef<string | null>(null);
   const prefsQuery = usePlaybackPreferences(Boolean(accessToken));
   const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
   const gainDb = normalizationGainDb(loudness, normalizationMode);
@@ -106,6 +108,7 @@ export function usePlayerEngine() {
           },
         });
         if (cancelled) return;
+        sessionFileIdRef.current = sess.media_file_id;
 
         let resolvedUrl: string;
         if (sess.delivery === "s3_direct") {
@@ -247,7 +250,8 @@ export function usePlayerEngine() {
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
     onTimeUpdate: (e) => {
       const fileMs = Math.floor(e.currentTarget.currentTime * 1000);
-      const ch = activeChapterFileId ? chapters.find((c) => c.media_file_id === activeChapterFileId) : null;
+      const playingFileId = activeChapterFileId ?? sessionFileIdRef.current;
+      const ch = playingFileId ? chapters.find((c) => c.media_file_id === playingFileId) : null;
       const absMs = ch ? ch.start_ms + fileMs : fileMs;
       setPositionMs(absMs);
       if (sleepEndOfChapter && activeChapter && absMs >= activeChapter.end_ms - 300) {
@@ -263,8 +267,9 @@ export function usePlayerEngine() {
     },
     onEnded: () => {
       // A multi-file audiobook moves on to the next chapter's file.
-      if (activeChapterFileId && chapters.length > 1) {
-        const idx = chapters.findIndex((c) => c.media_file_id === activeChapterFileId);
+      const playingFileId = activeChapterFileId ?? sessionFileIdRef.current;
+      if (playingFileId && chapters.length > 1) {
+        const idx = chapters.findIndex((c) => c.media_file_id === playingFileId);
         const nextCh = idx >= 0 ? chapters[idx + 1] : null;
         if (nextCh?.media_file_id) {
           if (sleepEndOfChapter) {

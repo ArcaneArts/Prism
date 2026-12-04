@@ -919,6 +919,14 @@ pub async fn get_item_children(
         catalog_repo::list_children_items(state.db.pool(), item_id, &restrictions).await?;
     let mut out = Vec::with_capacity(children.len());
     for c in &children {
+        // Album tracks and other Listen/Read children carry their artist, author or show.
+        if matches!(
+            c.item_kind.as_str(),
+            "track" | "audiobook" | "podcast_episode" | "ebook"
+        ) {
+            out.push(enrich_summary(&state, auth.user.id, c).await?);
+            continue;
+        }
         let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, c.id)
             .await?
             .map(|p| progress_to_dto(&p));

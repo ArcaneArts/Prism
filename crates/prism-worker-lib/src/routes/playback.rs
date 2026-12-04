@@ -44,16 +44,8 @@ pub async fn create_playback_session(
     let restrictions = crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
 
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item.id).await?;
-    let primary_file = if let Some(fid) = req.media_file_id {
-        files
-            .iter()
-            .find(|f| f.id == fid && (f.role == "primary" || f.role == "version"))
-    } else {
-        files
-            .iter()
-            .find(|f| f.role == "primary" || f.role == "version")
-    }
-    .ok_or_else(|| PrismError::NotFound("no playable media file attached to item".into()))?;
+    let primary_file = pick_playable_file(&files, req.media_file_id)
+        .ok_or_else(|| PrismError::NotFound("no playable media file attached to item".into()))?;
 
     let source = storage_repo::get_source(state.db.pool(), primary_file.source_id)
         .await?
@@ -389,4 +381,32 @@ fn srt_to_vtt(srt: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Roles of files that hold the item's own media: the main file, alternate versions, and the
+/// parts of a multi-file audiobook (each part is played in its own session, chapter by chapter).
+fn is_playable_role(role: &str) -> bool {
+    matches!(role, "primary" | "version" | "audiobook_part")
+}
+
+/// The file a session plays: the requested one when it is playable, else the main file or
+/// version, else the first audiobook part.
+fn pick_playable_file(
+    files: &[catalog_repo::MediaFileJoinedRow],
+    requested: Option<Uuid>,
+) -> Option<&catalog_repo::MediaFileJoinedRow> {
+    if let Some(fid) = requested {
+        return files
+            .iter()
+            .find(|f| f.id == fid && is_playable_role(&f.role));
+    }
+    files
+        .iter()
+        .find(|f| f.role == "primary" || f.role == "version")
+        .or_else(|| {
+            files
+                .iter()
+                .filter(|f| f.role == "audiobook_part")
+                .min_by_key(|f| f.part_index.unwrap_or(i32::MAX))
+        })
 }

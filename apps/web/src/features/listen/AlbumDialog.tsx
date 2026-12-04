@@ -6,6 +6,13 @@ import { useAudioStore } from "../../lib/audioStore";
 import { useItemChildren } from "../../lib/queries";
 import { toQueueItem } from "./audio";
 
+/** A track's artist when it differs from the album's (compilations, features); else nothing. */
+function trackArtist(track: MediaItemSummaryDto, album: MediaItemSummaryDto): string | undefined {
+  const artist = track.author_or_artist?.trim();
+  if (!artist || artist.toLowerCase() === album.author_or_artist?.trim().toLowerCase()) return undefined;
+  return artist;
+}
+
 /** An album's tracklist; picking a track plays the album from there. */
 export function AlbumDialog({ album, onClose }: { album: MediaItemSummaryDto; onClose: () => void }) {
   const { playQueue } = useAudioStore();
@@ -46,6 +53,8 @@ export function AlbumDialog({ album, onClose }: { album: MediaItemSummaryDto; on
                 {track.title}
               </span>
             }
+            detail={trackArtist(track, album)}
+            data-testid={`album-track-${track.title}`}
             trailing={
               track.duration_ms ? <span className="text-xs text-muted-foreground tabular-nums">{formatDurationMs(track.duration_ms)}</span> : undefined
             }

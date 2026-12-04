@@ -7,6 +7,7 @@ import hmac
 import http.server
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -480,7 +481,20 @@ def main():
             page.get_by_test_id("audio-card-The Time Machine").click()
             page.get_by_test_id("play-audiobook-btn").wait_for(timeout=8000)
             page.get_by_text("Chapters (2)").wait_for(timeout=8000)
+            # Record every source the <audio> element loads from here on (one per audiobook part).
+            page.evaluate("""() => { const a = document.querySelector('[data-testid="prism-audio-element"]');
+                window.__partSrcs = []; a.addEventListener('loadstart', () => window.__partSrcs.push(a.src)); }""")
             page.get_by_test_id("play-audiobook-btn").locator("xpath=..").locator("button").last.click()
+            # The two-file book really plays (one session per part) and carries on into part 2.
+            page.get_by_test_id("mini-player-title").filter(has_text="The Time Machine").wait_for(timeout=8000)
+            playing = """(n) => { const a = document.querySelector('[data-testid="prism-audio-element"]');
+                return new Set(window.__partSrcs).size >= n && !a.error && !a.paused && a.currentTime > 0.2; }"""
+            page.wait_for_function(playing, arg=1, timeout=10_000)
+            # A chapter title, not a playback error (part 1 is short, so either chapter may show).
+            page.get_by_test_id("mini-player-subtitle").filter(has_text=re.compile(r"Chapter [12] - ")).wait_for(timeout=5_000)
+            page.get_by_test_id("mini-player-subtitle").filter(has_text="Chapter 2 - ").wait_for(timeout=15_000)
+            page.wait_for_function(playing, arg=2, timeout=10_000)
+            print("[ok] Two-part audiobook plays and continues into its second file")
 
             page.get_by_test_id("listen-sub-podcasts").click()
             page.get_by_text("Ownership Basics").wait_for(timeout=8000)

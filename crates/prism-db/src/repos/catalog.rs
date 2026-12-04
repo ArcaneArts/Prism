@@ -77,6 +77,8 @@ pub struct MediaFileJoinedRow {
     pub filename: String,
     pub role: String,
     pub version_label: Option<String>,
+    /// Position of an audiobook part in its book (1-based), when the file is one.
+    pub part_index: Option<i32>,
     pub size_bytes: i64,
     pub ciphertext_size_bytes: Option<i64>,
     pub is_encrypted_s3: bool,
@@ -508,7 +510,7 @@ pub async fn list_media_files_for_item(
     sqlx::query_as::<_, MediaFileJoinedRow>(
         r#"
         SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
-               so.storage_key, so.filename, mf.role, mf.version_label, so.size_bytes,
+               so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
                so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
                mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
                mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
@@ -533,7 +535,7 @@ pub async fn get_media_file_joined(
     sqlx::query_as::<_, MediaFileJoinedRow>(
         r#"
         SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
-               so.storage_key, so.filename, mf.role, mf.version_label, so.size_bytes,
+               so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
                so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
                mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
                mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,

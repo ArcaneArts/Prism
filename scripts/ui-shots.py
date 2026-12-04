@@ -319,7 +319,18 @@ def shoot_readers(page, name: str, out: Path):
     page.get_by_test_id("close-pdf-btn").click()
 
 
-def shoot(base: str, auth: dict, out: Path, only: str | None):
+def card_dialogs(cards: list[str]) -> list[tuple[str, str, str, str]]:
+    """`mode/section/Title` → a DIALOGS entry that opens that card (label from the title)."""
+    out = []
+    for spec in cards:
+        mode, section, title = spec.split("/", 2)
+        slug = "".join(c if c.isalnum() else "-" for c in title.lower()).strip("-")
+        out.append((mode, section, f"audio-card-{title}", f"card-{slug}"))
+    return out
+
+
+def shoot(base: str, auth: dict, out: Path, only: str | None, extra_dialogs: list | None = None):
+    extra_dialogs = extra_dialogs or []
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -349,7 +360,7 @@ def shoot(base: str, auth: dict, out: Path, only: str | None):
                         page.screenshot(path=str(out / f"{name}-{mode}-{section}-end.png"))
                         page.evaluate("window.scrollTo(0, 0)")
                         page.wait_for_timeout(350)
-                    for d_mode, d_section, button, label in DIALOGS:
+                    for d_mode, d_section, button, label in [*DIALOGS, *extra_dialogs]:
                         if (d_mode, d_section) != (mode, section):
                             continue
                         open_dialog(page, button, out / f"{name}-dialog-{label}.png")
@@ -383,6 +394,8 @@ def main() -> int:
     ap.add_argument("--only", choices=list(VIEWPORTS))
     ap.add_argument("--keep", action="store_true", help="keep the scratch data dir")
     ap.add_argument("--extra", type=Path, action="append", default=[], help="extra media folder to add as a source")
+    ap.add_argument("--card", action="append", default=[], metavar="MODE/SECTION/TITLE",
+                    help="also open this card's dialog, e.g. listen/music/My Album (for --extra media)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -408,7 +421,7 @@ def main() -> int:
                 time.sleep(0.25)
         auth = seed(api, work / "media", [p.resolve() for p in args.extra])
         started = time.time()
-        errors = shoot(base, auth, args.out, args.only)
+        errors = shoot(base, auth, args.out, args.only, card_dialogs(args.card))
         shots = sorted(args.out.glob("*.png"))
         print(f"{len(shots)} screenshots in {args.out} ({time.time() - started:.0f}s)")
         for e in errors:
