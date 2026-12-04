@@ -343,6 +343,11 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
             database_url: None,
             display_name: "Fingerprint Test".into(),
             tmdb_api_base_url: Some(tmdb),
+            // Metadata providers point nowhere: tests never call the real services.
+            musicbrainz_api_base_url: Some("http://127.0.0.1:9".into()),
+            coverart_api_base_url: Some("http://127.0.0.1:9".into()),
+            openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
+            audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         },
         None,

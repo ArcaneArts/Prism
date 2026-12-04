@@ -7,6 +7,7 @@ pub mod fingerprinting;
 pub mod identifier;
 pub mod ingest;
 pub mod markers;
+pub mod online_match;
 pub mod relay_client;
 pub mod routes;
 pub mod scanner;

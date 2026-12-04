@@ -1464,6 +1464,10 @@
           "loudness_analysis_enabled": {
             "type": "boolean"
           },
+          "online_metadata_enabled": {
+            "type": "boolean",
+            "description": "MusicBrainz / OpenLibrary lookups for music and ebooks whose files say too little."
+          },
           "tmdb_collection_grouping_enabled": {
             "type": "boolean"
           }
@@ -1723,7 +1727,7 @@
           },
           "provider": {
             "type": "string",
-            "description": "`acoustid` or `keyframe_hash`."
+            "description": "`acoustid`, `keyframe_hash`, `musicbrainz` or `openlibrary`."
           },
           "title": {
             "type": "string"
@@ -4377,6 +4381,12 @@
             ]
           },
           "loudness_analysis_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "online_metadata_enabled": {
             "type": [
               "boolean",
               "null"

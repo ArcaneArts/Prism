@@ -170,6 +170,11 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
             data_dir: data_dir.path().to_path_buf(),
             database_url: None,
             display_name: "Playlists Test".into(),
+            // Metadata providers point nowhere: tests never call the real services.
+            musicbrainz_api_base_url: Some("http://127.0.0.1:9".into()),
+            coverart_api_base_url: Some("http://127.0.0.1:9".into()),
+            openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
+            audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         },
         None,

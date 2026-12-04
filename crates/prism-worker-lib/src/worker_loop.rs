@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use prism_core::PrismError;
-use prism_db::repos::jobs as jobs_repo;
+use prism_db::repos::jobs::{self as jobs_repo, JobLane};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -9,8 +9,9 @@ use uuid::Uuid;
 use crate::scanner;
 use crate::state::WorkerState;
 
-/// Durable background job loops polling PostgreSQL `FOR UPDATE SKIP LOCKED`: the main queue, plus
-/// the cloud lane that downloads cloud-only files one at a time (see [`crate::cloud_files`]).
+/// Durable background job loops polling PostgreSQL `FOR UPDATE SKIP LOCKED`: the main queue, the
+/// cloud lane that downloads cloud-only files one at a time (see [`crate::cloud_files`]), and the
+/// online lane for paced metadata lookups (see [`crate::online_match`]).
 pub fn spawn_job_worker(
     state: WorkerState,
     shutdown_rx: watch::Receiver<bool>,
@@ -25,13 +26,19 @@ pub fn spawn_job_worker(
             Ok(_) => {}
             Err(e) => warn!(error = %e, "could not requeue interrupted jobs"),
         }
-        let cloud = tokio::spawn(run_lane(state.clone(), shutdown_rx.clone(), true));
-        run_lane(state, shutdown_rx, false).await;
+        let cloud = tokio::spawn(run_lane(state.clone(), shutdown_rx.clone(), JobLane::Cloud));
+        let online = tokio::spawn(run_lane(
+            state.clone(),
+            shutdown_rx.clone(),
+            JobLane::Online,
+        ));
+        run_lane(state, shutdown_rx, JobLane::Main).await;
         let _ = cloud.await;
+        let _ = online.await;
     })
 }
 
-async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, cloud_lane: bool) {
+async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, lane: JobLane) {
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -42,9 +49,9 @@ async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, cl
                 _ = wait_for_shutdown(&mut shutdown_rx) => break,
             }
         }
-        match jobs_repo::claim_next_job_in_lane(state.db.pool(), cloud_lane).await {
+        match jobs_repo::claim_next_job_in_lane(state.db.pool(), lane).await {
             Ok(Some(job)) => {
-                let result = if cloud_lane {
+                let result = if lane == JobLane::Cloud {
                     // A download can take minutes: shutdown interrupts it and requeues the job.
                     let run = crate::cloud_files::on_cloud_lane(execute_job(&state, &job));
                     tokio::select! {
@@ -178,6 +185,17 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
                 } else {
                     crate::fingerprinting::run_keyframe_job(state, so_id).await?;
                 }
+            }
+            Ok(())
+        }
+        "enrich_metadata" => {
+            if let Some(item_id) = job
+                .payload
+                .get("item_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                crate::online_match::run_job(state, item_id).await?;
             }
             Ok(())
         }

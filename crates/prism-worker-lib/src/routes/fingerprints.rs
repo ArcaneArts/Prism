@@ -52,6 +52,7 @@ pub async fn update_feature_settings(
         "tmdb_collection_grouping_enabled",
         req.tmdb_collection_grouping_enabled,
     );
+    flag("online_metadata_enabled", req.online_metadata_enabled);
     for (k, v) in [
         ("acoustid_api_key", &req.acoustid_api_key),
         ("acoustid_base_url", &req.acoustid_base_url),

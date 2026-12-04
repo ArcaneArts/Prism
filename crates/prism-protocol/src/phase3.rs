@@ -543,6 +543,13 @@ pub struct FeatureSettingsDto {
     pub intro_detection_enabled: bool,
     pub loudness_analysis_enabled: bool,
     pub tmdb_collection_grouping_enabled: bool,
+    /// MusicBrainz / OpenLibrary lookups for music and ebooks whose files say too little.
+    #[serde(default = "default_true")]
+    pub online_metadata_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -556,12 +563,14 @@ pub struct UpdateFeatureSettingsRequest {
     pub intro_detection_enabled: Option<bool>,
     pub loudness_analysis_enabled: Option<bool>,
     pub tmdb_collection_grouping_enabled: Option<bool>,
+    #[serde(default)]
+    pub online_metadata_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct IdentifySuggestionDto {
     pub id: Uuid,
-    /// `acoustid` or `keyframe_hash`.
+    /// `acoustid`, `keyframe_hash`, `musicbrainz` or `openlibrary`.
     pub provider: String,
     pub external_id: String,
     pub item_kind: ItemKind,

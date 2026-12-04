@@ -30,6 +30,11 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
         data_dir: data_dir.path().to_path_buf(),
         database_url: None,
         display_name: "Cycle4 Test Worker".into(),
+        // Metadata providers point nowhere: tests never call the real services.
+        musicbrainz_api_base_url: Some("http://127.0.0.1:9".into()),
+        coverart_api_base_url: Some("http://127.0.0.1:9".into()),
+        openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
+        audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
         ..Default::default()
     };
     let handle = PrismWorkerHandle::start(cfg, None).await.unwrap();

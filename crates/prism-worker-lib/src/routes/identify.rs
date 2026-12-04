@@ -19,14 +19,14 @@ use crate::error::AppResult;
 use crate::identifier::{apply_identification_to_item, build_tmdb_client};
 use crate::state::WorkerState;
 
-fn build_musicbrainz_client(state: &WorkerState) -> MusicBrainzClient {
+pub(crate) fn build_musicbrainz_client(state: &WorkerState) -> MusicBrainzClient {
     MusicBrainzClient::new(
         state.config.musicbrainz_api_base_url.clone(),
         state.config.coverart_api_base_url.clone(),
     )
 }
 
-fn build_openlibrary_client(state: &WorkerState) -> OpenLibraryClient {
+pub(crate) fn build_openlibrary_client(state: &WorkerState) -> OpenLibraryClient {
     OpenLibraryClient::new(
         state.config.openlibrary_api_base_url.clone(),
         state.config.audnexus_api_base_url.clone(),

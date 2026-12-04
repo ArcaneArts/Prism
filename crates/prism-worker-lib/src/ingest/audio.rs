@@ -107,6 +107,9 @@ pub async fn ingest_local_audio_object(
 
     // Music with neither a title nor an artist tag: AcoustID candidates (when enabled).
     let mut untagged_tracks: Vec<Uuid> = Vec::new();
+    // Music whose artist came from its file name (or nowhere): looked up online.
+    let mut guessed_tracks: Vec<Uuid> = Vec::new();
+    let artist_tagged = scan.artist.is_some() || scan.album_artist.is_some();
     for &(item_id, library_id) in pending_items {
         let lib_ct: Option<String> =
             sqlx::query_scalar("SELECT content_type FROM libraries WHERE id = $1")
@@ -127,6 +130,9 @@ pub async fn ingest_local_audio_object(
             OwnedMediaClassification::MusicTrack => {
                 if ingest_music_track(&ctx, item_id, library_id).await? {
                     untagged_tracks.push(item_id);
+                }
+                if !artist_tagged {
+                    guessed_tracks.push(item_id);
                 }
             }
             OwnedMediaClassification::Audiobook => {
@@ -149,6 +155,7 @@ pub async fn ingest_local_audio_object(
     )
     .await?;
     crate::fingerprinting::on_untagged_tracks(state, obj.id, &untagged_tracks).await?;
+    crate::online_match::enqueue(state, &guessed_tracks).await?;
     Ok(true)
 }
 

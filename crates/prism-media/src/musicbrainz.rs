@@ -2,8 +2,12 @@ use prism_core::{ItemKind, PrismError, Result};
 use prism_protocol::IdentifyCandidateDto;
 use serde::Deserialize;
 
+use crate::metadata_match::RecordingCandidate;
+
 const DEFAULT_MB_BASE: &str = "https://musicbrainz.org/ws/2";
 const DEFAULT_CAA_BASE: &str = "https://coverartarchive.org";
+/// Pacing key for [`crate::polite::wait_turn`].
+const SERVICE: &str = "musicbrainz";
 
 #[derive(Clone)]
 pub struct MusicBrainzClient {
@@ -47,10 +51,7 @@ impl MusicBrainzClient {
             .append_pair("fmt", "json")
             .append_pair("limit", "10");
 
-        let resp: MbReleaseSearchResponse = self
-            .http
-            .get(url)
-            .send()
+        let resp: MbReleaseSearchResponse = crate::polite::get(SERVICE, &self.http, url)
             .await
             .map_err(|e| PrismError::Internal(format!("MusicBrainz request failed: {e}")))?
             .error_for_status()
@@ -98,33 +99,8 @@ impl MusicBrainzClient {
         query: &str,
         artist: Option<&str>,
     ) -> Result<Vec<IdentifyCandidateDto>> {
-        let mut lucene = format!("recording:\"{}\"", escape_lucene(query));
-        if let Some(a) = artist.filter(|s| !s.trim().is_empty()) {
-            lucene.push_str(&format!(" AND artist:\"{}\"", escape_lucene(a)));
-        }
-        let mut url = url::Url::parse(&format!("{}/recording", self.mb_base))
-            .map_err(|e| PrismError::Internal(format!("invalid MusicBrainz URL: {e}")))?;
-        url.query_pairs_mut()
-            .append_pair("query", &lucene)
-            .append_pair("fmt", "json")
-            .append_pair("limit", "10");
-
-        let resp: MbRecordingSearchResponse = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| {
-                PrismError::Internal(format!("MusicBrainz recording request failed: {e}"))
-            })?
-            .error_for_status()
-            .map_err(|e| PrismError::Internal(format!("MusicBrainz HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Internal(format!("MusicBrainz JSON error: {e}")))?;
-
-        Ok(resp
-            .recordings
+        let recordings = self.fetch_recordings(query, artist).await?;
+        Ok(recordings
             .into_iter()
             .map(|r| {
                 let first_rel = r.releases.as_ref().and_then(|rels| rels.first());
@@ -157,6 +133,77 @@ impl MusicBrainzClient {
             })
             .collect())
     }
+
+    /// Recordings titled `title` (by `artist` when known), as typed candidates for
+    /// [`crate::metadata_match::judge_recordings`].
+    pub async fn find_recordings(
+        &self,
+        title: &str,
+        artist: Option<&str>,
+    ) -> Result<Vec<RecordingCandidate>> {
+        let recordings = self.fetch_recordings(title, artist).await?;
+        Ok(recordings
+            .into_iter()
+            .map(|r| {
+                let credits = r.artist_credit.unwrap_or_default();
+                let artist_credit = credits
+                    .iter()
+                    .map(|c| format!("{}{}", c.name, c.joinphrase.as_deref().unwrap_or("")))
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
+                let release = r.releases.as_ref().and_then(|rels| rels.first());
+                RecordingCandidate {
+                    recording_id: r.id,
+                    title: r.title,
+                    artist_credit,
+                    artists: credits.into_iter().map(|c| c.name).collect(),
+                    length_ms: r.length,
+                    release_id: release.map(|rel| rel.id.clone()),
+                    release_title: release.and_then(|rel| rel.title.clone()),
+                    year: release
+                        .and_then(|rel| rel.date.as_deref())
+                        .and_then(|d| d.get(0..4))
+                        .and_then(|y| y.parse().ok()),
+                    score: r.score.unwrap_or(0),
+                }
+            })
+            .collect())
+    }
+
+    /// Up to ten recordings titled `title`, by `artist` when given.
+    async fn fetch_recordings(
+        &self,
+        title: &str,
+        artist: Option<&str>,
+    ) -> Result<Vec<MbRecordingSummary>> {
+        let mut lucene = format!("recording:\"{}\"", escape_lucene(title));
+        if let Some(a) = artist.filter(|s| !s.trim().is_empty()) {
+            lucene.push_str(&format!(" AND artist:\"{}\"", escape_lucene(a)));
+        }
+        let mut url = url::Url::parse(&format!("{}/recording", self.mb_base))
+            .map_err(|e| PrismError::Internal(format!("invalid MusicBrainz URL: {e}")))?;
+        url.query_pairs_mut()
+            .append_pair("query", &lucene)
+            .append_pair("fmt", "json")
+            .append_pair("limit", "10");
+        let resp: MbRecordingSearchResponse = crate::polite::get(SERVICE, &self.http, url)
+            .await
+            .map_err(|e| {
+                PrismError::Internal(format!("MusicBrainz recording request failed: {e}"))
+            })?
+            .error_for_status()
+            .map_err(|e| PrismError::Internal(format!("MusicBrainz HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Internal(format!("MusicBrainz JSON error: {e}")))?;
+        Ok(resp.recordings)
+    }
+
+    /// Cover Art Archive front image of a release.
+    pub fn release_cover_url(&self, release_id: &str) -> String {
+        format!("{}/release/{release_id}/front-500", self.caa_base)
+    }
 }
 
 fn escape_lucene(input: &str) -> String {
@@ -166,6 +213,8 @@ fn escape_lucene(input: &str) -> String {
 #[derive(Debug, Deserialize)]
 struct MbArtistCredit {
     name: String,
+    #[serde(default)]
+    joinphrase: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -187,6 +236,8 @@ struct MbReleaseSearchResponse {
 #[derive(Debug, Deserialize)]
 struct MbRecordingRelease {
     id: String,
+    #[serde(default)]
+    title: Option<String>,
     date: Option<String>,
 }
 
@@ -194,6 +245,8 @@ struct MbRecordingRelease {
 struct MbRecordingSummary {
     id: String,
     title: String,
+    #[serde(default)]
+    length: Option<i64>,
     score: Option<u32>,
     #[serde(rename = "artist-credit")]
     artist_credit: Option<Vec<MbArtistCredit>>,

@@ -1,0 +1,346 @@
+//! Automatic online matching against mock MusicBrainz / OpenLibrary servers: a confident match
+//! fills in ids, year and cover without touching titles; a plausible one lands in Pending with
+//! suggestions that apply in one step; unrelated and well-tagged files are left alone, books with
+//! no usable title are never searched, and every request carries a generic User-Agent.
+
+mod common;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use common::{write_mp3, write_pdf, Harness};
+use prism_protocol::{
+    FeatureSettingsDto, IdentifySuggestionsResponse, MediaItemDetailDto, MediaItemSummaryDto,
+    PendingObjectDto, ReadHomeResponse,
+};
+use serde_json::{json, Value};
+
+/// `(path, query, user agent)` of every request the mock served.
+type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+
+fn record(seen: &Seen, path: &str, q: &HashMap<String, String>, headers: &HeaderMap) {
+    let ua = headers
+        .get("user-agent")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let mut query: Vec<String> = q.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    query.sort();
+    seen.lock()
+        .unwrap()
+        .push((path.into(), query.join("&"), ua));
+}
+
+async fn recordings(
+    State(seen): State<Seen>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let first = !seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(p, _, _)| p == "/recording");
+    record(&seen, "/recording", &q, &headers);
+    if first {
+        // MusicBrainz's way of saying "slow down": the lookup must back off and try again.
+        return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "1")]).into_response();
+    }
+    let query = q.get("query").cloned().unwrap_or_default();
+    let recordings = if query.contains("Subliminal") && query.contains("EDRO") {
+        // Same title, same artist, same length (the test file is one second long).
+        json!([{
+            "id": "rec-edro", "title": "Subliminal", "length": 1200, "score": 100,
+            "artist-credit": [{"name": "EDRO", "joinphrase": ""}],
+            "releases": [{"id": "rel-edro", "title": "Subliminal", "date": "2017-08-30"}]
+        }])
+    } else if query.contains("Fly Away") {
+        // Right song, but a three-minute recording: worth suggesting, not applying.
+        json!([{
+            "id": "rec-flyaway", "title": "Fly Away", "length": 182000, "score": 100,
+            "artist-credit": [
+                {"name": "TheFatRat", "joinphrase": " feat. "},
+                {"name": "Anjulie", "joinphrase": ""}
+            ],
+            "releases": [{"id": "rel-flyaway", "title": "Fly Away", "date": "2017-11-03"}]
+        }])
+    } else {
+        json!([{
+            "id": "rec-moonlight", "title": "Moonlight Sonata", "length": 900000, "score": 100,
+            "artist-credit": [{"name": "Ludwig van Beethoven"}]
+        }])
+    };
+    Json(json!({ "recordings": recordings })).into_response()
+}
+
+async fn books(
+    State(seen): State<Seen>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    record(&seen, "/search.json", &q, &headers);
+    let title = q.get("title").cloned().unwrap_or_default();
+    let docs = match title.as_str() {
+        "Dune" => json!([{
+            "key": "/works/OL893415W", "title": "Dune", "author_name": ["Frank Herbert"],
+            "first_publish_year": 1965, "cover_i": 42
+        }]),
+        "The Hobbit" => json!([{
+            "key": "/works/OL262758W", "title": "The Hobbit", "author_name": ["J.R.R. Tolkien"],
+            "first_publish_year": 1937, "cover_i": 7
+        }]),
+        _ => {
+            json!([{ "key": "/works/OL1W", "title": "The Secret Garden", "author_name": ["Frances Hodgson Burnett"] }])
+        }
+    };
+    Json(json!({ "docs": docs }))
+}
+
+async fn cover(
+    State(seen): State<Seen>,
+    headers: HeaderMap,
+) -> ([(&'static str, &'static str); 1], Vec<u8>) {
+    record(&seen, "/b/id/cover", &HashMap::new(), &headers);
+    (
+        [("content-type", "image/jpeg")],
+        vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0xFF, 0xD9],
+    )
+}
+
+async fn start_mock() -> (String, Seen) {
+    let seen: Seen = Arc::default();
+    let app = Router::new()
+        .route("/recording", get(recordings))
+        .route("/search.json", get(books))
+        .route("/b/id/{file}", get(cover))
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), seen)
+}
+
+async fn wait_until<T, F, Fut>(what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(v) = check().await {
+            return v;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[tokio::test]
+async fn music_and_books_are_matched_online_or_sent_to_pending() {
+    let media = tempfile::tempdir().unwrap();
+    let music = media.path().join("Music/Downloads Mix");
+    let books_dir = media.path().join("Books");
+    std::fs::create_dir_all(&music).unwrap();
+    std::fs::create_dir_all(&books_dir).unwrap();
+    write_mp3(
+        &music.join("- EDRO - Subliminal [Premiere]_1504125383286.mp3"),
+        &[],
+    );
+    write_mp3(&music.join("TheFatRat - Fly Away feat. Anjulie.mp3"), &[]);
+    write_mp3(&music.join("Nobody - Unheard Of.mp3"), &[]);
+    write_mp3(
+        &music.join("tagged.mp3"),
+        &[("artist", "Tagged Artist"), ("title", "Tagged Song")],
+    );
+    write_pdf(
+        &books_dir.join("dune.pdf"),
+        &[(20, "Dune")],
+        &[("Title", "Dune"), ("Author", "Frank Herbert")],
+    );
+    write_pdf(
+        &books_dir.join("hobbit.pdf"),
+        &[(24, "The Hobbit"), (10, "Chapter one")],
+        &[],
+    );
+    write_pdf(
+        &books_dir.join("01M7TQ62A898AZ6JAVFW7H45AW-export.pdf"),
+        &[(10, "12")],
+        &[],
+    );
+
+    let (mock, seen) = start_mock().await;
+    let h = Harness::start(media.path(), Some(&mock)).await;
+    let settings: FeatureSettingsDto = h.get("/api/v1/admin/settings/features").await;
+    assert!(settings.online_metadata_enabled, "on by default");
+    h.scan().await;
+
+    // All lookups done: five searches (three tracks, two books), one retry and the book's cover.
+    wait_until("online lookups", || async {
+        let n = seen.lock().unwrap().len();
+        (n >= 7).then_some(())
+    })
+    .await;
+    let tracks: Vec<MediaItemSummaryDto> = h
+        .get(&format!(
+            "/api/v1/libraries/{}/items?kind=track",
+            h.library.id
+        ))
+        .await;
+    let by_title = |t: &str| tracks.iter().find(|i| i.title == t).unwrap().id;
+
+    // Confident: ids and year filled, title and album untouched, not in Pending.
+    let edro: MediaItemDetailDto = wait_until("EDRO matched", || async {
+        let d: MediaItemDetailDto = h
+            .get(&format!("/api/v1/items/{}", by_title("Subliminal")))
+            .await;
+        d.external_ids.get("musicbrainz").is_some().then_some(d)
+    })
+    .await;
+    assert_eq!(edro.external_ids["musicbrainz"], "rec-edro");
+    assert_eq!(edro.external_ids["musicbrainz_release"], "rel-edro");
+    assert_eq!(edro.summary.year, Some(2017));
+    assert_eq!(edro.summary.title, "Subliminal");
+    assert_eq!(edro.summary.author_or_artist.as_deref(), Some("EDRO"));
+
+    let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
+    let book_id = |t: &str| read.all_books.iter().find(|b| b.title == t).unwrap().id;
+    let dune: MediaItemDetailDto = wait_until("Dune cover", || async {
+        let d: MediaItemDetailDto = h.get(&format!("/api/v1/items/{}", book_id("Dune"))).await;
+        d.summary.poster_artifact_id.is_some().then_some(d)
+    })
+    .await;
+    assert_eq!(dune.external_ids["openlibrary"], "OL893415W");
+    assert_eq!(dune.summary.year, Some(1965));
+    assert_eq!(
+        dune.summary.author_or_artist.as_deref(),
+        Some("Frank Herbert")
+    );
+
+    // Plausible: in Pending with the candidate, still filed where ingest put it.
+    let pending: Vec<PendingObjectDto> = wait_until("two in Pending", || async {
+        let p: Vec<PendingObjectDto> = h.get("/api/v1/pending").await;
+        (p.len() >= 3).then_some(p)
+    })
+    .await;
+    let mut names: Vec<&str> = pending.iter().map(|p| p.filename.as_str()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "01M7TQ62A898AZ6JAVFW7H45AW-export.pdf",
+            "TheFatRat - Fly Away feat. Anjulie.mp3",
+            "hobbit.pdf"
+        ],
+        "an unrelated hit or a tagged file never lands in Pending"
+    );
+    let fly = pending
+        .iter()
+        .find(|p| p.filename.starts_with("TheFatRat"))
+        .unwrap();
+    let s: IdentifySuggestionsResponse = h
+        .get(&format!(
+            "/api/v1/pending/{}/suggestions",
+            fly.source_object_id
+        ))
+        .await;
+    assert_eq!(s.suggestions.len(), 1);
+    assert_eq!(s.suggestions[0].provider, "musicbrainz");
+    assert_eq!(s.suggestions[0].external_id, "rec-flyaway");
+    assert_eq!(
+        s.suggestions[0].detail.as_deref(),
+        Some("TheFatRat feat. Anjulie · Fly Away")
+    );
+
+    // One click: the suggestion applies, the item leaves Pending, the track keeps its album.
+    let track_before: MediaItemDetailDto = h
+        .get(&format!(
+            "/api/v1/items/{}",
+            by_title("Fly Away (feat. Anjulie)")
+        ))
+        .await;
+    h.post(
+        &format!(
+            "/api/v1/pending/{}/suggestions/{}/apply",
+            fly.source_object_id, s.suggestions[0].id
+        ),
+        json!({}),
+    )
+    .await;
+    let track_after: MediaItemDetailDto = h
+        .get(&format!("/api/v1/items/{}", track_before.summary.id))
+        .await;
+    assert_eq!(track_after.external_ids["musicbrainz"], "rec-flyaway");
+    assert_eq!(
+        track_after.summary.parent_id,
+        track_before.summary.parent_id
+    );
+
+    // A book suggestion brings its author and cover along.
+    let hobbit = pending.iter().find(|p| p.filename == "hobbit.pdf").unwrap();
+    let s: IdentifySuggestionsResponse = h
+        .get(&format!(
+            "/api/v1/pending/{}/suggestions",
+            hobbit.source_object_id
+        ))
+        .await;
+    assert_eq!(s.suggestions[0].external_id, "OL262758W");
+    h.post(
+        &format!(
+            "/api/v1/pending/{}/suggestions/{}/apply",
+            hobbit.source_object_id, s.suggestions[0].id
+        ),
+        json!({}),
+    )
+    .await;
+    let hobbit_item: MediaItemDetailDto = h
+        .get(&format!("/api/v1/items/{}", book_id("The Hobbit")))
+        .await;
+    assert_eq!(
+        hobbit_item.summary.author_or_artist.as_deref(),
+        Some("J.R.R. Tolkien")
+    );
+    assert!(hobbit_item.summary.poster_artifact_id.is_some());
+    let pending: Vec<PendingObjectDto> = h.get("/api/v1/pending").await;
+    assert_eq!(
+        pending.len(),
+        1,
+        "only the untitled PDF is left: {pending:?}"
+    );
+
+    // What went over the wire.
+    let seen = seen.lock().unwrap().clone();
+    for (path, query, ua) in &seen {
+        assert!(ua.starts_with("PrismMediaServer/"), "{path}: UA {ua}");
+        assert!(!ua.contains('@'), "no contact address in the UA: {ua}");
+        assert!(
+            !query.contains("Tagged"),
+            "tagged music is not looked up: {query}"
+        );
+        assert!(
+            !query.contains("Untitled"),
+            "untitled books are not searched: {query}"
+        );
+    }
+    // Five searches, plus the retry of the one that was told to back off.
+    let searches = seen.iter().filter(|(p, _, _)| p != "/b/id/cover").count();
+    assert_eq!(searches, 6, "{seen:?}");
+    let recording_queries: Vec<&String> = seen
+        .iter()
+        .filter(|(p, _, _)| p == "/recording")
+        .map(|(_, q, _)| q)
+        .collect();
+    assert_eq!(
+        recording_queries[0], recording_queries[1],
+        "the busy lookup is retried"
+    );
+
+    h.worker.shutdown().await;
+}

@@ -2,9 +2,13 @@ use prism_core::{ItemKind, PrismError, Result};
 use prism_protocol::IdentifyCandidateDto;
 use serde::Deserialize;
 
+use crate::metadata_match::BookCandidate;
+
 const DEFAULT_OPENLIBRARY_BASE: &str = "https://openlibrary.org";
 const DEFAULT_OPENLIBRARY_COVERS: &str = "https://covers.openlibrary.org";
 const DEFAULT_AUDNEXUS_BASE: &str = "https://api.audnex.us";
+/// Pacing key for [`crate::polite::wait_turn`].
+const SERVICE: &str = "openlibrary";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AudnexusAuthor {
@@ -71,17 +75,7 @@ impl OpenLibraryClient {
             .append_pair("q", query)
             .append_pair("limit", "10");
 
-        let resp: OlSearchResponse = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| PrismError::Internal(format!("OpenLibrary request failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Internal(format!("OpenLibrary HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Internal(format!("OpenLibrary JSON error: {e}")))?;
+        let resp = self.search(url).await?;
 
         Ok(resp
             .docs
@@ -112,6 +106,39 @@ impl OpenLibraryClient {
             .collect())
     }
 
+    async fn search(&self, url: url::Url) -> Result<OlSearchResponse> {
+        crate::polite::get(SERVICE, &self.http, url)
+            .await
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary JSON error: {e}")))
+    }
+
+    /// A cover image found by [`Self::find_books`], with its content type.
+    pub async fn download_cover(&self, url: &str) -> Result<(Vec<u8>, String)> {
+        let url = url::Url::parse(url)
+            .map_err(|e| PrismError::Internal(format!("invalid cover URL: {e}")))?;
+        let resp = crate::polite::get(SERVICE, &self.http, url)
+            .await
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary cover request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary cover HTTP error: {e}")))?;
+        let mime = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary cover read failed: {e}")))?;
+        Ok((bytes.to_vec(), mime))
+    }
+
     pub async fn lookup_audnexus_by_asin(&self, asin: &str) -> Result<Option<AudnexusBook>> {
         let url = format!("{}/books/{}", self.audnexus_base, asin.trim());
         let resp = self
@@ -130,6 +157,52 @@ impl OpenLibraryClient {
             .await
             .map_err(|e| PrismError::Internal(format!("Audnexus JSON error: {e}")))?;
         Ok(Some(book))
+    }
+
+    /// Works for an ISBN, or else for a title (and author when known), as typed candidates for
+    /// [`crate::metadata_match::judge_books`].
+    pub async fn find_books(
+        &self,
+        isbn: Option<&str>,
+        title: &str,
+        author: Option<&str>,
+    ) -> Result<Vec<BookCandidate>> {
+        let mut url = url::Url::parse(&format!("{}/search.json", self.ol_base))
+            .map_err(|e| PrismError::Internal(format!("invalid OpenLibrary URL: {e}")))?;
+        let isbn = isbn
+            .map(|i| i.replace(['-', ' '], ""))
+            .filter(|i| !i.is_empty());
+        {
+            let mut q = url.query_pairs_mut();
+            match &isbn {
+                Some(i) => {
+                    q.append_pair("q", &format!("isbn:{i}"));
+                }
+                None => {
+                    q.append_pair("q", title);
+                    q.append_pair("title", title);
+                    if let Some(a) = author.filter(|a| !a.trim().is_empty()) {
+                        q.append_pair("author", a);
+                    }
+                }
+            }
+            q.append_pair("limit", "10");
+        }
+        let resp = self.search(url).await?;
+        Ok(resp
+            .docs
+            .into_iter()
+            .map(|d| BookCandidate {
+                work_id: d.key.trim_start_matches("/works/").to_string(),
+                title: d.title,
+                authors: d.author_name.unwrap_or_default(),
+                year: d.first_publish_year,
+                cover_url: d
+                    .cover_i
+                    .map(|cid| format!("{}/b/id/{cid}-L.jpg", self.covers_base)),
+                by_isbn: isbn.is_some(),
+            })
+            .collect())
     }
 }
 

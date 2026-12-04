@@ -243,6 +243,11 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
             database_url: None,
             display_name: "Profiles Test".into(),
             tmdb_api_base_url: Some(tmdb),
+            // Metadata providers point nowhere: tests never call the real services.
+            musicbrainz_api_base_url: Some("http://127.0.0.1:9".into()),
+            coverart_api_base_url: Some("http://127.0.0.1:9".into()),
+            openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
+            audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         },
         None,

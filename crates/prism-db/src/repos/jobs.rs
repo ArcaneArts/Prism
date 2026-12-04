@@ -40,12 +40,27 @@ pub async fn enqueue_job(
 
 /// Atomically claims the next runnable job using PostgreSQL `FOR UPDATE SKIP LOCKED`.
 pub async fn claim_next_job(pool: &PgPool) -> Result<Option<JobRow>> {
-    claim_next_job_in_lane(pool, false).await
+    claim_next_job_in_lane(pool, JobLane::Main).await
 }
 
-/// Jobs whose payload has `"cloud_lane": true` need a cloud-only file downloaded first. They run
-/// on their own lane, one at a time, so slow downloads never hold up the main job queue.
-pub async fn claim_next_job_in_lane(pool: &PgPool, cloud_lane: bool) -> Result<Option<JobRow>> {
+/// Job types that only talk to online metadata services. They are paced to one request per
+/// second per service, so they wait on their own lane instead of holding up the main queue.
+pub const ONLINE_JOB_TYPES: [JobType; 1] = [JobType::EnrichMetadata];
+
+/// The queues the worker drains side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobLane {
+    /// Everything else.
+    Main,
+    /// Jobs whose payload has `"cloud_lane": true` need a cloud-only file downloaded first. They
+    /// run one at a time, so slow downloads never hold up the main job queue.
+    Cloud,
+    /// [`ONLINE_JOB_TYPES`].
+    Online,
+}
+
+pub async fn claim_next_job_in_lane(pool: &PgPool, lane: JobLane) -> Result<Option<JobRow>> {
+    let online: Vec<&str> = ONLINE_JOB_TYPES.iter().map(|t| t.as_str()).collect();
     sqlx::query_as::<_, JobRow>(
         r#"
         WITH next_job AS (
@@ -53,6 +68,7 @@ pub async fn claim_next_job_in_lane(pool: &PgPool, cloud_lane: bool) -> Result<O
             FROM jobs
             WHERE state = 'queued' AND run_after <= NOW()
               AND COALESCE((payload->>'cloud_lane')::boolean, FALSE) = $1
+              AND (job_type = ANY($3)) = $2
             ORDER BY created_at ASC
             FOR UPDATE SKIP LOCKED
             LIMIT 1
@@ -67,7 +83,9 @@ pub async fn claim_next_job_in_lane(pool: &PgPool, cloud_lane: bool) -> Result<O
                   jobs.attempts, jobs.error_message, jobs.created_at, jobs.started_at, jobs.finished_at
         "#,
     )
-    .bind(cloud_lane)
+    .bind(lane == JobLane::Cloud)
+    .bind(lane == JobLane::Online)
+    .bind(&online)
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("claim_next_job failed: {e}")))

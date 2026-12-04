@@ -376,6 +376,8 @@ export interface components {
             /** @description Keyframe perceptual hashing for unidentified video. */
             keyframe_hashing_enabled: boolean;
             loudness_analysis_enabled: boolean;
+            /** @description MusicBrainz / OpenLibrary lookups for music and ebooks whose files say too little. */
+            online_metadata_enabled?: boolean;
             tmdb_collection_grouping_enabled: boolean;
         };
         /** @enum {string} */
@@ -439,7 +441,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             item_kind: components["schemas"]["ItemKind"];
-            /** @description `acoustid` or `keyframe_hash`. */
+            /** @description `acoustid`, `keyframe_hash`, `musicbrainz` or `openlibrary`. */
             provider: string;
             title: string;
             /** Format: int32 */
@@ -1152,6 +1154,7 @@ export interface components {
             intro_detection_enabled?: boolean | null;
             keyframe_hashing_enabled?: boolean | null;
             loudness_analysis_enabled?: boolean | null;
+            online_metadata_enabled?: boolean | null;
             tmdb_collection_grouping_enabled?: boolean | null;
         };
         UpdateLibrarySourcesRequest: {

@@ -500,7 +500,8 @@ pub async fn upsert_ebook_details(
             page_count = COALESCE(EXCLUDED.page_count, ebook_details.page_count),
             spine_count = COALESCE(EXCLUDED.spine_count, ebook_details.spine_count),
             has_drm = EXCLUDED.has_drm,
-            toc = EXCLUDED.toc
+            -- An identification carries no TOC (`[]`); keep the one read from the file.
+            toc = CASE WHEN EXCLUDED.toc = '[]'::jsonb THEN ebook_details.toc ELSE EXCLUDED.toc END
         "#,
     )
     .bind(item_id)

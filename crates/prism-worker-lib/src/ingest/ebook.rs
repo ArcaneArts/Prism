@@ -48,6 +48,9 @@ pub async fn ingest_local_ebook_object(
         IdentificationState::Matched
     };
     let toc_json = serde_json::to_value(&scan.toc).unwrap_or_else(|_| serde_json::json!([]));
+    // A titled book with no author or no cover is looked up online.
+    let look_up = !needs_review && (scan.author.is_none() || poster_id.is_none());
+    let mut lookups = Vec::new();
 
     for &(item_id, library_id) in pending_items {
         sqlx::query(
@@ -96,6 +99,9 @@ pub async fn ingest_local_ebook_object(
             library_id,
             title: title.clone(),
         });
+        if look_up {
+            lookups.push(item_id);
+        }
     }
 
     catalog_repo::update_source_object_processing(
@@ -107,6 +113,7 @@ pub async fn ingest_local_ebook_object(
         None,
     )
     .await?;
+    crate::online_match::enqueue(state, &lookups).await?;
     Ok(true)
 }
 

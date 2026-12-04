@@ -225,6 +225,11 @@ async fn passive_identification_trickplay_and_import_all_flow() {
         database_url: None,
         display_name: "Cycle5 Identify Worker".into(),
         tmdb_api_base_url: Some(tmdb_base),
+        // Metadata providers point nowhere: tests never call the real services.
+        musicbrainz_api_base_url: Some("http://127.0.0.1:9".into()),
+        coverart_api_base_url: Some("http://127.0.0.1:9".into()),
+        openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
+        audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
         ..Default::default()
     };
     let handle = PrismWorkerHandle::start(cfg, None).await.unwrap();
