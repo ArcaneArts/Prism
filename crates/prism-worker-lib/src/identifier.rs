@@ -303,8 +303,7 @@ async fn probe_and_identify_inner(
     if obj.detected_kind == "audio" {
         if let Some(ref lp) = local_path_opt {
             if let Ok(true) =
-                crate::phase2_ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items)
-                    .await
+                crate::ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items).await
             {
                 return Ok(());
             }
@@ -312,14 +311,13 @@ async fn probe_and_identify_inner(
     } else if obj.detected_kind == "ebook" {
         if let Some(ref lp) = local_path_opt {
             if let Ok(true) =
-                crate::phase2_ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items)
-                    .await
+                crate::ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items).await
             {
                 return Ok(());
             }
         }
     } else if obj.detected_kind == "video" {
-        if let Ok(true) = crate::phase2_ingest::ingest_video_podcast_if_applicable(
+        if let Ok(true) = crate::ingest::ingest_video_podcast_if_applicable(
             state,
             &obj,
             probe_opt.as_ref(),
@@ -921,7 +919,7 @@ pub async fn apply_identification_to_item(
         | ItemKind::PodcastShow
         | ItemKind::PodcastEpisode
         | ItemKind::Ebook => {
-            crate::phase2_ingest::apply_phase2_identification(state, &item, req, is_manual).await
+            crate::ingest::apply_owned_media_identification(state, &item, req, is_manual).await
         }
         other => Err(PrismError::BadRequest(format!(
             "unsupported identification kind '{}'",

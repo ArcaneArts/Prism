@@ -1,0 +1,305 @@
+use std::path::Path;
+
+use prism_core::{MediaFileRole, PrismError, Result};
+use prism_db::repos::phase2 as phase2_repo;
+use prism_media::parse_audiobook_sidecar;
+use prism_protocol::ServerEvent;
+use uuid::Uuid;
+
+use super::audio::AudioCtx;
+
+/// Files an audiobook file: a folder of parts becomes one book with a chapter per part; a
+/// standalone file (e.g. `.m4b`) is a book on its own.
+pub(super) async fn ingest_audiobook_file(
+    ctx: &AudioCtx<'_>,
+    item_id: Uuid,
+    library_id: Uuid,
+) -> Result<()> {
+    let AudioCtx {
+        state,
+        obj,
+        local_path,
+        scan,
+        poster_id,
+        fallback_title,
+    } = *ctx;
+    let parent_dir = local_path.parent();
+    let sidecar = parent_dir.and_then(parse_audiobook_sidecar);
+    let rel_parent = Path::new(&obj.relative_path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    let is_folder_book = sidecar.is_some()
+        || (!rel_parent.is_empty()
+            && !rel_parent.eq_ignore_ascii_case("audiobooks")
+            && !obj.filename.to_ascii_lowercase().ends_with(".m4b"));
+
+    let book_title = sidecar
+        .as_ref()
+        .and_then(|s| s.title.clone())
+        .or_else(|| scan.album.clone())
+        .or_else(|| {
+            if is_folder_book {
+                Path::new(rel_parent)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToString::to_string)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| fallback_title.clone());
+    let author = sidecar
+        .as_ref()
+        .and_then(|s| s.author.clone())
+        .or_else(|| scan.artist.clone())
+        .or_else(|| scan.album_artist.clone());
+    let narrator = sidecar.as_ref().and_then(|s| s.narrator.clone());
+    let overview = sidecar
+        .as_ref()
+        .and_then(|s| s.description.clone())
+        .or_else(|| scan.comment.clone());
+    let year = sidecar.as_ref().and_then(|s| s.year).or(scan.year);
+
+    if is_folder_book {
+        // Merge multi-file folder audiobook into a single virtual Audiobook item without touching files!
+        let folder_key = format!("{}:{rel_parent}", obj.source_id);
+        let existing_book_id: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT id FROM media_items
+            WHERE library_id = $1 AND item_kind = 'audiobook'
+              AND external_ids ->> 'prism_audiobook_folder' = $2
+            LIMIT 1
+            "#,
+        )
+        .bind(library_id)
+        .bind(&folder_key)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("lookup folder audiobook failed: {e}")))?;
+
+        let book_id = if let Some(existing_id) = existing_book_id {
+            if existing_id != item_id {
+                // Re-link this part's media_file onto the unified Audiobook item and delete the temporary stub item!
+                sqlx::query(
+                    r#"
+                    UPDATE media_files
+                    SET item_id = $2, role = $3, part_index = COALESCE($4, part_index)
+                    WHERE source_object_id = $1 AND item_id = $5
+                    "#,
+                )
+                .bind(obj.id)
+                .bind(existing_id)
+                .bind(MediaFileRole::AudiobookPart.as_str())
+                .bind(scan.track_number)
+                .bind(item_id)
+                .execute(state.db.pool())
+                .await
+                .map_err(|e| PrismError::Database(format!("relink audiobook part failed: {e}")))?;
+                let _ = sqlx::query("DELETE FROM media_items WHERE id = $1")
+                    .bind(item_id)
+                    .execute(state.db.pool())
+                    .await;
+            }
+            existing_id
+        } else {
+            let ext_ids = serde_json::json!({ "prism_audiobook_folder": folder_key });
+            sqlx::query(
+                r#"
+                UPDATE media_items
+                SET item_kind = 'audiobook',
+                    client_tab = 'listen',
+                    identification_state = 'matched',
+                    title = $2,
+                    sort_title = $3,
+                    overview = COALESCE($4, overview),
+                    year = COALESCE($5, year),
+                    external_ids = $6,
+                    poster_artifact_id = COALESCE($7, poster_artifact_id),
+                    updated_at = NOW()
+                WHERE id = $1
+                "#,
+            )
+            .bind(item_id)
+            .bind(&book_title)
+            .bind(book_title.to_ascii_lowercase())
+            .bind(&overview)
+            .bind(year)
+            .bind(&ext_ids)
+            .bind(poster_id)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("promote folder audiobook failed: {e}")))?;
+            sqlx::query(
+                "UPDATE media_files SET role = $2, part_index = COALESCE($3, 1) WHERE source_object_id = $1 AND item_id = $4",
+            )
+            .bind(obj.id)
+            .bind(MediaFileRole::AudiobookPart.as_str())
+            .bind(scan.track_number)
+            .bind(item_id)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("set audiobook part role failed: {e}")))?;
+            item_id
+        };
+
+        // Rebuild unified virtual chapter timeline across all files currently attached to this audiobook
+        let attached_files: Vec<(Uuid, String, Option<i32>, i64)> = sqlx::query_as(
+            r#"
+            SELECT mf.id, so.filename, mf.part_index,
+                   COALESCE((mf.probe_data ->> 'duration_ms')::bigint, 0)
+            FROM media_files mf
+            JOIN source_objects so ON so.id = mf.source_object_id
+            WHERE mf.item_id = $1
+            ORDER BY COALESCE(mf.part_index, 999999) ASC, so.filename ASC
+            "#,
+        )
+        .bind(book_id)
+        .fetch_all(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("list audiobook parts failed: {e}")))?;
+
+        // Store this file's duration inside probe_data so multi-file rebuild sees accurate durations
+        if let Some(dur) = scan.duration_ms {
+            let _ = sqlx::query(
+                r#"
+                UPDATE media_files
+                SET probe_data = COALESCE(probe_data, '{}'::jsonb) || jsonb_build_object('duration_ms', $2, 'chapter_title', $3)
+                WHERE source_object_id = $1 AND item_id = $4
+                "#,
+            )
+            .bind(obj.id)
+            .bind(dur)
+            .bind(scan.title.as_deref().unwrap_or(fallback_title))
+            .bind(book_id)
+            .execute(state.db.pool())
+            .await;
+        }
+
+        let refreshed: Vec<(Uuid, String, Option<String>, i64)> = sqlx::query_as(
+            r#"
+            SELECT mf.id, so.filename,
+                   mf.probe_data ->> 'chapter_title',
+                   COALESCE((mf.probe_data ->> 'duration_ms')::bigint, 0)
+            FROM media_files mf
+            JOIN source_objects so ON so.id = mf.source_object_id
+            WHERE mf.item_id = $1
+            ORDER BY COALESCE(mf.part_index, 999999) ASC, so.filename ASC
+            "#,
+        )
+        .bind(book_id)
+        .fetch_all(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("list refreshed audiobook parts failed: {e}")))?;
+
+        let mut cursor = 0i64;
+        let mut chapters = Vec::with_capacity(refreshed.len().max(attached_files.len()));
+        for (idx, (mf_id, fname, ch_title, dur)) in refreshed.into_iter().enumerate() {
+            let d = dur.max(0);
+            let title = ch_title.unwrap_or_else(|| {
+                Path::new(&fname)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&fname)
+                    .to_string()
+            });
+            chapters.push(phase2_repo::ChapterInput {
+                media_file_id: Some(mf_id),
+                chapter_index: idx as i32,
+                title,
+                start_ms: cursor,
+                end_ms: cursor + d,
+                file_offset_ms: 0,
+            });
+            cursor += d;
+        }
+        let total_ch = chapters.len() as i32;
+        phase2_repo::replace_media_chapters(state.db.pool(), book_id, &chapters).await?;
+        sqlx::query("UPDATE media_items SET duration_ms = $2, updated_at = NOW() WHERE id = $1")
+            .bind(book_id)
+            .bind(cursor)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("update audiobook duration failed: {e}")))?;
+        phase2_repo::upsert_audiobook_details(
+            state.db.pool(),
+            book_id,
+            author.as_deref(),
+            narrator.as_deref(),
+            sidecar.as_ref().and_then(|s| s.series_name.as_deref()),
+            sidecar.as_ref().and_then(|s| s.series_index),
+            sidecar.as_ref().and_then(|s| s.publisher.as_deref()),
+            sidecar.as_ref().and_then(|s| s.isbn.as_deref()),
+            sidecar.as_ref().and_then(|s| s.asin.as_deref()),
+            false,
+            total_ch,
+            1.0,
+        )
+        .await?;
+        state.emit(ServerEvent::ItemIdentified {
+            item_id: book_id,
+            library_id,
+            title: book_title,
+        });
+    } else {
+        // Single-file audiobook (.m4b / standalone audio book)
+        sqlx::query(
+            r#"
+            UPDATE media_items
+            SET item_kind = 'audiobook',
+                client_tab = 'listen',
+                identification_state = 'matched',
+                title = $2,
+                sort_title = $3,
+                overview = COALESCE($4, overview),
+                year = COALESCE($5, year),
+                duration_ms = COALESCE($6, duration_ms),
+                poster_artifact_id = COALESCE($7, poster_artifact_id),
+                updated_at = NOW()
+            WHERE id = $1
+            "#,
+        )
+        .bind(item_id)
+        .bind(&book_title)
+        .bind(book_title.to_ascii_lowercase())
+        .bind(&overview)
+        .bind(year)
+        .bind(scan.duration_ms)
+        .bind(poster_id)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("update single-file audiobook failed: {e}")))?;
+
+        let dur = scan.duration_ms.unwrap_or(0);
+        let chapters = vec![phase2_repo::ChapterInput {
+            media_file_id: None,
+            chapter_index: 0,
+            title: book_title.clone(),
+            start_ms: 0,
+            end_ms: dur,
+            file_offset_ms: 0,
+        }];
+        phase2_repo::replace_media_chapters(state.db.pool(), item_id, &chapters).await?;
+        phase2_repo::upsert_audiobook_details(
+            state.db.pool(),
+            item_id,
+            author.as_deref(),
+            narrator.as_deref(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            1,
+            1.0,
+        )
+        .await?;
+        state.emit(ServerEvent::ItemIdentified {
+            item_id,
+            library_id,
+            title: book_title,
+        });
+    }
+    Ok(())
+}
