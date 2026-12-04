@@ -17,6 +17,7 @@ import { ReadTab } from "./components/ReadTab";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
 import { useAudioStore } from "./lib/audioStore";
+import { EffectsProvider } from "./effects";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { invalidateMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
@@ -101,12 +102,17 @@ export function App() {
 
   // Each mode/section tints the whole app (buttons, progress bars, highlights).
   const signedIn = Boolean(accessToken && user);
+  const activeAccent = signedIn ? accentFor(mode, section) : null;
   useEffect(() => {
-    applyAccent(signedIn ? accentFor(mode, section) : null);
-  }, [signedIn, mode, section]);
+    applyAccent(activeAccent);
+  }, [activeAccent]);
 
   if (!accessToken || !user) {
-    return <AuthScreen />;
+    return (
+      <EffectsProvider paused={false}>
+        <AuthScreen />
+      </EffectsProvider>
+    );
   }
 
   const current = modeDef(mode);
@@ -119,6 +125,7 @@ export function App() {
   };
 
   return (
+    <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
     <div className="min-h-screen bg-background text-foreground flex flex-col">
       <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-3 md:px-4">
@@ -196,5 +203,6 @@ export function App() {
       <MiniPlayer />
       <Toaster />
     </div>
+    </EffectsProvider>
   );
 }

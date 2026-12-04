@@ -75,6 +75,21 @@ grid fade in one after another). `prefers-reduced-motion` turns all of them off.
 Effects are welcome here; this is a media app. Keep them away from places where they cost
 something: readers keep effects off, and the video player pauses them while playing.
 
+### React Bits Starter effects (`apps/web/src/effects/`)
+
+Four `@reactbits-starter` (`-tw`) components are installed into `apps/web/src/components/react-bits/`
+and exposed through accent-aware, reduced-motion-aware, lazy wrappers in `apps/web/src/effects/`:
+
+| Component | Wrapper | Where used | Why |
+| --- | --- | --- | --- |
+| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Auth screen backdrop, Watch hero ambient layer | Gives a cinema-like moving light field derived from the active section `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
+| `depth-card-tw` | `TiltFeatureCard` (0 extra deps) | Featured/spotlight cards on Watch & Listen | Subtle 3D perspective tilt on pointer hover; disabled automatically on mobile/touch and reduced motion. |
+| `staggered-text-tw` | `HeroTitleReveal` (lazy `motion` chunk) | Watch hero title | Clean word-stagger headline reveal when featured media changes. |
+| `luminous-type-tw` | `LuminousHeading` (0 extra deps) | Auth wordmark, Listening Stats hero numbers | Drifting accent-tinted spotlight shimmer without adding any runtime dependency. |
+
+`<EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={...}>` in `App.tsx`
+is the single switch that pauses/unmounts ambient effects during playback, Watch Party, or reading.
+
 ## Tests
 
 `packages/ui` has Vitest + Testing Library tests under `src/__tests__` (jsdom). The Playwright
