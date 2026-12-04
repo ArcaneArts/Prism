@@ -5,12 +5,10 @@ import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { BarBlur, Button, PageActionsSlot, Toaster, useScrolled } from "@prism/ui";
 import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
-import { EpubReaderModal } from "./components/EpubReaderModal";
 import { ImportAllTab } from "./components/ImportAllTab";
 import { ListenTab, MiniPlayer } from "./features/listen";
-import { ReadTab } from "./features/read";
+import { BookReader, ReadTab } from "./features/read";
 import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
-import { PdfReaderModal } from "./components/PdfReaderModal";
 import { PendingTab } from "./components/PendingTab";
 import { ProfileSwitcher } from "./components/ProfileSwitcher";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
@@ -195,12 +193,7 @@ export function App() {
         />
       )}
 
-      {activeBook &&
-        ((activeBook.ebook_format ?? "epub").toLowerCase() === "pdf" ? (
-          <PdfReaderModal book={activeBook} onClose={closeReader} />
-        ) : (
-          <EpubReaderModal book={activeBook} onClose={closeReader} />
-        ))}
+      {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
 
       <MiniPlayer />
       <Toaster />

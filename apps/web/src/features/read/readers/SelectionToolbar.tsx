@@ -1,5 +1,5 @@
 import { NotebookPen } from "lucide-react";
-import { HIGHLIGHT_COLORS, HIGHLIGHT_CSS, type HighlightColor } from "../lib/useAnnotations";
+import { HIGHLIGHT_COLORS, HIGHLIGHT_CSS, type HighlightColor } from "../../../lib/useAnnotations";
 
 interface SelectionToolbarProps {
   x: number;
@@ -13,7 +13,7 @@ interface SelectionToolbarProps {
 export function SelectionToolbar({ x, y, testIdPrefix, onHighlight, onNote }: SelectionToolbarProps) {
   return (
     <div
-      className="fixed z-[60] flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/95 px-2 py-1 shadow-xl"
+      className="prism-pop-in fixed z-[60] flex items-center gap-1 rounded-full bg-secondary px-2 py-1 shadow-xl"
       style={{ left: Math.max(8, x - 90), top: Math.max(56, y - 46) }}
       // Keep the text selection alive while clicking the toolbar.
       onMouseDown={(e) => e.preventDefault()}
@@ -24,7 +24,8 @@ export function SelectionToolbar({ x, y, testIdPrefix, onHighlight, onNote }: Se
           key={c}
           type="button"
           title={`Highlight ${c}`}
-          className="h-6 w-6 rounded-full border border-zinc-600 hover:scale-110 transition"
+          aria-label={`Highlight ${c}`}
+          className="h-6 w-6 rounded-full ring-1 ring-white/20 transition hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           style={{ background: HIGHLIGHT_CSS[c] }}
           onClick={() => onHighlight(c)}
           data-testid={`${testIdPrefix}-highlight-color-${c}`}
@@ -32,7 +33,7 @@ export function SelectionToolbar({ x, y, testIdPrefix, onHighlight, onNote }: Se
       ))}
       <button
         type="button"
-        className="ml-1 flex items-center gap-1 rounded-full px-2 py-1 text-xs text-zinc-100 hover:bg-zinc-800"
+        className="ml-1 flex items-center gap-1 rounded-full px-2 py-1 text-xs text-foreground hover:bg-white/[0.06]"
         onClick={onNote}
         data-testid={`${testIdPrefix}-add-note-btn`}
       >

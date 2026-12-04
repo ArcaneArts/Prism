@@ -280,6 +280,36 @@ def shoot_player(page, name: str, out: Path):
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / f"{name}-listen-now-playing-audiobook.png"))
     page.get_by_test_id("mini-player-toggle").click()
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-sheet").wait_for(state="detached", timeout=5000)
+
+
+def shoot_readers(page, name: str, out: Path):
+    """The EPUB reader (page, contents, notes, appearance) and the PDF reader."""
+    go(page, "read", "library")
+    page.get_by_test_id("book-card-A Tale of Prism").last.click()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=\"epub-content-viewport\"]')?.innerText || '').length > 40", timeout=10_000)
+    page.wait_for_timeout(400)
+    page.screenshot(path=str(out / f"{name}-read-epub.png"))
+    page.get_by_test_id("epub-toc-btn").click()
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / f"{name}-read-epub-contents.png"))
+    page.get_by_test_id("epub-toc-btn").click()
+    page.get_by_test_id("epub-annotations-btn").click()
+    page.get_by_test_id("annotations-panel").wait_for(timeout=5000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / f"{name}-read-epub-notes.png"))
+    page.get_by_test_id("epub-annotations-btn").click()
+    page.get_by_test_id("epub-typography-btn").click()
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / f"{name}-read-epub-appearance.png"))
+    page.get_by_test_id("close-epub-btn").click()
+    page.get_by_test_id("book-card-Prism Sample Guide").last.click()
+    page.get_by_test_id("pdf-page-indicator").wait_for(timeout=10_000)
+    page.wait_for_timeout(800)
+    page.screenshot(path=str(out / f"{name}-read-pdf.png"))
+    page.get_by_test_id("close-pdf-btn").click()
 
 
 def shoot(base: str, auth: dict, out: Path, only: str | None):
@@ -324,6 +354,7 @@ def shoot(base: str, auth: dict, out: Path, only: str | None):
                             open_dialog(page, button, out / f"{name}-dialog-{d_label}.png")
                         go(page, mode, section)
             shoot_player(page, name, out)
+            shoot_readers(page, name, out)
             ctx.close()
         # Signed-out screen.
         ctx = browser.new_context(**VIEWPORTS["desktop"])

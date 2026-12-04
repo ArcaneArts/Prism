@@ -1,7 +1,7 @@
 import { BookmarkPlus } from "lucide-react";
 import { formatTimestamp } from "@prism/player";
 import { Button } from "@prism/ui";
-import { AnnotationsPanel } from "../../../components/AnnotationsPanel";
+import { AnnotationsPanel } from "../../read/readers/AnnotationsPanel";
 import { useAnnotations } from "../../../lib/useAnnotations";
 
 interface AudioBookmarksProps {
@@ -14,39 +14,52 @@ interface AudioBookmarksProps {
 }
 
 /** Timestamp bookmarks + notes for audiobooks / podcasts, synced across devices. */
-export function AudioBookmarks({ itemId, title, author, positionMs, chapterTitle, onSeek }: AudioBookmarksProps) {
+export function AudioBookmarks({
+  itemId,
+  title,
+  author,
+  positionMs,
+  chapterTitle,
+  onSeek,
+}: AudioBookmarksProps) {
   const api = useAnnotations(itemId);
   return (
-    <section className="space-y-1" data-testid="audio-bookmarks">
-      <div className="flex min-h-8 items-center justify-between gap-3">
-        <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Bookmarks</h2>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() =>
-            void api.create({
-              kind: "bookmark",
-              locator: { type: "audio_time", position_ms: Math.max(0, Math.round(positionMs)), end_position_ms: null },
-              chapter_title: chapterTitle,
-              selected_text: null,
-              note_markdown: null,
-              color: null,
-            })
-          }
-          data-testid="audio-bookmark-btn"
-        >
-          <BookmarkPlus className="h-3.5 w-3.5" /> Bookmark {formatTimestamp(positionMs)}
-        </Button>
-      </div>
+    <div data-testid="audio-bookmarks">
       <AnnotationsPanel
         title={title}
         author={author}
         api={api}
-        className="w-full max-h-72 rounded-lg border-l-0"
+        heading="Bookmarks"
+        emptyText="No bookmarks yet"
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              void api.create({
+                kind: "bookmark",
+                locator: {
+                  type: "audio_time",
+                  position_ms: Math.max(0, Math.round(positionMs)),
+                  end_position_ms: null,
+                },
+                chapter_title: chapterTitle,
+                selected_text: null,
+                note_markdown: null,
+                color: null,
+              })
+            }
+            data-testid="audio-bookmark-btn"
+          >
+            <BookmarkPlus className="h-3.5 w-3.5" /> Bookmark{" "}
+            {formatTimestamp(positionMs)}
+          </Button>
+        }
+        className="max-h-80 w-full rounded-xl"
         onJump={(a) => {
           if (a.locator.type === "audio_time") onSeek(a.locator.position_ms);
         }}
       />
-    </section>
+    </div>
   );
 }
