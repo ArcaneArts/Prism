@@ -58,6 +58,7 @@ export const queryKeys = {
     providers: () => ["admin-providers"] as const,
     relay: () => ["admin-relay"] as const,
     users: () => ["admin-users"] as const,
+    jobs: () => ["admin-jobs"] as const,
   },
 } as const;
 
@@ -320,6 +321,16 @@ export function useStorageConnections() {
   return useQuery({
     queryKey: queryKeys.admin.connections(),
     queryFn: () => prismClient.listStorageConnections(),
+  });
+}
+
+/** Background jobs, polled while `pollMs` is set (e.g. while a re-identify runs). */
+export function useJobs(pollMs: number | false) {
+  return useQuery({
+    queryKey: queryKeys.admin.jobs(),
+    queryFn: () => prismClient.listJobs(),
+    enabled: pollMs !== false,
+    refetchInterval: pollMs,
   });
 }
 

@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, MonitorCog, RefreshCw, RotateCw } from "lucide-react";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Switch } from "@prism/ui";
-import { desktopWorkerApi, type DesktopStatus } from "../lib/desktopBridge";
-import { queryKeys } from "../lib/queries";
+import { desktopWorkerApi, type DesktopStatus } from "../../../lib/desktopBridge";
+import { queryKeys } from "../../../lib/queries";
 
 function jobsText(s: DesktopStatus): string {
   const j = s.jobs;

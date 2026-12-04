@@ -13,6 +13,8 @@ export type LibraryDto = Schemas["LibraryDto"];
 export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
 export type SourceDto = Schemas["SourceDto"];
 export type CreateSourceRequest = Schemas["CreateSourceRequest"];
+export type UpdateSourceRequest = Schemas["UpdateSourceRequest"];
+export type ReidentifyLibraryResponse = Schemas["ReidentifyLibraryResponse"];
 export type StorageConnectionDto = Schemas["StorageConnectionDto"];
 export type CreateStorageConnectionRequest = Schemas["CreateStorageConnectionRequest"];
 export type StorageConnectionTestResponse = Schemas["StorageConnectionTestResponse"];
@@ -497,6 +499,9 @@ export class PrismClient {
   createSource(req: CreateSourceRequest): Promise<SourceDto> {
     return this.request("POST", "/api/v1/admin/sources", req);
   }
+  updateSource(sourceId: string, req: UpdateSourceRequest): Promise<SourceDto> {
+    return this.request("PATCH", `/api/v1/admin/sources/${encodeURIComponent(sourceId)}`, req);
+  }
   scanSource(sourceId: string): Promise<{ source_id: string; total_objects: number }> {
     return this.request(
       "POST",
@@ -511,6 +516,10 @@ export class PrismClient {
       "POST",
       `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/scan`
     );
+  }
+  /** Runs identification again for the library's automatic and unidentified items (a job). */
+  reidentifyLibrary(libraryId: string): Promise<ReidentifyLibraryResponse> {
+    return this.request("POST", `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/reidentify`);
   }
   listUsers(): Promise<UserDto[]> {
     return this.request("GET", "/api/v1/admin/users");

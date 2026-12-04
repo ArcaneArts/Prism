@@ -56,8 +56,12 @@ DIALOGS = [
     ("listen", "playlists", "new-playlist-btn", "new-playlist"),
     ("read", "library", "new-shelf-open", "new-shelf"),
     ("read", "progress", "goal-add-btn", "add-goal"),
+    ("admin", "settings", "admin-edit-tmdb", "tmdb"),
+    ("admin", "settings", "acoustid-edit-btn", "acoustid"),
     ("admin", "storage", "admin-add-source", "add-source"),
+    ("admin", "storage", "admin-add-connection", "add-s3"),
     ("admin", "libraries", "admin-add-library", "new-library"),
+    ("admin", "libraries", "library-reidentify-Everything", "reidentify"),
     ("admin", "users", "admin-add-user", "add-user"),
 ]
 
