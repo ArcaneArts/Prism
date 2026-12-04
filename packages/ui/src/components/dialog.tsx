@@ -103,7 +103,7 @@ export function Dialog({
 
   return createPortal(
     <div
-      className="prism-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4 sm:pt-[max(1rem,env(safe-area-inset-top))]"
+      className="prism-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4 sm:pt-[max(1rem,var(--app-inset-top,env(safe-area-inset-top)))]"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

@@ -127,7 +127,7 @@ export function App() {
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
     <div className="min-h-screen bg-background text-foreground flex flex-col">
-      <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur pt-[env(safe-area-inset-top)]">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur pt-[var(--app-inset-top)]">
         <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-3 md:px-4">
           <ModeSwitcher
             modes={MODES.filter((m) => allowedModes.includes(m.id))}

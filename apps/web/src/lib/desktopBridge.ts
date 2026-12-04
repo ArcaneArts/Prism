@@ -88,4 +88,37 @@ export function initDesktopBridge(): void {
   };
 
   window.__PRISM_PLATFORM__ = adapter;
+  installTitleBar(tauri);
+}
+
+/** Standard macOS title bar height (no toolbar). */
+const MAC_TITLEBAR_PX = 28;
+
+/**
+ * The macOS window uses `titleBarStyle: "Overlay"` (tauri.conf.json): the title bar is
+ * transparent and the page extends under it, so the app header's blur continues behind the
+ * "Prism" title and the traffic lights instead of meeting a separately blurred native bar.
+ * This reserves that strip (`--titlebar-h`, read through `--app-inset-top` in index.css) and
+ * makes it drag the window like a normal title bar. Full screen hides the title bar, so the
+ * strip collapses there. Other platforms keep their native title bar and need none of this.
+ */
+function installTitleBar(tauri: TauriInternals): void {
+  if (!navigator.userAgent.includes("Mac")) return;
+  const root = document.documentElement;
+  const setHeight = (fullscreen: boolean) =>
+    root.style.setProperty("--titlebar-h", fullscreen ? "0px" : `${MAC_TITLEBAR_PX}px`);
+  setHeight(false);
+
+  const strip = document.createElement("div");
+  strip.setAttribute("data-tauri-drag-region", "");
+  strip.setAttribute("aria-hidden", "true");
+  strip.style.cssText = "position:fixed;top:0;left:0;right:0;height:var(--titlebar-h);z-index:100";
+  document.body.append(strip);
+
+  const sync = () =>
+    tauri.invoke<boolean>("plugin:window|is_fullscreen", { label: "main" }).then(setHeight, (err: unknown) => {
+      console.warn("[prism] could not read the window's full-screen state", err);
+    });
+  window.addEventListener("resize", () => void sync());
+  void sync();
 }

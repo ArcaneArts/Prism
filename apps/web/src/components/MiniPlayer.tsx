@@ -353,7 +353,7 @@ export function MiniPlayer() {
         <div
           className="fixed inset-x-0 z-30 bg-zinc-950/95 backdrop-blur-lg border-t border-zinc-800 overflow-y-auto p-4 md:p-6"
           style={{
-            top: "calc(3.5rem + env(safe-area-inset-top))",
+            top: "calc(3.5rem + var(--app-inset-top))",
             bottom: "calc(5rem + var(--prism-bottom-bar, 0px))",
           }}
           data-testid="now-playing-sheet"

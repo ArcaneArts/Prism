@@ -23,7 +23,7 @@ export function Sheet({ onClose, tone = "surface", className, children, ...props
       role="dialog"
       aria-modal="true"
       className={cn(
-        "prism-fade-in fixed inset-0 z-50 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]",
+        "prism-fade-in fixed inset-0 z-50 flex flex-col pt-[var(--app-inset-top,env(safe-area-inset-top))] pb-[env(safe-area-inset-bottom)]",
         tone === "black" ? "bg-black text-white" : "bg-zinc-950 text-zinc-100",
         className,
       )}

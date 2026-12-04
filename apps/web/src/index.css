@@ -34,6 +34,10 @@
   initial-value: #ffffff;
 }
 :root {
+  /* Height of the macOS title bar the page draws under in the desktop app (desktopBridge.ts). */
+  --titlebar-h: 0px;
+  /* Space to keep clear at the top: the notch/status bar on phones, the title bar on desktop. */
+  --app-inset-top: max(env(safe-area-inset-top), var(--titlebar-h));
   transition:
     --accent 450ms ease,
     --accent-on 450ms ease;
