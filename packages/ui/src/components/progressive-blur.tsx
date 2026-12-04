@@ -11,6 +11,33 @@ const GRADIENT_DIR: Record<BlurFadeDirection, string> = {
   right: "to right",
 };
 
+/**
+ * The locked-in edge blur. Every edge blur in Prism uses these unless a case has a measured reason
+ * not to; tuned side by side in headless Chromium against a single masked blur (see
+ * docs/EDGE_BLUR.md).
+ *
+ * - `maxBlur` 16px at the strong edge.
+ * - `layers` 8 → radii 0.25, 1, 2.25, 4, 6.25, 9, 12.25, 16 px.
+ * - `curve` 2 (quadratic): stays strong near the bar, spends the tail on fine radii.
+ * - `fade` 3rem: the taper length. 2.5rem read as abrupt; 4rem with curve 1.5 or 24px smeared.
+ */
+export const EDGE_BLUR = {
+  direction: "down",
+  maxBlur: 16,
+  layers: 8,
+  curve: 2,
+  fade: "3rem",
+} as const satisfies {
+  direction: BlurFadeDirection;
+  maxBlur: number;
+  layers: number;
+  curve: number;
+  fade: string;
+};
+
+/** Tint of a blurred bar: the app background at 85%, fading out with the blur. */
+export const BAR_TINT = "color-mix(in oklab, var(--color-background) 85%, transparent)";
+
 export interface BlurLayer {
   /** Blur radius in px. */
   radius: number;
@@ -37,11 +64,11 @@ function stop(f: number, fade: string): string {
  * more of the fade on fine radii, which is where the eye notices steps.
  */
 export function progressiveBlurLayers({
-  layers = 8,
-  maxBlur = 16,
-  curve = 2,
-  direction = "down",
-  fade = "100%",
+  layers = EDGE_BLUR.layers,
+  maxBlur = EDGE_BLUR.maxBlur,
+  curve = EDGE_BLUR.curve,
+  direction = EDGE_BLUR.direction,
+  fade = EDGE_BLUR.fade,
 }: {
   layers?: number;
   maxBlur?: number;
@@ -85,7 +112,7 @@ export interface ProgressiveBlurProps extends React.HTMLAttributes<HTMLDivElemen
   curve?: number;
   /**
    * Length of the fading part, measured from the weak edge (any CSS length). Before it the blur
-   * stays at `maxBlur`. Default "100%": the whole element is the fade.
+   * stays at `maxBlur`. Default 3rem; "100%" makes the whole element the fade.
    */
   fade?: string;
   /** Optional color laid over the blur that fades out with it (e.g. a translucent background). */
@@ -102,11 +129,11 @@ export interface ProgressiveBlurProps extends React.HTMLAttributes<HTMLDivElemen
  * see nothing.
  */
 export function ProgressiveBlur({
-  direction = "down",
-  maxBlur = 16,
-  layers = 8,
-  curve = 2,
-  fade = "100%",
+  direction = EDGE_BLUR.direction,
+  maxBlur = EDGE_BLUR.maxBlur,
+  layers = EDGE_BLUR.layers,
+  curve = EDGE_BLUR.curve,
+  fade = EDGE_BLUR.fade,
   tint,
   className,
   style,
@@ -132,5 +159,39 @@ export function ProgressiveBlur({
       ))}
       {tint && <div className="absolute inset-0" style={{ backgroundImage: tintGradient(tint, direction, fade) }} />}
     </div>
+  );
+}
+
+export interface BarBlurProps {
+  /** Edge of the bar the blur tapers off past: "bottom" for a top bar, "top" for a bottom bar. */
+  edge?: "bottom" | "top";
+  /**
+   * Whether the taper overhangs the bar. Pass `useScrolled()` for a top bar so content sitting just
+   * below the bar at rest isn't blurred; at rest the taper stays inside the bar, over the page
+   * background, where it's invisible.
+   */
+  overhang?: boolean;
+  /** Defaults to {@link BAR_TINT}. */
+  tint?: string;
+  className?: string;
+}
+
+/**
+ * The material of a blurred bar (header, bottom bar): full blur behind the bar, tapering off past
+ * one edge with the locked {@link EDGE_BLUR} values. Put it first inside a positioned bar (sticky
+ * or fixed) that has no background, blur, filter, opacity or mask of its own.
+ */
+export function BarBlur({ edge = "bottom", overhang = true, tint = BAR_TINT, className }: BarBlurProps) {
+  return (
+    <ProgressiveBlur
+      direction={edge === "bottom" ? "down" : "up"}
+      tint={tint}
+      className={cn(
+        "absolute inset-x-0 -z-10 transition-[height] duration-300 ease-out",
+        edge === "bottom" ? "top-0" : "bottom-0",
+        className,
+      )}
+      style={{ height: overhang ? `calc(100% + ${EDGE_BLUR.fade})` : "100%" }}
+    />
   );
 }

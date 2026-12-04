@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, render } from "@testing-library/react";
-import { ProgressiveBlur, progressiveBlurLayers } from "../components/progressive-blur";
+import { BAR_TINT, BarBlur, EDGE_BLUR, ProgressiveBlur, progressiveBlurLayers } from "../components/progressive-blur";
 
 afterEach(cleanup);
 
@@ -15,7 +15,7 @@ describe("progressiveBlurLayers", () => {
   });
 
   it("makes each stronger layer cover less, so neighbours crossfade instead of the blur", () => {
-    const layers = progressiveBlurLayers({ layers: 4, direction: "down" });
+    const layers = progressiveBlurLayers({ layers: 4, direction: "down", fade: "100%" });
     expect(layers.map((l) => l.mask)).toEqual([
       "linear-gradient(to bottom, black 75%, transparent 100%)",
       "linear-gradient(to bottom, black 50%, transparent 75%)",
@@ -28,6 +28,29 @@ describe("progressiveBlurLayers", () => {
     const [weakest, , strongest] = progressiveBlurLayers({ layers: 3, fade: "3rem", direction: "up" });
     expect(weakest!.mask).toMatch(/^linear-gradient\(to top, black calc\(100% - 3rem \* 0\.3333\), transparent calc\(100% - 3rem \* 0\)\)$/);
     expect(strongest!.mask).toBe("linear-gradient(to top, black calc(100% - 3rem * 1), transparent calc(100% - 3rem * 0.6667))");
+  });
+});
+
+describe("locked defaults", () => {
+  it("are the tuned edge blur", () => {
+    expect(EDGE_BLUR).toEqual({ direction: "down", maxBlur: 16, layers: 8, curve: 2, fade: "3rem" });
+    expect(BAR_TINT).toBe("color-mix(in oklab, var(--color-background) 85%, transparent)");
+    expect(progressiveBlurLayers().map((l) => l.radius)).toEqual([0.25, 1, 2.25, 4, 6.25, 9, 12.25, 16]);
+    expect(progressiveBlurLayers()[0]!.mask).toBe(
+      "linear-gradient(to bottom, black calc(100% - 3rem * 0.125), transparent calc(100% - 3rem * 0))",
+    );
+  });
+});
+
+describe("BarBlur", () => {
+  it("overhangs the bar by the fade length only when asked", () => {
+    const { container, rerender } = render(<BarBlur overhang={false} />);
+    const el = () => container.firstElementChild as HTMLElement;
+    expect(el().style.height).toBe("100%");
+    expect(el().className).toContain("top-0");
+    rerender(<BarBlur edge="top" />);
+    expect(el().style.height).toBe("calc(100% + 3rem)");
+    expect(el().className).toContain("bottom-0");
   });
 });
 
