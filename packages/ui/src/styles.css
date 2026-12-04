@@ -1,0 +1,52 @@
+/* Motion shared by @prism/ui components. Imported once by the app's index.css. */
+
+@keyframes prism-fade-in {
+  from { opacity: 0; }
+}
+@keyframes prism-rise-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); }
+}
+@keyframes prism-pop-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+}
+@keyframes prism-shimmer {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+
+.prism-fade-in { animation: prism-fade-in 180ms ease-out both; }
+.prism-rise-in { animation: prism-rise-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
+.prism-pop-in { animation: prism-pop-in 160ms ease-out both; transform-origin: top; }
+.prism-shimmer {
+  background-image: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.05), transparent);
+  background-size: 200% 100%;
+  animation: prism-shimmer 1.4s linear infinite;
+}
+
+/* Children of .prism-stagger fade up one after another (grids, rails, lists). */
+.prism-stagger > * {
+  animation: prism-rise-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  animation-delay: 420ms;
+}
+.prism-stagger > :nth-child(1) { animation-delay: 0ms; }
+.prism-stagger > :nth-child(2) { animation-delay: 35ms; }
+.prism-stagger > :nth-child(3) { animation-delay: 70ms; }
+.prism-stagger > :nth-child(4) { animation-delay: 105ms; }
+.prism-stagger > :nth-child(5) { animation-delay: 140ms; }
+.prism-stagger > :nth-child(6) { animation-delay: 175ms; }
+.prism-stagger > :nth-child(7) { animation-delay: 210ms; }
+.prism-stagger > :nth-child(8) { animation-delay: 245ms; }
+.prism-stagger > :nth-child(9) { animation-delay: 280ms; }
+.prism-stagger > :nth-child(10) { animation-delay: 315ms; }
+.prism-stagger > :nth-child(11) { animation-delay: 350ms; }
+.prism-stagger > :nth-child(12) { animation-delay: 385ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .prism-fade-in,
+  .prism-rise-in,
+  .prism-pop-in,
+  .prism-shimmer,
+  .prism-stagger > * {
+    animation: none;
+  }
+}

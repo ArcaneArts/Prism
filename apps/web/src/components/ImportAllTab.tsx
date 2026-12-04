@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { IdentifyCandidateDto } from "@prism/api-client";
 import { encryptAllWebCrypto } from "@prism/player";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@prism/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Checkbox, Select } from "@prism/ui";
 import { prismClient } from "../lib/store";
 import { IdentifyModal, inferIdentifyKindFromFilename } from "./IdentifyModal";
 
@@ -222,8 +222,7 @@ export function ImportAllTab() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">Library</label>
-              <select
-                className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+              <Select
                 value={effectiveLibId}
                 onChange={(e) => setSelectedLibraryId(e.target.value)}
                 data-testid="import-library-select"
@@ -233,12 +232,11 @@ export function ImportAllTab() {
                     {l.name} ({l.content_type})
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
             <div className="space-y-1">
               <label className="text-xs text-muted-foreground">Source</label>
-              <select
-                className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+              <Select
                 value={effectiveSourceId}
                 onChange={(e) => setSelectedSourceId(e.target.value)}
                 data-testid="import-source-select"
@@ -248,7 +246,7 @@ export function ImportAllTab() {
                     {s.name} ({s.driver_kind === "s3" && s.encrypt_s3 ? "Encrypted S3" : s.driver_kind})
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -341,9 +339,9 @@ export function ImportAllTab() {
                     >
                       <Search className="h-3.5 w-3.5" /> Identify
                     </Button>
-                    <label className="text-xs flex items-center gap-1 text-muted-foreground">
-                      <input
-                        type="checkbox"
+                    <Checkbox
+                        className="text-xs text-muted-foreground"
+                        label="Upload anyway"
                         checked={item.allowUnidentified}
                         onChange={(e) =>
                           setQueue((prev) =>
@@ -355,8 +353,6 @@ export function ImportAllTab() {
                           )
                         }
                       />
-                      Upload anyway
-                    </label>
                   </>
                 )}
                 {item.status === "uploading" && (

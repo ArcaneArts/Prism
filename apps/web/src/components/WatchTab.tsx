@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Clapperboard, Film, Mic, Play, Tv, Users, X } from "lucide-react";
+import { Clapperboard, Film, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { Badge, Button, Card, Dialog, Field, Input } from "@prism/ui";
+import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions } from "@prism/ui";
 import { prismClient } from "../lib/store";
 import { CollectionsRow } from "./CollectionsRow";
-import { EmptyState, LibraryFilter } from "./LibraryFilter";
-import { ActionButton, PageActions } from "./PageActions";
+import { LibraryFilter } from "./LibraryFilter";
 import { useRestrictions } from "./ProfileSwitcher";
 
 interface WatchTabProps {
@@ -220,22 +219,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
         ))}
 
       {selectedSeries && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
-          <Card className="w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800">
-            <div className="flex items-center justify-between border-b border-border p-4">
-              <div>
-                <h3 className="text-lg font-bold">{selectedSeries.title}</h3>
-                {selectedSeries.overview && (
-                  <p className="text-xs text-muted-foreground line-clamp-2">
-                    {selectedSeries.overview}
-                  </p>
-                )}
-              </div>
-              <Button variant="ghost" size="icon" onClick={() => setSelectedSeries(null)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-            <div className="flex gap-2 p-3 border-b border-border overflow-x-auto">
+        <Dialog open size="lg" onClose={() => setSelectedSeries(null)} title={selectedSeries.title} bodyClassName="space-y-3" data-testid="series-dialog">
+            {selectedSeries.overview && <p className="text-sm text-muted-foreground line-clamp-3">{selectedSeries.overview}</p>}
+            <div className="flex gap-2 overflow-x-auto pb-1">
               {seasonsQuery.data?.map((season) => (
                 <Button
                   key={season.id}
@@ -248,7 +234,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
                 </Button>
               ))}
             </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+            <div className="space-y-2">
               {episodesQuery.data?.map((ep) => (
                 <div
                   key={ep.id}
@@ -285,8 +271,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
                 </div>
               ))}
             </div>
-          </Card>
-        </div>
+        </Dialog>
       )}
     </div>
   );

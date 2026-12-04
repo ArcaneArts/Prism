@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fingerprint } from "lucide-react";
 import type { FeatureSettingsDto } from "@prism/api-client";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Dialog, Field, Input } from "@prism/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Dialog, Field, Input, Switch } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
 type FlagKey =
@@ -90,9 +90,10 @@ export function FeatureSettingsCard() {
           <>
             <div className="grid gap-3 md:grid-cols-2">
               {FLAGS.map((f) => (
-                <label key={f.key} className="flex items-center gap-2 text-sm" title={f.hint}>
-                  <input
-                    type="checkbox"
+                <Switch
+                    key={f.key}
+                    title={f.hint}
+                    label={<span className="font-medium">{f.label}</span>}
                     checked={Boolean(settings[f.key])}
                     onChange={(e) => {
                       // Optimistic, so the toggle reflects the click immediately.
@@ -101,8 +102,6 @@ export function FeatureSettingsCard() {
                     }}
                     data-testid={f.testid}
                   />
-                  <span className="font-medium">{f.label}</span>
-                </label>
               ))}
             </div>
             <div className="flex items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-sm">

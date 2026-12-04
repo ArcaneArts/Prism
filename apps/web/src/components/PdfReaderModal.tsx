@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto, PdfRectDto } from "@prism/api-client";
 import { cacheFileDecryptionKey, EncryptedS3RangeReader } from "@prism/player";
-import { Badge, Button } from "@prism/ui";
+import { Badge, Button, Sheet } from "@prism/ui";
 import { prismClient, useAuthStore } from "../lib/store";
 import { HIGHLIGHT_CSS, useAnnotations, type HighlightColor } from "../lib/useAnnotations";
 import { useReadingSession } from "../lib/useReadingSession";
@@ -286,10 +286,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
-      data-testid="pdf-reader-modal"
-    >
+    <Sheet data-testid="pdf-reader-modal">
       <div className="flex items-center justify-between px-4 h-12 border-b border-zinc-800 bg-zinc-950 shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-sm font-semibold truncate">{book.title}</span>
@@ -453,7 +450,7 @@ export function PdfReaderModal({ book, onClose }: PdfReaderModalProps) {
           </Button>
         </div>
       )}
-    </div>
+    </Sheet>
   );
 }
 

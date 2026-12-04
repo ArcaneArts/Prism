@@ -26,7 +26,7 @@ import {
   parseLrcLyrics,
   type NormalizationMode,
 } from "@prism/player";
-import { Badge, Button, Card } from "@prism/ui";
+import { Badge, Button, Card, Select } from "@prism/ui";
 import { AudioBookmarks } from "./AudioBookmarks";
 import { useAudioStore } from "../lib/audioStore";
 import { AudioNormalizer } from "../lib/normalizer";
@@ -391,7 +391,7 @@ export function MiniPlayer() {
 
               {/* Speed & Sleep Timer Controls */}
               <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                <select
+                <Select compact
                   aria-label="Loudness normalization"
                   value={normalizationMode}
                   onChange={async (e) => {
@@ -406,19 +406,19 @@ export function MiniPlayer() {
                     });
                     qc.setQueryData(["playback-preferences"], saved);
                   }}
-                  className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                  className="w-auto"
                   data-testid="normalization-select"
                   title={loudness ? `${loudness.method === "r128" ? "EBU R128" : "ReplayGain"}: ${gainDb} dB` : "No loudness data"}
                 >
                   <option value="track">Normalize: Track</option>
                   <option value="album">Normalize: Album</option>
                   <option value="off">Normalize: Off</option>
-                </select>
-                <select
+                </Select>
+                <Select compact
                   aria-label="Playback Speed"
                   value={playbackRate}
                   onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
-                  className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                  className="w-auto"
                   data-testid="audio-speed-select"
                 >
                   {SPEED_OPTIONS.map((sp) => (
@@ -426,7 +426,7 @@ export function MiniPlayer() {
                       {sp}x Speed
                     </option>
                   ))}
-                </select>
+                </Select>
                 <Button
                   size="sm"
                   variant={sleepTimerEndAt ? "default" : "outline"}

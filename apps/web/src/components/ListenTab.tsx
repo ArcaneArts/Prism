@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { BookHeadphones, Disc3, Headphones, ListOrdered, Mic, Play, Plus, X } from "lucide-react";
+import { BookHeadphones, Disc3, Headphones, ListOrdered, Mic, Play, Plus } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
-import { Badge, Button, Card } from "@prism/ui";
+import { Badge, Button, Card, Dialog, EmptyState } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient } from "../lib/store";
-import { EmptyState, LibraryFilter } from "./LibraryFilter";
+import { LibraryFilter } from "./LibraryFilter";
 import { AddToPlaylistButton, PlaylistsView } from "./PlaylistsView";
 import { StatsView } from "./StatsView";
 
@@ -285,35 +285,32 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
 
       {/* Album Tracklist Modal */}
       {selectedAlbum && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
-          <Card className="w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800">
-            <div className="flex items-center justify-between border-b border-border p-4">
-              <div>
-                <h3 className="text-lg font-bold">{selectedAlbum.title}</h3>
-                <p className="text-xs text-muted-foreground">
-                  {selectedAlbum.author_or_artist ?? "Album"}
-                  {selectedAlbum.year ? ` • ${selectedAlbum.year}` : ""}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {albumTracksQuery.data && albumTracksQuery.data.length > 0 && (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      playQueue(albumTracksQuery.data!.map(toQueueItem), 0);
-                      setSelectedAlbum(null);
-                    }}
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" />
-                    Play album
-                  </Button>
-                )}
-                <Button variant="ghost" size="icon" onClick={() => setSelectedAlbum(null)}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-            <div className="overflow-y-auto divide-y divide-border">
+        <Dialog
+          open
+          size="lg"
+          onClose={() => setSelectedAlbum(null)}
+          title={selectedAlbum.title}
+          data-testid="album-dialog"
+          footer={
+            albumTracksQuery.data && albumTracksQuery.data.length > 0 ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  playQueue(albumTracksQuery.data!.map(toQueueItem), 0);
+                  setSelectedAlbum(null);
+                }}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Play album
+              </Button>
+            ) : undefined
+          }
+        >
+            <p className="text-sm text-muted-foreground">
+              {selectedAlbum.author_or_artist ?? "Album"}
+              {selectedAlbum.year ? ` · ${selectedAlbum.year}` : ""}
+            </p>
+            <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
               {albumTracksQuery.data?.map((track, idx) => (
                 <button
                   key={track.id}
@@ -335,40 +332,35 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
                 </button>
               ))}
             </div>
-          </Card>
-        </div>
+        </Dialog>
       )}
 
-      {/* Audiobook Detail & Virtual Chapters Modal */}
       {selectedAudiobook && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
-          <Card className="w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden bg-zinc-950 border-zinc-800">
-            <div className="flex items-center justify-between border-b border-border p-4">
-              <div>
-                <h3 className="text-lg font-bold">{selectedAudiobook.title}</h3>
-                <p className="text-xs text-muted-foreground">
-                  {selectedAudiobook.author_or_artist ?? "Audiobook"}
-                  {selectedAudiobook.subtitle ? ` • Narrated by ${selectedAudiobook.subtitle}` : ""}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    playQueue([toQueueItem(selectedAudiobook)], 0);
-                    setSelectedAudiobook(null);
-                  }}
-                  data-testid="play-audiobook-btn"
-                >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  Listen
-                </Button>
-                <Button variant="ghost" size="icon" onClick={() => setSelectedAudiobook(null)}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-            <div className="p-4 space-y-3 overflow-y-auto">
+        <Dialog
+          open
+          size="lg"
+          onClose={() => setSelectedAudiobook(null)}
+          title={selectedAudiobook.title}
+          data-testid="audiobook-dialog"
+          footer={
+            <Button
+              size="sm"
+              onClick={() => {
+                playQueue([toQueueItem(selectedAudiobook)], 0);
+                setSelectedAudiobook(null);
+              }}
+              data-testid="play-audiobook-btn"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Listen
+            </Button>
+          }
+        >
+            <p className="text-sm text-muted-foreground">
+              {selectedAudiobook.author_or_artist ?? "Audiobook"}
+              {selectedAudiobook.subtitle ? ` · Narrated by ${selectedAudiobook.subtitle}` : ""}
+            </p>
+            <div className="space-y-3">
               {audiobookDetailQuery.data?.summary.overview && (
                 <p className="text-xs text-muted-foreground">
                   {audiobookDetailQuery.data.summary.overview}
@@ -408,8 +400,7 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
                 </div>
               </div>
             </div>
-          </Card>
-        </div>
+        </Dialog>
       )}
     </div>
   );

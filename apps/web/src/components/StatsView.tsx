@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Clock, History } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
-import { Card } from "@prism/ui";
+import { Card, Select } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
 type Range = "week" | "month" | "year" | "all";
@@ -26,8 +26,8 @@ export function StatsView() {
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <BarChart3 className="h-5 w-5" /> Listening stats
         </h2>
-        <select
-          className="ml-auto rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+        <Select compact
+          className="ml-auto w-auto"
           value={range}
           onChange={(e) => setRange(e.target.value as Range)}
           data-testid="stats-range"
@@ -36,7 +36,7 @@ export function StatsView() {
           <option value="month">Last 30 days</option>
           <option value="year">Last year</option>
           <option value="all">All time</option>
-        </select>
+        </Select>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <Card className="p-4">

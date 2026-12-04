@@ -2,9 +2,8 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, BookOpen, Download, FileText, Library, Plus, Target, Trash2, X } from "lucide-react";
 import type { GoalMetric, GoalPeriod, MediaItemSummaryDto } from "@prism/api-client";
-import { Badge, Button, Card, Dialog, Field, Input, Select } from "@prism/ui";
-import { ActionButton, PageActions } from "./PageActions";
-import { EmptyState, LibraryFilter } from "./LibraryFilter";
+import { ActionButton, Badge, Button, Card, Dialog, EmptyState, Field, IconButton, Input, Menu, MenuItem, PageActions, Select, errorText, toast } from "@prism/ui";
+import { LibraryFilter } from "./LibraryFilter";
 import { prismClient } from "../lib/store";
 import { downloadText } from "../lib/useAnnotations";
 
@@ -253,7 +252,6 @@ function BookCard({
 }) {
   const pct = book.progress ? Math.round(book.progress.percent_complete * 100) : 0;
   const fmt = (book.ebook_format ?? "epub").toUpperCase();
-  const [menuOpen, setMenuOpen] = useState(false);
   return (
     <div className="relative rounded-xl overflow-hidden border border-zinc-800/80 bg-zinc-950 hover:border-tint-500/60 transition-all">
     <button
@@ -312,36 +310,32 @@ function BookCard({
             <X className="h-3.5 w-3.5" />
           </Button>
         ) : (
-          <Button
-            size="icon"
-            variant="secondary"
-            className="h-7 w-7"
-            title="Add to shelf"
-            onClick={() => setMenuOpen(!menuOpen)}
-            data-testid={`shelf-menu-${book.title}`}
+          <Menu
+            align="end"
+            width={192}
+            trigger={(props) => (
+              <IconButton {...props} icon={Library} label="Add to shelf" variant="secondary" className="h-7 w-7" data-testid={`shelf-menu-${book.title}`} />
+            )}
           >
-            <Library className="h-3.5 w-3.5" />
-          </Button>
-        )}
-        {menuOpen && !activeShelfId && (
-          <div className="absolute right-0 mt-1 w-44 rounded-md border border-zinc-700 bg-zinc-900 p-1 shadow-xl z-10">
-            {shelves.length === 0 && <div className="px-2 py-1.5 text-xs text-muted-foreground">No shelves yet</div>}
+            {shelves.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No shelves yet</p>}
             {shelves.map((s) => (
-              <button
+              <MenuItem
                 key={s.id}
-                type="button"
-                className="block w-full rounded px-2 py-1.5 text-left text-xs hover:bg-zinc-800"
-                onClick={async () => {
-                  await prismClient.addToBookshelf(s.id, book.id);
-                  setMenuOpen(false);
-                  onShelfChange();
+                icon={Library}
+                onSelect={async () => {
+                  try {
+                    await prismClient.addToBookshelf(s.id, book.id);
+                    onShelfChange();
+                  } catch (err) {
+                    toast(errorText(err), "error");
+                  }
                 }}
                 data-testid={`shelf-option-${s.name}`}
               >
                 {s.name}
-              </button>
+              </MenuItem>
             ))}
-          </div>
+          </Menu>
         )}
       </div>
     )}

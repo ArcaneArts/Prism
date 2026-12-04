@@ -7,7 +7,7 @@ import {
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
 } from "@prism/player";
-import { Badge, Button } from "@prism/ui";
+import { Badge, Button, Select, Sheet } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
@@ -180,10 +180,7 @@ export function VideoPlayerModal({
   }, [itemId, startPositionMs, accessToken, workerId, versionFileId]);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-black/95 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
-      data-testid="video-player-modal"
-    >
+    <Sheet tone="black" data-testid="video-player-modal">
       <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/90">
         <div className="flex items-center gap-3 min-w-0">
           <h2 className="font-semibold text-sm truncate">{title}</h2>
@@ -214,9 +211,9 @@ export function VideoPlayerModal({
             <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
           </div>
           {!partyRoom && versions.length > 1 && (
-            <select
+            <Select compact
               aria-label="Version"
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+              className="w-auto"
               value={versionFileId ?? session?.media_file_id ?? ""}
               onChange={(e) => {
                 resumeMsRef.current = Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
@@ -230,7 +227,7 @@ export function VideoPlayerModal({
                   {f.height ? ` · ${f.height}p` : ""}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
           {!partyRoom && session && (
             <Button
@@ -336,6 +333,6 @@ export function VideoPlayerModal({
         />
       )}
       </div>
-    </div>
+    </Sheet>
   );
 }

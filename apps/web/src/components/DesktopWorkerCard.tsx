@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, MonitorCog, RefreshCw, RotateCw } from "lucide-react";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from "@prism/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Switch } from "@prism/ui";
 import { desktopWorkerApi, type DesktopStatus } from "../lib/desktopBridge";
 
 function jobsText(s: DesktopStatus): string {
@@ -73,24 +73,20 @@ export function DesktopWorkerCard() {
               </dd>
             </dl>
             <div className="flex flex-wrap items-center gap-4">
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
+              <Switch
+                  label="Pause background jobs"
+                  className="text-xs"
                   checked={s.jobs_paused}
                   onChange={(e) => void act(e.target.checked ? "Jobs paused" : "Jobs resumed", () => api.setJobsPaused(e.target.checked))}
                   data-testid="desktop-pause-jobs"
                 />
-                Pause background jobs
-              </label>
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
+              <Switch
+                  label="Start at login"
+                  className="text-xs"
                   checked={s.autostart_enabled}
                   onChange={(e) => void act("Saved", () => api.setAutostart(e.target.checked))}
                   data-testid="desktop-autostart"
                 />
-                Start at login
-              </label>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("Scans queued", () => api.rescanAllSources())}>

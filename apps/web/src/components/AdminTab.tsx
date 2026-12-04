@@ -1,14 +1,28 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cloud, Folder, FolderOpen, HardDrive, Library, Plus, RefreshCw, UserPlus, Users } from "lucide-react";
 import type { LibraryDto, SourceDto, StorageConnectionDto } from "@prism/api-client";
-import { Badge, Button, Card, Dialog, Field, Input, Segmented, Select } from "@prism/ui";
+import {
+  ActionButton,
+  Badge,
+  Button,
+  Dialog,
+  Checkbox,
+  EmptyState,
+  Field,
+  Input,
+  List,
+  ListRow,
+  PageActions,
+  Segmented,
+  Select,
+  Switch,
+  errorText,
+  toast,
+} from "@prism/ui";
 import { prismClient } from "../lib/store";
-import { errorText, toast } from "../lib/toast";
 import { DesktopWorkerCard } from "./DesktopWorkerCard";
 import { FeatureSettingsCard } from "./FeatureSettingsCard";
-import { EmptyState } from "./LibraryFilter";
-import { ActionButton, PageActions } from "./PageActions";
 
 type ContentType = LibraryDto["content_type"];
 
@@ -123,28 +137,6 @@ function DialogFooter({ onClose, busy, label, testid }: { onClose: () => void; b
   );
 }
 
-function ListCard({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="space-y-2">
-      <h2 className="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">{title}</h2>
-      <Card className="divide-y divide-border overflow-hidden">{children}</Card>
-    </section>
-  );
-}
-
-function Row({ icon, title, detail, children }: { icon?: ReactNode; title: ReactNode; detail?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="flex items-center gap-3 px-4 py-3">
-      {icon && <div className="shrink-0 text-muted-foreground">{icon}</div>}
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2 text-sm font-medium">{title}</div>
-        {detail && <div className="truncate text-xs text-muted-foreground">{detail}</div>}
-      </div>
-      {children && <div className="flex shrink-0 items-center gap-1.5">{children}</div>}
-    </div>
-  );
-}
-
 function ScanButton({ run }: { run: () => Promise<string> }) {
   const [busy, setBusy] = useState(false);
   return (
@@ -174,22 +166,32 @@ function IntegrationsCard({ onEdit }: { onEdit: (d: DialogKind) => void }) {
   const provQ = useQuery({ queryKey: ["admin-providers"], queryFn: () => prismClient.getProviderSettings() });
   const relayQ = useQuery({ queryKey: ["admin-relay"], queryFn: () => prismClient.getRelaySettings() });
   return (
-    <ListCard title="Integrations">
-      <Row title="TMDB" detail="Movie and TV metadata">
-        <Badge variant={provQ.data?.tmdb_configured ? "success" : "warning"}>
-          {provQ.data?.tmdb_configured ? "Configured" : "Not set"}
-        </Badge>
-        <Button size="sm" variant="outline" onClick={() => onEdit("tmdb")} data-testid="admin-edit-tmdb">
-          {provQ.data?.tmdb_configured ? "Change key" : "Set key"}
-        </Button>
-      </Row>
-      <Row title="Relay" detail={relayQ.data?.relay_url || "Remote access when direct connections fail"}>
-        <Badge variant={relayQ.data?.enabled ? "default" : "outline"}>{relayQ.data?.enabled ? "On" : "Off"}</Badge>
-        <Button size="sm" variant="outline" onClick={() => onEdit("relay")} data-testid="admin-edit-relay">
-          Configure
-        </Button>
-      </Row>
-    </ListCard>
+    <List title="Integrations">
+      <ListRow
+        title="TMDB"
+        detail="Movie and TV metadata"
+        trailing={
+          <>
+            <Badge variant={provQ.data?.tmdb_configured ? "success" : "warning"}>{provQ.data?.tmdb_configured ? "Configured" : "Not set"}</Badge>
+            <Button size="sm" variant="outline" onClick={() => onEdit("tmdb")} data-testid="admin-edit-tmdb">
+              {provQ.data?.tmdb_configured ? "Change key" : "Set key"}
+            </Button>
+          </>
+        }
+      />
+      <ListRow
+        title="Relay"
+        detail={relayQ.data?.relay_url || "Remote access when direct connections fail"}
+        trailing={
+          <>
+            <Badge variant={relayQ.data?.enabled ? "default" : "outline"}>{relayQ.data?.enabled ? "On" : "Off"}</Badge>
+            <Button size="sm" variant="outline" onClick={() => onEdit("relay")} data-testid="admin-edit-relay">
+              Configure
+            </Button>
+          </>
+        }
+      />
+    </List>
   );
 }
 
@@ -243,10 +245,7 @@ function RelayDialog({ onClose }: { onClose: () => void }) {
       <Field label="Worker secret">
         <Input type="password" placeholder="Unchanged" value={secret} onChange={(e) => setSecret(e.target.value)} />
       </Field>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-        Use the relay
-      </label>
+      <Switch label="Use the relay" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
     </Dialog>
   );
 }
@@ -267,11 +266,11 @@ function SourcesList({ sources, conns, onAdd }: { sources?: SourceDto[]; conns?:
   }
   const connName = (id?: string | null) => conns?.find((c) => c.id === id)?.name ?? "S3";
   return (
-    <ListCard title="Sources">
+    <List title="Sources">
       {sources.map((s) => (
-        <Row
+        <ListRow
           key={s.id}
-          icon={s.driver_kind === "s3" ? <Cloud className="h-4 w-4" /> : <Folder className="h-4 w-4" />}
+          leading={s.driver_kind === "s3" ? <Cloud className="h-4 w-4" /> : <Folder className="h-4 w-4" />}
           title={
             <>
               {s.name}
@@ -281,17 +280,20 @@ function SourcesList({ sources, conns, onAdd }: { sources?: SourceDto[]; conns?:
             </>
           }
           detail={s.last_error ? <span className="text-red-300">{s.last_error}</span> : s.root_path_or_prefix}
-        >
-          <ScanButton
-            run={async () => {
-              const r = await prismClient.scanSource(s.id);
-              await qc.invalidateQueries({ queryKey: ["pending"] });
-              return `${s.name}: ${r.total_objects} file${r.total_objects === 1 ? "" : "s"}`;
-            }}
-          />
-        </Row>
+          trailing={
+            <>
+              <ScanButton
+                run={async () => {
+                  const r = await prismClient.scanSource(s.id);
+                  await qc.invalidateQueries({ queryKey: ["pending"] });
+                  return `${s.name}: ${r.total_objects} file${r.total_objects === 1 ? "" : "s"}`;
+                }}
+              />
+            </>
+          }
+        />
       ))}
-    </ListCard>
+    </List>
   );
 }
 
@@ -300,26 +302,34 @@ function ConnectionsList({ conns }: { conns?: StorageConnectionDto[] }) {
   if (!conns || conns.length === 0) return null;
   return (
     <>
-      <ListCard title="S3 connections">
+      <List title="S3 connections">
         {conns.map((c) => (
-          <Row key={c.id} icon={<Cloud className="h-4 w-4" />} title={c.name} detail={`${c.bucket} · ${c.endpoint_url ?? c.region}`}>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={async () => {
-                try {
-                  const res = await prismClient.testStorageConnection(c.id);
-                  setCors({ name: c.name, message: res.message, ok: res.ok, json: JSON.stringify(res.recommended_cors_json, null, 2) });
-                } catch (err) {
-                  toast(errorText(err), "error");
-                }
-              }}
-            >
-              Test
-            </Button>
-          </Row>
+          <ListRow
+            key={c.id}
+            leading={<Cloud className="h-4 w-4" />}
+            title={c.name}
+            detail={`${c.bucket} · ${c.endpoint_url ?? c.region}`}
+            trailing={
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      const res = await prismClient.testStorageConnection(c.id);
+                      setCors({ name: c.name, message: res.message, ok: res.ok, json: JSON.stringify(res.recommended_cors_json, null, 2) });
+                    } catch (err) {
+                      toast(errorText(err), "error");
+                    }
+                  }}
+                >
+                  Test
+                </Button>
+              </>
+            }
+          />
         ))}
-      </ListCard>
+      </List>
       <Dialog
         open={cors !== null}
         onClose={() => setCors(null)}
@@ -344,15 +354,7 @@ function baseName(path: string): string {
   return parts[parts.length - 1] ?? "";
 }
 
-function SourceDialog({
-  conns,
-  onClose,
-  onAddConnection,
-}: {
-  conns: StorageConnectionDto[];
-  onClose: () => void;
-  onAddConnection: () => void;
-}) {
+function SourceDialog({ conns, onClose, onAddConnection }: { conns: StorageConnectionDto[]; onClose: () => void; onAddConnection: () => void }) {
   const qc = useQueryClient();
   const [kind, setKind] = useState<"local_fs" | "s3">("local_fs");
   const [name, setName] = useState("");
@@ -399,13 +401,7 @@ function SourceDialog({
       {kind === "local_fs" ? (
         <Field label="Folder on the worker" hint="An absolute path the worker can read, e.g. /Volumes/Media/Movies or ~/Movies">
           <div className="flex gap-2">
-            <Input
-              placeholder="/path/to/media"
-              value={root}
-              onChange={(e) => setRoot(e.target.value)}
-              required
-              data-testid="admin-source-root"
-            />
+            <Input placeholder="/path/to/media" value={root} onChange={(e) => setRoot(e.target.value)} required data-testid="admin-source-root" />
             {pickFolder && (
               <Button
                 type="button"
@@ -443,10 +439,7 @@ function SourceDialog({
           <Field label="Prefix">
             <Input placeholder="movies/" value={root} onChange={(e) => setRoot(e.target.value)} required data-testid="admin-source-root" />
           </Field>
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={encrypt} onChange={(e) => setEncrypt(e.target.checked)} />
-            Encrypt files stored in the bucket
-          </label>
+          <Checkbox label="Encrypt files stored in the bucket" checked={encrypt} onChange={(e) => setEncrypt(e.target.checked)} />
         </>
       )}
       <Field label="Name">
@@ -485,7 +478,14 @@ function ConnectionDialog({ onClose }: { onClose: () => void }) {
     onClose();
   });
   return (
-    <Dialog open onClose={onClose} title="Add S3 connection" onSubmit={submit} error={error} footer={<DialogFooter onClose={onClose} busy={busy} label="Add" />}>
+    <Dialog
+      open
+      onClose={onClose}
+      title="Add S3 connection"
+      onSubmit={submit}
+      error={error}
+      footer={<DialogFooter onClose={onClose} busy={busy} label="Add" />}
+    >
       <div className="grid grid-cols-2 gap-3">
         <Field label="Bucket">
           <Input value={bucket} onChange={(e) => setBucket(e.target.value)} required />
@@ -527,13 +527,16 @@ function LibrariesList({ libs, sources, onAdd }: { libs?: LibraryDto[]; sources?
     );
   }
   const sourceNames = (l: LibraryDto) =>
-    l.sources.map((a) => sources?.find((s) => s.id === a.source_id)?.name).filter(Boolean).join(", ") || "No sources";
+    l.sources
+      .map((a) => sources?.find((s) => s.id === a.source_id)?.name)
+      .filter(Boolean)
+      .join(", ") || "No sources";
   return (
-    <ListCard title="Libraries">
+    <List title="Libraries">
       {libs.map((l) => (
-        <Row
+        <ListRow
           key={l.id}
-          icon={<Library className="h-4 w-4" />}
+          leading={<Library className="h-4 w-4" />}
           title={
             <>
               {l.name}
@@ -541,17 +544,20 @@ function LibrariesList({ libs, sources, onAdd }: { libs?: LibraryDto[]; sources?
             </>
           }
           detail={sourceNames(l)}
-        >
-          <ScanButton
-            run={async () => {
-              await prismClient.scanLibrary(l.id);
-              await qc.invalidateQueries({ queryKey: ["pending"] });
-              return `Scanning ${l.name}`;
-            }}
-          />
-        </Row>
+          trailing={
+            <>
+              <ScanButton
+                run={async () => {
+                  await prismClient.scanLibrary(l.id);
+                  await qc.invalidateQueries({ queryKey: ["pending"] });
+                  return `Scanning ${l.name}`;
+                }}
+              />
+            </>
+          }
+        />
       ))}
-    </ListCard>
+    </List>
   );
 }
 
@@ -575,9 +581,7 @@ function LibraryDialog({ sources, onClose, onAddSource }: { sources: SourceDto[]
         allow_uploads: true,
       })),
     });
-    await Promise.all(
-      [["libraries"], ["pending"], ["watch-home"]].map((queryKey) => qc.invalidateQueries({ queryKey })),
-    );
+    await Promise.all([["libraries"], ["pending"], ["watch-home"]].map((queryKey) => qc.invalidateQueries({ queryKey })));
     toast(picked.length ? `Created ${name.trim()}; scanning` : `Created ${name.trim()}`);
     onClose();
   });
@@ -615,17 +619,14 @@ function LibraryDialog({ sources, onClose, onAddSource }: { sources: SourceDto[]
         ) : (
           <div className="divide-y divide-border rounded-md border border-border">
             {sources.map((s) => (
-              <label key={s.id} className="flex cursor-pointer items-center gap-3 px-3 py-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={picked.includes(s.id)}
-                  onChange={(e) => setPicked((prev) => (e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)))}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{s.name}</span>
-                  <span className="block truncate text-xs text-muted-foreground">{s.root_path_or_prefix}</span>
-                </span>
-              </label>
+              <Checkbox
+                key={s.id}
+                className="flex w-full gap-3 px-3 py-2"
+                checked={picked.includes(s.id)}
+                onChange={(e) => setPicked((prev) => (e.target.checked ? [...prev, s.id] : prev.filter((id) => id !== s.id)))}
+                label={<span className="block font-medium">{s.name}</span>}
+                hint={s.root_path_or_prefix}
+              />
             ))}
           </div>
         )}
@@ -641,9 +642,9 @@ function UsersList({ libs }: { libs?: LibraryDto[] }) {
   if (!usersQ.data) return null;
   if (usersQ.data.length === 0) return <EmptyState icon={Users} title="No users" />;
   return (
-    <ListCard title="Users">
+    <List title="Users">
       {usersQ.data.map((u) => (
-        <Row
+        <ListRow
           key={u.id}
           title={
             <>
@@ -653,28 +654,31 @@ function UsersList({ libs }: { libs?: LibraryDto[] }) {
             </>
           }
           detail={`@${u.username}`}
-        >
-          {!u.is_admin && libs && libs.length > 0 && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={async () => {
-                try {
-                  await prismClient.setUserPermissions(u.id, {
-                    permissions: libs.map((l) => ({ library_id: l.id, access_level: "read", can_delete: false, can_download: true })),
-                  });
-                  toast(`${u.display_name} can read all libraries`);
-                } catch (err) {
-                  toast(errorText(err), "error");
-                }
-              }}
-            >
-              Grant read access
-            </Button>
-          )}
-        </Row>
+          trailing={
+            <>
+              {!u.is_admin && libs && libs.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    try {
+                      await prismClient.setUserPermissions(u.id, {
+                        permissions: libs.map((l) => ({ library_id: l.id, access_level: "read", can_delete: false, can_download: true })),
+                      });
+                      toast(`${u.display_name} can read all libraries`);
+                    } catch (err) {
+                      toast(errorText(err), "error");
+                    }
+                  }}
+                >
+                  Grant read access
+                </Button>
+              )}
+            </>
+          }
+        />
       ))}
-    </ListCard>
+    </List>
   );
 }
 
@@ -698,7 +702,14 @@ function UserDialog({ onClose }: { onClose: () => void }) {
     onClose();
   });
   return (
-    <Dialog open onClose={onClose} title="Add user" onSubmit={submit} error={error} footer={<DialogFooter onClose={onClose} busy={busy} label="Add" />}>
+    <Dialog
+      open
+      onClose={onClose}
+      title="Add user"
+      onSubmit={submit}
+      error={error}
+      footer={<DialogFooter onClose={onClose} busy={busy} label="Add" />}
+    >
       <Field label="Username">
         <Input value={username} onChange={(e) => setUsername(e.target.value)} required autoComplete="off" />
       </Field>
@@ -708,10 +719,7 @@ function UserDialog({ onClose }: { onClose: () => void }) {
       <Field label="Password" hint="At least 6 characters">
         <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} autoComplete="new-password" />
       </Field>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={isAdmin} onChange={(e) => setIsAdmin(e.target.checked)} />
-        Admin
-      </label>
+      <Checkbox label="Admin" checked={isAdmin} onChange={(e) => setIsAdmin(e.target.checked)} />
     </Dialog>
   );
 }

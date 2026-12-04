@@ -22,7 +22,7 @@ import {
   type EpubChapter,
   type ParsedEpubBook,
 } from "@prism/player";
-import { Badge, Button, Input } from "@prism/ui";
+import { Badge, Button, Input, Sheet } from "@prism/ui";
 import { prismClient, useAuthStore } from "../lib/store";
 import { HIGHLIGHT_CSS, useAnnotations, type HighlightColor } from "../lib/useAnnotations";
 import { useReadingSession } from "../lib/useReadingSession";
@@ -291,10 +291,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col bg-zinc-950 text-zinc-100 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
-      data-testid="epub-reader-modal"
-    >
+    <Sheet data-testid="epub-reader-modal">
       {/* Top Toolbar */}
       <div className="flex items-center justify-between px-4 h-12 border-b border-zinc-800 bg-zinc-950/95 shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -574,7 +571,7 @@ export function EpubReaderModal({ book, onClose }: EpubReaderModalProps) {
           </Button>
         </div>
       )}
-    </div>
+    </Sheet>
   );
 }
 

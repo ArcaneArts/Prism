@@ -1,7 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { LucideIcon } from "lucide-react";
-import { Button, type ButtonProps } from "@prism/ui";
+import { Button, type ButtonProps } from "./button";
 
 /** The header element (top right) that the open page renders its actions into. */
 export const PageActionsSlot = createContext<HTMLElement | null>(null);

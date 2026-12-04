@@ -1273,6 +1273,7 @@ def main():
             # Kids profile: PG ceiling, unrated hidden, 500 kbps cap.
             alice.get_by_test_id("profile-switcher-btn").click()
             alice.get_by_test_id("manage-profiles-btn").click()
+            alice.get_by_test_id("add-profile-open").click()
             alice.get_by_test_id("new-profile-name").fill("Kiddo")
             assert alice.get_by_test_id("new-profile-kids").is_checked()
             alice.get_by_test_id("new-profile-rating").select_option("PG")

@@ -8,8 +8,7 @@ import type {
   SmartSort,
 } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
-import { Badge, Button, Card, Dialog, Field, Input, Select } from "@prism/ui";
-import { ActionButton, PageActions } from "./PageActions";
+import { ActionButton, Badge, Button, Card, Checkbox, Dialog, Field, IconButton, Input, Menu, MenuItem, PageActions, Select, errorText, toast } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient } from "../lib/store";
 import { SORTS, SmartRuleBuilder } from "./SmartRuleBuilder";
@@ -28,10 +27,6 @@ export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
 }
 
 const EMPTY_RULES: SmartRuleGroup = { match_mode: "all", rules: [{ field: "genre", operator: "is", value: "" }], groups: [] };
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : "Request failed";
-}
 
 export function PlaylistsView() {
   const qc = useQueryClient();
@@ -174,8 +169,8 @@ function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: PlaylistD
           <SmartRuleBuilder value={rules} onChange={setRules} />
           <div className="flex flex-wrap items-center gap-2 text-sm">
             Sort
-            <select
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+            <Select compact
+              className="w-auto"
               value={sort}
               onChange={(e) => setSort(e.target.value as SmartSort)}
               data-testid="smart-sort"
@@ -185,7 +180,7 @@ function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: PlaylistD
                   {s.label}
                 </option>
               ))}
-            </select>
+            </Select>
             Limit
             <Input
               type="number"
@@ -356,10 +351,7 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
         <Field label="Add a person">
           <div className="flex items-center gap-2">
             <Input placeholder="Username" value={shareUser} onChange={(e) => setShareUser(e.target.value)} autoComplete="off" data-testid="share-username" />
-            <label className="flex shrink-0 items-center gap-1.5 text-xs">
-              <input type="checkbox" checked={shareEdit} onChange={(e) => setShareEdit(e.target.checked)} data-testid="share-can-edit" />
-              Can edit
-            </label>
+            <Checkbox className="shrink-0 text-xs" label="Can edit" checked={shareEdit} onChange={(e) => setShareEdit(e.target.checked)} data-testid="share-can-edit" />
             <Button type="submit" size="sm" variant="outline" className="h-9 shrink-0" disabled={!shareUser.trim()} data-testid="share-btn">
               Add
             </Button>
@@ -445,43 +437,39 @@ export function AddToPlaylistButton({ item }: { item: MediaItemSummaryDto }) {
   });
   const editable = (playlistsQuery.data ?? []).filter((p) => p.can_edit && p.kind === "manual");
   return (
-    <div className="relative">
-      <Button
-        size="icon"
-        variant="ghost"
-        className="h-8 w-8"
-        title="Add to playlist"
-        onClick={() => setOpen((o) => !o)}
-        data-testid={`add-to-playlist-${item.title}`}
+    <>
+      <Menu
+        align="end"
+        onOpenChange={setOpen}
+        trigger={(props) => <IconButton {...props} icon={ListMusic} label="Add to playlist" size="sm" data-testid={`add-to-playlist-${item.title}`} />}
       >
-        <ListMusic className="h-4 w-4" />
-      </Button>
-      {open && (
-        <div className="absolute right-0 z-30 mt-1 w-56 rounded-md border border-zinc-700 bg-zinc-950 p-1 shadow-lg">
-          {editable.length === 0 && <p className="p-2 text-xs text-muted-foreground">No editable playlists</p>}
-          {editable.map((p) => (
-            <button
-              key={p.id}
-              className="block w-full rounded px-2 py-1.5 text-left text-sm hover:bg-zinc-800"
-              onClick={async () => {
+        {editable.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No playlists you can edit</p>}
+        {editable.map((p) => (
+          <MenuItem
+            key={p.id}
+            icon={ListMusic}
+            onSelect={async () => {
+              try {
                 await prismClient.addPlaylistItems(p.id, [item.id]);
                 void qc.invalidateQueries({ queryKey: ["playlists"] });
                 void qc.invalidateQueries({ queryKey: ["playlist", p.id] });
                 setDone(p.name);
-                setOpen(false);
-              }}
-              data-testid={`add-to-playlist-option-${p.name}`}
-            >
-              {p.name}
-            </button>
-          ))}
-        </div>
-      )}
+                toast(`Added to ${p.name}`);
+              } catch (err) {
+                toast(errorText(err), "error");
+              }
+            }}
+            data-testid={`add-to-playlist-option-${p.name}`}
+          >
+            {p.name}
+          </MenuItem>
+        ))}
+      </Menu>
       {done && (
         <span className="sr-only" data-testid={`added-to-playlist-${item.title}`}>
           Added to {done}
         </span>
       )}
-    </div>
+    </>
   );
 }

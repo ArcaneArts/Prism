@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Crown, Pause, Play, Send, Users, Wifi, WifiOff } from "lucide-react";
 import type { WatchPartyRoomDto } from "@prism/api-client";
 import type { WatchPartySnapshot, WatchPartySyncController } from "@prism/player";
-import { Badge, Button, Input } from "@prism/ui";
+import { Badge, Button, Input, Switch } from "@prism/ui";
 
 const REACTIONS = ["👍", "😂", "😮", "❤️"];
 
@@ -154,15 +154,13 @@ export function WatchPartyPanel({
           </p>
         )}
         {isHost && (
-          <label className="flex items-center gap-2 text-xs">
-            <input
-              type="checkbox"
+          <Switch
+              label="Everyone can control playback"
+              className="text-xs"
               checked={state.control_mode === "open"}
               onChange={(e) => controller?.setControlMode(e.target.checked ? "open" : "host_only")}
               data-testid="watch-party-open-controls"
             />
-            Everyone can control playback
-          </label>
         )}
       </div>
 

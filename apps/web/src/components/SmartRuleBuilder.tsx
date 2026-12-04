@@ -1,6 +1,6 @@
 import { Plus, Trash2 } from "lucide-react";
 import type { SmartField, SmartOperator, SmartRule, SmartRuleGroup, SmartSort } from "@prism/api-client";
-import { Button, Input } from "@prism/ui";
+import { Button, Input, Select } from "@prism/ui";
 
 const FIELDS: { id: SmartField; label: string; type: "text" | "number" | "bool" }[] = [
   { id: "title", label: "Title", type: "text" },
@@ -79,15 +79,15 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
     <div className="space-y-2" data-testid="smart-rule-builder">
       <div className="flex items-center gap-2 text-sm">
         Match
-        <select
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+        <Select compact
+          className="w-auto"
           value={value.match_mode ?? "all"}
           onChange={(e) => onChange({ ...value, match_mode: e.target.value as "all" | "any" })}
           data-testid="smart-match-mode"
         >
           <option value="all">all</option>
           <option value="any">any</option>
-        </select>
+        </Select>
         of these rules
       </div>
       {rules.map((rule, i) => {
@@ -96,8 +96,8 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
           typeof rule.value === "object" && rule.value !== null ? (rule.value as { min: number; max: number }) : null;
         return (
           <div key={i} className="flex flex-wrap items-center gap-2">
-            <select
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+            <Select compact
+              className="w-auto"
               value={rule.field}
               onChange={(e) => setRule(i, defaultRule(e.target.value as SmartField))}
               data-testid={`smart-rule-field-${i}`}
@@ -107,9 +107,9 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
                   {f.label}
                 </option>
               ))}
-            </select>
-            <select
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+            </Select>
+            <Select compact
+              className="w-auto"
               value={rule.operator}
               onChange={(e) => {
                 const operator = e.target.value as SmartOperator;
@@ -124,17 +124,17 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
                   {o.label}
                 </option>
               ))}
-            </select>
+            </Select>
             {t === "bool" ? (
-              <select
-                className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+              <Select compact
+                className="w-auto"
                 value={String(rule.value)}
                 onChange={(e) => setRule(i, { ...rule, value: e.target.value === "true" })}
                 data-testid={`smart-rule-value-${i}`}
               >
                 <option value="true">true</option>
                 <option value="false">false</option>
-              </select>
+              </Select>
             ) : rule.operator === "between" && range ? (
               <>
                 <Input

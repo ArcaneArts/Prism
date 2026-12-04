@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SkipForward } from "lucide-react";
 import type { MediaMarkerDto, PlaybackPreferencesDto } from "@prism/api-client";
-import { Button } from "@prism/ui";
+import { Button, Checkbox } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
 /** Marker types that get a skip button, in priority order when ranges overlap. */
@@ -143,10 +143,9 @@ interface AutoSkipTogglesProps {
 export function AutoSkipToggles({ prefs, onChange }: AutoSkipTogglesProps) {
   const [busy, setBusy] = useState(false);
   const toggle = (key: "auto_skip_intro" | "auto_skip_credits", label: string, testId: string) => (
-    <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer select-none">
-      <input
-        type="checkbox"
-        className="h-3.5 w-3.5 accent-primary"
+    <Checkbox
+        className="select-none text-xs text-zinc-300"
+        label={label}
         checked={prefs?.[key] ?? false}
         disabled={!prefs}
         aria-busy={busy}
@@ -162,8 +161,6 @@ export function AutoSkipToggles({ prefs, onChange }: AutoSkipTogglesProps) {
           }
         }}
       />
-      {label}
-    </label>
   );
   return (
     <div className="flex items-center gap-3" data-testid="auto-skip-settings">

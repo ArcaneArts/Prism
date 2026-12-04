@@ -9,10 +9,9 @@ import {
   Music,
   Search,
   Tv,
-  X,
 } from "lucide-react";
 import type { IdentifyCandidateDto, IdentifySuggestionDto } from "@prism/api-client";
-import { Badge, Button, Card, Input } from "@prism/ui";
+import { Badge, Button, Dialog, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
 export type IdentifySearchKind =
@@ -114,28 +113,28 @@ export function IdentifyModal({
   }
 
   const placeholderByKind: Record<IdentifySearchKind, string> = {
-    movie: "Search TMDB for movie title...",
-    tv: "Search TMDB for TV series...",
-    track: "Search MusicBrainz for track or album...",
-    audiobook: "Search OpenLibrary for audiobook...",
-    podcast: "Enter owned podcast episode title...",
-    ebook: "Search OpenLibrary for book title...",
+    movie: "Movie title",
+    tv: "Series title",
+    track: "Track or album",
+    audiobook: "Audiobook title",
+    podcast: "Episode title",
+    ebook: "Book title",
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-sm">
-      <Card className="w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden border-zinc-800 bg-zinc-950">
-        <div className="flex items-center justify-between border-b border-border p-4">
-          <div>
-            <h2 className="text-base font-semibold">Identify</h2>
-            <p className="text-xs text-muted-foreground truncate max-w-lg">{filename}</p>
-          </div>
-          <Button variant="ghost" size="icon" onClick={onClose}>
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-
-        <form onSubmit={handleSearch} className="p-4 border-b border-border space-y-3">
+    <Dialog
+      open
+      onClose={onClose}
+      size="lg"
+      title={
+        <span className="flex min-w-0 items-baseline gap-2">
+          Identify <span className="truncate text-xs font-normal text-muted-foreground">{filename}</span>
+        </span>
+      }
+      bodyClassName="space-y-3"
+      data-testid="identify-modal"
+    >
+        <form onSubmit={handleSearch} className="space-y-3 border-b border-border pb-4">
           <div className="flex flex-wrap gap-1.5">
             {KIND_TABS.map((t) => {
               const Icon = t.icon;
@@ -181,13 +180,13 @@ export function IdentifyModal({
             />
             <Button type="submit" disabled={loading} data-testid="identify-search-btn">
               <Search className="h-4 w-4" />
-              {loading ? "Searching..." : "Search"}
+              {loading ? "Searching…" : "Search"}
             </Button>
           </div>
           {error && <p className="text-xs text-amber-400">{error}</p>}
         </form>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-2">
+        <div className="space-y-2">
           {sourceObjectId && onApplySuggestion && (
             <FingerprintSuggestions sourceObjectId={sourceObjectId} onApply={onApplySuggestion} />
           )}
@@ -232,8 +231,7 @@ export function IdentifyModal({
             </button>
           ))}
         </div>
-      </Card>
-    </div>
+    </Dialog>
   );
 }
 

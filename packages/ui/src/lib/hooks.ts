@@ -1,0 +1,68 @@
+import * as React from "react";
+
+/** Keeps the latest value in a ref, so effects can call it without re-running. */
+export function useLatest<T>(value: T) {
+  const ref = React.useRef(value);
+  ref.current = value;
+  return ref;
+}
+
+/** Calls `onEscape` on Escape while `active`. */
+export function useEscape(active: boolean, onEscape: () => void) {
+  const cb = useLatest(onEscape);
+  React.useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cb.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [active, cb]);
+}
+
+/** Calls `onOutside` when a pointer goes down outside every element in `refs` while `active`. */
+export function useOutsidePointer(active: boolean, refs: React.RefObject<HTMLElement | null>[], onOutside: () => void) {
+  const cb = useLatest(onOutside);
+  React.useEffect(() => {
+    if (!active) return;
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (refs.every((r) => !r.current?.contains(target))) cb.current();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    return () => document.removeEventListener("pointerdown", onPointer);
+    // refs are stable ref objects
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, cb]);
+}
+
+let scrollLocks = 0;
+/** Stops the page behind an overlay from scrolling while `active` (nested overlays stack). */
+export function useScrollLock(active: boolean) {
+  React.useEffect(() => {
+    if (!active) return;
+    scrollLocks += 1;
+    const prev = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    return () => {
+      scrollLocks -= 1;
+      if (scrollLocks === 0) document.documentElement.style.overflow = prev;
+    };
+  }, [active]);
+}
+
+/** True when the user asked the OS for less motion. */
+export function useReducedMotion(): boolean {
+  const query = "(prefers-reduced-motion: reduce)";
+  const [reduced, setReduced] = React.useState(
+    () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches,
+  );
+  React.useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(query);
+    const onChange = () => setReduced(mql.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return reduced;
+}
