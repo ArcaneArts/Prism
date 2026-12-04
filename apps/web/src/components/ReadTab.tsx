@@ -2,7 +2,8 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, BookOpen, Download, FileText, Library, Plus, Target, Trash2, X } from "lucide-react";
 import type { GoalMetric, GoalPeriod, MediaItemSummaryDto } from "@prism/api-client";
-import { Badge, Button, Card, Input } from "@prism/ui";
+import { Badge, Button, Card, Dialog, Field, Input, Select } from "@prism/ui";
+import { ActionButton, PageActions } from "./PageActions";
 import { EmptyState, LibraryFilter } from "./LibraryFilter";
 import { prismClient } from "../lib/store";
 import { downloadText } from "../lib/useAnnotations";
@@ -30,6 +31,7 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
   const [shelfId, setShelfId] = useState<string | null>(null);
   const [newShelf, setNewShelf] = useState("");
   const [shelfError, setShelfError] = useState<string | null>(null);
+  const [shelfDialog, setShelfDialog] = useState(false);
   const shelvesQuery = useQuery({ queryKey: ["bookshelves"], queryFn: () => prismClient.listBookshelves() });
   const shelfQuery = useQuery({
     queryKey: ["bookshelf", shelfId],
@@ -45,6 +47,7 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
     onSuccess: (shelf) => {
       setNewShelf("");
       setShelfError(null);
+      setShelfDialog(false);
       setShelfId(shelf.id);
       refreshShelves();
     },
@@ -87,6 +90,37 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
 
   return (
     <div className="space-y-6" data-testid="read-tab">
+      <PageActions>
+        <ActionButton
+          icon={Plus}
+          label="New shelf"
+          variant="outline"
+          onClick={() => {
+            setShelfError(null);
+            setShelfDialog(true);
+          }}
+          data-testid="new-shelf-open"
+        />
+      </PageActions>
+      <Dialog
+        open={shelfDialog}
+        onClose={() => setShelfDialog(false)}
+        title="New shelf"
+        onSubmit={() => {
+          if (newShelf.trim()) createShelf.mutate(newShelf.trim());
+        }}
+        error={shelfError}
+        errorTestId="shelf-error"
+        footer={
+          <Button type="submit" size="sm" disabled={!newShelf.trim() || createShelf.isPending} data-testid="create-shelf-btn">
+            Create
+          </Button>
+        }
+      >
+        <Field label="Name">
+          <Input value={newShelf} onChange={(e) => setNewShelf(e.target.value)} data-testid="new-shelf-name" />
+        </Field>
+      </Dialog>
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5">
           {(
@@ -141,24 +175,6 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
               {shelf.name} <span className="ml-1 text-xs text-muted-foreground">{shelf.item_count}</span>
             </Button>
           ))}
-          <form
-            className="flex items-center gap-1"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (newShelf.trim()) createShelf.mutate(newShelf.trim());
-            }}
-          >
-            <Input
-              className="h-8 w-32 text-xs"
-              placeholder="New shelf"
-              value={newShelf}
-              onChange={(e) => setNewShelf(e.target.value)}
-              data-testid="new-shelf-name"
-            />
-            <Button size="sm" variant="outline" type="submit" title="Create shelf" data-testid="create-shelf-btn">
-              <Plus className="h-3.5 w-3.5" />
-            </Button>
-          </form>
           {activeShelf && (
             <Button
               size="sm"
@@ -175,11 +191,6 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
             </Button>
           )}
         </div>
-        {shelfError && (
-          <p className="text-xs text-red-300" data-testid="shelf-error">
-            {shelfError}
-          </p>
-        )}
       </section>
 
       {!shelfId && filter === "all" && home && home.currently_reading.length > 0 && (
@@ -347,6 +358,8 @@ function ReadingGoalsCard() {
   const [metric, setMetric] = useState<GoalMetric>("books");
   const [period, setPeriod] = useState<GoalPeriod>("year");
   const [target, setTarget] = useState(12);
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const refresh = () => void qc.invalidateQueries({ queryKey: ["reading-goals"] });
   return (
     <Card className="p-4 space-y-3" data-testid="reading-goals">
@@ -385,47 +398,58 @@ function ReadingGoalsCard() {
           </div>
         );
       })}
-      <form
-        className="flex flex-wrap items-center gap-1.5 pt-1"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          await prismClient.upsertReadingGoal({ metric, period, target });
-          refresh();
+      {goalsQuery.data?.length === 0 && <p className="text-xs text-muted-foreground">No goals yet.</p>}
+      <PageActions>
+        <ActionButton icon={Target} label="Add goal" onClick={() => setOpen(true)} data-testid="goal-add-btn" />
+      </PageActions>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Reading goal"
+        onSubmit={async () => {
+          setError(null);
+          try {
+            await prismClient.upsertReadingGoal({ metric, period, target });
+            refresh();
+            setOpen(false);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Could not save goal");
+          }
         }}
+        error={error}
+        footer={
+          <Button size="sm" type="submit" data-testid="goal-save-btn">
+            Save goal
+          </Button>
+        }
       >
-        <Input
-          type="number"
-          min={1}
-          className="h-8 w-20 text-xs"
-          value={target}
-          onChange={(e) => setTarget(Math.max(1, Number(e.target.value) || 1))}
-          data-testid="goal-target"
-        />
-        <select
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
-          value={metric}
-          onChange={(e) => setMetric(e.target.value as GoalMetric)}
-          data-testid="goal-metric"
-        >
-          <option value="books">books</option>
-          <option value="pages">pages</option>
-          <option value="minutes">minutes</option>
-        </select>
-        <select
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
-          value={period}
-          onChange={(e) => setPeriod(e.target.value as GoalPeriod)}
-          data-testid="goal-period"
-        >
-          <option value="day">per day</option>
-          <option value="week">per week</option>
-          <option value="month">per month</option>
-          <option value="year">per year</option>
-        </select>
-        <Button size="sm" type="submit" data-testid="goal-save-btn">
-          Set goal
-        </Button>
-      </form>
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="Target">
+            <Input
+              type="number"
+              min={1}
+              value={target}
+              onChange={(e) => setTarget(Math.max(1, Number(e.target.value) || 1))}
+              data-testid="goal-target"
+            />
+          </Field>
+          <Field label="Of">
+            <Select value={metric} onChange={(e) => setMetric(e.target.value as GoalMetric)} data-testid="goal-metric">
+              <option value="books">books</option>
+              <option value="pages">pages</option>
+              <option value="minutes">minutes</option>
+            </Select>
+          </Field>
+          <Field label="Per">
+            <Select value={period} onChange={(e) => setPeriod(e.target.value as GoalPeriod)} data-testid="goal-period">
+              <option value="day">day</option>
+              <option value="week">week</option>
+              <option value="month">month</option>
+              <option value="year">year</option>
+            </Select>
+          </Field>
+        </div>
+      </Dialog>
     </Card>
   );
 }

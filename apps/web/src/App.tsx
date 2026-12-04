@@ -10,11 +10,13 @@ import { ImportAllTab } from "./components/ImportAllTab";
 import { ListenTab } from "./components/ListenTab";
 import { MiniPlayer } from "./components/MiniPlayer";
 import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
+import { PageActionsSlot } from "./components/PageActions";
 import { PdfReaderModal } from "./components/PdfReaderModal";
 import { PendingTab } from "./components/PendingTab";
 import { ProfileSwitcher, useRestrictions } from "./components/ProfileSwitcher";
 import { ReadTab } from "./components/ReadTab";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
+import { Toaster } from "./components/Toaster";
 import { WatchTab } from "./components/WatchTab";
 import { useAudioStore } from "./lib/audioStore";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
@@ -53,6 +55,8 @@ export function App() {
     ...(!onSubProfile && isAdmin ? (["admin"] as Mode[]) : []),
   ];
   const { mode, section, go } = useNavigation(allowedModes);
+  // Header element (top right) that pages portal their actions into.
+  const [actionsEl, setActionsEl] = useState<HTMLDivElement | null>(null);
   const wide = useMediaQuery("(min-width: 768px)");
   const queueLength = useAudioStore((s) => s.queue.length);
 
@@ -126,6 +130,7 @@ export function App() {
           />
           <div className="min-w-0 flex-1">{wide && <SectionTabs {...sectionNav} />}</div>
           <div className="flex items-center gap-1 shrink-0">
+            <div ref={setActionsEl} className="flex items-center gap-1.5 empty:hidden mr-1" data-testid="page-actions" />
             <ProfileSwitcher
               displayName={user.display_name}
               onSwitched={() => {
@@ -153,6 +158,7 @@ export function App() {
         </div>
       </header>
 
+      <PageActionsSlot.Provider value={actionsEl}>
       <main
         className="mx-auto w-full max-w-7xl flex-1 px-3 py-4 md:p-6"
         style={{ paddingBottom: "calc(var(--prism-bottom-bar, 0px) + 1.5rem)" }}
@@ -164,8 +170,9 @@ export function App() {
         {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
         {mode === "import" && section === "pending" && <PendingTab onPlayItem={setActivePlayback} />}
         {mode === "import" && section === "upload" && <ImportAllTab />}
-        {mode === "admin" && <AdminTab section={section} />}
+        {mode === "admin" && <AdminTab section={section} onSection={(s) => go("admin", s)} />}
       </main>
+      </PageActionsSlot.Provider>
 
       {!wide && <BottomTabBar {...sectionNav} />}
 
@@ -188,6 +195,7 @@ export function App() {
         ))}
 
       <MiniPlayer />
+      <Toaster />
     </div>
   );
 }

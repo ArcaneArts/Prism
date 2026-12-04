@@ -164,7 +164,7 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
                 data-testid={`smart-rule-value-${i}`}
               />
             )}
-            <Button
+            <Button type="button"
               size="icon"
               variant="ghost"
               className="h-8 w-8"
@@ -176,7 +176,7 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
           </div>
         );
       })}
-      <Button
+      <Button type="button"
         size="sm"
         variant="outline"
         onClick={() => onChange({ ...value, rules: [...rules, defaultRule("genre")] })}

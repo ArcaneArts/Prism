@@ -209,20 +209,24 @@ def main():
 
             # 2. Configure TMDB key, Local Mixed Source & Library via Admin Console
             go(page, "admin", "settings")
+            page.get_by_test_id("admin-edit-tmdb").click()
             page.get_by_test_id("admin-tmdb-input").fill("mock-tmdb-key")
             page.get_by_test_id("admin-tmdb-save").click()
             page.get_by_text("Configured").wait_for(timeout=5000)
 
             page.get_by_test_id("admin-sub-storage").click()
+            page.get_by_test_id("admin-add-source").click()
             page.get_by_test_id("admin-source-name").fill("Local Mixed")
             page.get_by_test_id("admin-source-root").fill(str(media_dir))
             page.get_by_test_id("admin-source-submit").click()
             page.get_by_text("Local Mixed").first.wait_for(timeout=5000)
 
             page.get_by_test_id("admin-sub-libraries").click()
+            page.get_by_test_id("admin-add-library").click()
             page.get_by_test_id("admin-lib-name").fill("Everything")
             page.locator("label", has_text="Local Mixed").locator("input[type=checkbox]").check()
             page.get_by_test_id("admin-lib-submit").click()
+            page.get_by_test_id("admin-library-dialog").wait_for(state="detached", timeout=10000)
 
             # 3. Switch to Watch tab and verify auto-identified Movies & TV Shows appear!
             go(page, "watch", "home")

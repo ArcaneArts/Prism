@@ -709,6 +709,7 @@ def main():
 
             def join(pg, code):
                 go(pg, "watch", "home")
+                pg.get_by_test_id("join-watch-party-open").click()
                 pg.get_by_test_id("join-watch-party-input").fill(code)
                 pg.get_by_test_id("join-watch-party-btn").click()
                 pg.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
@@ -922,9 +923,11 @@ def main():
                 "() => document.querySelector('[data-testid=\"playlist-entry-Quiet Tone\"]')?.dataset.position === '0'",
                 timeout=10_000,
             )
+            alice.get_by_test_id("playlist-share-open").click()
             alice.get_by_test_id("share-username").fill("bob")
             alice.get_by_test_id("share-btn").click()
             alice.get_by_test_id("playlist-collaborator-bob").wait_for(timeout=10_000)
+            alice.keyboard.press("Escape")
             print("[ok] Manual playlist built via add-to-playlist, reordered, and shared with Bob (can edit)")
 
             go(bob, "listen")
@@ -1002,6 +1005,7 @@ def main():
             go(alice, "read", "progress")
             alice.get_by_test_id("reading-goals").wait_for(timeout=10_000)
             for target, metric, period in (("5", "books", "year"), ("20", "pages", "week")):
+                alice.get_by_test_id("goal-add-btn").click()
                 alice.get_by_test_id("goal-target").fill(target)
                 alice.get_by_test_id("goal-metric").select_option(metric)
                 alice.get_by_test_id("goal-period").select_option(period)
@@ -1123,6 +1127,7 @@ def main():
 
             # Bookshelves, goals and series progress in the Read tab.
             go(alice, "read", "library")
+            alice.get_by_test_id("new-shelf-open").click()
             alice.get_by_test_id("new-shelf-name").fill("Favorites")
             alice.get_by_test_id("create-shelf-btn").click()
             alice.get_by_test_id("shelf-empty").wait_for(timeout=10_000)
@@ -1136,9 +1141,11 @@ def main():
             assert alice.get_by_test_id("book-card-Saga Two").count() == 0
             alice.get_by_test_id("shelf-remove-Field Guide").click()
             alice.locator('[data-testid="shelf-chip-Favorites"][data-count="1"]').wait_for(timeout=10_000)
+            alice.get_by_test_id("new-shelf-open").click()
             alice.get_by_test_id("new-shelf-name").fill("favorites")
             alice.get_by_test_id("create-shelf-btn").click()
             alice.get_by_test_id("shelf-error").wait_for(timeout=10_000)
+            alice.keyboard.press("Escape")
             alice.get_by_test_id("shelf-chip-all").click()
             print("[ok] Bookshelves: create, add from book cards, filter, remove, duplicate-name rejection")
             alice.get_by_test_id("read-sub-progress").click()
@@ -1352,6 +1359,7 @@ def main():
             alice.get_by_test_id("feature-settings-card").wait_for(timeout=10_000)
             assert not alice.get_by_test_id("feature-acoustid-toggle").is_checked()
             assert not alice.get_by_test_id("feature-keyframe-toggle").is_checked()
+            alice.get_by_test_id("acoustid-edit-btn").click()
             alice.get_by_test_id("acoustid-api-key").fill(ACOUSTID["key"])
             alice.get_by_test_id("acoustid-base-url").fill(f"http://127.0.0.1:{mock_port}")
             alice.get_by_test_id("save-acoustid-settings").click()

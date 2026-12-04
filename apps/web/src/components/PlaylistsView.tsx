@@ -8,7 +8,8 @@ import type {
   SmartSort,
 } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
-import { Badge, Button, Card, Input } from "@prism/ui";
+import { Badge, Button, Card, Dialog, Field, Input, Select } from "@prism/ui";
+import { ActionButton, PageActions } from "./PageActions";
 import { useAudioStore } from "../lib/audioStore";
 import { prismClient } from "../lib/store";
 import { SORTS, SmartRuleBuilder } from "./SmartRuleBuilder";
@@ -44,14 +45,12 @@ export function PlaylistsView() {
 
   return (
     <div className="space-y-4" data-testid="playlists-view">
-      <div className="flex items-center justify-end">
-        <Button size="sm" onClick={() => setCreating((c) => !c)} data-testid="new-playlist-btn">
-          {creating ? <X className="h-4 w-4" /> : <ListMusic className="h-4 w-4" />}
-          {creating ? "Cancel" : "New playlist"}
-        </Button>
-      </div>
+      <PageActions>
+        <ActionButton icon={ListMusic} label="New playlist" onClick={() => setCreating(true)} data-testid="new-playlist-btn" />
+      </PageActions>
       {creating && (
-        <CreatePlaylistForm
+        <CreatePlaylistDialog
+          onClose={() => setCreating(false)}
           onCreated={(p) => {
             setCreating(false);
             void qc.invalidateQueries({ queryKey: ["playlists"] });
@@ -89,7 +88,7 @@ export function PlaylistsView() {
   );
 }
 
-function CreatePlaylistForm({ onCreated }: { onCreated: (p: PlaylistDetailResponse) => void }) {
+function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: PlaylistDetailResponse) => void; onClose: () => void }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"manual" | "smart">("manual");
   const [rules, setRules] = useState<SmartRuleGroup>(EMPTY_RULES);
@@ -130,24 +129,45 @@ function CreatePlaylistForm({ onCreated }: { onCreated: (p: PlaylistDetailRespon
   }
 
   return (
-    <Card className="p-4 space-y-3" data-testid="create-playlist-form">
+    <Dialog
+      open
+      onClose={onClose}
+      title="New playlist"
+      className={kind === "smart" ? "sm:max-w-2xl" : undefined}
+      onSubmit={() => {
+        if (name.trim()) void create();
+      }}
+      error={error}
+      errorTestId="create-playlist-error"
+      footer={
+        <>
+          <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" disabled={!name.trim()} data-testid="create-playlist-btn">
+            Create
+          </Button>
+        </>
+      }
+      data-testid="create-playlist-form"
+    >
       <div className="flex flex-wrap gap-2">
         <Input
-          className="w-64"
-          placeholder="Playlist name"
+          className="min-w-0 flex-1"
+          placeholder="Name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           data-testid="new-playlist-name"
         />
-        <select
-          className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm"
+        <Select
+          className="w-auto"
           value={kind}
           onChange={(e) => setKind(e.target.value as "manual" | "smart")}
           data-testid="new-playlist-kind"
         >
           <option value="manual">Manual</option>
           <option value="smart">Smart (rules)</option>
-        </select>
+        </Select>
       </div>
       {kind === "smart" && (
         <div className="space-y-3">
@@ -176,7 +196,7 @@ function CreatePlaylistForm({ onCreated }: { onCreated: (p: PlaylistDetailRespon
               onChange={(e) => setLimit(e.target.value)}
               data-testid="smart-limit"
             />
-            <Button size="sm" variant="outline" onClick={runPreview} data-testid="smart-preview-btn">
+            <Button type="button" size="sm" variant="outline" onClick={runPreview} data-testid="smart-preview-btn">
               Preview
             </Button>
           </div>
@@ -192,15 +212,7 @@ function CreatePlaylistForm({ onCreated }: { onCreated: (p: PlaylistDetailRespon
           )}
         </div>
       )}
-      {error && (
-        <p className="text-xs text-red-300" data-testid="create-playlist-error">
-          {error}
-        </p>
-      )}
-      <Button size="sm" disabled={!name.trim()} onClick={create} data-testid="create-playlist-btn">
-        Create
-      </Button>
-    </Card>
+    </Dialog>
   );
 }
 
@@ -210,6 +222,7 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [shareUser, setShareUser] = useState("");
   const [shareEdit, setShareEdit] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"share" | "delete" | null>(null);
   const detailQuery = useQuery({ queryKey: ["playlist", id], queryFn: () => prismClient.getPlaylist(id) });
 
   const apply = useMutation({
@@ -305,54 +318,67 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
       </Card>
 
       {playlist.is_owner && (
-        <Card className="p-4 space-y-3">
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <Share2 className="h-4 w-4" /> Share & collaborate
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              className="w-48"
-              placeholder="Username"
-              value={shareUser}
-              onChange={(e) => setShareUser(e.target.value)}
-              data-testid="share-username"
-            />
-            <label className="flex items-center gap-1 text-xs">
+        <PageActions>
+          <ActionButton icon={Trash2} label="Delete" variant="ghost" onClick={() => setDialog("delete")} data-testid="delete-playlist-btn" />
+          <ActionButton icon={Share2} label="Share" variant="outline" onClick={() => setDialog("share")} data-testid="playlist-share-open" />
+        </PageActions>
+      )}
+      <Dialog
+        open={dialog === "share"}
+        onClose={() => setDialog(null)}
+        title={`Share ${playlist.name}`}
+        onSubmit={() => {
+          if (!shareUser.trim()) return;
+          apply.mutate(() => prismClient.setPlaylistCollaborator(id, shareUser.trim(), shareEdit));
+          setShareUser("");
+        }}
+        error={error}
+        errorTestId="playlist-error"
+        footer={
+          <Button type="button" size="sm" onClick={() => setDialog(null)}>
+            Done
+          </Button>
+        }
+      >
+        <Field label="Who can find it">
+          <Select
+            value={playlist.visibility}
+            onChange={(e) =>
+              apply.mutate(() => prismClient.updatePlaylist(id, { visibility: e.target.value as "private" | "shared" | "public" }))
+            }
+            data-testid="playlist-visibility"
+          >
+            <option value="private">Only people I add</option>
+            <option value="shared">Shared</option>
+            <option value="public">Everyone on this worker</option>
+          </Select>
+        </Field>
+        <Field label="Add a person">
+          <div className="flex items-center gap-2">
+            <Input placeholder="Username" value={shareUser} onChange={(e) => setShareUser(e.target.value)} autoComplete="off" data-testid="share-username" />
+            <label className="flex shrink-0 items-center gap-1.5 text-xs">
               <input type="checkbox" checked={shareEdit} onChange={(e) => setShareEdit(e.target.checked)} data-testid="share-can-edit" />
-              can edit
+              Can edit
             </label>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!shareUser.trim()}
-              onClick={() => {
-                apply.mutate(() => prismClient.setPlaylistCollaborator(id, shareUser.trim(), shareEdit));
-                setShareUser("");
-              }}
-              data-testid="share-btn"
-            >
-              Share
+            <Button type="submit" size="sm" variant="outline" className="h-9 shrink-0" disabled={!shareUser.trim()} data-testid="share-btn">
+              Add
             </Button>
-            <select
-              className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
-              value={playlist.visibility}
-              onChange={(e) =>
-                apply.mutate(() => prismClient.updatePlaylist(id, { visibility: e.target.value as "private" | "shared" | "public" }))
-              }
-              data-testid="playlist-visibility"
-            >
-              <option value="private">Private</option>
-              <option value="shared">Shared</option>
-              <option value="public">Public (everyone on this worker)</option>
-            </select>
           </div>
-          <ul className="text-xs space-y-1">
+        </Field>
+        {playlist.collaborators.length > 0 && (
+          <ul className="divide-y divide-border rounded-md border border-border text-sm">
             {playlist.collaborators.map((c) => (
-              <li key={c.user_id} className="flex items-center gap-2" data-testid={`playlist-collaborator-${c.username}`}>
-                {c.display_name} (@{c.username}) · {c.can_edit ? "can edit" : "view only"}
+              <li key={c.user_id} className="flex items-center gap-2 px-3 py-2" data-testid={`playlist-collaborator-${c.username}`}>
+                <span className="min-w-0 flex-1 truncate">
+                  {c.display_name} <span className="text-xs text-muted-foreground">@{c.username}</span>
+                </span>
+                <span className="text-xs text-muted-foreground">{c.can_edit ? "Can edit" : "View only"}</span>
                 <Button
-                  size="sm"
+                  type="button"
+                  size="icon"
                   variant="ghost"
+                  className="h-7 w-7"
+                  title="Remove"
                   onClick={() =>
                     apply.mutate(async () => {
                       await prismClient.removePlaylistCollaborator(id, c.user_id);
@@ -360,26 +386,45 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
                     })
                   }
                 >
-                  Remove
+                  <X className="h-3.5 w-3.5" />
                 </Button>
               </li>
             ))}
           </ul>
-          <Button
-            size="sm"
-            variant="destructive"
-            onClick={async () => {
-              await prismClient.deletePlaylist(id);
-              void qc.invalidateQueries({ queryKey: ["playlists"] });
-              onBack();
-            }}
-            data-testid="delete-playlist-btn"
-          >
-            Delete playlist
-          </Button>
-        </Card>
-      )}
-      {error && (
+        )}
+      </Dialog>
+      <Dialog
+        open={dialog === "delete"}
+        onClose={() => setDialog(null)}
+        title={`Delete ${playlist.name}?`}
+        footer={
+          <>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setDialog(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              onClick={async () => {
+                try {
+                  await prismClient.deletePlaylist(id);
+                  void qc.invalidateQueries({ queryKey: ["playlists"] });
+                  onBack();
+                } catch (err) {
+                  setError(errorText(err));
+                }
+              }}
+              data-testid="delete-playlist-confirm"
+            >
+              Delete
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-muted-foreground">Collaborators lose access too. The tracks stay in your library.</p>
+      </Dialog>
+      {error && dialog === null && (
         <p className="text-xs text-red-300" data-testid="playlist-error">
           {error}
         </p>

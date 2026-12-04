@@ -192,7 +192,7 @@ pub async fn create_source(
 ) -> AppResult<(StatusCode, Json<SourceDto>)> {
     let (normalized_root, canonical_locator) = match req.driver_kind {
         DriverKind::LocalFs => {
-            let p = std::path::PathBuf::from(req.root_path_or_prefix.trim());
+            let p = expand_home(req.root_path_or_prefix.trim());
             let canon = std::fs::canonicalize(&p).map_err(|e| {
                 PrismError::BadRequest(format!(
                     "local source folder '{}' cannot be accessed: {e}",
@@ -575,4 +575,30 @@ pub async fn list_jobs(
         })
         .collect();
     Ok(Json(out))
+}
+
+/// `~` and `~/rest` resolve against the worker's home directory; anything else is used as given.
+fn expand_home(raw: &str) -> std::path::PathBuf {
+    let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') => match home() {
+            Some(h) => std::path::PathBuf::from(h).join(rest.trim_start_matches(['/', '\\'])),
+            None => std::path::PathBuf::from(raw),
+        },
+        _ => std::path::PathBuf::from(raw),
+    }
+}
+
+#[cfg(test)]
+mod expand_home_tests {
+    use super::expand_home;
+
+    #[test]
+    fn expands_only_a_leading_home_marker() {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME set in tests"));
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/Movies"), home.join("Movies"));
+        assert_eq!(expand_home("/srv/media"), std::path::PathBuf::from("/srv/media"));
+        assert_eq!(expand_home("~other/x"), std::path::PathBuf::from("~other/x"));
+    }
 }

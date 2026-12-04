@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fingerprint } from "lucide-react";
 import type { FeatureSettingsDto } from "@prism/api-client";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@prism/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Dialog, Field, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 
 type FlagKey =
@@ -53,6 +53,7 @@ export function FeatureSettingsCard() {
   const [baseUrl, setBaseUrl] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
   const settings = q.data;
 
   useEffect(() => {
@@ -67,8 +68,10 @@ export function FeatureSettingsCard() {
       qc.setQueryData<FeatureSettingsDto>(["feature-settings"], next);
       await qc.invalidateQueries({ queryKey: ["pending"] });
       setMessage("Saved");
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save settings");
+      return false;
     }
   };
 
@@ -102,39 +105,58 @@ export function FeatureSettingsCard() {
                 </label>
               ))}
             </div>
-            <form
-              className="grid gap-2 md:grid-cols-[1fr_1fr_auto] items-end border-t border-zinc-800 pt-3"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void save({ acoustid_base_url: baseUrl.trim(), ...(apiKey.trim() ? { acoustid_api_key: apiKey.trim() } : {}) });
-                setApiKey("");
+            <div className="flex items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-sm">
+              <span>
+                AcoustID key{" "}
+                <Badge variant={settings.acoustid_key_configured ? "secondary" : "outline"}>
+                  {settings.acoustid_key_configured ? "configured" : "not set"}
+                </Badge>
+              </span>
+              <Button size="sm" variant="outline" onClick={() => setEditing(true)} data-testid="acoustid-edit-btn">
+                {settings.acoustid_key_configured ? "Change" : "Set key"}
+              </Button>
+            </div>
+            <Dialog
+              open={editing}
+              onClose={() => setEditing(false)}
+              title="AcoustID"
+              onSubmit={async () => {
+                const ok = await save({ acoustid_base_url: baseUrl.trim(), ...(apiKey.trim() ? { acoustid_api_key: apiKey.trim() } : {}) });
+                if (ok) {
+                  setApiKey("");
+                  setEditing(false);
+                }
               }}
+              error={error}
+              footer={
+                <>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" data-testid="save-acoustid-settings">
+                    Save
+                  </Button>
+                </>
+              }
             >
-              <label className="text-xs space-y-1">
-                <span className="text-muted-foreground">
-                  AcoustID API key {settings.acoustid_key_configured && <Badge variant="secondary">configured</Badge>}
-                </span>
+              <Field label="API key">
                 <Input
                   type="password"
-                  placeholder={settings.acoustid_key_configured ? "•••••••• (unchanged)" : "Application API key"}
+                  placeholder={settings.acoustid_key_configured ? "Unchanged" : "Application API key"}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   data-testid="acoustid-api-key"
                 />
-              </label>
-              <label className="text-xs space-y-1">
-                <span className="text-muted-foreground">AcoustID base URL</span>
+              </Field>
+              <Field label="Base URL">
                 <Input
                   placeholder="https://api.acoustid.org"
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   data-testid="acoustid-base-url"
                 />
-              </label>
-              <Button type="submit" size="sm" data-testid="save-acoustid-settings">
-                Save
-              </Button>
-            </form>
+              </Field>
+            </Dialog>
             <div className="flex items-center gap-2">
               <Button
                 size="sm"
@@ -156,7 +178,7 @@ export function FeatureSettingsCard() {
             </div>
           </>
         )}
-        {error && (
+        {error && !editing && (
           <p className="text-xs text-red-400" data-testid="feature-settings-error">
             {error}
           </p>

@@ -2,10 +2,11 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clapperboard, Film, Mic, Play, Tv, Users, X } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { Badge, Button, Card, Input } from "@prism/ui";
+import { Badge, Button, Card, Dialog, Field, Input } from "@prism/ui";
 import { prismClient } from "../lib/store";
 import { CollectionsRow } from "./CollectionsRow";
 import { EmptyState, LibraryFilter } from "./LibraryFilter";
+import { ActionButton, PageActions } from "./PageActions";
 import { useRestrictions } from "./ProfileSwitcher";
 
 interface WatchTabProps {
@@ -26,6 +27,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
   const [inviteCode, setInviteCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
 
   async function joinParty() {
     const code = inviteCode.trim();
@@ -35,6 +37,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     try {
       const room = await prismClient.joinWatchParty(code);
       setInviteCode("");
+      setJoinOpen(false);
       onPlayItem({ id: room.item_id, title: room.item_title, party: room });
     } catch (err) {
       setJoinError(err instanceof Error ? err.message : "Could not join the watch party");
@@ -103,38 +106,38 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
   return (
     <div className="space-y-8" data-testid="watch-tab">
-      <div className="flex flex-wrap items-center gap-2">
+      <PageActions>
+        <ActionButton icon={Users} label="Join party" variant="outline" onClick={() => setJoinOpen(true)} data-testid="join-watch-party-open" />
+      </PageActions>
+      <Dialog
+        open={joinOpen}
+        onClose={() => setJoinOpen(false)}
+        title="Join a watch party"
+        onSubmit={() => void joinParty()}
+        error={joinError}
+        footer={
+          <Button type="submit" size="sm" disabled={joining || !inviteCode.trim()} data-testid="join-watch-party-btn">
+            {joining ? "Joining…" : "Join"}
+          </Button>
+        }
+      >
+        <Field label="Invite code">
+          <Input
+            className="font-mono uppercase tracking-widest"
+            value={inviteCode}
+            maxLength={12}
+            autoComplete="off"
+            onChange={(e) => setInviteCode(e.target.value)}
+            data-testid="join-watch-party-input"
+          />
+        </Field>
+      </Dialog>
+      <div className="flex flex-wrap items-center gap-2 empty:hidden">
         <LibraryFilter value={selectedLibraryId} onChange={setSelectedLibraryId} />
         {onGoPending && home && home.pending_count > 0 && (
           <Button size="sm" variant="secondary" onClick={onGoPending}>
             {home.pending_count} pending
           </Button>
-        )}
-        {section === "home" && (
-          <form
-            className="ml-auto flex items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void joinParty();
-            }}
-          >
-            <Input
-              className="h-8 w-36 font-mono uppercase"
-              placeholder="Invite code"
-              value={inviteCode}
-              maxLength={12}
-              onChange={(e) => setInviteCode(e.target.value)}
-              data-testid="join-watch-party-input"
-            />
-            <Button size="sm" type="submit" variant="outline" disabled={joining} data-testid="join-watch-party-btn">
-              <Users className="h-4 w-4" /> Join
-            </Button>
-          </form>
-        )}
-        {joinError && (
-          <span className="w-full text-right text-xs text-red-300" data-testid="join-watch-party-error">
-            {joinError}
-          </span>
         )}
       </div>
 
