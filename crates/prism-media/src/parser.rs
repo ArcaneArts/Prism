@@ -11,8 +11,15 @@ pub struct ParsedVideoName {
     pub season_number: Option<i32>,
     pub episode_number: Option<i32>,
     pub edition: Option<String>,
-    /// True when the filename looks like a generic camera/dump name (e.g. `mystery_clip_01.mp4`,
-    /// `IMG_0012.mp4`, `video1.mkv`) so pre-upload Import All should warn & ask the user.
+    /// Explicit Jellyfin/Plex-style `[tmdbid-12345]` / `{tmdb-12345}` tag if present.
+    pub explicit_tmdb_id: Option<String>,
+    /// True when the path or filename matches Jellyfin extra/bonus conventions
+    /// (`Extras/`, `Behind the Scenes/`, `-trailer`, `-featurette`, `making of`, etc.).
+    pub looks_like_extra: bool,
+    /// True when the file lives inside a TV/Season directory hierarchy without an `SxxExx` tag.
+    pub inside_tv_folder: bool,
+    /// True when the filename looks like a generic camera/dump name, extra, or ambiguous clip
+    /// so automatic matching should stay conservative and leave it in Pending.
     pub looks_ambiguous: bool,
 }
 
@@ -33,6 +40,11 @@ fn year_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?:^|[.\s_\-\(\[])((?:19|20)\d{2})(?:$|[.\s_\-\)\]])").unwrap())
 }
 
+fn tmdb_tag_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)[\[\{]tmdb(?:id)?[-=:](\d+)[\]\}]").unwrap())
+}
+
 fn noise_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -43,8 +55,175 @@ fn noise_regex() -> &'static Regex {
 fn ambiguous_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^(img|dsc|vid|mov|video|clip|movie|file|sample|test|recording|mystery|untitled|unknown|capture|screen|download|part|ep|episode)[\s_\-]*\d*$").unwrap()
+        Regex::new(r"(?i)^(img|dsc|vid|mov|video|clip|movie|file|sample|test|recording|mystery|untitled|unknown|capture|screen|download|part|ep|episode|disc|disk|title|track|chapter|bonus|extra|extras|featurette|promo|teaser|trailer)[\s_\-]*\d*$").unwrap()
     })
+}
+
+fn season_folder_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)^(?:season|series|s)\s*0*(\d{1,2})$").unwrap())
+}
+
+/// Jellyfin-compatible extra folder names (normalized: lowercase, alphanumeric/spaces collapsed).
+const EXTRA_FOLDER_NAMES: &[&str] = &[
+    "extras",
+    "extra",
+    "specials",
+    "special features",
+    "behind the scenes",
+    "behindthescenes",
+    "featurettes",
+    "featurette",
+    "deleted scenes",
+    "deleted scene",
+    "deleted",
+    "interviews",
+    "interview",
+    "scenes",
+    "samples",
+    "sample",
+    "shorts",
+    "short",
+    "trailers",
+    "trailer",
+    "other",
+    "bonus",
+    "bonus features",
+    "bonus discs",
+    "making of",
+    "makingof",
+    "bloopers",
+    "gag reel",
+    "outtakes",
+    "promos",
+    "promo",
+    "teasers",
+    "teaser",
+    "commentary",
+    "season 0",
+    "season 00",
+    "theme music",
+    "backdrops",
+];
+
+/// Jellyfin-compatible filename suffix markers (e.g. `Movie-trailer.mp4`, `Show-behindthescenes.mkv`).
+const EXTRA_SUFFIXES: &[&str] = &[
+    "trailer",
+    "behindthescenes",
+    "deleted",
+    "deletedscene",
+    "featurette",
+    "interview",
+    "scene",
+    "short",
+    "sample",
+    "other",
+    "extra",
+    "clip",
+    "promo",
+    "teaser",
+    "blooper",
+    "bloopers",
+    "gagreel",
+    "makingof",
+    "outtake",
+    "outtakes",
+];
+
+/// Explicit multi-word extra phrases anywhere in a filename stem.
+const EXTRA_PHRASES: &[&str] = &[
+    "behind the scenes",
+    "making of",
+    "deleted scene",
+    "deleted scenes",
+    "gag reel",
+    "bonus feature",
+    "bonus features",
+    "special feature",
+    "special features",
+    "cast interview",
+    "audio commentary",
+    "sneak peek",
+    "featurette",
+    "blooper",
+    "bloopers",
+    "outtake",
+    "outtakes",
+];
+
+const TV_ROOT_FOLDERS: &[&str] = &["tv", "tv shows", "shows", "series", "television"];
+
+fn normalize_segment(seg: &str) -> String {
+    seg.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn path_has_extra_folder(relative_path: Option<&str>) -> bool {
+    let Some(rel) = relative_path else {
+        return false;
+    };
+    let segments: Vec<&str> = rel.split(['/', '\\']).collect();
+    if segments.len() <= 1 {
+        return false;
+    }
+    for dir in &segments[..segments.len() - 1] {
+        let norm = normalize_segment(dir);
+        if EXTRA_FOLDER_NAMES.contains(&norm.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_is_inside_tv_folder(relative_path: Option<&str>) -> bool {
+    let Some(rel) = relative_path else {
+        return false;
+    };
+    let segments: Vec<&str> = rel.split(['/', '\\']).collect();
+    if segments.len() <= 1 {
+        return false;
+    }
+    for dir in &segments[..segments.len() - 1] {
+        let norm = normalize_segment(dir);
+        if TV_ROOT_FOLDERS.contains(&norm.as_str()) || season_folder_regex().is_match(&norm) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stem_looks_like_extra(stem: &str) -> bool {
+    // Check explicit Jellyfin `-suffix` / `_suffix` / `.suffix` at the end of the stem.
+    let lower = stem.trim().to_ascii_lowercase();
+    for sep in ['-', '_', '.', ' '] {
+        if let Some((_, tail)) = lower.rsplit_once(sep) {
+            let clean_tail = tail.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if EXTRA_SUFFIXES.contains(&clean_tail) {
+                return true;
+            }
+        }
+    }
+    let norm = normalize_segment(stem);
+    for phrase in EXTRA_PHRASES {
+        if norm == *phrase
+            || norm.starts_with(&format!("{phrase} "))
+            || norm.ends_with(&format!(" {phrase}"))
+            || norm.contains(&format!(" {phrase} "))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Parses a movie or TV filename (optionally with its parent folder path for extra context).
@@ -54,7 +233,15 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
         .map(|(s, _)| s)
         .unwrap_or(filename);
 
-    // Check TV S01E02 or 1x02 pattern
+    let explicit_tmdb_id = tmdb_tag_regex()
+        .captures(stem)
+        .or_else(|| relative_path.and_then(|r| tmdb_tag_regex().captures(r)))
+        .and_then(|c| c.get(1).map(|m| m.as_str().to_string()));
+
+    let looks_like_extra = path_has_extra_folder(relative_path) || stem_looks_like_extra(stem);
+    let inside_tv_folder = path_is_inside_tv_folder(relative_path);
+
+    // Check TV S01E02 or 1x02 pattern (note: Season 00 / Specials or extra folder still marks extra).
     let tv_match = tv_sxe_regex()
         .captures(stem)
         .or_else(|| tv_x_regex().captures(stem));
@@ -76,10 +263,15 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
         } else if let Some(rel) = relative_path {
             // Fall back to parent folder name (skipping "Season 01")
             let parent_show = rel
-                .split('/')
+                .split(['/', '\\'])
                 .rev()
                 .skip(1)
-                .find(|seg| !seg.to_ascii_lowercase().starts_with("season"))
+                .find(|seg| {
+                    let norm = normalize_segment(seg);
+                    !season_folder_regex().is_match(&norm)
+                        && !EXTRA_FOLDER_NAMES.contains(&norm.as_str())
+                        && !TV_ROOT_FOLDERS.contains(&norm.as_str())
+                })
                 .unwrap_or(stem);
             extract_title_and_year(parent_show)
         } else {
@@ -94,7 +286,8 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
             })
         });
 
-        let looks_ambiguous = raw_show.is_empty() || ambiguous_regex().is_match(&raw_show);
+        let looks_ambiguous =
+            looks_like_extra || raw_show.is_empty() || ambiguous_regex().is_match(&raw_show);
         return ParsedVideoName {
             inferred_kind: ItemKind::Episode,
             clean_title: if raw_show.is_empty() {
@@ -106,13 +299,17 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
             season_number: Some(season),
             episode_number: Some(episode),
             edition: None,
+            explicit_tmdb_id,
+            looks_like_extra,
+            inside_tv_folder: true,
             looks_ambiguous,
         };
     }
 
-    // Movie parsing
+    // Non-episode video: check movie parsing, but never auto-match extras or bare clips in TV folders.
     let edition = detect_edition(stem);
-    let (clean_title, year) = extract_title_and_year(stem);
+    let stem_without_tags = tmdb_tag_regex().replace_all(stem, "");
+    let (clean_title, year) = extract_title_and_year(&stem_without_tags);
     let year = year.or_else(|| {
         relative_path.and_then(|r| {
             year_regex()
@@ -122,7 +319,9 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
     });
 
     let normalized_for_ambig = clean_title.replace(['_', '-'], " ");
-    let looks_ambiguous = clean_title.len() < 2
+    let looks_ambiguous = looks_like_extra
+        || inside_tv_folder
+        || clean_title.len() < 2
         || ambiguous_regex().is_match(normalized_for_ambig.trim())
         || normalized_for_ambig
             .to_ascii_lowercase()
@@ -135,6 +334,9 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
         season_number: None,
         episode_number: None,
         edition,
+        explicit_tmdb_id,
+        looks_like_extra,
+        inside_tv_folder,
         looks_ambiguous,
     }
 }
@@ -191,6 +393,7 @@ mod tests {
         assert_eq!(m.clean_title, "Big Buck Bunny");
         assert_eq!(m.year, Some(2008));
         assert!(!m.looks_ambiguous);
+        assert!(!m.looks_like_extra);
 
         let tv = parse_video_filename(
             "Sherlock.Holmes.S01E01.The.Case.of.the.Cunningham.Heritage.mkv",
@@ -205,5 +408,46 @@ mod tests {
 
         let ambig = parse_video_filename("mystery_clip_01.mp4", None);
         assert!(ambig.looks_ambiguous);
+    }
+
+    #[test]
+    fn flags_jellyfin_extras_behind_the_scenes_and_tv_folder_clips() {
+        let bts_folder = parse_video_filename(
+            "Interrogation.mkv",
+            Some("True Blood/Season 1/Behind the Scenes/Interrogation.mkv"),
+        );
+        assert!(bts_folder.looks_like_extra);
+        assert!(bts_folder.inside_tv_folder);
+        assert!(bts_folder.looks_ambiguous);
+
+        let extras_folder = parse_video_filename(
+            "Interrogation.mkv",
+            Some("True Blood (2008)/Extras/Interrogation.mkv"),
+        );
+        assert!(extras_folder.looks_like_extra);
+        assert!(extras_folder.looks_ambiguous);
+
+        let bts_name =
+            parse_video_filename("True Blood - Behind the Scenes - Interrogation.mkv", None);
+        assert!(bts_name.looks_like_extra);
+        assert!(bts_name.looks_ambiguous);
+
+        let suffix = parse_video_filename("Inception (2010)-trailer.mp4", None);
+        assert!(suffix.looks_like_extra);
+        assert!(suffix.looks_ambiguous);
+
+        let tv_clip = parse_video_filename(
+            "Interrogation.mkv",
+            Some("True Blood/Season 01/Interrogation.mkv"),
+        );
+        assert!(tv_clip.inside_tv_folder);
+        assert!(tv_clip.looks_ambiguous);
+
+        let tagged = parse_video_filename(
+            "The Matrix (1999) [tmdbid-603].mkv",
+            Some("Movies/The Matrix (1999) [tmdbid-603]/The Matrix (1999).mkv"),
+        );
+        assert_eq!(tagged.explicit_tmdb_id.as_deref(), Some("603"));
+        assert!(!tagged.looks_ambiguous);
     }
 }

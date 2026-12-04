@@ -5,8 +5,8 @@ use axum::Json;
 use prism_core::{DetectedKind, ItemKind, PrismError};
 use prism_db::repos::{catalog as catalog_repo, users as users_repo};
 use prism_media::{
-    classify_owned_media, parse_video_filename, MusicBrainzClient, OpenLibraryClient,
-    OwnedMediaClassification,
+    classify_owned_media, parse_video_filename, select_confident_match, MusicBrainzClient,
+    OpenLibraryClient, OwnedMediaClassification,
 };
 use prism_protocol::{
     IdentifyCandidateDto, IdentifyItemRequest, IdentifyProbeRequest, IdentifyProbeResponse,
@@ -173,7 +173,7 @@ pub async fn probe_identify(
             .unwrap_or_default(),
     };
 
-    let confident_match = candidates.first().filter(|c| c.confidence >= 0.72).cloned();
+    let confident_match = select_confident_match(&parsed, &candidates).cloned();
 
     Ok(Json(IdentifyProbeResponse {
         confident_match,

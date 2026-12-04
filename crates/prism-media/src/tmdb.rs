@@ -1,6 +1,10 @@
+use std::collections::HashSet;
+
 use prism_core::{ItemKind, PrismError, Result};
 use prism_protocol::IdentifyCandidateDto;
 use serde::Deserialize;
+
+use crate::parser::ParsedVideoName;
 
 const DEFAULT_TMDB_API_BASE: &str = "https://api.themoviedb.org/3";
 const DEFAULT_TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w500";
@@ -249,7 +253,7 @@ impl TmdbClient {
             .await
             .map_err(|e| PrismError::Provider(format!("TMDB movie search decode failed: {e}")))?;
 
-        Ok(resp
+        let mut candidates: Vec<IdentifyCandidateDto> = resp
             .results
             .into_iter()
             .take(10)
@@ -273,7 +277,9 @@ impl TmdbClient {
                     episode_title: None,
                 }
             })
-            .collect())
+            .collect();
+        candidates.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        Ok(candidates)
     }
 
     pub async fn search_tv(
@@ -305,7 +311,7 @@ impl TmdbClient {
             ItemKind::Series
         };
 
-        Ok(resp
+        let mut candidates: Vec<IdentifyCandidateDto> = resp
             .results
             .into_iter()
             .take(10)
@@ -329,7 +335,9 @@ impl TmdbClient {
                     episode_title: None,
                 }
             })
-            .collect())
+            .collect();
+        candidates.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        Ok(candidates)
     }
 
     pub async fn get_movie_details(&self, tmdb_id: &str) -> Result<TmdbMovieDetails> {
@@ -474,6 +482,34 @@ fn extract_year(date: Option<&str>) -> Option<i32> {
     date.and_then(|d| d.get(0..4)).and_then(|y| y.parse().ok())
 }
 
+/// Lowercases and collapses non-alphanumeric punctuation for title comparison.
+pub fn normalize_title(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn token_jaccard(a: &str, b: &str) -> f32 {
+    let sa: HashSet<&str> = a.split_whitespace().collect();
+    let sb: HashSet<&str> = b.split_whitespace().collect();
+    if sa.is_empty() || sb.is_empty() {
+        return 0.0;
+    }
+    let inter = sa.intersection(&sb).count() as f32;
+    let union = sa.union(&sb).count() as f32;
+    inter / union
+}
+
 fn score_candidate(
     query: &str,
     query_year: Option<i32>,
@@ -482,24 +518,127 @@ fn score_candidate(
     rank: usize,
     _popularity: Option<f32>,
 ) -> f32 {
-    let q = query.trim().to_ascii_lowercase();
-    let t = candidate_title.trim().to_ascii_lowercase();
-    let mut score: f32 = if q == t {
-        0.92
-    } else if t.contains(&q) || q.contains(&t) {
-        0.78
+    let q = normalize_title(query);
+    let t = normalize_title(candidate_title);
+    let mut score: f32 = if !q.is_empty() && q == t {
+        0.90
     } else {
-        0.55
+        let jaccard = token_jaccard(&q, &t);
+        if jaccard >= 0.85 {
+            0.78
+        } else if jaccard >= 0.65 {
+            0.64
+        } else if !q.is_empty() && (t.contains(&q) || q.contains(&t)) {
+            // Loose substring match: useful in manual search results, never strong enough for auto-match.
+            0.55
+        } else {
+            0.35
+        }
     };
     if let (Some(qy), Some(cy)) = (query_year, candidate_year) {
-        if qy == cy {
-            score = (score + 0.08).min(1.0);
-        } else if (qy - cy).abs() > 2 {
-            score -= 0.25;
+        let diff = (qy - cy).abs();
+        if diff == 0 {
+            score = (score + 0.10).min(1.0);
+        } else if diff == 1 {
+            score = (score + 0.04).min(1.0);
+        } else {
+            score -= 0.35;
         }
     }
-    score -= (rank as f32) * 0.04;
+    score -= (rank as f32) * 0.02;
     score.clamp(0.05, 1.0)
+}
+
+/// Conservatively picks an automatic TMDB match. Prefers leaving a file unidentified in Pending
+/// over guessing the wrong film (e.g. a behind-the-scenes clip or an ambiguous bare title).
+pub fn select_confident_match<'a>(
+    parsed: &ParsedVideoName,
+    candidates: &'a [IdentifyCandidateDto],
+) -> Option<&'a IdentifyCandidateDto> {
+    if parsed.looks_ambiguous || parsed.looks_like_extra {
+        return None;
+    }
+    let best = candidates.first()?;
+    let norm_query = normalize_title(&parsed.clean_title);
+    let norm_best = normalize_title(&best.title);
+
+    // Reject explicit year conflicts (> 1 year off).
+    if let (Some(qy), Some(cy)) = (parsed.year, best.year) {
+        if (qy - cy).abs() > 1 {
+            return None;
+        }
+    }
+
+    if parsed.inferred_kind == ItemKind::Episode {
+        return (best.confidence >= 0.80).then_some(best);
+    }
+
+    // Movies: stricter rules, especially when no year was present in the filename/folder.
+    if parsed.year.is_some() {
+        if best.confidence < 0.85 {
+            return None;
+        }
+        // If another candidate has nearly the same high score, don't guess.
+        if let Some(second) = candidates.get(1) {
+            if second.confidence >= 0.85
+                && (best.confidence - second.confidence) < 0.04
+                && normalize_title(&second.title) == norm_best
+                && second.year == best.year
+            {
+                return None;
+            }
+        }
+        return Some(best);
+    }
+
+    // No year in filename/folder: require exact normalized title AND zero competing exact-title movies.
+    if norm_query.is_empty() || norm_query != norm_best || best.confidence < 0.88 {
+        return None;
+    }
+    let exact_title_matches = candidates
+        .iter()
+        .filter(|c| normalize_title(&c.title) == norm_query)
+        .count();
+    if exact_title_matches > 1 {
+        return None;
+    }
+    // Single-word bare filenames with no year (like "Interrogation.mkv") are too risky if TMDB
+    // returned multiple close results.
+    let word_count = norm_query.split_whitespace().count();
+    if word_count <= 1 && candidates.len() > 1 {
+        return None;
+    }
+    Some(best)
+}
+
+/// Checks whether a local video's probed duration is plausible for an automatically matched movie.
+/// Catches short behind-the-scenes clips / featurettes / trailers being matched to feature films.
+pub fn movie_runtime_plausible(
+    probe_duration_ms: Option<i64>,
+    tmdb_runtime_ms: Option<i64>,
+    has_explicit_year: bool,
+) -> bool {
+    let (Some(probe_ms), Some(tmdb_ms)) = (probe_duration_ms, tmdb_runtime_ms) else {
+        return true;
+    };
+    if probe_ms <= 0 || tmdb_ms <= 0 {
+        return true;
+    }
+    // Short films (< 40 min) and short synthetic fixtures are exempt.
+    if tmdb_ms < 40 * 60_000 {
+        return true;
+    }
+    let ratio = (probe_ms as f64) / (tmdb_ms as f64);
+    if !has_explicit_year {
+        // Without a year in the filename, a < 20 min clip or huge mismatch is never a feature film.
+        return probe_ms >= 20 * 60_000 && (0.45..=2.0).contains(&ratio);
+    }
+    // Even with a year, any real clip >= 2 min long (featurettes, behind-the-scenes, deleted scenes)
+    // must be reasonably close to the film's runtime.
+    if probe_ms >= 120_000 {
+        return (0.40..=2.0).contains(&ratio);
+    }
+    true
 }
 
 #[cfg(test)]
@@ -534,5 +673,119 @@ mod rating_tests {
         );
         let bare: TmdbMovieDetailJson = serde_json::from_str(r#"{"id": 1, "title": "x"}"#).unwrap();
         assert!(bare.release_dates.is_none() && bare.belongs_to_collection.is_none());
+    }
+
+    fn cand(id: &str, title: &str, year: Option<i32>, confidence: f32) -> IdentifyCandidateDto {
+        IdentifyCandidateDto {
+            provider: "tmdb".into(),
+            external_id: id.into(),
+            item_kind: ItemKind::Movie,
+            title: title.into(),
+            year,
+            overview: None,
+            poster_url: None,
+            backdrop_url: None,
+            confidence,
+            season_number: None,
+            episode_number: None,
+            episode_title: None,
+        }
+    }
+
+    #[test]
+    fn conservative_matching_rejects_ambiguous_bare_titles_and_substrings() {
+        // Substring like "True Blood Interrogation" vs movie "Interrogation" must score too low.
+        let s = score_candidate(
+            "True Blood Interrogation",
+            None,
+            "Interrogation",
+            Some(2016),
+            0,
+            None,
+        );
+        assert!(s < 0.70, "loose substring should never auto-match, got {s}");
+
+        // Multiple movies named "Interrogation" with no year in filename -> leave unidentified!
+        let parsed = crate::parser::parse_video_filename("Interrogation.mkv", None);
+        let cands = vec![
+            cand(
+                "1",
+                "Interrogation",
+                Some(2016),
+                score_candidate("Interrogation", None, "Interrogation", Some(2016), 0, None),
+            ),
+            cand(
+                "2",
+                "Interrogation",
+                Some(1982),
+                score_candidate("Interrogation", None, "Interrogation", Some(1982), 1, None),
+            ),
+        ];
+        assert!(select_confident_match(&parsed, &cands).is_none());
+
+        // Single-word bare filename with multiple TMDB results -> leave unidentified!
+        let cands_mixed = vec![
+            cand("1", "Interrogation", Some(2016), 0.90),
+            cand("2", "The Interrogation", Some(2015), 0.64),
+        ];
+        assert!(select_confident_match(&parsed, &cands_mixed).is_none());
+
+        // Explicit year + exact title -> confident match!
+        let parsed_year =
+            crate::parser::parse_video_filename("Big.Buck.Bunny.2008.1080p.mp4", None);
+        let cands_year = vec![cand(
+            "10378",
+            "Big Buck Bunny",
+            Some(2008),
+            score_candidate(
+                "Big Buck Bunny",
+                Some(2008),
+                "Big Buck Bunny",
+                Some(2008),
+                0,
+                None,
+            ),
+        )];
+        assert_eq!(
+            select_confident_match(&parsed_year, &cands_year).map(|c| c.external_id.as_str()),
+            Some("10378")
+        );
+
+        // Explicit year conflict (file says 2008, TMDB says 2016) -> reject!
+        let cands_wrong_year = vec![cand("99", "Big Buck Bunny", Some(2016), 0.65)];
+        assert!(select_confident_match(&parsed_year, &cands_wrong_year).is_none());
+    }
+
+    #[test]
+    fn runtime_sanity_blocks_short_extras_matching_feature_films() {
+        // 4-minute behind-the-scenes clip vs 95-minute movie (no year) -> rejected!
+        assert!(!movie_runtime_plausible(
+            Some(4 * 60_000),
+            Some(95 * 60_000),
+            false
+        ));
+        // 15-minute featurette vs 110-minute movie (even with year) -> rejected!
+        assert!(!movie_runtime_plausible(
+            Some(15 * 60_000),
+            Some(110 * 60_000),
+            true
+        ));
+        // 92-minute rip vs 95-minute movie -> accepted!
+        assert!(movie_runtime_plausible(
+            Some(92 * 60_000),
+            Some(95 * 60_000),
+            false
+        ));
+        assert!(movie_runtime_plausible(
+            Some(92 * 60_000),
+            Some(95 * 60_000),
+            true
+        ));
+        // Short synthetic fixture (< 2 min) with explicit year -> allowed!
+        assert!(movie_runtime_plausible(
+            Some(3_000),
+            Some(96 * 60_000),
+            true
+        ));
     }
 }
