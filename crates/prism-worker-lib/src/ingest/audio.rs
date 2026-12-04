@@ -3,7 +3,8 @@ use std::path::Path;
 use prism_core::{ArtifactKind, DetectedKind, PrismError, ProcessingState, Result};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
 use prism_media::{
-    classify_owned_media, scan_audio_file, AudioScanResult, OwnedMediaClassification,
+    classify_owned_media, parse_audio_filename, parse_audio_title, scan_audio_file,
+    AudioScanResult, OwnedMediaClassification, ParsedAudioName,
 };
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
@@ -151,6 +152,30 @@ pub async fn ingest_local_audio_object(
     Ok(true)
 }
 
+const UNKNOWN_ARTIST: &str = "Unknown Artist";
+const VARIOUS_ARTISTS: &str = "Various Artists";
+
+/// Album artist for a file with no artist tags. An `Artist/Album/` layout names it; a single
+/// folder named after the track's artist is that artist's; any other folder (a dump of singles
+/// by many artists, some unknown) is a compilation, so its tracks stay together in one album.
+fn untagged_album_artist(
+    parsed: &ParsedAudioName,
+    artist: &str,
+    album_tagged: bool,
+    parent_folder: Option<&str>,
+) -> String {
+    if let Some(folder_artist) = &parsed.album_artist {
+        return folder_artist.clone();
+    }
+    if album_tagged {
+        return artist.to_string();
+    }
+    match parent_folder {
+        Some(folder) if !folder.eq_ignore_ascii_case(artist) => VARIOUS_ARTISTS.to_string(),
+        _ => artist.to_string(),
+    }
+}
+
 /// Files a track under its album (created on first sight). Returns true when the file has
 /// neither a title nor an artist tag, i.e. it is a candidate for audio fingerprinting.
 async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid) -> Result<bool> {
@@ -163,21 +188,52 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         ..
     } = *ctx;
     let untagged = scan.title.is_none() && scan.artist.is_none() && scan.album_artist.is_none();
-    let title = scan.title.clone().unwrap_or_else(|| fallback_title.clone());
+    // Tags win; the file's name and folders fill whatever they leave out.
+    let mut parsed = parse_audio_filename(&obj.relative_path);
+    // No artist tag, but a title tag like `Artist - Title`: that tag is the better source.
+    let mut title_tag = scan.title.clone();
+    if let (Some(tag), None, None) = (&scan.title, &scan.artist, &scan.album_artist) {
+        let from_tag = parse_audio_title(tag);
+        if let Some(artist) = from_tag.artist {
+            parsed.artist = Some(artist);
+            title_tag = Some(from_tag.title);
+        }
+    }
+    let title = title_tag.unwrap_or_else(|| {
+        if parsed.title.is_empty() {
+            fallback_title.clone()
+        } else {
+            parsed.title.clone()
+        }
+    });
     let artist = scan
         .artist
         .clone()
         .or_else(|| scan.album_artist.clone())
-        .unwrap_or_else(|| "Unknown Artist".into());
-    let album_artist = scan.album_artist.clone().unwrap_or_else(|| artist.clone());
-    let album_name = scan.album.clone().unwrap_or_else(|| {
-        Path::new(&obj.relative_path)
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("Singles")
-            .to_string()
-    });
+        .or_else(|| parsed.artist.clone())
+        .unwrap_or_else(|| UNKNOWN_ARTIST.into());
+    let parent_folder = Path::new(&obj.relative_path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(ToString::to_string);
+    let album_name = scan
+        .album
+        .clone()
+        .or_else(|| parsed.album.clone())
+        .or_else(|| parent_folder.clone())
+        .unwrap_or_else(|| "Singles".into());
+    let album_artist = match (&scan.album_artist, &scan.artist) {
+        (Some(album_artist), _) => album_artist.clone(),
+        (None, Some(_)) => artist.clone(),
+        (None, None) => untagged_album_artist(
+            &parsed,
+            &artist,
+            scan.album.is_some(),
+            parent_folder.as_deref(),
+        ),
+    };
+    let track_number = scan.track_number.or(parsed.track_number);
 
     let album_id = ensure_music_album(
         state,
@@ -222,7 +278,7 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         Some(&artist),
         Some(&album_artist),
         Some(&album_name),
-        scan.track_number,
+        track_number,
         scan.disc_number,
         scan.replaygain_track_db,
         scan.replaygain_album_db,
@@ -243,7 +299,43 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
     Ok(untagged)
 }
 
+/// The album `album_name` by `artist_name` in the library, created on first sight. Tracks of one
+/// album are ingested in parallel, so finding-or-creating it is serialized per album: the lock is
+/// held by a transaction and released when it ends, even on error.
 async fn ensure_music_album(
+    state: &WorkerState,
+    library_id: Uuid,
+    album_name: &str,
+    artist_name: &str,
+    year: Option<i32>,
+    poster_id: Option<Uuid>,
+) -> Result<Uuid> {
+    let mut lock = state
+        .db
+        .pool()
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin album lock failed: {e}")))?;
+    let key = format!(
+        "music-album:{library_id}:{}:{}",
+        album_name.to_lowercase(),
+        artist_name.to_lowercase()
+    );
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&key)
+        .execute(&mut *lock)
+        .await
+        .map_err(|e| PrismError::Database(format!("take album lock failed: {e}")))?;
+    let id =
+        find_or_create_music_album(state, library_id, album_name, artist_name, year, poster_id)
+            .await?;
+    lock.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("release album lock failed: {e}")))?;
+    Ok(id)
+}
+
+async fn find_or_create_music_album(
     state: &WorkerState,
     library_id: Uuid,
     album_name: &str,
@@ -312,4 +404,50 @@ async fn ensure_music_album(
     )
     .await?;
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prism_media::parse_audio_filename;
+
+    fn album_artist(path: &str, album_tagged: bool) -> String {
+        let parsed = parse_audio_filename(path);
+        let artist = parsed
+            .artist
+            .clone()
+            .unwrap_or_else(|| UNKNOWN_ARTIST.into());
+        let parent = Path::new(path)
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str());
+        untagged_album_artist(&parsed, &artist, album_tagged, parent)
+    }
+
+    #[test]
+    fn untagged_folder_of_singles_is_one_compilation() {
+        assert_eq!(
+            album_artist("Mixtape/- Lookas - Genesis.mp3", false),
+            VARIOUS_ARTISTS
+        );
+        // Names without an artist land in the same album, not an "Unknown Artist" twin.
+        assert_eq!(
+            album_artist("Mixtape/TRAP MUSIC MIX.mp3", false),
+            VARIOUS_ARTISTS
+        );
+    }
+
+    #[test]
+    fn artist_folders_and_tagged_albums_keep_their_artist() {
+        assert_eq!(
+            album_artist("Daft Punk/Discovery/01 One More Time.mp3", false),
+            "Daft Punk"
+        );
+        assert_eq!(album_artist("Lookas/Lookas - Genesis.mp3", false), "Lookas");
+        assert_eq!(
+            album_artist("Mixtape/- Lookas - Genesis.mp3", true),
+            "Lookas"
+        );
+        assert_eq!(album_artist("Lookas - Genesis.mp3", false), "Lookas");
+    }
 }
