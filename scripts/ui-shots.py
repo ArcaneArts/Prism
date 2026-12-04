@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Headless screenshots of every Prism mode/section and the main dialogs, at phone and desktop sizes.
+
+Starts a scratch worker (target/debug/prism-worker) on a free port with a throwaway data dir, a
+mock TMDB that identifies whatever it is asked about (with generated poster art), and the
+synthetic fixtures from tests/fixtures/generate_fixtures.sh. Nothing is written to the repo.
+
+    python3 scripts/ui-shots.py OUT_DIR [--only phone|desktop] [--keep]
+
+Needs: ffmpeg, Playwright for Python (chromium), Pillow (optional; flat posters without it).
+"""
+
+from __future__ import annotations
+
+import argparse
+import colorsys
+import hashlib
+import http.server
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+REPO = Path(__file__).resolve().parents[1]
+VIEWPORTS = {
+    "phone": {"viewport": {"width": 390, "height": 844}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True},
+    "desktop": {"viewport": {"width": 1280, "height": 800}, "device_scale_factor": 1},
+}
+SECTIONS = {
+    "watch": ["home", "movies", "shows", "podcasts"],
+    "listen": ["music", "audiobooks", "podcasts", "playlists", "queue", "stats"],
+    "read": ["library", "progress"],
+    "import": ["pending", "upload"],
+    "admin": ["settings", "storage", "libraries", "users"],
+}
+# (mode, section, button test id, dialog label) opened after the section screenshot.
+DIALOGS = [
+    ("watch", "home", "join-watch-party-open", "join-party"),
+    ("listen", "playlists", "new-playlist-btn", "new-playlist"),
+    ("read", "library", "new-shelf-open", "new-shelf"),
+    ("read", "progress", "goal-add-btn", "add-goal"),
+    ("admin", "storage", "admin-add-source", "add-source"),
+    ("admin", "libraries", "admin-add-library", "new-library"),
+    ("admin", "users", "admin-add-user", "add-user"),
+]
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def poster_png(key: str, size=(300, 450)) -> bytes:
+    """A gradient poster whose colors come from the title, so cards are distinguishable."""
+    h = int(hashlib.sha1(key.encode()).hexdigest()[:8], 16)
+    hue = (h % 360) / 360
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        img_bytes = bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+            "1f15c4890000000d49444154789c6360f8cf00000301010018dd8db00000000049454e44ae426082"
+        )
+        return img_bytes
+    w, hgt = size
+    img = Image.new("RGB", size)
+    draw = ImageDraw.Draw(img)
+    top = colorsys.hsv_to_rgb(hue, 0.65, 0.85)
+    bottom = colorsys.hsv_to_rgb((hue + 0.12) % 1, 0.8, 0.25)
+    for y in range(hgt):
+        t = y / hgt
+        c = tuple(int(255 * (a * (1 - t) + b * t)) for a, b in zip(top, bottom))
+        draw.line([(0, y), (w, y)], fill=c)
+    draw.ellipse([w * 0.2, hgt * 0.18, w * 0.8, hgt * 0.58], outline=(255, 255, 255), width=4)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def start_mock_tmdb(port: int):
+    """Answers any movie/TV search with one confident match named after the query."""
+    base = f"http://127.0.0.1:{port}"
+    titles: dict[str, str] = {}
+
+    def ident(title: str) -> int:
+        n = int(hashlib.sha1(title.encode()).hexdigest()[:6], 16)
+        titles[str(n)] = title
+        return n
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def _send(self, body: bytes, ctype: str):
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj):
+            self._send(json.dumps(obj).encode(), "application/json")
+
+        def do_GET(self):
+            url = urllib.parse.urlparse(self.path)
+            q = urllib.parse.parse_qs(url.query).get("query", [""])[0].strip().title()
+            parts = url.path.strip("/").split("/")
+            if parts[0] == "img":
+                return self._send(poster_png(parts[-1]), "image/png")
+            if url.path == "/search/movie" and q:
+                n = ident(q)
+                return self._json({"results": [{
+                    "id": n, "title": q, "overview": f"{q}.", "release_date": "2008-04-10",
+                    "poster_path": f"{base}/img/{n}-p.png", "backdrop_path": f"{base}/img/{n}-b.png", "popularity": 50.0,
+                }]})
+            if url.path == "/search/tv" and q:
+                n = ident(q)
+                return self._json({"results": [{
+                    "id": n, "name": q, "overview": f"{q}.", "first_air_date": "1954-10-18",
+                    "poster_path": f"{base}/img/{n}-p.png", "backdrop_path": f"{base}/img/{n}-b.png", "popularity": 30.0,
+                }]})
+            if parts[0] == "movie" and len(parts) == 2:
+                t = titles.get(parts[1], "Untitled")
+                return self._json({
+                    "id": int(parts[1]), "title": t, "original_title": t, "overview": f"{t}.",
+                    "release_date": "2008-04-10", "runtime": 96, "vote_average": 7.4, "tagline": "",
+                    "poster_path": f"{base}/img/{parts[1]}-p.png", "backdrop_path": f"{base}/img/{parts[1]}-b.png",
+                    "genres": [{"name": "Drama"}],
+                })
+            if parts[0] == "tv" and "season" in parts:
+                return self._json({
+                    "id": 9001, "name": "Pilot", "overview": "", "air_date": "1954-10-18", "season_number": 1,
+                    "episode_number": 1, "runtime": 27, "still_path": f"{base}/img/{parts[1]}-s.png",
+                })
+            if parts[0] == "tv" and len(parts) == 2:
+                t = titles.get(parts[1], "Untitled")
+                return self._json({
+                    "id": int(parts[1]), "name": t, "original_name": t, "overview": f"{t}.",
+                    "first_air_date": "1954-10-18", "vote_average": 7.8, "status": "Ended",
+                    "poster_path": f"{base}/img/{parts[1]}-p.png", "backdrop_path": f"{base}/img/{parts[1]}-b.png",
+                    "genres": [{"name": "Mystery"}],
+                })
+            self.send_response(404)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class Api:
+    def __init__(self, base: str):
+        self.base = base
+        self.token: str | None = None
+
+    def __call__(self, method: str, path: str, body=None):
+        req = urllib.request.Request(f"{self.base}{path}", method=method, headers={"content-type": "application/json"},
+                                     data=None if body is None else json.dumps(body).encode())
+        if self.token:
+            req.add_header("authorization", f"Bearer {self.token}")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+
+
+def seed(api: Api, media: Path) -> dict:
+    auth = api("POST", "/api/v1/auth/bootstrap", {"username": "admin", "password": "prism-shots-123", "display_name": "Admin"})
+    api.token = auth["access_token"]
+    api("PUT", "/api/v1/admin/settings/providers", {"tmdb_configured": True, "tmdb_api_key": "shots"})
+    src = api("POST", "/api/v1/admin/sources", {
+        "name": "Media", "driver_kind": "local_fs", "storage_connection_id": None, "encrypt_s3": False,
+        "s3_filename_mode": "object_id", "root_path_or_prefix": str(media), "access_mode": "read_write", "watch_enabled": False,
+    })
+    api("POST", "/api/v1/admin/libraries", {
+        "name": "Everything", "content_type": "mixed", "description": None, "default_upload_source_id": src["id"],
+        "default_upload_subpath": None,
+        "sources": [{"source_id": src["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": True}],
+    })
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        home = api("GET", "/api/v1/watch/home")
+        if home.get("recent_movies") and home.get("recent_shows"):
+            break
+        time.sleep(1)
+    api("POST", "/api/v1/bookshelves", {"name": "Favorites", "description": None})
+    api("PUT", "/api/v1/me/reading-goals", {"metric": "books", "period": "year", "target": 12})
+    return auth
+
+
+def session_script(base: str, auth: dict) -> str:
+    session = {"serverUrl": base, "accessToken": auth["access_token"], "refreshToken": auth["refresh_token"],
+               "workerId": None, "user": auth["user"]}
+    return f"localStorage.setItem('prism_session_v1', {json.dumps(json.dumps(session))})"
+
+
+def go(page, mode: str, section: str):
+    page.get_by_test_id("mode-switch").click()
+    page.get_by_test_id(f"nav-{mode}").click()
+    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
+    page.get_by_test_id(f"{mode}-sub-{section}").click()
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(700)  # accent crossfade + enter animations
+
+
+def shoot(base: str, auth: dict, out: Path, only: str | None):
+    errors: list[str] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        for name, opts in VIEWPORTS.items():
+            if only and name != only:
+                continue
+            ctx = browser.new_context(**opts)
+            ctx.add_init_script(session_script(base, auth))
+            page = ctx.new_page()
+            page.on("pageerror", lambda e, n=name: errors.append(f"{n}: {e}"))
+            page.goto(base, wait_until="networkidle")
+            page.get_by_test_id("mode-switch").click()
+            page.wait_for_timeout(250)
+            page.screenshot(path=str(out / f"{name}-mode-menu.png"))
+            page.keyboard.press("Escape")
+            for mode, sections in SECTIONS.items():
+                for section in sections:
+                    go(page, mode, section)
+                    page.screenshot(path=str(out / f"{name}-{mode}-{section}.png"))
+                    for d_mode, d_section, button, label in DIALOGS:
+                        if (d_mode, d_section) != (mode, section):
+                            continue
+                        page.get_by_test_id(button).click()
+                        page.locator('[role="dialog"]').wait_for(timeout=5000)
+                        page.wait_for_timeout(300)
+                        page.screenshot(path=str(out / f"{name}-dialog-{label}.png"))
+                        page.keyboard.press("Escape")
+            ctx.close()
+        # Signed-out screen.
+        ctx = browser.new_context(**VIEWPORTS["desktop"])
+        page = ctx.new_page()
+        page.goto(base, wait_until="networkidle")
+        page.wait_for_timeout(700)
+        page.screenshot(path=str(out / "desktop-auth.png"))
+        ctx.close()
+        browser.close()
+    return errors
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("out", type=Path)
+    ap.add_argument("--only", choices=list(VIEWPORTS))
+    ap.add_argument("--keep", action="store_true", help="keep the scratch data dir")
+    args = ap.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+
+    work = Path(tempfile.mkdtemp(prefix="prism-test-shots-"))
+    tmdb_port, worker_port = free_port(), free_port()
+    tmdb = start_mock_tmdb(tmdb_port)
+    worker = None
+    try:
+        subprocess.run(["bash", str(REPO / "tests/fixtures/generate_fixtures.sh"), str(work / "media")],
+                       check=True, stdout=subprocess.DEVNULL)
+        env = {**os.environ, "PRISM_TMDB_API_BASE_URL": f"http://127.0.0.1:{tmdb_port}"}
+        log = open(work / "worker.log", "wb")
+        worker = subprocess.Popen([str(REPO / "target/debug/prism-worker"), "--bind", f"127.0.0.1:{worker_port}",
+                                   "--data-dir", str(work / "data"), "--display-name", "Prism"],
+                                  env=env, stdout=log, stderr=subprocess.STDOUT)
+        base = f"http://127.0.0.1:{worker_port}"
+        api = Api(base)
+        for _ in range(120):
+            try:
+                api("GET", "/api/v1/info")
+                break
+            except Exception:
+                time.sleep(0.25)
+        auth = seed(api, work / "media")
+        started = time.time()
+        errors = shoot(base, auth, args.out, args.only)
+        shots = sorted(args.out.glob("*.png"))
+        print(f"{len(shots)} screenshots in {args.out} ({time.time() - started:.0f}s)")
+        for e in errors:
+            print(f"page error: {e}", file=sys.stderr)
+        return 1 if errors else 0
+    finally:
+        if worker:
+            worker.terminate()
+            try:
+                worker.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+        tmdb.shutdown()
+        if args.keep:
+            print(f"kept {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
