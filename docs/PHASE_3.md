@@ -394,6 +394,23 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - Phones: form fields are 16px so iOS doesn't zoom into them. The app draws edge to edge (`viewport-fit=cover`, iOS `contentInset: "never"`), and the header, tab bar, mini player and overlays pad themselves with `env(safe-area-inset-*)`.
 - The web E2E suites navigate through the mode menu. The kids-profile check opens the menu and confirms Admin and Import are missing from it.
 
+### Added between cycles: identification refinements and the Import/Admin/Profiles/Auth split
+- **Request:** testing with real files showed untagged music listed by raw file name under "Unknown Artist", PDFs titled by export ids, multi-file audiobooks that would not play, album tracks with no artist, and no online lookup for music or books. The Import, Admin, profile and sign-in screens were also still single large components.
+- **Delivered:**
+  - `phase2_ingest.rs` became the `ingest/` module (audio, audiobook, podcast, ebook, artwork, identify); `identifier.rs` and `fingerprinting.rs` became folders too. No behaviour change.
+  - Music file names are parsed when tags are missing (`prism_media::audio_name`). PDF titles come from Info, XMP, the page-1 heading, then the outline; machine ids are never titles.
+  - Playback sessions accept `audiobook_part` files, and the player carries on into the next part.
+  - Album dialogs show a track's artist when it differs from the album artist.
+  - MusicBrainz and Open Library are asked after ingest, paced at one request per 1.1 s per service with a generic User-Agent. Only confident matches apply; the rest become Pending suggestions. Setting `online_metadata_enabled`, on by default.
+  - Re-identify a library (admin job with progress; never touches manual or locked items; never downloads) and a per-source "Download cloud files" switch (migration 0004, `sources.cloud_download_enabled`). Cloud downloads now wait for iCloud to finish before evicting, so they are really removed.
+  - Pending shows the parsed guess and the top suggestion as a one-click accept; Identify is prefilled from the parsed title and artist or author.
+  - Web: `features/import`, `features/admin`, `features/profiles` and `features/auth` replace the old components (no file over 150 lines). The sign-in screen uses the lazy `AmbientWaves` background.
+  - The pipeline is described in [IDENTIFICATION.md](IDENTIFICATION.md).
+- **Verification:**
+  - Unit tests for the file-name parser, PDF titles and match confidence; worker tests `identification_test`, `online_match_test` (mock MusicBrainz and Open Library), `reidentify_test`, and opt-in `cloud_names_test` on iCloud Drive.
+  - Phase 2 E2E plays a two-part audiobook into its second file. Phase 3 accepts an AcoustID suggestion from the Pending row.
+  - Real media (local clones of 61 untagged MP3s and 1 PDF): 0 to 56 tracks with an artist and clean title; 19 matched on MusicBrainz at ingest (18 on a later re-identify, with 2 lookups lost to MusicBrainz 503s), 2 sent to Pending; the PDF went from its ULID to "QA4 Follow-up Garden Check-in session report". The iCloud folder's placeholder count was unchanged.
+
 ### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
 - `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
 - It finishes with the disk-budget assertion and the full cleanup audit.

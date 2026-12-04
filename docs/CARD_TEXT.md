@@ -219,6 +219,9 @@ import { MediaGrid, PosterCard, Rail } from "@prism/ui";
   format/DRM badges top-left and the shelf menu top-right in `corner`.
 - **Tracks, podcast episodes, chapters, playlist entries, annotations:** list tiles, per "Beside the
   art". Podcast shows have no card of their own yet; episodes are listed directly.
+- **Import: Pending rows and Identify candidates:** list tiles with the cover beside the text
+  (`CoverThumb`, falling back to a kind icon when the image fails). People compare titles, years
+  and confidence here, so the words lead and the art only confirms.
 
 ## Checks
 

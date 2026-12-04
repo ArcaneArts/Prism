@@ -72,8 +72,16 @@ features import from there, not from the files inside.
 | `features/read/readers/` | `BookReader` (picks EPUB or PDF), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
+| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `storage/` (`SourcesList` with the per-source "Download cloud files" switch, `SourceDialog`, `ConnectionsList` with the CORS dialog, `ConnectionDialog`); `libraries/` (`LibrariesList` with scan and re-identify progress, `LibraryDialog`, `ReidentifyDialog`); `users/` (`UsersList`, `UserDialog`) |
+| `features/profiles/` | `ProfileSwitcher` (header menu), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
+| `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
+
+No file in `features/admin`, `import`, `profiles` or `auth` is over 150 lines, so none needs an
+exception.
+
 Shared pieces stay outside the features: `components/` (navigation, `LibraryFilter`, the video
-player, admin screens) and `lib/` (queries, stores, annotations, reading sessions).
+player, skip markers, the watch-party panel) and `lib/` (queries, stores, annotations, reading
+sessions).
 Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature import.
 
 ## Data layer
