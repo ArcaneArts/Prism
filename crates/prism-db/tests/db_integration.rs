@@ -1,13 +1,16 @@
+use prism_core::smart::{
+    SmartField, SmartMatch, SmartOperator, SmartRange, SmartRule, SmartRuleGroup, SmartSort,
+    SmartValue,
+};
+use prism_core::{rating, DetectedKind, PrismError};
 use prism_core::{
     AccessMode, ClientTab, ContentType, DriverKind, IdentificationState, ItemKind, JobType,
     LibraryAccessLevel, Platform, S3FilenameMode,
 };
 use prism_crypto::{hash_password, verify_password, KeyWrapper, WorkerIdentity};
-use prism_core::{rating, DetectedKind, PrismError};
-use prism_core::smart::{SmartField, SmartMatch, SmartOperator, SmartRange, SmartRule, SmartRuleGroup, SmartSort, SmartValue};
 use prism_db::repos::{
-    catalog, collections, fingerprints, jobs, markers, phase2, playlists, profiles, reading, sessions, smart, storage,
-    users, watch_party, worker,
+    catalog, collections, fingerprints, jobs, markers, phase2, playlists, profiles, reading,
+    sessions, smart, storage, users, watch_party, worker,
 };
 use prism_db::PrismDb;
 use uuid::Uuid;
@@ -46,12 +49,16 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(users::count_users(pool).await.unwrap(), 2);
 
     // Duplicate username (case-insensitive) rejected
-    assert!(users::create_user(pool, "ALICE", "Dup", &admin_hash, false, false, None, None)
-        .await
-        .is_err());
+    assert!(
+        users::create_user(pool, "ALICE", "Dup", &admin_hash, false, false, None, None)
+            .await
+            .is_err()
+    );
 
     // 3. Storage connections, overlapping sources & multi-source libraries
-    let creds_blob = kek.wrap(b"{\"access_key\":\"a\",\"secret_key\":\"b\"}").unwrap();
+    let creds_blob = kek
+        .wrap(b"{\"access_key\":\"a\",\"secret_key\":\"b\"}")
+        .unwrap();
     let conn = storage::create_storage_connection(
         pool,
         "Primary S3",
@@ -121,16 +128,9 @@ async fn run_full_db_suite(db: &PrismDb) {
     )
     .await
     .unwrap();
-    let lib2 = storage::create_library(
-        pool,
-        "Guest Watch",
-        ContentType::Movies,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    let lib2 = storage::create_library(pool, "Guest Watch", ContentType::Movies, None, None, None)
+        .await
+        .unwrap();
 
     storage::set_library_sources(
         pool,
@@ -184,8 +184,12 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(libs_for_src.len(), 2);
 
     // 4. Per-library permissions (Admin has everything, Bob gets Read on lib1, ReadWrite on lib2)
-    assert!(users::check_library_access(pool, &admin, lib1.id, true).await.unwrap());
-    assert!(!users::check_library_access(pool, &member, lib1.id, false).await.unwrap());
+    assert!(users::check_library_access(pool, &admin, lib1.id, true)
+        .await
+        .unwrap());
+    assert!(!users::check_library_access(pool, &member, lib1.id, false)
+        .await
+        .unwrap());
 
     users::set_user_library_permissions(
         pool,
@@ -198,9 +202,15 @@ async fn run_full_db_suite(db: &PrismDb) {
     .await
     .unwrap();
 
-    assert!(users::check_library_access(pool, &member, lib1.id, false).await.unwrap());
-    assert!(!users::check_library_access(pool, &member, lib1.id, true).await.unwrap());
-    assert!(users::check_library_access(pool, &member, lib2.id, true).await.unwrap());
+    assert!(users::check_library_access(pool, &member, lib1.id, false)
+        .await
+        .unwrap());
+    assert!(!users::check_library_access(pool, &member, lib1.id, true)
+        .await
+        .unwrap());
+    assert!(users::check_library_access(pool, &member, lib2.id, true)
+        .await
+        .unwrap());
 
     // 5. Sessions, refresh rotation & replay-attack family revocation + relay linkage key
     let created = sessions::create_session(
@@ -218,24 +228,38 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(active_keys.len(), 1);
     assert_eq!(active_keys[0].key_id, created.relay_linkage.key_id);
 
-    let (rotated_sess, new_rt) =
-        sessions::rotate_refresh_token(pool, &created.refresh_token, 30)
-            .await
-            .unwrap();
-    assert!(sessions::is_session_active(pool, rotated_sess.id).await.unwrap());
-
-    // Replaying the old refresh token MUST fail AND revoke the entire session family + relay key!
-    assert!(sessions::rotate_refresh_token(pool, &created.refresh_token, 30)
-        .await
-        .is_err());
-    assert!(!sessions::is_session_active(pool, rotated_sess.id).await.unwrap());
-    assert!(sessions::rotate_refresh_token(pool, &new_rt, 30).await.is_err());
-    assert!(sessions::list_active_relay_keys(pool).await.unwrap().is_empty());
-
-    // 6. Durable job queue (FOR UPDATE SKIP LOCKED)
-    let j1 = jobs::enqueue_job(pool, JobType::ScanSource, serde_json::json!({"source_id": src_local.id}))
+    let (rotated_sess, new_rt) = sessions::rotate_refresh_token(pool, &created.refresh_token, 30)
         .await
         .unwrap();
+    assert!(sessions::is_session_active(pool, rotated_sess.id)
+        .await
+        .unwrap());
+
+    // Replaying the old refresh token MUST fail AND revoke the entire session family + relay key!
+    assert!(
+        sessions::rotate_refresh_token(pool, &created.refresh_token, 30)
+            .await
+            .is_err()
+    );
+    assert!(!sessions::is_session_active(pool, rotated_sess.id)
+        .await
+        .unwrap());
+    assert!(sessions::rotate_refresh_token(pool, &new_rt, 30)
+        .await
+        .is_err());
+    assert!(sessions::list_active_relay_keys(pool)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // 6. Durable job queue (FOR UPDATE SKIP LOCKED)
+    let j1 = jobs::enqueue_job(
+        pool,
+        JobType::ScanSource,
+        serde_json::json!({"source_id": src_local.id}),
+    )
+    .await
+    .unwrap();
     let claimed = jobs::claim_next_job(pool).await.unwrap().unwrap();
     assert_eq!(claimed.id, j1.id);
     assert_eq!(claimed.state, "running");
@@ -277,7 +301,10 @@ async fn run_full_db_suite(db: &PrismDb) {
     )
     .await
     .unwrap();
-    let eb = phase2::get_ebook_details(pool, book_item.id).await.unwrap().unwrap();
+    let eb = phase2::get_ebook_details(pool, book_item.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(eb.format, "epub");
     assert_eq!(eb.author.as_deref(), Some("Frank Herbert"));
 
@@ -354,7 +381,13 @@ async fn run_full_db_suite(db: &PrismDb) {
     .await
     .unwrap();
     assert_eq!(chs.len(), 2);
-    assert_eq!(phase2::list_media_chapters(pool, ab_item.id).await.unwrap().len(), 2);
+    assert_eq!(
+        phase2::list_media_chapters(pool, ab_item.id)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 
     let track_item = catalog::create_media_item(
         pool,
@@ -390,7 +423,11 @@ async fn run_full_db_suite(db: &PrismDb) {
     .await
     .unwrap();
     assert_eq!(
-        phase2::get_music_track_details(pool, track_item.id).await.unwrap().unwrap().track_number,
+        phase2::get_music_track_details(pool, track_item.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .track_number,
         Some(4)
     );
 
@@ -421,7 +458,13 @@ async fn run_full_db_suite(db: &PrismDb) {
     )
     .await
     .unwrap();
-    assert!(phase2::get_podcast_episode_details(pool, pod_ep.id).await.unwrap().unwrap().is_video);
+    assert!(
+        phase2::get_podcast_episode_details(pool, pod_ep.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_video
+    );
 
     run_phase3_suite(
         pool,
@@ -448,16 +491,40 @@ struct Phase3Fixtures {
     book: Uuid,
 }
 
-async fn new_item(pool: &sqlx::PgPool, lib: Uuid, parent: Option<Uuid>, kind: ItemKind, title: &str, rating: Option<&str>) -> Uuid {
+async fn new_item(
+    pool: &sqlx::PgPool,
+    lib: Uuid,
+    parent: Option<Uuid>,
+    kind: ItemKind,
+    title: &str,
+    rating: Option<&str>,
+) -> Uuid {
     let tab = match kind {
         ItemKind::Track | ItemKind::Audiobook => ClientTab::Listen,
         ItemKind::Ebook => ClientTab::Read,
         _ => ClientTab::Watch,
     };
-    let item = catalog::create_media_item(pool, lib, parent, kind, tab, IdentificationState::Matched, title, None, Some(2020), Some(60_000), &serde_json::json!({}))
+    let item = catalog::create_media_item(
+        pool,
+        lib,
+        parent,
+        kind,
+        tab,
+        IdentificationState::Matched,
+        title,
+        None,
+        Some(2020),
+        Some(60_000),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE media_items SET content_rating = $2 WHERE id = $1")
+        .bind(item.id)
+        .bind(rating)
+        .execute(pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE media_items SET content_rating = $2 WHERE id = $1").bind(item.id).bind(rating).execute(pool).await.unwrap();
     item.id
 }
 
@@ -465,7 +532,15 @@ async fn new_item(pool: &sqlx::PgPool, lib: Uuid, parent: Option<Uuid>, kind: It
 async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     // ---- Rating function parity (SQL `prism_rating_rank` == Rust `rating_rank`) ----
     let mut samples: Vec<Option<&str>> = rating::KNOWN_RATINGS.iter().map(|r| Some(*r)).collect();
-    samples.extend([Some(" tv_ma "), Some("pg-13"), Some("tv y7 fv"), Some("NR"), Some(""), Some("Unrated"), None]);
+    samples.extend([
+        Some(" tv_ma "),
+        Some("pg-13"),
+        Some("tv y7 fv"),
+        Some("NR"),
+        Some(""),
+        Some("Unrated"),
+        None,
+    ]);
     for sample in samples {
         assert_eq!(
             profiles::sql_rating_rank(pool, sample).await.unwrap(),
@@ -478,157 +553,585 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     let kids = profiles::create_profile(
         pool,
         f.member,
-        &profiles::ProfileInput { name: "Kiddo", is_kids: true, max_content_rating: Some("PG"), allow_unrated: false, max_bitrate_bps: Some(2_000_000), ..Default::default() },
+        &profiles::ProfileInput {
+            name: "Kiddo",
+            is_kids: true,
+            max_content_rating: Some("PG"),
+            allow_unrated: false,
+            max_bitrate_bps: Some(2_000_000),
+            ..Default::default()
+        },
         Some("$argon2id$fake-hash"),
     )
     .await
     .unwrap();
     assert!(matches!(
-        profiles::create_profile(pool, f.member, &profiles::ProfileInput { name: "kiddo", ..Default::default() }, None).await,
+        profiles::create_profile(
+            pool,
+            f.member,
+            &profiles::ProfileInput {
+                name: "kiddo",
+                ..Default::default()
+            },
+            None
+        )
+        .await,
         Err(PrismError::Conflict(_))
     ));
-    assert_eq!(profiles::list_profiles(pool, f.member).await.unwrap().len(), 1);
-    assert!(matches!(profiles::resolve_restrictions(pool, f.admin, Some(kids.id)).await, Err(PrismError::Forbidden(_))));
+    assert_eq!(
+        profiles::list_profiles(pool, f.member).await.unwrap().len(),
+        1
+    );
+    assert!(matches!(
+        profiles::resolve_restrictions(pool, f.admin, Some(kids.id)).await,
+        Err(PrismError::Forbidden(_))
+    ));
 
-    let none = profiles::resolve_restrictions(pool, f.member, None).await.unwrap();
+    let none = profiles::resolve_restrictions(pool, f.member, None)
+        .await
+        .unwrap();
     assert!(!none.is_restricted());
-    let kid = profiles::resolve_restrictions(pool, f.member, Some(kids.id)).await.unwrap();
+    let kid = profiles::resolve_restrictions(pool, f.member, Some(kids.id))
+        .await
+        .unwrap();
     assert_eq!(kid.max_content_rating.as_deref(), Some("PG"));
     assert_eq!(kid.max_bitrate_bps, Some(2_000_000));
     assert!(!kid.allow_unrated);
 
     // User-level limits combine with the profile (stricter wins).
-    sqlx::query("UPDATE users SET content_rating_limit = 'G', max_bitrate_bps = 1000000 WHERE id = $1").bind(f.member).execute(pool).await.unwrap();
-    let both = profiles::resolve_restrictions(pool, f.member, Some(kids.id)).await.unwrap();
+    sqlx::query(
+        "UPDATE users SET content_rating_limit = 'G', max_bitrate_bps = 1000000 WHERE id = $1",
+    )
+    .bind(f.member)
+    .execute(pool)
+    .await
+    .unwrap();
+    let both = profiles::resolve_restrictions(pool, f.member, Some(kids.id))
+        .await
+        .unwrap();
     assert_eq!(both.max_content_rating.as_deref(), Some("G"));
     assert_eq!(both.max_bitrate_bps, Some(1_000_000));
-    sqlx::query("UPDATE users SET content_rating_limit = NULL, max_bitrate_bps = NULL WHERE id = $1").bind(f.member).execute(pool).await.unwrap();
+    sqlx::query(
+        "UPDATE users SET content_rating_limit = NULL, max_bitrate_bps = NULL WHERE id = $1",
+    )
+    .bind(f.member)
+    .execute(pool)
+    .await
+    .unwrap();
 
-    let pg_movie = new_item(pool, f.lib1, None, ItemKind::Movie, "Paddington", Some("PG")).await;
+    let pg_movie = new_item(
+        pool,
+        f.lib1,
+        None,
+        ItemKind::Movie,
+        "Paddington",
+        Some("PG"),
+    )
+    .await;
     let r_movie = new_item(pool, f.lib1, None, ItemKind::Movie, "Alien", Some("R")).await;
     let unrated_movie = new_item(pool, f.lib1, None, ItemKind::Movie, "Home Video", None).await;
-    let mature_show = new_item(pool, f.lib1, None, ItemKind::Series, "The Wire", Some("TV-MA")).await;
-    let season = new_item(pool, f.lib1, Some(mature_show), ItemKind::Season, "Season 1", None).await;
-    let episode = new_item(pool, f.lib1, Some(season), ItemKind::Episode, "The Target", None).await;
+    let mature_show = new_item(
+        pool,
+        f.lib1,
+        None,
+        ItemKind::Series,
+        "The Wire",
+        Some("TV-MA"),
+    )
+    .await;
+    let season = new_item(
+        pool,
+        f.lib1,
+        Some(mature_show),
+        ItemKind::Season,
+        "Season 1",
+        None,
+    )
+    .await;
+    let episode = new_item(
+        pool,
+        f.lib1,
+        Some(season),
+        ItemKind::Episode,
+        "The Target",
+        None,
+    )
+    .await;
     assert!(profiles::item_allowed(pool, pg_movie, &kid).await.unwrap());
     assert!(!profiles::item_allowed(pool, r_movie, &kid).await.unwrap());
-    assert!(!profiles::item_allowed(pool, unrated_movie, &kid).await.unwrap());
-    assert!(!profiles::item_allowed(pool, episode, &kid).await.unwrap(), "episodes inherit the show's TV-MA rating");
+    assert!(!profiles::item_allowed(pool, unrated_movie, &kid)
+        .await
+        .unwrap());
+    assert!(
+        !profiles::item_allowed(pool, episode, &kid).await.unwrap(),
+        "episodes inherit the show's TV-MA rating"
+    );
     assert!(profiles::item_allowed(pool, episode, &none).await.unwrap());
     let mut lenient = kid.clone();
     lenient.allow_unrated = true;
-    assert!(profiles::item_allowed(pool, unrated_movie, &lenient).await.unwrap());
+    assert!(profiles::item_allowed(pool, unrated_movie, &lenient)
+        .await
+        .unwrap());
 
     // The active profile survives refresh-token rotation.
-    let s = sessions::create_session(pool, f.member, "tv-1", "Living Room", Platform::Web, None, 30).await.unwrap();
-    profiles::set_session_family_profile(pool, s.session.family_id, Some(kids.id)).await.unwrap();
-    let (rotated, _) = sessions::rotate_refresh_token(pool, &s.refresh_token, 30).await.unwrap();
-    assert_eq!(profiles::get_session_profile(pool, rotated.id).await.unwrap(), Some(kids.id));
+    let s = sessions::create_session(
+        pool,
+        f.member,
+        "tv-1",
+        "Living Room",
+        Platform::Web,
+        None,
+        30,
+    )
+    .await
+    .unwrap();
+    profiles::set_session_family_profile(pool, s.session.family_id, Some(kids.id))
+        .await
+        .unwrap();
+    let (rotated, _) = sessions::rotate_refresh_token(pool, &s.refresh_token, 30)
+        .await
+        .unwrap();
+    assert_eq!(
+        profiles::get_session_profile(pool, rotated.id)
+            .await
+            .unwrap(),
+        Some(kids.id)
+    );
 
     // ---- Watch Together rooms, members, snapshots & chat log ----
-    let room = watch_party::create_room(pool, "MOVIE7", "Movie night", f.admin, None, "Alice", pg_movie, None, "host_only").await.unwrap();
+    let room = watch_party::create_room(
+        pool,
+        "MOVIE7",
+        "Movie night",
+        f.admin,
+        None,
+        "Alice",
+        pg_movie,
+        None,
+        "host_only",
+    )
+    .await
+    .unwrap();
     assert_eq!(room.status, "idle");
-    assert!(watch_party::create_room(pool, "MOVIE7", "dup", f.admin, None, "Alice", pg_movie, None, "open").await.is_err());
+    assert!(watch_party::create_room(
+        pool, "MOVIE7", "dup", f.admin, None, "Alice", pg_movie, None, "open"
+    )
+    .await
+    .is_err());
     assert!(matches!(
-        watch_party::create_room(pool, "BADMODE", "x", f.admin, None, "Alice", pg_movie, None, "anarchy").await,
+        watch_party::create_room(
+            pool, "BADMODE", "x", f.admin, None, "Alice", pg_movie, None, "anarchy"
+        )
+        .await,
         Err(PrismError::BadRequest(_))
     ));
-    assert_eq!(watch_party::get_room_by_code(pool, "movie7").await.unwrap().unwrap().id, room.id);
-    watch_party::upsert_member(pool, room.id, f.member, Some(kids.id), "Bob").await.unwrap();
-    assert_eq!(watch_party::list_members(pool, room.id, true).await.unwrap().len(), 2);
-    assert_eq!(watch_party::list_rooms_for_user(pool, f.member).await.unwrap().len(), 1);
-    assert!(watch_party::save_room_state(pool, room.id, "playing", 12_000, 1.0, 1).await.unwrap());
-    assert!(!watch_party::save_room_state(pool, room.id, "paused", 9_000, 1.0, 1).await.unwrap(), "stale versions never regress state");
-    assert!(watch_party::save_room_state(pool, room.id, "paused", 15_000, 1.0, 2).await.unwrap());
+    assert_eq!(
+        watch_party::get_room_by_code(pool, "movie7")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        room.id
+    );
+    watch_party::upsert_member(pool, room.id, f.member, Some(kids.id), "Bob")
+        .await
+        .unwrap();
+    assert_eq!(
+        watch_party::list_members(pool, room.id, true)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        watch_party::list_rooms_for_user(pool, f.member)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        watch_party::save_room_state(pool, room.id, "playing", 12_000, 1.0, 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !watch_party::save_room_state(pool, room.id, "paused", 9_000, 1.0, 1)
+            .await
+            .unwrap(),
+        "stale versions never regress state"
+    );
+    assert!(
+        watch_party::save_room_state(pool, room.id, "paused", 15_000, 1.0, 2)
+            .await
+            .unwrap()
+    );
     let snap = watch_party::get_room(pool, room.id).await.unwrap().unwrap();
-    assert_eq!((snap.status.as_str(), snap.position_ms, snap.state_version), ("paused", 15_000, 2));
-    watch_party::set_host(pool, room.id, f.member).await.unwrap();
-    let members = watch_party::list_members(pool, room.id, true).await.unwrap();
-    assert_eq!(members.iter().find(|m| m.role == "host").unwrap().user_id, f.member);
-    watch_party::set_control_mode(pool, room.id, "open").await.unwrap();
+    assert_eq!(
+        (snap.status.as_str(), snap.position_ms, snap.state_version),
+        ("paused", 15_000, 2)
+    );
+    watch_party::set_host(pool, room.id, f.member)
+        .await
+        .unwrap();
+    let members = watch_party::list_members(pool, room.id, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        members.iter().find(|m| m.role == "host").unwrap().user_id,
+        f.member
+    );
+    watch_party::set_control_mode(pool, room.id, "open")
+        .await
+        .unwrap();
     for (i, text) in ["hi", "popcorn ready", "🍿"].iter().enumerate() {
         let kind = if i == 2 { "reaction" } else { "chat" };
-        watch_party::append_event(pool, room.id, Some(f.admin), kind, Some(15_000), &serde_json::json!({"text": text})).await.unwrap();
+        watch_party::append_event(
+            pool,
+            room.id,
+            Some(f.admin),
+            kind,
+            Some(15_000),
+            &serde_json::json!({"text": text}),
+        )
+        .await
+        .unwrap();
     }
-    watch_party::append_event(pool, room.id, Some(f.admin), "seek", Some(20_000), &serde_json::json!({})).await.unwrap();
-    let chat = watch_party::recent_events(pool, room.id, &["chat", "reaction"], 2).await.unwrap();
+    watch_party::append_event(
+        pool,
+        room.id,
+        Some(f.admin),
+        "seek",
+        Some(20_000),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    let chat = watch_party::recent_events(pool, room.id, &["chat", "reaction"], 2)
+        .await
+        .unwrap();
     assert_eq!(chat.len(), 2);
     assert_eq!(chat[0].payload["text"], "popcorn ready");
     assert_eq!(chat[1].event_type, "reaction");
-    watch_party::mark_member_left(pool, room.id, f.admin).await.unwrap();
-    assert_eq!(watch_party::list_members(pool, room.id, true).await.unwrap().len(), 1);
+    watch_party::mark_member_left(pool, room.id, f.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        watch_party::list_members(pool, room.id, true)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     watch_party::close_room(pool, room.id).await.unwrap();
-    assert!(watch_party::list_rooms_for_user(pool, f.member).await.unwrap().is_empty());
-    assert!(!watch_party::save_room_state(pool, room.id, "playing", 1, 1.0, 99).await.unwrap());
+    assert!(watch_party::list_rooms_for_user(pool, f.member)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        !watch_party::save_room_state(pool, room.id, "playing", 1, 1.0, 99)
+            .await
+            .unwrap()
+    );
 
     // ---- Playlists, collaborators, ratings & play history ----
-    let pl = playlists::create_playlist(pool, f.admin, "Road Trip", None, "manual", "private", None, None, None).await.unwrap();
-    assert_eq!(playlists::playlist_access(pool, pl.id, f.member).await.unwrap(), playlists::PlaylistAccess::None);
-    let entries = playlists::append_items(pool, pl.id, &[f.track, f.audiobook, f.track], f.admin).await.unwrap();
-    assert_eq!(entries.iter().map(|e| e.position).collect::<Vec<_>>(), vec![0, 1, 2]);
-    playlists::reorder_entries(pool, pl.id, &[entries[2].id, entries[0].id, entries[1].id]).await.unwrap();
-    assert!(matches!(playlists::reorder_entries(pool, pl.id, &[entries[0].id]).await, Err(PrismError::BadRequest(_))));
+    let pl = playlists::create_playlist(
+        pool,
+        f.admin,
+        "Road Trip",
+        None,
+        "manual",
+        "private",
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        playlists::playlist_access(pool, pl.id, f.member)
+            .await
+            .unwrap(),
+        playlists::PlaylistAccess::None
+    );
+    let entries = playlists::append_items(pool, pl.id, &[f.track, f.audiobook, f.track], f.admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        entries.iter().map(|e| e.position).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    playlists::reorder_entries(pool, pl.id, &[entries[2].id, entries[0].id, entries[1].id])
+        .await
+        .unwrap();
+    assert!(matches!(
+        playlists::reorder_entries(pool, pl.id, &[entries[0].id]).await,
+        Err(PrismError::BadRequest(_))
+    ));
     let listed = playlists::list_entries(pool, pl.id).await.unwrap();
-    assert_eq!(listed.iter().map(|e| e.id).collect::<Vec<_>>(), vec![entries[2].id, entries[0].id, entries[1].id]);
-    playlists::remove_entry(pool, pl.id, entries[1].id).await.unwrap();
+    assert_eq!(
+        listed.iter().map(|e| e.id).collect::<Vec<_>>(),
+        vec![entries[2].id, entries[0].id, entries[1].id]
+    );
+    playlists::remove_entry(pool, pl.id, entries[1].id)
+        .await
+        .unwrap();
     assert_eq!(playlists::list_entries(pool, pl.id).await.unwrap().len(), 2);
-    playlists::set_collaborator(pool, pl.id, f.member, false).await.unwrap();
-    assert_eq!(playlists::playlist_access(pool, pl.id, f.member).await.unwrap(), playlists::PlaylistAccess::View);
-    playlists::set_collaborator(pool, pl.id, f.member, true).await.unwrap();
-    assert!(playlists::playlist_access(pool, pl.id, f.member).await.unwrap().can_edit());
-    assert_eq!(playlists::list_collaborators(pool, pl.id).await.unwrap()[0].username, "bob");
-    assert_eq!(playlists::list_playlists_for_user(pool, f.member).await.unwrap().len(), 1);
-    playlists::remove_collaborator(pool, pl.id, f.member).await.unwrap();
-    assert!(playlists::list_playlists_for_user(pool, f.member).await.unwrap().is_empty());
+    playlists::set_collaborator(pool, pl.id, f.member, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        playlists::playlist_access(pool, pl.id, f.member)
+            .await
+            .unwrap(),
+        playlists::PlaylistAccess::View
+    );
+    playlists::set_collaborator(pool, pl.id, f.member, true)
+        .await
+        .unwrap();
+    assert!(playlists::playlist_access(pool, pl.id, f.member)
+        .await
+        .unwrap()
+        .can_edit());
+    assert_eq!(
+        playlists::list_collaborators(pool, pl.id).await.unwrap()[0].username,
+        "bob"
+    );
+    assert_eq!(
+        playlists::list_playlists_for_user(pool, f.member)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    playlists::remove_collaborator(pool, pl.id, f.member)
+        .await
+        .unwrap();
+    assert!(playlists::list_playlists_for_user(pool, f.member)
+        .await
+        .unwrap()
+        .is_empty());
 
     assert!(matches!(
-        playlists::create_playlist(pool, f.admin, "Broken", None, "smart", "public", None, None, None).await,
+        playlists::create_playlist(
+            pool, f.admin, "Broken", None, "smart", "public", None, None, None
+        )
+        .await,
         Err(PrismError::BadRequest(_))
     ));
     let rules = serde_json::json!({"match_mode": "all", "rules": [{"field": "artist", "operator": "is", "value": "Pink Floyd"}]});
-    let smart = playlists::create_playlist(pool, f.admin, "Floyd", None, "smart", "public", Some(&rules), Some("year_desc"), Some(50)).await.unwrap();
-    assert!(matches!(playlists::append_items(pool, smart.id, &[f.track], f.admin).await, Err(PrismError::BadRequest(_))));
-    assert_eq!(playlists::playlist_access(pool, smart.id, f.member).await.unwrap(), playlists::PlaylistAccess::View);
+    let smart = playlists::create_playlist(
+        pool,
+        f.admin,
+        "Floyd",
+        None,
+        "smart",
+        "public",
+        Some(&rules),
+        Some("year_desc"),
+        Some(50),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        playlists::append_items(pool, smart.id, &[f.track], f.admin).await,
+        Err(PrismError::BadRequest(_))
+    ));
+    assert_eq!(
+        playlists::playlist_access(pool, smart.id, f.member)
+            .await
+            .unwrap(),
+        playlists::PlaylistAccess::View
+    );
 
-    playlists::set_item_rating(pool, f.admin, f.track, Some(4), None).await.unwrap();
-    playlists::set_item_rating(pool, f.admin, f.track, None, Some(true)).await.unwrap();
-    assert_eq!(playlists::get_item_rating(pool, f.admin, f.track).await.unwrap(), Some((Some(4), true)));
-    assert!(playlists::set_item_rating(pool, f.admin, f.track, Some(9), None).await.is_err());
-
-    let h1 = playlists::accumulate_play(pool, f.admin, None, f.track, "track", "playlist", 30_000, 0, false, 300).await.unwrap();
-    let h2 = playlists::accumulate_play(pool, f.admin, None, f.track, "track", "playlist", 45_000, 0, true, 300).await.unwrap();
-    assert_eq!(h1.id, h2.id, "progress pings within the window merge into one session");
-    assert_eq!((h2.played_ms, h2.completed), (75_000, true));
-    playlists::record_play(pool, f.admin, None, f.audiobook, "audiobook", "direct", chrono::Utc::now(), 600_000, 0, false).await.unwrap();
-    let since = chrono::Utc::now() - chrono::Duration::days(7);
-    let (ms, _, done) = playlists::totals_since(pool, f.admin, &["track".to_string()], since).await.unwrap();
-    assert_eq!((ms, done), (75_000, 1));
-    let (all_ms, _, _) = playlists::totals_since(pool, f.admin, &[], since).await.unwrap();
-    assert_eq!(all_ms, 675_000);
-    let top = playlists::top_items(pool, f.admin, &["track".to_string()], since, 5).await.unwrap();
-    assert_eq!((top[0].item_id, top[0].key.as_str()), (Some(f.track), "Time"));
-    assert_eq!(playlists::top_artists(pool, f.admin, since, 5).await.unwrap()[0].key, "Pink Floyd");
-    assert_eq!(playlists::list_history(pool, f.admin, &[], 10).await.unwrap().len(), 2);
-
-    // ---- Source object + media file used by loudness / markers / fingerprints ----
-    let (obj, _) = catalog::upsert_discovered_object(pool, f.src_local, "show/ep1.mkv", "show/ep1.mkv", "ep1.mkv", 1234, None, Some("1"), DetectedKind::Video)
+    playlists::set_item_rating(pool, f.admin, f.track, Some(4), None)
         .await
         .unwrap();
-    let (obj_item, obj_file) = catalog::ensure_pending_item_for_object(pool, f.lib1, &obj).await.unwrap();
+    playlists::set_item_rating(pool, f.admin, f.track, None, Some(true))
+        .await
+        .unwrap();
+    assert_eq!(
+        playlists::get_item_rating(pool, f.admin, f.track)
+            .await
+            .unwrap(),
+        Some((Some(4), true))
+    );
+    assert!(
+        playlists::set_item_rating(pool, f.admin, f.track, Some(9), None)
+            .await
+            .is_err()
+    );
+
+    let h1 = playlists::accumulate_play(
+        pool, f.admin, None, f.track, "track", "playlist", 30_000, 0, false, 300,
+    )
+    .await
+    .unwrap();
+    let h2 = playlists::accumulate_play(
+        pool, f.admin, None, f.track, "track", "playlist", 45_000, 0, true, 300,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h1.id, h2.id,
+        "progress pings within the window merge into one session"
+    );
+    assert_eq!((h2.played_ms, h2.completed), (75_000, true));
+    playlists::record_play(
+        pool,
+        f.admin,
+        None,
+        f.audiobook,
+        "audiobook",
+        "direct",
+        chrono::Utc::now(),
+        600_000,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
+    let since = chrono::Utc::now() - chrono::Duration::days(7);
+    let (ms, _, done) = playlists::totals_since(pool, f.admin, &["track".to_string()], since)
+        .await
+        .unwrap();
+    assert_eq!((ms, done), (75_000, 1));
+    let (all_ms, _, _) = playlists::totals_since(pool, f.admin, &[], since)
+        .await
+        .unwrap();
+    assert_eq!(all_ms, 675_000);
+    let top = playlists::top_items(pool, f.admin, &["track".to_string()], since, 5)
+        .await
+        .unwrap();
+    assert_eq!(
+        (top[0].item_id, top[0].key.as_str()),
+        (Some(f.track), "Time")
+    );
+    assert_eq!(
+        playlists::top_artists(pool, f.admin, since, 5)
+            .await
+            .unwrap()[0]
+            .key,
+        "Pink Floyd"
+    );
+    assert_eq!(
+        playlists::list_history(pool, f.admin, &[], 10)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // ---- Source object + media file used by loudness / markers / fingerprints ----
+    let (obj, _) = catalog::upsert_discovered_object(
+        pool,
+        f.src_local,
+        "show/ep1.mkv",
+        "show/ep1.mkv",
+        "ep1.mkv",
+        1234,
+        None,
+        Some("1"),
+        DetectedKind::Video,
+    )
+    .await
+    .unwrap();
+    let (obj_item, obj_file) = catalog::ensure_pending_item_for_object(pool, f.lib1, &obj)
+        .await
+        .unwrap();
 
     // ---- Loudness ----
-    markers::upsert_loudness(pool, obj.id, Some(obj_item), "r128", Some(-23.0), Some(4.5), Some(-1.2), Some(5.0), None).await.unwrap();
-    markers::upsert_loudness(pool, obj.id, None, "r128", Some(-14.0), Some(4.5), Some(-0.5), Some(-4.0), Some(-3.5)).await.unwrap();
+    markers::upsert_loudness(
+        pool,
+        obj.id,
+        Some(obj_item),
+        "r128",
+        Some(-23.0),
+        Some(4.5),
+        Some(-1.2),
+        Some(5.0),
+        None,
+    )
+    .await
+    .unwrap();
+    markers::upsert_loudness(
+        pool,
+        obj.id,
+        None,
+        "r128",
+        Some(-14.0),
+        Some(4.5),
+        Some(-0.5),
+        Some(-4.0),
+        Some(-3.5),
+    )
+    .await
+    .unwrap();
     let ld = markers::get_loudness(pool, obj.id).await.unwrap().unwrap();
-    assert_eq!((ld.item_id, ld.track_gain_db, ld.album_gain_db), (Some(obj_item), Some(-4.0), Some(-3.5)));
-    assert!(markers::upsert_loudness(pool, obj.id, None, "guess", None, None, None, None, None).await.is_err());
-    assert!(markers::list_tracks_missing_loudness(pool, 10).await.unwrap().iter().all(|(_, item)| *item != f.track));
+    assert_eq!(
+        (ld.item_id, ld.track_gain_db, ld.album_gain_db),
+        (Some(obj_item), Some(-4.0), Some(-3.5))
+    );
+    assert!(
+        markers::upsert_loudness(pool, obj.id, None, "guess", None, None, None, None, None)
+            .await
+            .is_err()
+    );
+    assert!(markers::list_tracks_missing_loudness(pool, 10)
+        .await
+        .unwrap()
+        .iter()
+        .all(|(_, item)| *item != f.track));
 
     // ---- Intro / credits markers (manual > chapter > fingerprint) ----
-    markers::upsert_marker(pool, obj_item, Some(obj_file), "intro", 61_000, 91_000, "fingerprint", 0.91).await.unwrap();
-    markers::upsert_marker(pool, obj_item, Some(obj_file), "intro", 60_000, 90_000, "chapter", 1.0).await.unwrap();
-    markers::upsert_marker(pool, obj_item, Some(obj_file), "credits", 1_300_000, 1_380_000, "fingerprint", 0.8).await.unwrap();
-    markers::upsert_marker(pool, obj_item, Some(obj_file), "credits", 1_310_000, 1_380_000, "fingerprint", 0.85).await.unwrap();
+    markers::upsert_marker(
+        pool,
+        obj_item,
+        Some(obj_file),
+        "intro",
+        61_000,
+        91_000,
+        "fingerprint",
+        0.91,
+    )
+    .await
+    .unwrap();
+    markers::upsert_marker(
+        pool,
+        obj_item,
+        Some(obj_file),
+        "intro",
+        60_000,
+        90_000,
+        "chapter",
+        1.0,
+    )
+    .await
+    .unwrap();
+    markers::upsert_marker(
+        pool,
+        obj_item,
+        Some(obj_file),
+        "credits",
+        1_300_000,
+        1_380_000,
+        "fingerprint",
+        0.8,
+    )
+    .await
+    .unwrap();
+    markers::upsert_marker(
+        pool,
+        obj_item,
+        Some(obj_file),
+        "credits",
+        1_310_000,
+        1_380_000,
+        "fingerprint",
+        0.85,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         markers::upsert_marker(pool, obj_item, None, "intro", 5_000, 5_000, "manual", 1.0).await,
         Err(PrismError::BadRequest(_))
@@ -637,112 +1140,453 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     assert_eq!(mk.len(), 2);
     let intro = mk.iter().find(|m| m.marker_type == "intro").unwrap();
     assert_eq!((intro.source.as_str(), intro.start_ms), ("chapter", 60_000));
-    assert_eq!(mk.iter().find(|m| m.marker_type == "credits").unwrap().start_ms, 1_310_000);
-    assert_eq!(markers::delete_markers(pool, obj_item, Some("fingerprint")).await.unwrap(), 2);
+    assert_eq!(
+        mk.iter()
+            .find(|m| m.marker_type == "credits")
+            .unwrap()
+            .start_ms,
+        1_310_000
+    );
+    assert_eq!(
+        markers::delete_markers(pool, obj_item, Some("fingerprint"))
+            .await
+            .unwrap(),
+        2
+    );
 
     // ---- Fingerprints, suggestions & feature settings ----
-    fingerprints::upsert_fingerprint(pool, obj.id, "keyframe_dhash", 1, Some(1_400_000), Some(12), &[1, 2, 3, 4], None).await.unwrap();
-    fingerprints::upsert_fingerprint(pool, obj.id, "keyframe_dhash", 1, Some(1_400_000), Some(12), &[9, 9, 9, 9], None).await.unwrap();
-    assert_eq!(fingerprints::get_fingerprint(pool, obj.id, "keyframe_dhash").await.unwrap().unwrap().data, vec![9, 9, 9, 9]);
-    assert!(fingerprints::list_identified_fingerprints(pool, "keyframe_dhash").await.unwrap().is_empty(), "pending items are not references");
-    sqlx::query("UPDATE media_items SET identification_state = 'matched' WHERE id = $1").bind(obj_item).execute(pool).await.unwrap();
-    let refs = fingerprints::list_identified_fingerprints(pool, "keyframe_dhash").await.unwrap();
+    fingerprints::upsert_fingerprint(
+        pool,
+        obj.id,
+        "keyframe_dhash",
+        1,
+        Some(1_400_000),
+        Some(12),
+        &[1, 2, 3, 4],
+        None,
+    )
+    .await
+    .unwrap();
+    fingerprints::upsert_fingerprint(
+        pool,
+        obj.id,
+        "keyframe_dhash",
+        1,
+        Some(1_400_000),
+        Some(12),
+        &[9, 9, 9, 9],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fingerprints::get_fingerprint(pool, obj.id, "keyframe_dhash")
+            .await
+            .unwrap()
+            .unwrap()
+            .data,
+        vec![9, 9, 9, 9]
+    );
+    assert!(
+        fingerprints::list_identified_fingerprints(pool, "keyframe_dhash")
+            .await
+            .unwrap()
+            .is_empty(),
+        "pending items are not references"
+    );
+    sqlx::query("UPDATE media_items SET identification_state = 'matched' WHERE id = $1")
+        .bind(obj_item)
+        .execute(pool)
+        .await
+        .unwrap();
+    let refs = fingerprints::list_identified_fingerprints(pool, "keyframe_dhash")
+        .await
+        .unwrap();
     assert_eq!((refs.len(), refs[0].0), (1, obj_item));
-    assert!(fingerprints::upsert_fingerprint(pool, obj.id, "md5", 1, None, None, &[0], None).await.is_err());
-    fingerprints::upsert_suggestion(pool, obj.id, "acoustid", "mbid-1", "track", "Time", Some(1973), 0.62, &serde_json::json!({})).await.unwrap();
-    fingerprints::upsert_suggestion(pool, obj.id, "keyframe_hash", "item-x", "movie", "Alien", Some(1979), 0.97, &serde_json::json!({"matched": 12})).await.unwrap();
-    fingerprints::upsert_suggestion(pool, obj.id, "acoustid", "mbid-1", "track", "Time", Some(1973), 0.71, &serde_json::json!({})).await.unwrap();
+    assert!(
+        fingerprints::upsert_fingerprint(pool, obj.id, "md5", 1, None, None, &[0], None)
+            .await
+            .is_err()
+    );
+    fingerprints::upsert_suggestion(
+        pool,
+        obj.id,
+        "acoustid",
+        "mbid-1",
+        "track",
+        "Time",
+        Some(1973),
+        0.62,
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    fingerprints::upsert_suggestion(
+        pool,
+        obj.id,
+        "keyframe_hash",
+        "item-x",
+        "movie",
+        "Alien",
+        Some(1979),
+        0.97,
+        &serde_json::json!({"matched": 12}),
+    )
+    .await
+    .unwrap();
+    fingerprints::upsert_suggestion(
+        pool,
+        obj.id,
+        "acoustid",
+        "mbid-1",
+        "track",
+        "Time",
+        Some(1973),
+        0.71,
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
     let sugg = fingerprints::list_suggestions(pool, obj.id).await.unwrap();
     assert_eq!(sugg.len(), 2);
-    assert_eq!((sugg[0].provider.as_str(), sugg[1].confidence), ("keyframe_hash", 0.71));
+    assert_eq!(
+        (sugg[0].provider.as_str(), sugg[1].confidence),
+        ("keyframe_hash", 0.71)
+    );
     fingerprints::clear_suggestions(pool, obj.id).await.unwrap();
-    assert!(fingerprints::list_suggestions(pool, obj.id).await.unwrap().is_empty());
-    assert_eq!(fingerprints::get_feature_settings(pool).await.unwrap(), serde_json::json!({}));
-    fingerprints::merge_feature_settings(pool, &serde_json::json!({"acoustid_enabled": true})).await.unwrap();
-    let fs = fingerprints::merge_feature_settings(pool, &serde_json::json!({"keyframe_hashing_enabled": true})).await.unwrap();
-    assert_eq!(fs, serde_json::json!({"acoustid_enabled": true, "keyframe_hashing_enabled": true}));
+    assert!(fingerprints::list_suggestions(pool, obj.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        fingerprints::get_feature_settings(pool).await.unwrap(),
+        serde_json::json!({})
+    );
+    fingerprints::merge_feature_settings(pool, &serde_json::json!({"acoustid_enabled": true}))
+        .await
+        .unwrap();
+    let fs = fingerprints::merge_feature_settings(
+        pool,
+        &serde_json::json!({"keyframe_hashing_enabled": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs,
+        serde_json::json!({"acoustid_enabled": true, "keyframe_hashing_enabled": true})
+    );
 
     // ---- Annotations (EPUB CFI, PDF page rects, audiobook timestamps) with tombstone sync ----
-    let hl = reading::create_annotation(pool, f.admin, None, f.book, &reading::AnnotationInput {
-        kind: "highlight", locator_type: "epub_cfi", cfi_range: Some("epubcfi(/6/4[ch1]!/4/2,/1:0,/1:24)"),
-        selected_text: Some("I must not fear."), color: Some("yellow"), ..Default::default()
-    }).await.unwrap();
+    let hl = reading::create_annotation(
+        pool,
+        f.admin,
+        None,
+        f.book,
+        &reading::AnnotationInput {
+            kind: "highlight",
+            locator_type: "epub_cfi",
+            cfi_range: Some("epubcfi(/6/4[ch1]!/4/2,/1:0,/1:24)"),
+            selected_text: Some("I must not fear."),
+            color: Some("yellow"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     assert!(matches!(
-        reading::create_annotation(pool, f.admin, None, f.book, &reading::AnnotationInput { kind: "highlight", locator_type: "epub_cfi", ..Default::default() }).await,
+        reading::create_annotation(
+            pool,
+            f.admin,
+            None,
+            f.book,
+            &reading::AnnotationInput {
+                kind: "highlight",
+                locator_type: "epub_cfi",
+                ..Default::default()
+            }
+        )
+        .await,
         Err(PrismError::BadRequest(_))
     ));
     let rects = serde_json::json!([{"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.03}]);
-    reading::create_annotation(pool, f.admin, None, f.book, &reading::AnnotationInput {
-        kind: "note", locator_type: "pdf_page", page_number: Some(12), rects: Some(&rects), note_markdown: Some("**key** idea"), ..Default::default()
-    }).await.unwrap();
-    reading::create_annotation(pool, f.admin, None, f.audiobook, &reading::AnnotationInput {
-        kind: "bookmark", locator_type: "audio_time", position_ms: Some(1_234_000), chapter_title: Some("Chapter 2"), ..Default::default()
-    }).await.unwrap();
-    let anns = reading::list_annotations(pool, f.admin, f.book, None).await.unwrap();
-    assert_eq!(anns.len(), 2);
-    assert!(reading::list_annotations(pool, f.member, f.book, None).await.unwrap().is_empty(), "annotations are per-user");
-    let checkpoint = chrono::Utc::now();
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let edited = reading::update_annotation(pool, f.admin, hl.id, None, Some("Litany against fear"), None).await.unwrap();
-    assert_eq!((edited.note_markdown.as_deref(), edited.color.as_deref()), (Some("Litany against fear"), Some("yellow")));
-    assert!(matches!(reading::update_annotation(pool, f.member, hl.id, None, Some("x"), None).await, Err(PrismError::NotFound(_))));
-    reading::delete_annotation(pool, f.admin, hl.id).await.unwrap();
-    assert_eq!(reading::list_annotations(pool, f.admin, f.book, None).await.unwrap().len(), 1);
-    let delta = reading::list_annotations(pool, f.admin, f.book, Some(checkpoint)).await.unwrap();
-    assert_eq!(delta.len(), 1);
-    assert!(delta[0].deleted_at.is_some(), "incremental sync returns tombstones");
-
-    // ---- Bookshelves, goals & series progress ----
-    let shelf = reading::create_bookshelf(pool, f.admin, "Sci-Fi Classics", None).await.unwrap();
-    assert!(matches!(reading::create_bookshelf(pool, f.admin, "sci-fi classics", None).await, Err(PrismError::Conflict(_))));
-    reading::add_to_bookshelf(pool, shelf.id, f.book).await.unwrap();
-    reading::add_to_bookshelf(pool, shelf.id, f.book).await.unwrap();
-    reading::add_to_bookshelf(pool, shelf.id, f.audiobook).await.unwrap();
-    assert_eq!(reading::get_bookshelf(pool, shelf.id).await.unwrap().unwrap().item_count, 2);
-    assert_eq!(reading::list_bookshelf_item_ids(pool, shelf.id).await.unwrap(), vec![f.book, f.audiobook]);
-    reading::remove_from_bookshelf(pool, shelf.id, f.audiobook).await.unwrap();
-    assert_eq!(reading::list_bookshelves(pool, f.admin).await.unwrap()[0].item_count, 1);
-
-    reading::upsert_goal(pool, f.admin, "pages", "week", 50).await.unwrap();
-    let goal = reading::upsert_goal(pool, f.admin, "pages", "week", 100).await.unwrap();
-    assert_eq!(goal.target, 100);
-    assert_eq!(reading::list_goals(pool, f.admin).await.unwrap().len(), 1);
-    assert!(reading::upsert_goal(pool, f.admin, "pages", "week", 0).await.is_err());
-    playlists::record_play(pool, f.admin, None, f.book, "ebook", "reader", chrono::Utc::now(), 1_200_000, 30, true).await.unwrap();
-    assert_eq!(reading::goal_progress(pool, f.admin, "pages", "week").await.unwrap().0, 30);
-    assert_eq!(reading::goal_progress(pool, f.admin, "books", "year").await.unwrap().0, 1);
-    assert_eq!(reading::goal_progress(pool, f.admin, "minutes", "day").await.unwrap().0, 30, "20 min ebook + 10 min audiobook");
-
-    let messiah = new_item(pool, f.lib1, None, ItemKind::Ebook, "Dune Messiah", None).await;
-    phase2::upsert_ebook_details(pool, messiah, "epub", Some("Frank Herbert"), Some("Dune Chronicles"), Some(2.0), None, None, None, None, None, false, &serde_json::json!([]))
+    reading::create_annotation(
+        pool,
+        f.admin,
+        None,
+        f.book,
+        &reading::AnnotationInput {
+            kind: "note",
+            locator_type: "pdf_page",
+            page_number: Some(12),
+            rects: Some(&rects),
+            note_markdown: Some("**key** idea"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    reading::create_annotation(
+        pool,
+        f.admin,
+        None,
+        f.audiobook,
+        &reading::AnnotationInput {
+            kind: "bookmark",
+            locator_type: "audio_time",
+            position_ms: Some(1_234_000),
+            chapter_title: Some("Chapter 2"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let anns = reading::list_annotations(pool, f.admin, f.book, None)
         .await
         .unwrap();
-    catalog::upsert_progress(pool, f.admin, f.book, 0, 1.0, 1.0, true, None, None, None).await.unwrap();
-    let series = reading::series_progress(pool, f.admin, &[f.lib1]).await.unwrap();
-    let dune = series.iter().find(|s| s.series_name == "Dune Chronicles").unwrap();
+    assert_eq!(anns.len(), 2);
+    assert!(
+        reading::list_annotations(pool, f.member, f.book, None)
+            .await
+            .unwrap()
+            .is_empty(),
+        "annotations are per-user"
+    );
+    let checkpoint = chrono::Utc::now();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let edited = reading::update_annotation(
+        pool,
+        f.admin,
+        hl.id,
+        None,
+        Some("Litany against fear"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (edited.note_markdown.as_deref(), edited.color.as_deref()),
+        (Some("Litany against fear"), Some("yellow"))
+    );
+    assert!(matches!(
+        reading::update_annotation(pool, f.member, hl.id, None, Some("x"), None).await,
+        Err(PrismError::NotFound(_))
+    ));
+    reading::delete_annotation(pool, f.admin, hl.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        reading::list_annotations(pool, f.admin, f.book, None)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let delta = reading::list_annotations(pool, f.admin, f.book, Some(checkpoint))
+        .await
+        .unwrap();
+    assert_eq!(delta.len(), 1);
+    assert!(
+        delta[0].deleted_at.is_some(),
+        "incremental sync returns tombstones"
+    );
+
+    // ---- Bookshelves, goals & series progress ----
+    let shelf = reading::create_bookshelf(pool, f.admin, "Sci-Fi Classics", None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        reading::create_bookshelf(pool, f.admin, "sci-fi classics", None).await,
+        Err(PrismError::Conflict(_))
+    ));
+    reading::add_to_bookshelf(pool, shelf.id, f.book)
+        .await
+        .unwrap();
+    reading::add_to_bookshelf(pool, shelf.id, f.book)
+        .await
+        .unwrap();
+    reading::add_to_bookshelf(pool, shelf.id, f.audiobook)
+        .await
+        .unwrap();
+    assert_eq!(
+        reading::get_bookshelf(pool, shelf.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .item_count,
+        2
+    );
+    assert_eq!(
+        reading::list_bookshelf_item_ids(pool, shelf.id)
+            .await
+            .unwrap(),
+        vec![f.book, f.audiobook]
+    );
+    reading::remove_from_bookshelf(pool, shelf.id, f.audiobook)
+        .await
+        .unwrap();
+    assert_eq!(
+        reading::list_bookshelves(pool, f.admin).await.unwrap()[0].item_count,
+        1
+    );
+
+    reading::upsert_goal(pool, f.admin, "pages", "week", 50)
+        .await
+        .unwrap();
+    let goal = reading::upsert_goal(pool, f.admin, "pages", "week", 100)
+        .await
+        .unwrap();
+    assert_eq!(goal.target, 100);
+    assert_eq!(reading::list_goals(pool, f.admin).await.unwrap().len(), 1);
+    assert!(reading::upsert_goal(pool, f.admin, "pages", "week", 0)
+        .await
+        .is_err());
+    playlists::record_play(
+        pool,
+        f.admin,
+        None,
+        f.book,
+        "ebook",
+        "reader",
+        chrono::Utc::now(),
+        1_200_000,
+        30,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reading::goal_progress(pool, f.admin, "pages", "week")
+            .await
+            .unwrap()
+            .0,
+        30
+    );
+    assert_eq!(
+        reading::goal_progress(pool, f.admin, "books", "year")
+            .await
+            .unwrap()
+            .0,
+        1
+    );
+    assert_eq!(
+        reading::goal_progress(pool, f.admin, "minutes", "day")
+            .await
+            .unwrap()
+            .0,
+        30,
+        "20 min ebook + 10 min audiobook"
+    );
+
+    let messiah = new_item(pool, f.lib1, None, ItemKind::Ebook, "Dune Messiah", None).await;
+    phase2::upsert_ebook_details(
+        pool,
+        messiah,
+        "epub",
+        Some("Frank Herbert"),
+        Some("Dune Chronicles"),
+        Some(2.0),
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        &serde_json::json!([]),
+    )
+    .await
+    .unwrap();
+    catalog::upsert_progress(pool, f.admin, f.book, 0, 1.0, 1.0, true, None, None, None)
+        .await
+        .unwrap();
+    let series = reading::series_progress(pool, f.admin, &[f.lib1])
+        .await
+        .unwrap();
+    let dune = series
+        .iter()
+        .find(|s| s.series_name == "Dune Chronicles")
+        .unwrap();
     assert_eq!((dune.total_items, dune.completed_items), (2, 1));
-    assert_eq!((dune.next_item_id, dune.next_series_index), (Some(messiah), Some(2.0)));
-    assert!(reading::series_progress(pool, f.admin, &[]).await.unwrap().is_empty(), "series respect library access");
+    assert_eq!(
+        (dune.next_item_id, dune.next_series_index),
+        (Some(messiah), Some(2.0))
+    );
+    assert!(
+        reading::series_progress(pool, f.admin, &[])
+            .await
+            .unwrap()
+            .is_empty(),
+        "series respect library access"
+    );
 
     // ---- Collections / box sets ----
-    let manual = collections::create_collection(pool, Some(f.admin), "Favourites", None).await.unwrap();
-    collections::add_collection_item(pool, manual.id, r_movie, None).await.unwrap();
-    collections::add_collection_item(pool, manual.id, pg_movie, Some(-1)).await.unwrap();
-    assert_eq!(collections::list_collection_item_ids(pool, manual.id).await.unwrap(), vec![pg_movie, r_movie]);
-    let t1 = collections::upsert_tmdb_collection(pool, "10", "Alien Collection", Some("In space...")).await.unwrap();
-    let t2 = collections::upsert_tmdb_collection(pool, "10", "Alien Collection", None).await.unwrap();
-    assert_eq!((t1.id, t2.overview.as_deref(), t2.kind.as_str()), (t2.id, Some("In space..."), "tmdb"));
-    collections::add_collection_item(pool, t1.id, r_movie, None).await.unwrap();
-    assert_eq!(collections::list_collections(pool, &[f.lib1]).await.unwrap().len(), 2);
-    assert_eq!(collections::collections_for_item(pool, r_movie).await.unwrap().len(), 2);
-    collections::remove_collection_item(pool, manual.id, r_movie).await.unwrap();
-    assert_eq!(collections::get_collection(pool, manual.id).await.unwrap().unwrap().item_count, 1);
+    let manual = collections::create_collection(pool, Some(f.admin), "Favourites", None)
+        .await
+        .unwrap();
+    collections::add_collection_item(pool, manual.id, r_movie, None)
+        .await
+        .unwrap();
+    collections::add_collection_item(pool, manual.id, pg_movie, Some(-1))
+        .await
+        .unwrap();
+    assert_eq!(
+        collections::list_collection_item_ids(pool, manual.id)
+            .await
+            .unwrap(),
+        vec![pg_movie, r_movie]
+    );
+    let t1 =
+        collections::upsert_tmdb_collection(pool, "10", "Alien Collection", Some("In space..."))
+            .await
+            .unwrap();
+    let t2 = collections::upsert_tmdb_collection(pool, "10", "Alien Collection", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (t1.id, t2.overview.as_deref(), t2.kind.as_str()),
+        (t2.id, Some("In space..."), "tmdb")
+    );
+    collections::add_collection_item(pool, t1.id, r_movie, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        collections::list_collections(pool, &[f.lib1])
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        collections::collections_for_item(pool, r_movie)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    collections::remove_collection_item(pool, manual.id, r_movie)
+        .await
+        .unwrap();
+    assert_eq!(
+        collections::get_collection(pool, manual.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .item_count,
+        1
+    );
     collections::delete_collection(pool, t1.id).await.unwrap();
-    assert!(collections::list_collections(pool, &[Uuid::nil()]).await.unwrap().is_empty());
+    assert!(collections::list_collections(pool, &[Uuid::nil()])
+        .await
+        .unwrap()
+        .is_empty());
 
     // Deleting a profile detaches (not deletes) history and session bindings.
     profiles::delete_profile(pool, kids.id).await.unwrap();
-    assert_eq!(profiles::get_session_profile(pool, rotated.id).await.unwrap(), None);
+    assert_eq!(
+        profiles::get_session_profile(pool, rotated.id)
+            .await
+            .unwrap(),
+        None
+    );
 
     run_smart_playlist_suite(pool, f.admin, f.lib1).await;
 }
@@ -760,23 +1604,65 @@ async fn smart_track(
     added_days_ago: i64,
     genre: Option<&str>,
 ) -> Uuid {
-    let item = catalog::create_media_item(pool, lib, parent, kind, ClientTab::Listen, IdentificationState::Matched, title, None, Some(year), Some(duration_ms), &serde_json::json!({}))
-        .await
-        .unwrap();
-    sqlx::query("UPDATE media_items SET added_at = NOW() - make_interval(days => $2) WHERE id = $1")
-        .bind(item.id)
-        .bind(added_days_ago as i32)
-        .execute(pool)
-        .await
-        .unwrap();
+    let item = catalog::create_media_item(
+        pool,
+        lib,
+        parent,
+        kind,
+        ClientTab::Listen,
+        IdentificationState::Matched,
+        title,
+        None,
+        Some(year),
+        Some(duration_ms),
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE media_items SET added_at = NOW() - make_interval(days => $2) WHERE id = $1",
+    )
+    .bind(item.id)
+    .bind(added_days_ago as i32)
+    .execute(pool)
+    .await
+    .unwrap();
     if kind == ItemKind::Track {
-        phase2::upsert_music_track_details(pool, item.id, Some(artist), Some(artist), Some("Album"), Some(1), Some(1), None, None, None, None, None, None, None)
-            .await
-            .unwrap();
+        phase2::upsert_music_track_details(
+            pool,
+            item.id,
+            Some(artist),
+            Some(artist),
+            Some("Album"),
+            Some(1),
+            Some(1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
     } else {
-        phase2::upsert_audiobook_details(pool, item.id, Some(artist), None, None, None, None, None, None, false, 0, 1.0)
-            .await
-            .unwrap();
+        phase2::upsert_audiobook_details(
+            pool,
+            item.id,
+            Some(artist),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            0,
+            1.0,
+        )
+        .await
+        .unwrap();
     }
     if let Some(g) = genre {
         tag_genre(pool, item.id, g).await;
@@ -801,63 +1687,266 @@ async fn tag_genre(pool: &sqlx::PgPool, item: Uuid, genre: &str) {
 
 /// Smart Playlist rules compiled to SQL and evaluated by PostgreSQL against known fixtures.
 async fn run_smart_playlist_suite(pool: &sqlx::PgPool, user: Uuid, other_lib: Uuid) {
-    let lib = storage::create_library(pool, "Smart Music", ContentType::Music, None, None, None).await.unwrap().id;
-    let album = smart_track(pool, lib, None, ItemKind::Album, "Blue Train (Album)", "John Coltrane", 1957, 0, 400, Some("Jazz")).await;
-    let a = smart_track(pool, lib, Some(album), ItemKind::Track, "Blue Train", "John Coltrane", 1957, 640_000, 400, None).await;
-    let b = smart_track(pool, lib, None, ItemKind::Track, "So What", "Miles Davis", 1959, 545_000, 100, Some("jazz")).await;
-    let c = smart_track(pool, lib, None, ItemKind::Track, "Bohemian Rhapsody", "Queen", 1975, 354_000, 2, Some("Rock")).await;
-    let d = smart_track(pool, lib, None, ItemKind::Track, "Clair de Lune", "Claude Debussy", 1905, 300_000, 50, Some("Classical")).await;
-    let e = smart_track(pool, lib, None, ItemKind::Audiobook, "The Time Machine", "H. G. Wells", 1895, 9_000_000, 10, None).await;
-    let x = smart_track(pool, lib, None, ItemKind::Track, "Explicit Cut", "MC Test", 2021, 200_000, 1, None).await;
-    sqlx::query("UPDATE media_items SET content_rating = 'TV-MA' WHERE id = $1").bind(x).execute(pool).await.unwrap();
+    let lib = storage::create_library(pool, "Smart Music", ContentType::Music, None, None, None)
+        .await
+        .unwrap()
+        .id;
+    let album = smart_track(
+        pool,
+        lib,
+        None,
+        ItemKind::Album,
+        "Blue Train (Album)",
+        "John Coltrane",
+        1957,
+        0,
+        400,
+        Some("Jazz"),
+    )
+    .await;
+    let a = smart_track(
+        pool,
+        lib,
+        Some(album),
+        ItemKind::Track,
+        "Blue Train",
+        "John Coltrane",
+        1957,
+        640_000,
+        400,
+        None,
+    )
+    .await;
+    let b = smart_track(
+        pool,
+        lib,
+        None,
+        ItemKind::Track,
+        "So What",
+        "Miles Davis",
+        1959,
+        545_000,
+        100,
+        Some("jazz"),
+    )
+    .await;
+    let c = smart_track(
+        pool,
+        lib,
+        None,
+        ItemKind::Track,
+        "Bohemian Rhapsody",
+        "Queen",
+        1975,
+        354_000,
+        2,
+        Some("Rock"),
+    )
+    .await;
+    let d = smart_track(
+        pool,
+        lib,
+        None,
+        ItemKind::Track,
+        "Clair de Lune",
+        "Claude Debussy",
+        1905,
+        300_000,
+        50,
+        Some("Classical"),
+    )
+    .await;
+    let e = smart_track(
+        pool,
+        lib,
+        None,
+        ItemKind::Audiobook,
+        "The Time Machine",
+        "H. G. Wells",
+        1895,
+        9_000_000,
+        10,
+        None,
+    )
+    .await;
+    let x = smart_track(
+        pool,
+        lib,
+        None,
+        ItemKind::Track,
+        "Explicit Cut",
+        "MC Test",
+        2021,
+        200_000,
+        1,
+        None,
+    )
+    .await;
+    sqlx::query("UPDATE media_items SET content_rating = 'TV-MA' WHERE id = $1")
+        .bind(x)
+        .execute(pool)
+        .await
+        .unwrap();
     // The album row itself is not playable and must never appear.
     for _ in 0..5 {
-        playlists::record_play(pool, user, None, a, "track", "direct", chrono::Utc::now(), 60_000, 0, true).await.unwrap();
+        playlists::record_play(
+            pool,
+            user,
+            None,
+            a,
+            "track",
+            "direct",
+            chrono::Utc::now(),
+            60_000,
+            0,
+            true,
+        )
+        .await
+        .unwrap();
     }
-    playlists::record_play(pool, user, None, b, "track", "direct", chrono::Utc::now(), 60_000, 0, false).await.unwrap();
+    playlists::record_play(
+        pool,
+        user,
+        None,
+        b,
+        "track",
+        "direct",
+        chrono::Utc::now(),
+        60_000,
+        0,
+        false,
+    )
+    .await
+    .unwrap();
     for _ in 0..3 {
-        playlists::record_play(pool, user, None, d, "track", "direct", chrono::Utc::now(), 60_000, 0, true).await.unwrap();
+        playlists::record_play(
+            pool,
+            user,
+            None,
+            d,
+            "track",
+            "direct",
+            chrono::Utc::now(),
+            60_000,
+            0,
+            true,
+        )
+        .await
+        .unwrap();
     }
     sqlx::query("UPDATE play_history SET started_at = NOW() - INTERVAL '40 days', ended_at = NOW() - INTERVAL '40 days' WHERE item_id = $1")
         .bind(d)
         .execute(pool)
         .await
         .unwrap();
-    playlists::set_item_rating(pool, user, a, Some(5), Some(true)).await.unwrap();
-    playlists::set_item_rating(pool, user, b, Some(4), None).await.unwrap();
-    playlists::set_item_rating(pool, user, d, Some(2), Some(true)).await.unwrap();
+    playlists::set_item_rating(pool, user, a, Some(5), Some(true))
+        .await
+        .unwrap();
+    playlists::set_item_rating(pool, user, b, Some(4), None)
+        .await
+        .unwrap();
+    playlists::set_item_rating(pool, user, d, Some(2), Some(true))
+        .await
+        .unwrap();
 
-    let rule = |field, operator, value| SmartRule { field, operator, value };
+    let rule = |field, operator, value| SmartRule {
+        field,
+        operator,
+        value,
+    };
     let text = |s: &str| SmartValue::Text(s.into());
-    let all = |rules: Vec<SmartRule>| SmartRuleGroup { match_mode: SmartMatch::All, rules, groups: vec![] };
+    let all = |rules: Vec<SmartRule>| SmartRuleGroup {
+        match_mode: SmartMatch::All,
+        rules,
+        groups: vec![],
+    };
     let open = profiles::ContentRestrictions::unrestricted();
-    let eval = |rules: SmartRuleGroup, sort: SmartSort, limit: Option<u32>, r: profiles::ContentRestrictions, libs: Vec<Uuid>| async move {
-        smart::evaluate(pool, user, &libs, &r, &rules, sort, limit).await.unwrap()
+    let eval = |rules: SmartRuleGroup,
+                sort: SmartSort,
+                limit: Option<u32>,
+                r: profiles::ContentRestrictions,
+                libs: Vec<Uuid>| async move {
+        smart::evaluate(pool, user, &libs, &r, &rules, sort, limit)
+            .await
+            .unwrap()
     };
 
     // Genre matches the track's own tags or its album's, case-insensitively.
-    let jazz = all(vec![rule(SmartField::Genre, SmartOperator::Is, text("JAZZ"))]);
-    assert_eq!(eval(jazz.clone(), SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![a, b]);
+    let jazz = all(vec![rule(
+        SmartField::Genre,
+        SmartOperator::Is,
+        text("JAZZ"),
+    )]);
+    assert_eq!(
+        eval(
+            jazz.clone(),
+            SmartSort::TitleAsc,
+            None,
+            open.clone(),
+            vec![lib]
+        )
+        .await,
+        vec![a, b]
+    );
     // AND: a 1950s favourite.
     let fifties_fav = all(vec![
-        rule(SmartField::Year, SmartOperator::Between, SmartValue::Range(SmartRange { min: 1950.0, max: 1959.0 })),
-        rule(SmartField::Favorite, SmartOperator::Is, SmartValue::Bool(true)),
+        rule(
+            SmartField::Year,
+            SmartOperator::Between,
+            SmartValue::Range(SmartRange {
+                min: 1950.0,
+                max: 1959.0,
+            }),
+        ),
+        rule(
+            SmartField::Favorite,
+            SmartOperator::Is,
+            SmartValue::Bool(true),
+        ),
     ]);
-    assert_eq!(eval(fifties_fav, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![a]);
+    assert_eq!(
+        eval(
+            fifties_fav,
+            SmartSort::TitleAsc,
+            None,
+            open.clone(),
+            vec![lib]
+        )
+        .await,
+        vec![a]
+    );
     // OR + play-count sort.
     let rock_or_played = SmartRuleGroup {
         match_mode: SmartMatch::Any,
         rules: vec![
             rule(SmartField::Genre, SmartOperator::Is, text("rock")),
-            rule(SmartField::PlayCount, SmartOperator::Gte, SmartValue::Number(3.0)),
+            rule(
+                SmartField::PlayCount,
+                SmartOperator::Gte,
+                SmartValue::Number(3.0),
+            ),
         ],
         groups: vec![],
     };
-    assert_eq!(eval(rock_or_played, SmartSort::PlayCountDesc, None, open.clone(), vec![lib]).await, vec![a, d, c]);
+    assert_eq!(
+        eval(
+            rock_or_played,
+            SmartSort::PlayCountDesc,
+            None,
+            open.clone(),
+            vec![lib]
+        )
+        .await,
+        vec![a, d, c]
+    );
     // Nested: (artist contains "davis" OR title starts with "clair") AND rating >= 2.
     let nested = SmartRuleGroup {
         match_mode: SmartMatch::All,
-        rules: vec![rule(SmartField::Rating, SmartOperator::Gte, SmartValue::Number(2.0))],
+        rules: vec![rule(
+            SmartField::Rating,
+            SmartOperator::Gte,
+            SmartValue::Number(2.0),
+        )],
         groups: vec![SmartRuleGroup {
             match_mode: SmartMatch::Any,
             rules: vec![
@@ -867,31 +1956,125 @@ async fn run_smart_playlist_suite(pool: &sqlx::PgPool, user: Uuid, other_lib: Uu
             groups: vec![],
         }],
     };
-    assert_eq!(eval(nested, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![d, b]);
+    assert_eq!(
+        eval(nested, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await,
+        vec![d, b]
+    );
     // Negation keeps untagged items; dates and recency.
-    let not_jazz = all(vec![rule(SmartField::Genre, SmartOperator::IsNot, text("jazz"))]);
-    assert_eq!(eval(not_jazz.clone(), SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![c, d, x]);
-    let stale = all(vec![rule(SmartField::LastPlayedDaysAgo, SmartOperator::Gt, SmartValue::Number(30.0))]);
-    assert_eq!(eval(stale, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![d]);
-    let old_adds = all(vec![rule(SmartField::AddedDaysAgo, SmartOperator::Gt, SmartValue::Number(365.0))]);
-    assert_eq!(eval(old_adds, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![a]);
-    let rated = all(vec![rule(SmartField::Rating, SmartOperator::Gte, SmartValue::Number(4.0))]);
-    assert_eq!(eval(rated, SmartSort::RatingDesc, None, open.clone(), vec![lib]).await, vec![a, b]);
+    let not_jazz = all(vec![rule(
+        SmartField::Genre,
+        SmartOperator::IsNot,
+        text("jazz"),
+    )]);
+    assert_eq!(
+        eval(
+            not_jazz.clone(),
+            SmartSort::TitleAsc,
+            None,
+            open.clone(),
+            vec![lib]
+        )
+        .await,
+        vec![c, d, x]
+    );
+    let stale = all(vec![rule(
+        SmartField::LastPlayedDaysAgo,
+        SmartOperator::Gt,
+        SmartValue::Number(30.0),
+    )]);
+    assert_eq!(
+        eval(stale, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await,
+        vec![d]
+    );
+    let old_adds = all(vec![rule(
+        SmartField::AddedDaysAgo,
+        SmartOperator::Gt,
+        SmartValue::Number(365.0),
+    )]);
+    assert_eq!(
+        eval(old_adds, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await,
+        vec![a]
+    );
+    let rated = all(vec![rule(
+        SmartField::Rating,
+        SmartOperator::Gte,
+        SmartValue::Number(4.0),
+    )]);
+    assert_eq!(
+        eval(rated, SmartSort::RatingDesc, None, open.clone(), vec![lib]).await,
+        vec![a, b]
+    );
     // Sort + limit.
-    let short = all(vec![rule(SmartField::DurationMs, SmartOperator::Lt, SmartValue::Number(400_000.0))]);
-    assert_eq!(eval(short, SmartSort::DurationAsc, Some(2), open.clone(), vec![lib]).await, vec![x, d]);
+    let short = all(vec![rule(
+        SmartField::DurationMs,
+        SmartOperator::Lt,
+        SmartValue::Number(400_000.0),
+    )]);
+    assert_eq!(
+        eval(
+            short,
+            SmartSort::DurationAsc,
+            Some(2),
+            open.clone(),
+            vec![lib]
+        )
+        .await,
+        vec![x, d]
+    );
     // `kind` lifts the implicit tracks-only filter.
-    let books = all(vec![rule(SmartField::Kind, SmartOperator::Is, text("audiobook"))]);
-    assert_eq!(eval(books, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await, vec![e]);
-    let wells = all(vec![rule(SmartField::Artist, SmartOperator::Contains, text("wells"))]);
-    assert!(eval(wells, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await.is_empty(), "audiobooks excluded without a kind rule");
+    let books = all(vec![rule(
+        SmartField::Kind,
+        SmartOperator::Is,
+        text("audiobook"),
+    )]);
+    assert_eq!(
+        eval(books, SmartSort::TitleAsc, None, open.clone(), vec![lib]).await,
+        vec![e]
+    );
+    let wells = all(vec![rule(
+        SmartField::Artist,
+        SmartOperator::Contains,
+        text("wells"),
+    )]);
+    assert!(
+        eval(wells, SmartSort::TitleAsc, None, open.clone(), vec![lib])
+            .await
+            .is_empty(),
+        "audiobooks excluded without a kind rule"
+    );
     // Content restrictions and library access are applied in the same query.
-    let kids = profiles::ContentRestrictions { max_content_rating: Some("TV-PG".into()), allow_unrated: true, ..Default::default() };
-    assert_eq!(eval(not_jazz.clone(), SmartSort::TitleAsc, None, kids, vec![lib]).await, vec![c, d]);
-    let strict = profiles::ContentRestrictions { max_content_rating: Some("TV-PG".into()), allow_unrated: false, ..Default::default() };
-    assert!(eval(not_jazz, SmartSort::TitleAsc, None, strict, vec![lib]).await.is_empty(), "unrated items hidden when not allowed");
-    assert!(eval(jazz.clone(), SmartSort::TitleAsc, None, open.clone(), vec![other_lib]).await.is_empty());
-    assert!(eval(jazz, SmartSort::Random, None, open, vec![]).await.is_empty());
+    let kids = profiles::ContentRestrictions {
+        max_content_rating: Some("TV-PG".into()),
+        allow_unrated: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        eval(not_jazz.clone(), SmartSort::TitleAsc, None, kids, vec![lib]).await,
+        vec![c, d]
+    );
+    let strict = profiles::ContentRestrictions {
+        max_content_rating: Some("TV-PG".into()),
+        allow_unrated: false,
+        ..Default::default()
+    };
+    assert!(
+        eval(not_jazz, SmartSort::TitleAsc, None, strict, vec![lib])
+            .await
+            .is_empty(),
+        "unrated items hidden when not allowed"
+    );
+    assert!(eval(
+        jazz.clone(),
+        SmartSort::TitleAsc,
+        None,
+        open.clone(),
+        vec![other_lib]
+    )
+    .await
+    .is_empty());
+    assert!(eval(jazz, SmartSort::Random, None, open, vec![])
+        .await
+        .is_empty());
     let _ = e;
 }
 
@@ -912,7 +2095,9 @@ async fn embedded_postgres_full_lifecycle() {
 #[tokio::test]
 async fn external_postgres_parity_when_configured() {
     // Phase 1/2 acceptance exports PRISM_TEST_EXTERNAL_PG_URL; keep the older name working too.
-    let Ok(url) = std::env::var("PRISM_TEST_EXTERNAL_PG_URL").or_else(|_| std::env::var("PRISM_TEST_EXTERNAL_DATABASE_URL")) else {
+    let Ok(url) = std::env::var("PRISM_TEST_EXTERNAL_PG_URL")
+        .or_else(|_| std::env::var("PRISM_TEST_EXTERNAL_DATABASE_URL"))
+    else {
         eprintln!("external_postgres_parity_when_configured: PRISM_TEST_EXTERNAL_PG_URL not set; skipping");
         return;
     };

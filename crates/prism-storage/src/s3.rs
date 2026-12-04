@@ -102,13 +102,33 @@ impl S3Driver {
     /// Creates the bucket if it doesn't exist yet (useful for MinIO testing/dev setup).
     /// Idempotent under concurrent callers (treats `BucketAlreadyOwnedByYou` / `BucketAlreadyExists` as success).
     pub async fn ensure_bucket(&self) -> Result<()> {
-        if self.client.head_bucket().bucket(&self.bucket).send().await.is_ok() {
+        if self
+            .client
+            .head_bucket()
+            .bucket(&self.bucket)
+            .send()
+            .await
+            .is_ok()
+        {
             return Ok(());
         }
-        match self.client.create_bucket().bucket(&self.bucket).send().await {
+        match self
+            .client
+            .create_bucket()
+            .bucket(&self.bucket)
+            .send()
+            .await
+        {
             Ok(_) => Ok(()),
             Err(e) => {
-                if self.client.head_bucket().bucket(&self.bucket).send().await.is_ok() {
+                if self
+                    .client
+                    .head_bucket()
+                    .bucket(&self.bucket)
+                    .send()
+                    .await
+                    .is_ok()
+                {
                     Ok(())
                 } else {
                     Err(PrismError::Storage(format!("create_bucket failed: {e}")))
@@ -320,7 +340,9 @@ impl StorageDriver for S3Driver {
             .range(range_header)
             .send()
             .await
-            .map_err(|e| PrismError::Storage(format!("S3 get_object range failed for {key}: {e}")))?;
+            .map_err(|e| {
+                PrismError::Storage(format!("S3 get_object range failed for {key}: {e}"))
+            })?;
 
         let collected = resp
             .body
@@ -392,7 +414,9 @@ impl StorageDriver for S3Driver {
             .map_err(|e| PrismError::Storage(format!("S3 create_multipart_upload failed: {e}")))?;
         let s3_upload_id = resp
             .upload_id()
-            .ok_or_else(|| PrismError::Storage("S3 create_multipart_upload returned no upload_id".into()))?
+            .ok_or_else(|| {
+                PrismError::Storage("S3 create_multipart_upload returned no upload_id".into())
+            })?
             .to_string();
         Ok(UploadHandle {
             upload_id: prism_core::new_id().to_string(),
@@ -487,7 +511,9 @@ impl StorageDriver for S3Driver {
             )
             .send()
             .await
-            .map_err(|e| PrismError::Storage(format!("S3 complete_multipart_upload failed: {e}")))?;
+            .map_err(|e| {
+                PrismError::Storage(format!("S3 complete_multipart_upload failed: {e}"))
+            })?;
 
         self.stat(&handle.relative_path).await
     }

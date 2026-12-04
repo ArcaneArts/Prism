@@ -10,8 +10,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use prism_core::WorkerRuntimeConfig;
 use prism_protocol::{
-    AuthResponse, CollectionDetailResponse, CollectionDto, EffectiveRestrictionsDto, MediaItemDetailDto,
-    MediaItemSummaryDto, PlaybackSessionResponse, ProfileDto, ProfileListResponse, WatchHomeResponse,
+    AuthResponse, CollectionDetailResponse, CollectionDto, EffectiveRestrictionsDto,
+    MediaItemDetailDto, MediaItemSummaryDto, PlaybackSessionResponse, ProfileDto,
+    ProfileListResponse, WatchHomeResponse,
 };
 use prism_worker_lib::PrismWorkerHandle;
 use reqwest::Method;
@@ -26,14 +27,29 @@ struct Api {
 }
 
 impl Api {
-    async fn call(&self, method: Method, token: &str, path: &str, body: Option<Value>) -> reqwest::Response {
-        let mut req = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token);
+    async fn call(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> reqwest::Response {
+        let mut req = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(token);
         if let Some(b) = body {
             req = req.json(&b);
         }
         req.send().await.unwrap()
     }
-    async fn ok<T: serde::de::DeserializeOwned>(&self, method: Method, token: &str, path: &str, body: Option<Value>) -> T {
+    async fn ok<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> T {
         let res = self.call(method, token, path, body).await;
         let status = res.status();
         let text = res.text().await.unwrap();
@@ -55,7 +71,10 @@ where
         if let Some(v) = f().await {
             return v;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -133,16 +152,38 @@ async fn start_mock_tmdb() -> String {
 fn make_video(path: &Path, size: &str, bitrate: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let out = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i"])
-        .arg(format!("testsrc2=size={size}:rate=25:duration=3,noise=alls=60:allf=t"))
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
+        .arg(format!(
+            "testsrc2=size={size}:rate=25:duration=3,noise=alls=60:allf=t"
+        ))
         .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=3"])
-        .args(["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8"])
+        .args([
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+        ])
         .args(["-b:v", bitrate, "-minrate", bitrate, "-maxrate", bitrate])
         .args(["-c:a", "libopus", "-b:a", "48k", "-shortest"])
         .arg(path)
         .output()
         .unwrap();
-    assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "ffmpeg: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn web_caps() -> Value {
@@ -165,10 +206,26 @@ fn titles(items: &[MediaItemSummaryDto]) -> Vec<String> {
 async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work() {
     let media = tempfile::tempdir().unwrap();
     let movies = media.path().join("Movies");
-    make_video(&movies.join("Sunny Hills (2020)/Sunny Hills (2020) - 1080p.webm"), "640x360", "2M");
-    make_video(&movies.join("Sunny Hills (2020)/Sunny Hills (2020) - 480p.webm"), "160x90", "60k");
-    make_video(&movies.join("Sunny Hills 2 (2022)/Sunny Hills 2 (2022).webm"), "160x90", "60k");
-    make_video(&movies.join("Night Terror (2021)/Night Terror (2021).webm"), "160x90", "60k");
+    make_video(
+        &movies.join("Sunny Hills (2020)/Sunny Hills (2020) - 1080p.webm"),
+        "640x360",
+        "2M",
+    );
+    make_video(
+        &movies.join("Sunny Hills (2020)/Sunny Hills (2020) - 480p.webm"),
+        "160x90",
+        "60k",
+    );
+    make_video(
+        &movies.join("Sunny Hills 2 (2022)/Sunny Hills 2 (2022).webm"),
+        "160x90",
+        "60k",
+    );
+    make_video(
+        &movies.join("Night Terror (2021)/Night Terror (2021).webm"),
+        "160x90",
+        "60k",
+    );
     let show = media.path().join("TV/Dark Show/Season 01");
     make_video(&show.join("Dark Show - S01E01.webm"), "160x90", "60k");
     std::fs::write(
@@ -192,7 +249,10 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
     )
     .await
     .unwrap();
-    let api = Api { http: reqwest::Client::new(), base: format!("http://{}", handle.local_addr) };
+    let api = Api {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", handle.local_addr),
+    };
     let alice: AuthResponse = api
         .http
         .post(format!("{}/api/v1/auth/bootstrap", api.base))
@@ -204,8 +264,13 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         .await
         .unwrap();
     let a = alice.access_token.clone();
-    api.ok::<Value>(Method::PUT, &a, "/api/v1/admin/settings/providers", Some(json!({"tmdb_configured": true, "tmdb_api_key": "mock"})))
-        .await;
+    api.ok::<Value>(
+        Method::PUT,
+        &a,
+        "/api/v1/admin/settings/providers",
+        Some(json!({"tmdb_configured": true, "tmdb_api_key": "mock"})),
+    )
+    .await;
     let bob_user: Value = api
         .ok(Method::POST, &a, "/api/v1/admin/users", Some(json!({"username": "bob", "display_name": "Bob", "password": "bob-password", "is_admin": false})))
         .await;
@@ -244,74 +309,215 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
 
     // Ingestion: the two Sunny Hills files merge into one two-version movie; the TMDB
     // collection groups both Sunny Hills films; certifications come from TMDB (US preferred).
-    let movies_list: Vec<MediaItemSummaryDto> = wait_for("3 movies + merged versions", 90, || async {
-        let m: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=movie"), None).await;
-        (titles(&m) == ["Night Terror", "Sunny Hills", "Sunny Hills 2"]).then_some(m)
-    })
-    .await;
+    let movies_list: Vec<MediaItemSummaryDto> =
+        wait_for("3 movies + merged versions", 90, || async {
+            let m: Vec<MediaItemSummaryDto> = api
+                .ok(
+                    Method::GET,
+                    &a,
+                    &format!("/api/v1/libraries/{lib_id}/items?kind=movie"),
+                    None,
+                )
+                .await;
+            (titles(&m) == ["Night Terror", "Sunny Hills", "Sunny Hills 2"]).then_some(m)
+        })
+        .await;
     let by = |t: &str| movies_list.iter().find(|m| m.title == t).unwrap().id;
     let (sunny, sunny2, night) = (by("Sunny Hills"), by("Sunny Hills 2"), by("Night Terror"));
     let detail: MediaItemDetailDto = wait_for("two versions on Sunny Hills", 30, || async {
-        let d: MediaItemDetailDto = api.ok(Method::GET, &a, &format!("/api/v1/items/{sunny}"), None).await;
+        let d: MediaItemDetailDto = api
+            .ok(Method::GET, &a, &format!("/api/v1/items/{sunny}"), None)
+            .await;
         (d.files.len() == 2 && d.files.iter().all(|f| f.version_label.is_some())).then_some(d)
     })
     .await;
-    let mut labels: Vec<String> = detail.files.iter().map(|f| f.version_label.clone().unwrap()).collect();
+    let mut labels: Vec<String> = detail
+        .files
+        .iter()
+        .map(|f| f.version_label.clone().unwrap())
+        .collect();
     labels.sort();
     assert_eq!(labels, ["1080p", "480p"]);
-    let hi = detail.files.iter().find(|f| f.version_label.as_deref() == Some("1080p")).unwrap().id;
-    let lo = detail.files.iter().find(|f| f.version_label.as_deref() == Some("480p")).unwrap().id;
-    let night_detail: MediaItemDetailDto = api.ok(Method::GET, &a, &format!("/api/v1/items/{night}"), None).await;
+    let hi = detail
+        .files
+        .iter()
+        .find(|f| f.version_label.as_deref() == Some("1080p"))
+        .unwrap()
+        .id;
+    let lo = detail
+        .files
+        .iter()
+        .find(|f| f.version_label.as_deref() == Some("480p"))
+        .unwrap()
+        .id;
+    let night_detail: MediaItemDetailDto = api
+        .ok(Method::GET, &a, &format!("/api/v1/items/{night}"), None)
+        .await;
     let night_file = night_detail.files[0].id;
     let series: MediaItemSummaryDto = wait_for("Dark Show series", 60, || async {
-        let s: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=series"), None).await;
+        let s: Vec<MediaItemSummaryDto> = api
+            .ok(
+                Method::GET,
+                &a,
+                &format!("/api/v1/libraries/{lib_id}/items?kind=series"),
+                None,
+            )
+            .await;
         s.into_iter().next()
     })
     .await;
     let episode: MediaItemSummaryDto = wait_for("Dark Show episode", 60, || async {
-        let e: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=episode"), None).await;
+        let e: Vec<MediaItemSummaryDto> = api
+            .ok(
+                Method::GET,
+                &a,
+                &format!("/api/v1/libraries/{lib_id}/items?kind=episode"),
+                None,
+            )
+            .await;
         e.into_iter().next()
     })
     .await;
     let collection: CollectionDto = wait_for("TMDB collection", 30, || async {
         let home: WatchHomeResponse = api.ok(Method::GET, &a, "/api/v1/watch/home", None).await;
-        home.collections.into_iter().find(|c| c.kind == "tmdb" && c.item_count == 2)
+        home.collections
+            .into_iter()
+            .find(|c| c.kind == "tmdb" && c.item_count == 2)
     })
     .await;
     assert_eq!(collection.name, "Sunny Hills Collection");
     assert_eq!(collection.tmdb_collection_id.as_deref(), Some("9900"));
-    let coll: CollectionDetailResponse = api.ok(Method::GET, &a, &format!("/api/v1/collections/{}", collection.id), None).await;
+    let coll: CollectionDetailResponse = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/collections/{}", collection.id),
+            None,
+        )
+        .await;
     assert_eq!(titles(&coll.items), ["Sunny Hills", "Sunny Hills 2"]);
 
     // Manual collections: admin-created ones are shared, other users' are private.
     let picks: CollectionDetailResponse = api
-        .ok(Method::POST, &a, "/api/v1/collections", Some(json!({"name": "Alice Picks", "overview": null, "item_ids": [night, sunny]})))
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/collections",
+            Some(json!({"name": "Alice Picks", "overview": null, "item_ids": [night, sunny]})),
+        )
         .await;
     let bob_private: CollectionDetailResponse = api
-        .ok(Method::POST, &b, "/api/v1/collections", Some(json!({"name": "Bob Private", "overview": null, "item_ids": [sunny2]})))
+        .ok(
+            Method::POST,
+            &b,
+            "/api/v1/collections",
+            Some(json!({"name": "Bob Private", "overview": null, "item_ids": [sunny2]})),
+        )
         .await;
     let bob_sees: Vec<CollectionDto> = api.ok(Method::GET, &b, "/api/v1/collections", None).await;
     let mut names: Vec<&str> = bob_sees.iter().map(|c| c.name.as_str()).collect();
     names.sort();
-    assert_eq!(names, ["Alice Picks", "Bob Private", "Sunny Hills Collection"]);
+    assert_eq!(
+        names,
+        ["Alice Picks", "Bob Private", "Sunny Hills Collection"]
+    );
     let alice_sees: Vec<CollectionDto> = api.ok(Method::GET, &a, "/api/v1/collections", None).await;
-    assert!(!alice_sees.iter().any(|c| c.name == "Bob Private"), "private collection leaked");
-    assert_eq!(api.status(Method::GET, &a, &format!("/api/v1/collections/{}", bob_private.collection.id), None).await, 404);
-    assert_eq!(api.status(Method::PUT, &b, &format!("/api/v1/collections/{}", picks.collection.id), Some(json!({"name": "Mine", "overview": null, "item_ids": []}))).await, 403);
-    assert_eq!(api.status(Method::DELETE, &b, &format!("/api/v1/collections/{}", collection.id), None).await, 403);
-    assert_eq!(api.status(Method::POST, &b, "/api/v1/collections", Some(json!({"name": "  ", "overview": null, "item_ids": []}))).await, 400);
+    assert!(
+        !alice_sees.iter().any(|c| c.name == "Bob Private"),
+        "private collection leaked"
+    );
+    assert_eq!(
+        api.status(
+            Method::GET,
+            &a,
+            &format!("/api/v1/collections/{}", bob_private.collection.id),
+            None
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        api.status(
+            Method::PUT,
+            &b,
+            &format!("/api/v1/collections/{}", picks.collection.id),
+            Some(json!({"name": "Mine", "overview": null, "item_ids": []}))
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &b,
+            &format!("/api/v1/collections/{}", collection.id),
+            None
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &b,
+            "/api/v1/collections",
+            Some(json!({"name": "  ", "overview": null, "item_ids": []}))
+        )
+        .await,
+        400
+    );
     let renamed: CollectionDetailResponse = api
-        .ok(Method::PUT, &b, &format!("/api/v1/collections/{}", bob_private.collection.id), Some(json!({"name": "Bob Faves", "overview": "mine", "item_ids": [sunny]})))
+        .ok(
+            Method::PUT,
+            &b,
+            &format!("/api/v1/collections/{}", bob_private.collection.id),
+            Some(json!({"name": "Bob Faves", "overview": "mine", "item_ids": [sunny]})),
+        )
         .await;
-    assert_eq!((renamed.collection.name.as_str(), renamed.items.len()), ("Bob Faves", 2));
-    assert_eq!(api.status(Method::DELETE, &b, &format!("/api/v1/collections/{}/items/{sunny}", bob_private.collection.id), None).await, 204);
-    assert_eq!(api.status(Method::DELETE, &b, &format!("/api/v1/collections/{}", bob_private.collection.id), None).await, 204);
+    assert_eq!(
+        (renamed.collection.name.as_str(), renamed.items.len()),
+        ("Bob Faves", 2)
+    );
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &b,
+            &format!(
+                "/api/v1/collections/{}/items/{sunny}",
+                bob_private.collection.id
+            ),
+            None
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &b,
+            &format!("/api/v1/collections/{}", bob_private.collection.id),
+            None
+        )
+        .await,
+        204
+    );
 
     // Version switcher: each version can be requested explicitly.
     for (file, expect_hls) in [(lo, false), (hi, false)] {
-        let s: PlaybackSessionResponse = api.ok(Method::POST, &a, "/api/v1/playback/session", Some(session_req(sunny, Some(file)))).await;
+        let s: PlaybackSessionResponse = api
+            .ok(
+                Method::POST,
+                &a,
+                "/api/v1/playback/session",
+                Some(session_req(sunny, Some(file))),
+            )
+            .await;
         assert_eq!(s.media_file_id, file);
-        assert_eq!(format!("{:?}", s.delivery) == "WorkerHls", expect_hls, "{s:?}");
+        assert_eq!(
+            format!("{:?}", s.delivery) == "WorkerHls",
+            expect_hls,
+            "{s:?}"
+        );
     }
 
     // A watch party Alice hosts on the R-rated film, joinable by invite code.
@@ -344,33 +550,101 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         .await;
     assert!(teen.has_pin);
     // Other users cannot see or select Alice's profiles.
-    let bob_profiles: ProfileListResponse = api.ok(Method::GET, &b, "/api/v1/me/profiles", None).await;
+    let bob_profiles: ProfileListResponse =
+        api.ok(Method::GET, &b, "/api/v1/me/profiles", None).await;
     assert!(bob_profiles.profiles.is_empty());
-    assert_eq!(api.status(Method::POST, &b, "/api/v1/me/profiles/select", Some(json!({"profile_id": kiddo.id, "pin": null}))).await, 404);
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &b,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": kiddo.id, "pin": null}))
+        )
+        .await,
+        404
+    );
 
     // Switch this session to the kids profile (no PIN on it).
-    let sel: ProfileListResponse = api.ok(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": kiddo.id, "pin": null}))).await;
+    let sel: ProfileListResponse = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": kiddo.id, "pin": null})),
+        )
+        .await;
     assert_eq!(sel.active_profile_id, Some(kiddo.id));
-    let r: EffectiveRestrictionsDto = api.ok(Method::GET, &a, "/api/v1/me/restrictions", None).await;
-    assert_eq!((r.max_content_rating.as_deref(), r.allow_unrated, r.max_bitrate_bps), (Some("PG"), false, Some(500_000)));
+    let r: EffectiveRestrictionsDto = api
+        .ok(Method::GET, &a, "/api/v1/me/restrictions", None)
+        .await;
+    assert_eq!(
+        (
+            r.max_content_rating.as_deref(),
+            r.allow_unrated,
+            r.max_bitrate_bps
+        ),
+        (Some("PG"), false, Some(500_000))
+    );
 
     // Listing / search / home rows / children / collections only show allowed titles.
-    let kid_movies: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=movie"), None).await;
+    let kid_movies: Vec<MediaItemSummaryDto> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/libraries/{lib_id}/items?kind=movie"),
+            None,
+        )
+        .await;
     assert_eq!(titles(&kid_movies), ["Sunny Hills", "Sunny Hills 2"]);
-    let kid_all: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items"), None).await;
-    assert!(kid_all.iter().all(|i| i.id != night && i.id != series.id && i.id != episode.id), "{:?}", titles(&kid_all));
-    let found: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, "/api/v1/search?q=night", None).await;
+    let kid_all: Vec<MediaItemSummaryDto> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/libraries/{lib_id}/items"),
+            None,
+        )
+        .await;
+    assert!(
+        kid_all
+            .iter()
+            .all(|i| i.id != night && i.id != series.id && i.id != episode.id),
+        "{:?}",
+        titles(&kid_all)
+    );
+    let found: Vec<MediaItemSummaryDto> = api
+        .ok(Method::GET, &a, "/api/v1/search?q=night", None)
+        .await;
     assert!(found.is_empty(), "search leaked {:?}", titles(&found));
-    let found: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, "/api/v1/search?q=dark", None).await;
+    let found: Vec<MediaItemSummaryDto> =
+        api.ok(Method::GET, &a, "/api/v1/search?q=dark", None).await;
     assert!(found.is_empty(), "search leaked {:?}", titles(&found));
-    let found: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, "/api/v1/search?q=sunny", None).await;
+    let found: Vec<MediaItemSummaryDto> = api
+        .ok(Method::GET, &a, "/api/v1/search?q=sunny", None)
+        .await;
     assert_eq!(titles(&found), ["Sunny Hills", "Sunny Hills 2"]);
     let home: WatchHomeResponse = api.ok(Method::GET, &a, "/api/v1/watch/home", None).await;
-    assert_eq!(titles(&home.recent_movies), ["Sunny Hills", "Sunny Hills 2"]);
+    assert_eq!(
+        titles(&home.recent_movies),
+        ["Sunny Hills", "Sunny Hills 2"]
+    );
     assert!(home.recent_series.is_empty() && home.pending_count == 0);
-    let kid_collections: Vec<(String, i64)> = home.collections.iter().map(|c| (c.name.clone(), c.item_count)).collect();
-    assert!(kid_collections.contains(&("Alice Picks".to_string(), 1)), "{kid_collections:?}");
-    let picks_kid: CollectionDetailResponse = api.ok(Method::GET, &a, &format!("/api/v1/collections/{}", picks.collection.id), None).await;
+    let kid_collections: Vec<(String, i64)> = home
+        .collections
+        .iter()
+        .map(|c| (c.name.clone(), c.item_count))
+        .collect();
+    assert!(
+        kid_collections.contains(&("Alice Picks".to_string(), 1)),
+        "{kid_collections:?}"
+    );
+    let picks_kid: CollectionDetailResponse = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/collections/{}", picks.collection.id),
+            None,
+        )
+        .await;
     assert_eq!(titles(&picks_kid.items), ["Sunny Hills"]);
     let pending: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
     assert!(pending.is_empty());
@@ -380,39 +654,121 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         (Method::GET, format!("/api/v1/items/{night}"), None),
         (Method::GET, format!("/api/v1/items/{}", series.id), None),
         (Method::GET, format!("/api/v1/items/{}", episode.id), None),
-        (Method::GET, format!("/api/v1/items/{}/children", series.id), None),
+        (
+            Method::GET,
+            format!("/api/v1/items/{}/children", series.id),
+            None,
+        ),
         (Method::GET, format!("/api/v1/stream/{night_file}"), None),
-        (Method::POST, "/api/v1/playback/session".to_string(), Some(session_req(night, None))),
-        (Method::POST, "/api/v1/playback/session".to_string(), Some(session_req(episode.id, None))),
-        (Method::PUT, format!("/api/v1/progress/{night}"), Some(json!({"position_ms": 1000, "percent_complete": 0.1}))),
+        (
+            Method::POST,
+            "/api/v1/playback/session".to_string(),
+            Some(session_req(night, None)),
+        ),
+        (
+            Method::POST,
+            "/api/v1/playback/session".to_string(),
+            Some(session_req(episode.id, None)),
+        ),
+        (
+            Method::PUT,
+            format!("/api/v1/progress/{night}"),
+            Some(json!({"position_ms": 1000, "percent_complete": 0.1})),
+        ),
         (Method::GET, format!("/api/v1/items/{night}/markers"), None),
-        (Method::GET, format!("/api/v1/items/{night}/annotations"), None),
+        (
+            Method::GET,
+            format!("/api/v1/items/{night}/annotations"),
+            None,
+        ),
     ] {
         let st = api.status(method.clone(), &a, &path, body).await;
-        assert_eq!(st, 404, "{method} {path} must be hidden from the kids profile");
+        assert_eq!(
+            st, 404,
+            "{method} {path} must be hidden from the kids profile"
+        );
     }
     for (method, path, body) in [
-        (Method::POST, "/api/v1/watch-party".to_string(), Some(json!({"item_id": night, "media_file_id": null, "name": null, "control_mode": "open", "start_position_ms": 0}))),
-        (Method::POST, "/api/v1/watch-party/join".to_string(), Some(json!({"invite_code": invite}))),
+        (
+            Method::POST,
+            "/api/v1/watch-party".to_string(),
+            Some(
+                json!({"item_id": night, "media_file_id": null, "name": null, "control_mode": "open", "start_position_ms": 0}),
+            ),
+        ),
+        (
+            Method::POST,
+            "/api/v1/watch-party/join".to_string(),
+            Some(json!({"invite_code": invite})),
+        ),
     ] {
         let st = api.status(method.clone(), &a, &path, body).await;
-        assert_eq!(st, 403, "{method} {path} must be refused for the kids profile");
+        assert_eq!(
+            st, 403,
+            "{method} {path} must be refused for the kids profile"
+        );
     }
 
     // Allowed titles play, with the profile's bitrate cap forcing a transcode of the 2 Mbps version.
-    let lo_session: PlaybackSessionResponse = api.ok(Method::POST, &a, "/api/v1/playback/session", Some(session_req(sunny, Some(lo)))).await;
-    assert_eq!(format!("{:?}", lo_session.delivery), "WorkerStream", "{lo_session:?}");
-    let hi_session: PlaybackSessionResponse = api.ok(Method::POST, &a, "/api/v1/playback/session", Some(session_req(sunny, Some(hi)))).await;
-    assert_eq!(format!("{:?}", hi_session.delivery), "WorkerHls", "{hi_session:?}");
-    assert!(hi_session.decision_reason.contains("500 kbps bitrate cap"), "{}", hi_session.decision_reason);
-    let st = api.status(Method::DELETE, &a, &format!("/api/v1/transcode/{}", hi_session.session_id), None).await;
+    let lo_session: PlaybackSessionResponse = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/playback/session",
+            Some(session_req(sunny, Some(lo))),
+        )
+        .await;
+    assert_eq!(
+        format!("{:?}", lo_session.delivery),
+        "WorkerStream",
+        "{lo_session:?}"
+    );
+    let hi_session: PlaybackSessionResponse = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/playback/session",
+            Some(session_req(sunny, Some(hi))),
+        )
+        .await;
+    assert_eq!(
+        format!("{:?}", hi_session.delivery),
+        "WorkerHls",
+        "{hi_session:?}"
+    );
+    assert!(
+        hi_session.decision_reason.contains("500 kbps bitrate cap"),
+        "{}",
+        hi_session.decision_reason
+    );
+    let st = api
+        .status(
+            Method::DELETE,
+            &a,
+            &format!("/api/v1/transcode/{}", hi_session.session_id),
+            None,
+        )
+        .await;
     assert!((200..300).contains(&st), "stop transcode: {st}");
 
     // Sub-profiles cannot administer the worker, manage profiles, or edit collections.
-    assert_eq!(api.status(Method::GET, &a, "/api/v1/admin/users", None).await, 403);
+    assert_eq!(
+        api.status(Method::GET, &a, "/api/v1/admin/users", None)
+            .await,
+        403
+    );
     assert_eq!(api.status(Method::POST, &a, "/api/v1/me/profiles", Some(json!({"name": "Sneaky", "avatar": null, "is_kids": false, "max_content_rating": null, "allow_unrated": null, "max_bitrate_bps": null, "pin": null}))).await, 403);
     assert_eq!(api.status(Method::PUT, &a, &format!("/api/v1/me/profiles/{}", kiddo.id), Some(json!({"name": "Kiddo", "avatar": null, "is_kids": false, "max_content_rating": null, "allow_unrated": true, "max_bitrate_bps": null, "pin": null}))).await, 403);
-    assert_eq!(api.status(Method::DELETE, &a, &format!("/api/v1/collections/{}", picks.collection.id), None).await, 403);
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &a,
+            &format!("/api/v1/collections/{}", picks.collection.id),
+            None
+        )
+        .await,
+        403
+    );
 
     // The profile survives token refresh.
     let refreshed: AuthResponse = api
@@ -426,29 +782,125 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         .await
         .unwrap();
     let a = refreshed.access_token.clone();
-    let r: EffectiveRestrictionsDto = api.ok(Method::GET, &a, "/api/v1/me/restrictions", None).await;
+    let r: EffectiveRestrictionsDto = api
+        .ok(Method::GET, &a, "/api/v1/me/restrictions", None)
+        .await;
     assert_eq!(r.profile_id, Some(kiddo.id));
 
     // Leaving the kids profile needs the target's PIN or the account password.
-    assert_eq!(api.status(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": null, "pin": null}))).await, 403);
-    assert_eq!(api.status(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": null, "pin": null, "password": "wrong"}))).await, 403);
-    assert_eq!(api.status(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": teen.id, "pin": "0000"}))).await, 403);
-    let sel: ProfileListResponse = api.ok(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": teen.id, "pin": "4321"}))).await;
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": null, "pin": null}))
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": null, "pin": null, "password": "wrong"}))
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": teen.id, "pin": "0000"}))
+        )
+        .await,
+        403
+    );
+    let sel: ProfileListResponse = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": teen.id, "pin": "4321"})),
+        )
+        .await;
     assert_eq!(sel.active_profile_id, Some(teen.id));
-    let teen_movies: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=movie"), None).await;
-    assert_eq!(titles(&teen_movies), ["Sunny Hills", "Sunny Hills 2"], "PG-13 ceiling still hides R");
-    let sel: ProfileListResponse = api.ok(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": null, "pin": null, "password": PASSWORD}))).await;
+    let teen_movies: Vec<MediaItemSummaryDto> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/libraries/{lib_id}/items?kind=movie"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        titles(&teen_movies),
+        ["Sunny Hills", "Sunny Hills 2"],
+        "PG-13 ceiling still hides R"
+    );
+    let sel: ProfileListResponse = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": null, "pin": null, "password": PASSWORD})),
+        )
+        .await;
     assert_eq!(sel.active_profile_id, None);
-    let all_movies: Vec<MediaItemSummaryDto> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=movie"), None).await;
-    assert_eq!(titles(&all_movies), ["Night Terror", "Sunny Hills", "Sunny Hills 2"]);
-    let ep: MediaItemDetailDto = api.ok(Method::GET, &a, &format!("/api/v1/items/{}", episode.id), None).await;
+    let all_movies: Vec<MediaItemSummaryDto> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/libraries/{lib_id}/items?kind=movie"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        titles(&all_movies),
+        ["Night Terror", "Sunny Hills", "Sunny Hills 2"]
+    );
+    let ep: MediaItemDetailDto = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/items/{}", episode.id),
+            None,
+        )
+        .await;
     assert_eq!(ep.summary.title, "Pilot");
 
     // Main profile: switching into a PIN-protected profile without its PIN fails; profiles can be deleted.
-    assert_eq!(api.status(Method::POST, &a, "/api/v1/me/profiles/select", Some(json!({"profile_id": teen.id, "pin": null}))).await, 403);
-    assert_eq!(api.status(Method::DELETE, &a, &format!("/api/v1/me/profiles/{}", teen.id), None).await, 204);
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": teen.id, "pin": null}))
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &a,
+            &format!("/api/v1/me/profiles/{}", teen.id),
+            None
+        )
+        .await,
+        204
+    );
     let listed: ProfileListResponse = api.ok(Method::GET, &a, "/api/v1/me/profiles", None).await;
-    assert_eq!(listed.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Kiddo"]);
+    assert_eq!(
+        listed
+            .profiles
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Kiddo"]
+    );
 
     handle.shutdown().await;
 }

@@ -8,7 +8,10 @@ fn main() {
         std::process::exit(2);
     };
     match prism_media::chromaprint_file(std::path::Path::new(&path)) {
-        Ok(fp) => println!("{}", serde_json::json!({ "duration": fp.duration_secs, "fingerprint": fp.encoded })),
+        Ok(fp) => println!(
+            "{}",
+            serde_json::json!({ "duration": fp.duration_secs, "fingerprint": fp.encoded })
+        ),
         Err(e) => {
             eprintln!("prism-fpcalc: {e}");
             std::process::exit(1);

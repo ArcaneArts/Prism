@@ -144,10 +144,19 @@ pub fn spawn_relay_publisher(
 }
 
 async fn load_enabled_relay_config(state: &WorkerState) -> Option<(String, String)> {
-    let cfg = worker_repo::get_worker_config(state.db.pool()).await.ok()??;
+    let cfg = worker_repo::get_worker_config(state.db.pool())
+        .await
+        .ok()??;
     let val = cfg.relay_config?;
-    let enabled = val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-    let url = val.get("relay_url").and_then(|v| v.as_str())?.trim().to_string();
+    let enabled = val
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let url = val
+        .get("relay_url")
+        .and_then(|v| v.as_str())?
+        .trim()
+        .to_string();
     let secret = val
         .get("worker_secret")
         .and_then(|v| v.as_str())?

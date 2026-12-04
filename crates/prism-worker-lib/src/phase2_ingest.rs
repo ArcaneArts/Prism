@@ -150,7 +150,9 @@ pub async fn ingest_local_audio_object(
                 .bind(library_id)
                 .fetch_optional(state.db.pool())
                 .await
-                .map_err(|e| PrismError::Database(format!("lookup library content_type failed: {e}")))?;
+                .map_err(|e| {
+                    PrismError::Database(format!("lookup library content_type failed: {e}"))
+                })?;
         let cls = classify_owned_media(
             &obj.relative_path,
             DetectedKind::Audio,
@@ -169,10 +171,7 @@ pub async fn ingest_local_audio_object(
                     .clone()
                     .or_else(|| scan.album_artist.clone())
                     .unwrap_or_else(|| "Unknown Artist".into());
-                let album_artist = scan
-                    .album_artist
-                    .clone()
-                    .unwrap_or_else(|| artist.clone());
+                let album_artist = scan.album_artist.clone().unwrap_or_else(|| artist.clone());
                 let album_name = scan.album.clone().unwrap_or_else(|| {
                     Path::new(&obj.relative_path)
                         .parent()
@@ -217,7 +216,9 @@ pub async fn ingest_local_audio_object(
                 .bind(poster_id)
                 .execute(state.db.pool())
                 .await
-                .map_err(|e| PrismError::Database(format!("update music track item failed: {e}")))?;
+                .map_err(|e| {
+                    PrismError::Database(format!("update music track item failed: {e}"))
+                })?;
 
                 phase2_repo::upsert_music_track_details(
                     state.db.pool(),
@@ -298,7 +299,9 @@ pub async fn ingest_local_audio_object(
                     .bind(&folder_key)
                     .fetch_optional(state.db.pool())
                     .await
-                    .map_err(|e| PrismError::Database(format!("lookup folder audiobook failed: {e}")))?;
+                    .map_err(|e| {
+                        PrismError::Database(format!("lookup folder audiobook failed: {e}"))
+                    })?;
 
                     let book_id = if let Some(existing_id) = existing_book_id {
                         if existing_id != item_id {
@@ -317,7 +320,9 @@ pub async fn ingest_local_audio_object(
                             .bind(item_id)
                             .execute(state.db.pool())
                             .await
-                            .map_err(|e| PrismError::Database(format!("relink audiobook part failed: {e}")))?;
+                            .map_err(|e| {
+                                PrismError::Database(format!("relink audiobook part failed: {e}"))
+                            })?;
                             let _ = sqlx::query("DELETE FROM media_items WHERE id = $1")
                                 .bind(item_id)
                                 .execute(state.db.pool())
@@ -351,7 +356,9 @@ pub async fn ingest_local_audio_object(
                         .bind(poster_id)
                         .execute(state.db.pool())
                         .await
-                        .map_err(|e| PrismError::Database(format!("promote folder audiobook failed: {e}")))?;
+                        .map_err(|e| {
+                            PrismError::Database(format!("promote folder audiobook failed: {e}"))
+                        })?;
                         sqlx::query(
                             "UPDATE media_files SET role = $2, part_index = COALESCE($3, 1) WHERE source_object_id = $1 AND item_id = $4",
                         )
@@ -379,7 +386,9 @@ pub async fn ingest_local_audio_object(
                     .bind(book_id)
                     .fetch_all(state.db.pool())
                     .await
-                    .map_err(|e| PrismError::Database(format!("list audiobook parts failed: {e}")))?;
+                    .map_err(|e| {
+                        PrismError::Database(format!("list audiobook parts failed: {e}"))
+                    })?;
 
                     // Store this file's duration inside probe_data so multi-file rebuild sees accurate durations
                     if let Some(dur) = scan.duration_ms {
@@ -412,10 +421,13 @@ pub async fn ingest_local_audio_object(
                     .bind(book_id)
                     .fetch_all(state.db.pool())
                     .await
-                    .map_err(|e| PrismError::Database(format!("list refreshed audiobook parts failed: {e}")))?;
+                    .map_err(|e| {
+                        PrismError::Database(format!("list refreshed audiobook parts failed: {e}"))
+                    })?;
 
                     let mut cursor = 0i64;
-                    let mut chapters = Vec::with_capacity(refreshed.len().max(attached_files.len()));
+                    let mut chapters =
+                        Vec::with_capacity(refreshed.len().max(attached_files.len()));
                     for (idx, (mf_id, fname, ch_title, dur)) in refreshed.into_iter().enumerate() {
                         let d = dur.max(0);
                         let title = ch_title.unwrap_or_else(|| {
@@ -436,13 +448,18 @@ pub async fn ingest_local_audio_object(
                         cursor += d;
                     }
                     let total_ch = chapters.len() as i32;
-                    phase2_repo::replace_media_chapters(state.db.pool(), book_id, &chapters).await?;
-                    sqlx::query("UPDATE media_items SET duration_ms = $2, updated_at = NOW() WHERE id = $1")
-                        .bind(book_id)
-                        .bind(cursor)
-                        .execute(state.db.pool())
-                        .await
-                        .map_err(|e| PrismError::Database(format!("update audiobook duration failed: {e}")))?;
+                    phase2_repo::replace_media_chapters(state.db.pool(), book_id, &chapters)
+                        .await?;
+                    sqlx::query(
+                        "UPDATE media_items SET duration_ms = $2, updated_at = NOW() WHERE id = $1",
+                    )
+                    .bind(book_id)
+                    .bind(cursor)
+                    .execute(state.db.pool())
+                    .await
+                    .map_err(|e| {
+                        PrismError::Database(format!("update audiobook duration failed: {e}"))
+                    })?;
                     phase2_repo::upsert_audiobook_details(
                         state.db.pool(),
                         book_id,
@@ -490,7 +507,9 @@ pub async fn ingest_local_audio_object(
                     .bind(poster_id)
                     .execute(state.db.pool())
                     .await
-                    .map_err(|e| PrismError::Database(format!("update single-file audiobook failed: {e}")))?;
+                    .map_err(|e| {
+                        PrismError::Database(format!("update single-file audiobook failed: {e}"))
+                    })?;
 
                     let dur = scan.duration_ms.unwrap_or(0);
                     let chapters = vec![phase2_repo::ChapterInput {
@@ -501,7 +520,8 @@ pub async fn ingest_local_audio_object(
                         end_ms: dur,
                         file_offset_ms: 0,
                     }];
-                    phase2_repo::replace_media_chapters(state.db.pool(), item_id, &chapters).await?;
+                    phase2_repo::replace_media_chapters(state.db.pool(), item_id, &chapters)
+                        .await?;
                     phase2_repo::upsert_audiobook_details(
                         state.db.pool(),
                         item_id,
@@ -619,7 +639,9 @@ pub async fn ingest_video_podcast_if_applicable(
                 .bind(library_id)
                 .fetch_optional(state.db.pool())
                 .await
-                .map_err(|e| PrismError::Database(format!("lookup library content_type failed: {e}")))?;
+                .map_err(|e| {
+                    PrismError::Database(format!("lookup library content_type failed: {e}"))
+                })?;
         let cls = classify_owned_media(
             &obj.relative_path,
             DetectedKind::Video,

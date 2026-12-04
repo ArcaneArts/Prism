@@ -23,7 +23,8 @@ pub struct UserProfileRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const PROFILE_COLS: &str = "id, user_id, name, avatar, is_kids, max_content_rating, allow_unrated, \
+const PROFILE_COLS: &str =
+    "id, user_id, name, avatar, is_kids, max_content_rating, allow_unrated, \
     max_bitrate_bps, pin_hash, preferences, created_at, updated_at";
 
 #[derive(Debug, Clone, Default)]
@@ -48,7 +49,10 @@ pub struct ContentRestrictions {
 
 impl ContentRestrictions {
     pub fn unrestricted() -> Self {
-        Self { allow_unrated: true, ..Default::default() }
+        Self {
+            allow_unrated: true,
+            ..Default::default()
+        }
     }
 
     pub fn is_restricted(&self) -> bool {
@@ -57,15 +61,26 @@ impl ContentRestrictions {
 
     /// SQL rank ceiling for `prism_rating_rank(...)` comparisons (`None` = no ceiling).
     pub fn max_rank(&self) -> Option<i32> {
-        self.max_content_rating.as_deref().map(|r| prism_core::rating::rating_rank(Some(r)))
+        self.max_content_rating
+            .as_deref()
+            .map(|r| prism_core::rating::rating_rank(Some(r)))
     }
 
     pub fn allows(&self, effective_rating: Option<&str>) -> bool {
-        prism_core::rating::rating_allowed(effective_rating, self.max_content_rating.as_deref(), self.allow_unrated)
+        prism_core::rating::rating_allowed(
+            effective_rating,
+            self.max_content_rating.as_deref(),
+            self.allow_unrated,
+        )
     }
 }
 
-pub async fn create_profile(pool: &PgPool, user_id: Uuid, input: &ProfileInput<'_>, pin_hash: Option<&str>) -> Result<UserProfileRow> {
+pub async fn create_profile(
+    pool: &PgPool,
+    user_id: Uuid,
+    input: &ProfileInput<'_>,
+    pin_hash: Option<&str>,
+) -> Result<UserProfileRow> {
     let sql = format!(
         "INSERT INTO user_profiles (id, user_id, name, avatar, is_kids, max_content_rating, allow_unrated, max_bitrate_bps, pin_hash)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {PROFILE_COLS}"
@@ -85,7 +100,11 @@ pub async fn create_profile(pool: &PgPool, user_id: Uuid, input: &ProfileInput<'
         .map_err(db_err("create_profile"))
 }
 
-pub async fn update_profile(pool: &PgPool, profile_id: Uuid, input: &ProfileInput<'_>) -> Result<UserProfileRow> {
+pub async fn update_profile(
+    pool: &PgPool,
+    profile_id: Uuid,
+    input: &ProfileInput<'_>,
+) -> Result<UserProfileRow> {
     let sql = format!(
         "UPDATE user_profiles SET name = $2, avatar = $3, is_kids = $4, max_content_rating = $5,
              allow_unrated = $6, max_bitrate_bps = $7, updated_at = NOW()
@@ -105,7 +124,11 @@ pub async fn update_profile(pool: &PgPool, profile_id: Uuid, input: &ProfileInpu
         .ok_or_else(|| PrismError::NotFound(format!("profile {profile_id}")))
 }
 
-pub async fn set_profile_pin(pool: &PgPool, profile_id: Uuid, pin_hash: Option<&str>) -> Result<()> {
+pub async fn set_profile_pin(
+    pool: &PgPool,
+    profile_id: Uuid,
+    pin_hash: Option<&str>,
+) -> Result<()> {
     sqlx::query("UPDATE user_profiles SET pin_hash = $2, updated_at = NOW() WHERE id = $1")
         .bind(profile_id)
         .bind(pin_hash)
@@ -115,7 +138,11 @@ pub async fn set_profile_pin(pool: &PgPool, profile_id: Uuid, pin_hash: Option<&
     Ok(())
 }
 
-pub async fn set_profile_preferences(pool: &PgPool, profile_id: Uuid, preferences: &serde_json::Value) -> Result<()> {
+pub async fn set_profile_preferences(
+    pool: &PgPool,
+    profile_id: Uuid,
+    preferences: &serde_json::Value,
+) -> Result<()> {
     sqlx::query("UPDATE user_profiles SET preferences = $2, updated_at = NOW() WHERE id = $1")
         .bind(profile_id)
         .bind(preferences)
@@ -126,11 +153,13 @@ pub async fn set_profile_preferences(pool: &PgPool, profile_id: Uuid, preference
 }
 
 pub async fn get_profile(pool: &PgPool, profile_id: Uuid) -> Result<Option<UserProfileRow>> {
-    sqlx::query_as::<_, UserProfileRow>(&format!("SELECT {PROFILE_COLS} FROM user_profiles WHERE id = $1"))
-        .bind(profile_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err("get_profile"))
+    sqlx::query_as::<_, UserProfileRow>(&format!(
+        "SELECT {PROFILE_COLS} FROM user_profiles WHERE id = $1"
+    ))
+    .bind(profile_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("get_profile"))
 }
 
 pub async fn list_profiles(pool: &PgPool, user_id: Uuid) -> Result<Vec<UserProfileRow>> {
@@ -153,7 +182,11 @@ pub async fn delete_profile(pool: &PgPool, profile_id: Uuid) -> Result<()> {
 }
 
 /// Binds a refresh-token family (all rotated sessions) to a profile.
-pub async fn set_session_family_profile(pool: &PgPool, family_id: Uuid, profile_id: Option<Uuid>) -> Result<()> {
+pub async fn set_session_family_profile(
+    pool: &PgPool,
+    family_id: Uuid,
+    profile_id: Option<Uuid>,
+) -> Result<()> {
     sqlx::query("UPDATE sessions SET active_profile_id = $2 WHERE family_id = $1")
         .bind(family_id)
         .bind(profile_id)
@@ -175,7 +208,9 @@ pub async fn get_session_profile(pool: &PgPool, session_id: Uuid) -> Result<Opti
 fn stricter_rating(a: Option<String>, b: Option<String>) -> Option<String> {
     match (a, b) {
         (Some(a), Some(b)) => {
-            if prism_core::rating::rating_rank(Some(&a)) <= prism_core::rating::rating_rank(Some(&b)) {
+            if prism_core::rating::rating_rank(Some(&a))
+                <= prism_core::rating::rating_rank(Some(&b))
+            {
                 Some(a)
             } else {
                 Some(b)
@@ -194,14 +229,19 @@ fn lower_bitrate(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 
 /// Resolves the effective restrictions for `user_id` acting as `profile_id` (if any). The
 /// profile must belong to the user; otherwise `Forbidden`.
-pub async fn resolve_restrictions(pool: &PgPool, user_id: Uuid, profile_id: Option<Uuid>) -> Result<ContentRestrictions> {
+pub async fn resolve_restrictions(
+    pool: &PgPool,
+    user_id: Uuid,
+    profile_id: Option<Uuid>,
+) -> Result<ContentRestrictions> {
     let user: Option<(Option<String>, Option<i64>)> =
         sqlx::query_as("SELECT content_rating_limit, max_bitrate_bps FROM users WHERE id = $1")
             .bind(user_id)
             .fetch_optional(pool)
             .await
             .map_err(db_err("resolve_restrictions"))?;
-    let (user_rating, user_bitrate) = user.ok_or_else(|| PrismError::NotFound(format!("user {user_id}")))?;
+    let (user_rating, user_bitrate) =
+        user.ok_or_else(|| PrismError::NotFound(format!("user {user_id}")))?;
     let user_rating = user_rating.filter(|r| !r.trim().is_empty());
     let mut out = ContentRestrictions {
         allow_unrated: user_rating.is_none(),
@@ -210,9 +250,13 @@ pub async fn resolve_restrictions(pool: &PgPool, user_id: Uuid, profile_id: Opti
         profile_id: None,
     };
     if let Some(pid) = profile_id {
-        let profile = get_profile(pool, pid).await?.ok_or_else(|| PrismError::NotFound(format!("profile {pid}")))?;
+        let profile = get_profile(pool, pid)
+            .await?
+            .ok_or_else(|| PrismError::NotFound(format!("profile {pid}")))?;
         if profile.user_id != user_id {
-            return Err(PrismError::Forbidden("profile belongs to another user".into()));
+            return Err(PrismError::Forbidden(
+                "profile belongs to another user".into(),
+            ));
         }
         let profile_rating = profile.max_content_rating.filter(|r| !r.trim().is_empty());
         if profile_rating.is_some() {
@@ -231,7 +275,11 @@ pub async fn resolve_restrictions(pool: &PgPool, user_id: Uuid, profile_id: Opti
 
 /// Server-side check of one item against restrictions using the SQL rating function and the
 /// inherited (show → season → episode) effective rating.
-pub async fn item_allowed(pool: &PgPool, item_id: Uuid, restrictions: &ContentRestrictions) -> Result<bool> {
+pub async fn item_allowed(
+    pool: &PgPool,
+    item_id: Uuid,
+    restrictions: &ContentRestrictions,
+) -> Result<bool> {
     let Some(max_rank) = restrictions.max_rank() else {
         return Ok(true);
     };

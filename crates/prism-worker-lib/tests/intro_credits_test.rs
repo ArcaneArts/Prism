@@ -9,7 +9,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use prism_core::WorkerRuntimeConfig;
-use prism_protocol::{AuthResponse, MarkerType, MediaItemSummaryDto, MediaMarkerDto, PlaybackSessionResponse};
+use prism_protocol::{
+    AuthResponse, MarkerType, MediaItemSummaryDto, MediaMarkerDto, PlaybackSessionResponse,
+};
 use prism_worker_lib::PrismWorkerHandle;
 use reqwest::Method;
 use serde_json::json;
@@ -22,21 +24,42 @@ struct Api {
 }
 
 impl Api {
-    async fn call(&self, method: Method, token: &str, path: &str, body: Option<serde_json::Value>) -> reqwest::Response {
-        let mut req = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token);
+    async fn call(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> reqwest::Response {
+        let mut req = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(token);
         if let Some(b) = body {
             req = req.json(&b);
         }
         req.send().await.unwrap()
     }
-    async fn ok<T: serde::de::DeserializeOwned>(&self, method: Method, token: &str, path: &str, body: Option<serde_json::Value>) -> T {
+    async fn ok<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> T {
         let res = self.call(method, token, path, body).await;
         let status = res.status();
         let text = res.text().await.unwrap();
         assert!(status.is_success(), "{path}: {status} {text}");
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}: {text}"))
     }
-    async fn status(&self, method: Method, token: &str, path: &str, body: Option<serde_json::Value>) -> u16 {
+    async fn status(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> u16 {
         self.call(method, token, path, body).await.status().as_u16()
     }
 }
@@ -51,7 +74,10 @@ where
         if let Some(v) = f().await {
             return v;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -66,7 +92,12 @@ fn snapshot(root: &Path) -> Vec<(String, u64, u64, i64)> {
                 stack.push(p);
             } else {
                 let md = std::fs::metadata(&p).unwrap();
-                out.push((p.display().to_string(), md.ino(), md.len(), md.mtime() * 1_000_000_000 + md.mtime_nsec()));
+                out.push((
+                    p.display().to_string(),
+                    md.ino(),
+                    md.len(),
+                    md.mtime() * 1_000_000_000 + md.mtime_nsec(),
+                ));
             }
         }
     }
@@ -76,13 +107,17 @@ fn snapshot(root: &Path) -> Vec<(String, u64, u64, i64)> {
 
 fn secs_to_ms(v: &serde_json::Value) -> (i64, i64) {
     let a = v.as_array().unwrap();
-    ((a[0].as_f64().unwrap() * 1000.0).round() as i64, (a[1].as_f64().unwrap() * 1000.0).round() as i64)
+    (
+        (a[0].as_f64().unwrap() * 1000.0).round() as i64,
+        (a[1].as_f64().unwrap() * 1000.0).round() as i64,
+    )
 }
 
 fn assert_close(label: &str, got: &MediaMarkerDto, want: (i64, i64), source: &str) {
     assert_eq!(got.source, source, "{label}: source");
     assert!(
-        (got.start_ms - want.0).abs() <= TOLERANCE_MS && (got.end_ms - want.1).abs() <= TOLERANCE_MS,
+        (got.start_ms - want.0).abs() <= TOLERANCE_MS
+            && (got.end_ms - want.1).abs() <= TOLERANCE_MS,
         "{label}: detected {}..{} ms, expected {}..{} ms (±{TOLERANCE_MS})",
         got.start_ms,
         got.end_ms,
@@ -98,11 +133,21 @@ fn marker(markers: &[MediaMarkerDto], t: MarkerType) -> Option<&MediaMarkerDto> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn intro_and_credits_detected_from_chapters_and_cross_episode_audio() {
     let media = tempfile::tempdir().unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/generate_intro_fixtures.sh");
-    let gen = std::process::Command::new("bash").arg(&script).arg(media.path()).output().unwrap();
-    assert!(gen.status.success(), "fixture generator failed: {}", String::from_utf8_lossy(&gen.stderr));
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/generate_intro_fixtures.sh");
+    let gen = std::process::Command::new("bash")
+        .arg(&script)
+        .arg(media.path())
+        .output()
+        .unwrap();
+    assert!(
+        gen.status.success(),
+        "fixture generator failed: {}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
     let truth: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(media.path().join("ground_truth.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(media.path().join("ground_truth.json")).unwrap())
+            .unwrap();
     // The library only sees the TV tree.
     let root = media.path().join("TV");
     let before = snapshot(&root);
@@ -120,7 +165,10 @@ async fn intro_and_credits_detected_from_chapters_and_cross_episode_audio() {
     )
     .await
     .unwrap();
-    let api = Api { http: reqwest::Client::new(), base: format!("http://{}", handle.local_addr) };
+    let api = Api {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", handle.local_addr),
+    };
     let admin: AuthResponse = api
         .http
         .post(format!("{}/api/v1/auth/bootstrap", api.base))
@@ -165,21 +213,47 @@ async fn intro_and_credits_detected_from_chapters_and_cross_episode_audio() {
 
     // Episode NFOs name the episode; the series comes from the file name ("Prism Signal").
     let series: Vec<MediaItemSummaryDto> = wait_for("series item", 60, || async {
-        let s: Vec<MediaItemSummaryDto> =
-            api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=series"), None).await;
+        let s: Vec<MediaItemSummaryDto> = api
+            .ok(
+                Method::GET,
+                &a,
+                &format!("/api/v1/libraries/{lib_id}/items?kind=series"),
+                None,
+            )
+            .await;
         (!s.is_empty()).then_some(s)
     })
     .await;
-    assert_eq!(series.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Prism Signal"]);
+    assert_eq!(
+        series.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+        ["Prism Signal"]
+    );
 
     let episodes: Vec<MediaItemSummaryDto> = wait_for("4 episodes identified", 90, || async {
-        let items: Vec<MediaItemSummaryDto> =
-            api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=episode"), None).await;
-        let titles = ["Signal One", "Signal Two", "Signal Three", "Chaptered Return"];
-        (items.len() == 4 && titles.iter().all(|t| items.iter().any(|i| i.title == *t))).then_some(items)
+        let items: Vec<MediaItemSummaryDto> = api
+            .ok(
+                Method::GET,
+                &a,
+                &format!("/api/v1/libraries/{lib_id}/items?kind=episode"),
+                None,
+            )
+            .await;
+        let titles = [
+            "Signal One",
+            "Signal Two",
+            "Signal Three",
+            "Chaptered Return",
+        ];
+        (items.len() == 4 && titles.iter().all(|t| items.iter().any(|i| i.title == *t)))
+            .then_some(items)
     })
     .await;
-    let by_title = |t: &str| episodes.iter().find(|e| e.title == t).unwrap_or_else(|| panic!("no episode {t}: {episodes:?}"));
+    let by_title = |t: &str| {
+        episodes
+            .iter()
+            .find(|e| e.title == t)
+            .unwrap_or_else(|| panic!("no episode {t}: {episodes:?}"))
+    };
 
     // Season 1: cross-episode audio alignment.
     for ep in truth["season1"].as_array().unwrap() {
@@ -187,13 +261,27 @@ async fn intro_and_credits_detected_from_chapters_and_cross_episode_audio() {
         let path = format!("/api/v1/items/{}/markers", item.id);
         let markers: Vec<MediaMarkerDto> = wait_for("season 1 intro + credits", 120, || async {
             let m: Vec<MediaMarkerDto> = api.ok(Method::GET, &a, &path, None).await;
-            (marker(&m, MarkerType::Intro).is_some() && marker(&m, MarkerType::Credits).is_some()).then_some(m)
+            (marker(&m, MarkerType::Intro).is_some() && marker(&m, MarkerType::Credits).is_some())
+                .then_some(m)
         })
         .await;
         let label = ep["file"].as_str().unwrap();
-        assert_close(&format!("{label} intro"), marker(&markers, MarkerType::Intro).unwrap(), secs_to_ms(&ep["intro"]), "fingerprint");
-        assert_close(&format!("{label} credits"), marker(&markers, MarkerType::Credits).unwrap(), secs_to_ms(&ep["credits"]), "fingerprint");
-        assert!(marker(&markers, MarkerType::Recap).is_none(), "{label}: no recap expected");
+        assert_close(
+            &format!("{label} intro"),
+            marker(&markers, MarkerType::Intro).unwrap(),
+            secs_to_ms(&ep["intro"]),
+            "fingerprint",
+        );
+        assert_close(
+            &format!("{label} credits"),
+            marker(&markers, MarkerType::Credits).unwrap(),
+            secs_to_ms(&ep["credits"]),
+            "fingerprint",
+        );
+        assert!(
+            marker(&markers, MarkerType::Recap).is_none(),
+            "{label}: no recap expected"
+        );
     }
 
     // Season 2: container chapters (Intro, End Credits, and a "Previously on" recap).
@@ -205,9 +293,24 @@ async fn intro_and_credits_detected_from_chapters_and_cross_episode_audio() {
         (m.len() >= 3).then_some(m)
     })
     .await;
-    assert_close("chaptered intro", marker(&markers, MarkerType::Intro).unwrap(), secs_to_ms(&ch["intro"]), "chapter");
-    assert_close("chaptered credits", marker(&markers, MarkerType::Credits).unwrap(), secs_to_ms(&ch["credits"]), "chapter");
-    assert_close("chaptered recap", marker(&markers, MarkerType::Recap).unwrap(), secs_to_ms(&ch["recap"]), "chapter");
+    assert_close(
+        "chaptered intro",
+        marker(&markers, MarkerType::Intro).unwrap(),
+        secs_to_ms(&ch["intro"]),
+        "chapter",
+    );
+    assert_close(
+        "chaptered credits",
+        marker(&markers, MarkerType::Credits).unwrap(),
+        secs_to_ms(&ch["credits"]),
+        "chapter",
+    );
+    assert_close(
+        "chaptered recap",
+        marker(&markers, MarkerType::Recap).unwrap(),
+        secs_to_ms(&ch["recap"]),
+        "chapter",
+    );
 
     // Playback sessions carry the effective markers.
     let s1e2 = by_title("Signal Two");
@@ -219,46 +322,160 @@ async fn intro_and_credits_detected_from_chapters_and_cross_episode_audio() {
                              "supports_s3_direct_decrypt": true, "max_bitrate_bps": null}
         })))
         .await;
-    assert_close("session intro", marker(&session.markers, MarkerType::Intro).unwrap(), secs_to_ms(&truth["season1"][1]["intro"]), "fingerprint");
+    assert_close(
+        "session intro",
+        marker(&session.markers, MarkerType::Intro).unwrap(),
+        secs_to_ms(&truth["season1"][1]["intro"]),
+        "fingerprint",
+    );
 
     // Non-admins can read but not override; a manual override wins and can be removed again.
-    let st = api.status(Method::PUT, &b, &format!("/api/v1/items/{}/markers/intro", s1e2.id), Some(json!({"marker_type": "intro", "start_ms": 0, "end_ms": 1000}))).await;
-    assert!(st == 403 || st == 404, "viewer override must be refused: {st}");
-    assert_eq!(api.status(Method::GET, &b, &format!("/api/v1/items/{}/markers", s1e2.id), None).await, 404, "bob has no library access yet");
+    let st = api
+        .status(
+            Method::PUT,
+            &b,
+            &format!("/api/v1/items/{}/markers/intro", s1e2.id),
+            Some(json!({"marker_type": "intro", "start_ms": 0, "end_ms": 1000})),
+        )
+        .await;
+    assert!(
+        st == 403 || st == 404,
+        "viewer override must be refused: {st}"
+    );
+    assert_eq!(
+        api.status(
+            Method::GET,
+            &b,
+            &format!("/api/v1/items/{}/markers", s1e2.id),
+            None
+        )
+        .await,
+        404,
+        "bob has no library access yet"
+    );
     let st = api
         .status(Method::PUT, &a, &format!("/api/v1/admin/users/{}/permissions", viewer["id"].as_str().unwrap()), Some(json!({"permissions": [
             {"library_id": lib_id, "access_level": "read", "can_delete": false, "can_download": false}
         ]})))
         .await;
     assert!((200..300).contains(&st), "set permissions: {st}");
-    let seen: Vec<MediaMarkerDto> = api.ok(Method::GET, &b, &format!("/api/v1/items/{}/markers", s1e2.id), None).await;
+    let seen: Vec<MediaMarkerDto> = api
+        .ok(
+            Method::GET,
+            &b,
+            &format!("/api/v1/items/{}/markers", s1e2.id),
+            None,
+        )
+        .await;
     assert!(marker(&seen, MarkerType::Intro).is_some());
     assert_eq!(
-        api.status(Method::PUT, &a, &format!("/api/v1/items/{}/markers/intro", s1e2.id), Some(json!({"marker_type": "credits", "start_ms": 0, "end_ms": 1000}))).await,
+        api.status(
+            Method::PUT,
+            &a,
+            &format!("/api/v1/items/{}/markers/intro", s1e2.id),
+            Some(json!({"marker_type": "credits", "start_ms": 0, "end_ms": 1000}))
+        )
+        .await,
         400
     );
     assert_eq!(
-        api.status(Method::PUT, &a, &format!("/api/v1/items/{}/markers/intro", s1e2.id), Some(json!({"marker_type": "intro", "start_ms": 5000, "end_ms": 5000}))).await,
+        api.status(
+            Method::PUT,
+            &a,
+            &format!("/api/v1/items/{}/markers/intro", s1e2.id),
+            Some(json!({"marker_type": "intro", "start_ms": 5000, "end_ms": 5000}))
+        )
+        .await,
         400
     );
     let manual: Vec<MediaMarkerDto> = api
-        .ok(Method::PUT, &a, &format!("/api/v1/items/{}/markers/intro", s1e2.id), Some(json!({"marker_type": "intro", "start_ms": 12000, "end_ms": 33000})))
+        .ok(
+            Method::PUT,
+            &a,
+            &format!("/api/v1/items/{}/markers/intro", s1e2.id),
+            Some(json!({"marker_type": "intro", "start_ms": 12000, "end_ms": 33000})),
+        )
         .await;
     let m = marker(&manual, MarkerType::Intro).unwrap();
-    assert_eq!((m.source.as_str(), m.start_ms, m.end_ms), ("manual", 12000, 33000));
-    assert_eq!(api.status(Method::DELETE, &a, &format!("/api/v1/items/{}/markers/intro", s1e2.id), None).await, 204);
-    assert_eq!(api.status(Method::DELETE, &a, &format!("/api/v1/items/{}/markers/intro", s1e2.id), None).await, 404);
-    let back: Vec<MediaMarkerDto> = api.ok(Method::GET, &a, &format!("/api/v1/items/{}/markers", s1e2.id), None).await;
-    assert_eq!(marker(&back, MarkerType::Intro).unwrap().source, "fingerprint");
+    assert_eq!(
+        (m.source.as_str(), m.start_ms, m.end_ms),
+        ("manual", 12000, 33000)
+    );
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &a,
+            &format!("/api/v1/items/{}/markers/intro", s1e2.id),
+            None
+        )
+        .await,
+        204
+    );
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &a,
+            &format!("/api/v1/items/{}/markers/intro", s1e2.id),
+            None
+        )
+        .await,
+        404
+    );
+    let back: Vec<MediaMarkerDto> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/items/{}/markers", s1e2.id),
+            None,
+        )
+        .await;
+    assert_eq!(
+        marker(&back, MarkerType::Intro).unwrap().source,
+        "fingerprint"
+    );
 
     // Re-detection reuses the cached prints and reproduces the same ranges.
-    assert_eq!(api.status(Method::POST, &a, &format!("/api/v1/items/{}/markers/detect", s1e2.id), None).await, 202);
-    assert_eq!(api.status(Method::POST, &b, &format!("/api/v1/items/{}/markers/detect", s1e2.id), None).await, 403);
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            &format!("/api/v1/items/{}/markers/detect", s1e2.id),
+            None
+        )
+        .await,
+        202
+    );
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &b,
+            &format!("/api/v1/items/{}/markers/detect", s1e2.id),
+            None
+        )
+        .await,
+        403
+    );
     tokio::time::sleep(Duration::from_secs(6)).await;
-    let again: Vec<MediaMarkerDto> = api.ok(Method::GET, &a, &format!("/api/v1/items/{}/markers", s1e2.id), None).await;
-    assert_close("re-detected intro", marker(&again, MarkerType::Intro).unwrap(), secs_to_ms(&truth["season1"][1]["intro"]), "fingerprint");
+    let again: Vec<MediaMarkerDto> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/items/{}/markers", s1e2.id),
+            None,
+        )
+        .await;
+    assert_close(
+        "re-detected intro",
+        marker(&again, MarkerType::Intro).unwrap(),
+        secs_to_ms(&truth["season1"][1]["intro"]),
+        "fingerprint",
+    );
 
     // Analysis is read-only.
-    assert_eq!(snapshot(&root), before, "source files changed during analysis");
+    assert_eq!(
+        snapshot(&root),
+        before,
+        "source files changed during analysis"
+    );
     handle.shutdown().await;
 }

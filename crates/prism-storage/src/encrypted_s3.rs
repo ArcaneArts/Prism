@@ -52,7 +52,9 @@ impl EncryptedS3Driver {
         plaintext: &[u8],
     ) -> Result<ObjectMeta> {
         let encrypted = encrypt_all(file_key, plaintext)?;
-        self.inner.put_bytes(storage_key, Bytes::from(encrypted)).await
+        self.inner
+            .put_bytes(storage_key, Bytes::from(encrypted))
+            .await
     }
 
     /// Performs O(1) random-access decrypted range read directly from an encrypted S3 object.
@@ -72,11 +74,8 @@ impl EncryptedS3Driver {
             .read_range(storage_key, 0..PRISM_CRYPT_HEADER_LEN as u64)
             .await?;
         let header = PrismCryptHeader::parse_and_verify(&header_bytes, &file_key.key)?;
-        let plan = map_plaintext_range_to_ciphertext(
-            plaintext_range,
-            header.chunk_size,
-            ciphertext_size,
-        )?;
+        let plan =
+            map_plaintext_range_to_ciphertext(plaintext_range, header.chunk_size, ciphertext_size)?;
         let ct_slice = self
             .inner
             .read_range(storage_key, plan.ciphertext_range.clone())

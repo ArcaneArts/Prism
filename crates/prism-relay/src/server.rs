@@ -259,7 +259,11 @@ async fn authenticate_client_linkage(
             .is_some_and(|ts| ts.elapsed() < NONCE_TTL)
     };
     if !valid_nonce {
-        return (StatusCode::FORBIDDEN, "invalid or expired relay challenge nonce").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "invalid or expired relay challenge nonce",
+        )
+            .into_response();
     }
 
     let stored_hash = {
@@ -267,7 +271,11 @@ async fn authenticate_client_linkage(
         map.get(&req.key_id).cloned()
     };
     let Some(hash) = stored_hash else {
-        return (StatusCode::FORBIDDEN, "unknown or revoked client linkage key").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "unknown or revoked client linkage key",
+        )
+            .into_response();
     };
 
     let Ok(nonce_bytes) = hex::decode(&req.nonce_hex) else {
@@ -278,7 +286,11 @@ async fn authenticate_client_linkage(
     };
 
     if !verify_relay_challenge(&hash, &nonce_bytes, &proof_bytes) {
-        return (StatusCode::FORBIDDEN, "linkage key proof verification failed").into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            "linkage key proof verification failed",
+        )
+            .into_response();
     }
 
     let mut tok_bytes = [0u8; 24];
@@ -327,7 +339,11 @@ async fn forward_client_request(State(state): State<RelayState>, req: Request<Bo
         guard.as_ref().map(|(_, tx)| tx.clone())
     };
     let Some(tx) = worker_tx else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "target prism-worker is offline").into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "target prism-worker is offline",
+        )
+            .into_response();
     };
 
     let method = req.method().to_string();

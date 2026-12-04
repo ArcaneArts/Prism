@@ -6,8 +6,8 @@ use axum::Json;
 use prism_core::PrismError;
 use prism_db::repos::{fingerprints as fp_repo, users as users_repo};
 use prism_protocol::{
-    AnalyzeFingerprintsRequest, AnalyzeFingerprintsResponse, FeatureSettingsDto, IdentifySuggestionDto,
-    IdentifySuggestionsResponse, UpdateFeatureSettingsRequest,
+    AnalyzeFingerprintsRequest, AnalyzeFingerprintsResponse, FeatureSettingsDto,
+    IdentifySuggestionDto, IdentifySuggestionsResponse, UpdateFeatureSettingsRequest,
 };
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -22,8 +22,13 @@ fn redact(mut s: FeatureSettingsDto) -> FeatureSettingsDto {
     s
 }
 
-pub async fn get_feature_settings(State(state): State<WorkerState>, _admin: AdminUser) -> AppResult<Json<FeatureSettingsDto>> {
-    Ok(Json(redact(fingerprinting::feature_settings(&state).await?)))
+pub async fn get_feature_settings(
+    State(state): State<WorkerState>,
+    _admin: AdminUser,
+) -> AppResult<Json<FeatureSettingsDto>> {
+    Ok(Json(redact(
+        fingerprinting::feature_settings(&state).await?,
+    )))
 }
 
 /// Updates the flags; turning AcoustID or keyframe hashing on queues the existing library.
@@ -43,19 +48,36 @@ pub async fn update_feature_settings(
     flag("keyframe_hashing_enabled", req.keyframe_hashing_enabled);
     flag("intro_detection_enabled", req.intro_detection_enabled);
     flag("loudness_analysis_enabled", req.loudness_analysis_enabled);
-    flag("tmdb_collection_grouping_enabled", req.tmdb_collection_grouping_enabled);
-    for (k, v) in [("acoustid_api_key", &req.acoustid_api_key), ("acoustid_base_url", &req.acoustid_base_url)] {
+    flag(
+        "tmdb_collection_grouping_enabled",
+        req.tmdb_collection_grouping_enabled,
+    );
+    for (k, v) in [
+        ("acoustid_api_key", &req.acoustid_api_key),
+        ("acoustid_base_url", &req.acoustid_base_url),
+    ] {
         if let Some(v) = v {
             let v = v.trim();
             if k == "acoustid_base_url" && !v.is_empty() && url::Url::parse(v).is_err() {
-                return Err(PrismError::BadRequest(format!("invalid AcoustID base URL `{v}`")).into());
+                return Err(
+                    PrismError::BadRequest(format!("invalid AcoustID base URL `{v}`")).into(),
+                );
             }
-            patch.insert(k.into(), if v.is_empty() { Value::Null } else { Value::String(v.to_string()) });
+            patch.insert(
+                k.into(),
+                if v.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(v.to_string())
+                },
+            );
         }
     }
     let merged = fp_repo::merge_feature_settings(state.db.pool(), &Value::Object(patch)).await?;
     let after = fingerprinting::settings_from_json(&merged);
-    if (after.acoustid_enabled && !before.acoustid_enabled) || (after.keyframe_hashing_enabled && !before.keyframe_hashing_enabled) {
+    if (after.acoustid_enabled && !before.acoustid_enabled)
+        || (after.keyframe_hashing_enabled && !before.keyframe_hashing_enabled)
+    {
         fingerprinting::queue_analysis(&state, None).await?;
     }
     Ok(Json(redact(after)))
@@ -73,7 +95,11 @@ pub async fn analyze(
 
 /// The object must belong to a library the caller can read (as for the Pending list, which
 /// restricted profiles never see).
-async fn ensure_object_visible(state: &WorkerState, auth: &AuthUser, source_object_id: Uuid) -> AppResult<()> {
+async fn ensure_object_visible(
+    state: &WorkerState,
+    auth: &AuthUser,
+    source_object_id: Uuid,
+) -> AppResult<()> {
     if auth.restrictions(state).await?.is_restricted() {
         return Err(PrismError::NotFound("source object not found".into()).into());
     }
@@ -94,7 +120,12 @@ async fn ensure_object_visible(state: &WorkerState, auth: &AuthUser, source_obje
 }
 
 fn to_dto(r: &fp_repo::IdentifySuggestionRow) -> IdentifySuggestionDto {
-    let text = |k: &str| r.payload.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let text = |k: &str| {
+        r.payload
+            .get(k)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
     IdentifySuggestionDto {
         id: r.id,
         provider: r.provider.clone(),
@@ -151,7 +182,10 @@ pub async fn apply_suggestion(
         }
     }
     if writable.is_empty() {
-        return Err(PrismError::Forbidden("write permission on a library holding this file is required".into()).into());
+        return Err(PrismError::Forbidden(
+            "write permission on a library holding this file is required".into(),
+        )
+        .into());
     }
     let identified = fingerprinting::apply_suggestion(&state, &suggestion, &writable).await?;
     Ok(Json(json!({ "item_ids": identified, "identified": true })))

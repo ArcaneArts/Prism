@@ -54,9 +54,12 @@ pub async fn read_file_range(
         ResolvedDriver::Local(d) => d.read_range(&rel_key, range).await,
         ResolvedDriver::S3(d) => {
             if file.is_encrypted_s3 {
-                let key_row = catalog_repo::get_file_encryption_key(state.db.pool(), file.source_object_id)
-                    .await?
-                    .ok_or_else(|| PrismError::Crypto("missing per-file encryption key".into()))?;
+                let key_row =
+                    catalog_repo::get_file_encryption_key(state.db.pool(), file.source_object_id)
+                        .await?
+                        .ok_or_else(|| {
+                            PrismError::Crypto("missing per-file encryption key".into())
+                        })?;
                 let raw_key = state.kek.unwrap(&key_row.wrapped_file_key)?;
                 let key_arr: [u8; 32] = raw_key
                     .try_into()
@@ -65,10 +68,15 @@ pub async fn read_file_range(
                     .file_salt
                     .try_into()
                     .map_err(|_| PrismError::Crypto("invalid file salt length".into()))?;
-                let fk = PrismCryptFileKey::from_parts(key_arr, salt_arr, key_row.chunk_size_bytes as u32)?;
+                let fk = PrismCryptFileKey::from_parts(
+                    key_arr,
+                    salt_arr,
+                    key_row.chunk_size_bytes as u32,
+                )?;
                 let enc = EncryptedS3Driver::new(d.clone());
                 let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
-                enc.read_decrypted_range(&rel_key, &fk, ct_size, range).await
+                enc.read_decrypted_range(&rel_key, &fk, ct_size, range)
+                    .await
             } else {
                 d.read_range(&rel_key, range).await
             }
@@ -89,7 +97,11 @@ pub async fn materialize_media_file(
         let path = local.resolve_existing(&RelPath::parse(&file.storage_key)?)?;
         // Cloud-only files are downloaded only on the cloud lane (one at a time) and evicted after.
         let cloud = crate::cloud_files::ensure_local(&path).await?;
-        return Ok(MaterializedFile { path, temp: None, _cloud: cloud });
+        return Ok(MaterializedFile {
+            path,
+            temp: None,
+            _cloud: cloud,
+        });
     }
 
     let tmp_dir = state.config.data_dir.join("tmp").join("analysis");
@@ -116,15 +128,23 @@ pub async fn materialize_media_file(
         let end = (offset + FETCH_CHUNK).min(total);
         let chunk = read_file_range(state, file, &driver, offset..end).await?;
         if chunk.is_empty() {
-            return Err(PrismError::Storage(format!("short read at {offset} of {total}")));
+            return Err(PrismError::Storage(format!(
+                "short read at {offset} of {total}"
+            )));
         }
         out.write_all(&chunk)
             .await
             .map_err(|e| PrismError::Storage(format!("write analysis temp file: {e}")))?;
         offset += chunk.len() as u64;
     }
-    out.flush().await.map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
-    Ok(MaterializedFile { path: temp.to_path_buf(), temp: Some(temp), _cloud: Default::default() })
+    out.flush()
+        .await
+        .map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
+    Ok(MaterializedFile {
+        path: temp.to_path_buf(),
+        temp: Some(temp),
+        _cloud: Default::default(),
+    })
 }
 
 pub(crate) async fn primary_file_for_object(
@@ -147,7 +167,10 @@ pub(crate) async fn primary_file_for_object(
 /// Enqueues an R128 measurement for each primary file of a music track that has neither
 /// ReplayGain tags nor an existing analysis row.
 pub async fn enqueue_loudness_for_item(state: &WorkerState, item_id: uuid::Uuid) -> Result<usize> {
-    if !crate::fingerprinting::feature_settings(state).await?.loudness_analysis_enabled {
+    if !crate::fingerprinting::feature_settings(state)
+        .await?
+        .loudness_analysis_enabled
+    {
         return Ok(0);
     }
     let rows: Vec<(uuid::Uuid,)> = sqlx::query_as(
@@ -172,7 +195,11 @@ pub async fn enqueue_loudness_for_item(state: &WorkerState, item_id: uuid::Uuid)
 }
 
 /// Enqueues one R128 job for a source object unless one is already queued or running.
-pub async fn enqueue_loudness_job(state: &WorkerState, source_object_id: uuid::Uuid, item_id: uuid::Uuid) -> Result<bool> {
+pub async fn enqueue_loudness_job(
+    state: &WorkerState,
+    source_object_id: uuid::Uuid,
+    item_id: uuid::Uuid,
+) -> Result<bool> {
     prism_db::repos::jobs::enqueue_job_unless_pending(
         state.db.pool(),
         prism_core::JobType::AnalyzeLoudness,
@@ -189,7 +216,10 @@ pub async fn run_loudness_job(state: &WorkerState, source_object_id: uuid::Uuid)
         return Ok(());
     };
     // Already measured (e.g. a duplicate request queued before the first finished).
-    if markers_repo::get_loudness(state.db.pool(), source_object_id).await?.is_some_and(|l| l.method == "r128" && l.track_gain_db.is_some()) {
+    if markers_repo::get_loudness(state.db.pool(), source_object_id)
+        .await?
+        .is_some_and(|l| l.method == "r128" && l.track_gain_db.is_some())
+    {
         return Ok(());
     }
     let materialized = materialize_media_file(state, &file).await?;
@@ -207,7 +237,9 @@ pub async fn run_loudness_job(state: &WorkerState, source_object_id: uuid::Uuid)
                 "r128",
                 Some(m.integrated_lufs as f32),
                 Some(m.loudness_range_lu as f32),
-                m.true_peak_dbtp.is_finite().then_some(m.true_peak_dbtp as f32),
+                m.true_peak_dbtp
+                    .is_finite()
+                    .then_some(m.true_peak_dbtp as f32),
                 Some(m.track_gain_db as f32),
                 None,
             )
@@ -216,8 +248,18 @@ pub async fn run_loudness_job(state: &WorkerState, source_object_id: uuid::Uuid)
         }
         Err(e) => {
             // Record the attempt so the file is not re-queued forever; playback then uses 0 dB.
-            markers_repo::upsert_loudness(state.db.pool(), source_object_id, Some(file.item_id), "r128", None, None, None, None, None)
-                .await?;
+            markers_repo::upsert_loudness(
+                state.db.pool(),
+                source_object_id,
+                Some(file.item_id),
+                "r128",
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
             Err(e)
         }
     }

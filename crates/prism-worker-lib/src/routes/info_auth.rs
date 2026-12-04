@@ -57,7 +57,10 @@ pub async fn get_info(State(state): State<WorkerState>) -> AppResult<Json<Server
         initialized: user_count > 0,
         relay_enabled,
         relay_url,
-        tmdb_configured: secrets.tmdb_api_key.as_deref().is_some_and(|k| !k.is_empty()),
+        tmdb_configured: secrets
+            .tmdb_api_key
+            .as_deref()
+            .is_some_and(|k| !k.is_empty()),
     }))
 }
 
@@ -112,7 +115,12 @@ pub async fn bootstrap(
         ACCESS_TOKEN_TTL_SECS,
     )?;
 
-    let relay_linkage = build_relay_linkage(&state, &created.relay_linkage.key_id, &created.relay_linkage.linkage_key).await;
+    let relay_linkage = build_relay_linkage(
+        &state,
+        &created.relay_linkage.key_id,
+        &created.relay_linkage.linkage_key,
+    )
+    .await;
 
     Ok((
         StatusCode::CREATED,
@@ -160,7 +168,12 @@ pub async fn login(
         ACCESS_TOKEN_TTL_SECS,
     )?;
 
-    let relay_linkage = build_relay_linkage(&state, &created.relay_linkage.key_id, &created.relay_linkage.linkage_key).await;
+    let relay_linkage = build_relay_linkage(
+        &state,
+        &created.relay_linkage.key_id,
+        &created.relay_linkage.linkage_key,
+    )
+    .await;
 
     Ok(Json(AuthResponse {
         access_token,
@@ -175,9 +188,12 @@ pub async fn refresh(
     State(state): State<WorkerState>,
     Json(req): Json<RefreshRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    let (new_session, new_refresh_token) =
-        sessions_repo::rotate_refresh_token(state.db.pool(), &req.refresh_token, REFRESH_TOKEN_TTL_DAYS)
-            .await?;
+    let (new_session, new_refresh_token) = sessions_repo::rotate_refresh_token(
+        state.db.pool(),
+        &req.refresh_token,
+        REFRESH_TOKEN_TTL_DAYS,
+    )
+    .await?;
 
     let user = users_repo::get_user_by_id(state.db.pool(), new_session.user_id)
         .await?
@@ -218,9 +234,14 @@ async fn build_relay_linkage(
     key_id: &str,
     linkage_key: &str,
 ) -> Option<RelayLinkageBundle> {
-    let cfg = worker_repo::get_worker_config(state.db.pool()).await.ok()??;
+    let cfg = worker_repo::get_worker_config(state.db.pool())
+        .await
+        .ok()??;
     let relay_val = cfg.relay_config?;
-    let enabled = relay_val.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+    let enabled = relay_val
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let relay_url = relay_val.get("relay_url").and_then(|v| v.as_str())?;
     if !enabled || relay_url.is_empty() {
         return None;

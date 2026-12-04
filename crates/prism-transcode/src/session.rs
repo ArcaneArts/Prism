@@ -178,7 +178,9 @@ impl TranscodeManager {
 
     pub async fn resolve_segment_path(&self, session_id: Uuid, filename: &str) -> Result<PathBuf> {
         if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-            return Err(PrismError::InvalidPath("invalid HLS segment filename".into()));
+            return Err(PrismError::InvalidPath(
+                "invalid HLS segment filename".into(),
+            ));
         }
         let mut map = self.sessions.lock().await;
         let sess = map
@@ -194,7 +196,9 @@ impl TranscodeManager {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if !path.exists() {
-            return Err(PrismError::NotFound(format!("HLS asset '{filename}' not found")));
+            return Err(PrismError::NotFound(format!(
+                "HLS asset '{filename}' not found"
+            )));
         }
         Ok(path)
     }

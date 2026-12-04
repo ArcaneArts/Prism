@@ -48,8 +48,9 @@ pub fn scan_ebook_file(path: &Path) -> Result<EbookScanResult> {
 /// Pure-Rust EPUB 2/3 scanner using `zip` + `quick-xml`.
 /// Extracts OPF metadata, spine count, NCX/NAV table of contents, cover image bytes, and DRM status.
 pub fn scan_epub_file(path: &Path) -> Result<EbookScanResult> {
-    let file = File::open(path)
-        .map_err(|e| PrismError::Internal(format!("failed to open epub {}: {e}", path.display())))?;
+    let file = File::open(path).map_err(|e| {
+        PrismError::Internal(format!("failed to open epub {}: {e}", path.display()))
+    })?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| PrismError::Internal(format!("invalid epub zip archive: {e}")))?;
 
@@ -57,8 +58,9 @@ pub fn scan_epub_file(path: &Path) -> Result<EbookScanResult> {
 
     let container_xml = read_zip_string(&mut archive, "META-INF/container.xml")
         .ok_or_else(|| PrismError::Internal("EPUB missing META-INF/container.xml".into()))?;
-    let opf_path = extract_rootfile_path(&container_xml)
-        .ok_or_else(|| PrismError::Internal("EPUB container.xml missing rootfile full-path".into()))?;
+    let opf_path = extract_rootfile_path(&container_xml).ok_or_else(|| {
+        PrismError::Internal("EPUB container.xml missing rootfile full-path".into())
+    })?;
     let opf_dir = Path::new(&opf_path)
         .parent()
         .map(|p| p.to_string_lossy().to_string())
@@ -120,8 +122,9 @@ pub fn scan_epub_file(path: &Path) -> Result<EbookScanResult> {
 
 /// Pure-Rust PDF scanner using `lopdf`: extracts title, author, page count, outline/TOC, and DRM encryption flag.
 pub fn scan_pdf_file(path: &Path) -> Result<EbookScanResult> {
-    let doc = lopdf::Document::load(path)
-        .map_err(|e| PrismError::Internal(format!("failed to parse pdf {}: {e}", path.display())))?;
+    let doc = lopdf::Document::load(path).map_err(|e| {
+        PrismError::Internal(format!("failed to parse pdf {}: {e}", path.display()))
+    })?;
 
     let has_drm = doc.is_encrypted();
     let pages = doc.get_pages();
@@ -415,7 +418,10 @@ fn parse_epub_opf(xml: &str) -> ParsedOpf {
                 }
             }
             Ok(Event::Text(ref e)) => {
-                let text = e.unescape().map(|c| c.trim().to_string()).unwrap_or_default();
+                let text = e
+                    .unescape()
+                    .map(|c| c.trim().to_string())
+                    .unwrap_or_default();
                 if text.is_empty() {
                     continue;
                 }
@@ -486,7 +492,10 @@ fn parse_epub3_nav_toc(nav_xml: &str) -> Vec<TocEntryDto> {
             Ok(Event::Text(ref e)) => {
                 if in_toc_nav {
                     if let Some(href) = current_href.take() {
-                        let title = e.unescape().map(|c| c.trim().to_string()).unwrap_or_default();
+                        let title = e
+                            .unescape()
+                            .map(|c| c.trim().to_string())
+                            .unwrap_or_default();
                         if !title.is_empty() {
                             out.push(TocEntryDto {
                                 title,
@@ -548,7 +557,10 @@ fn parse_epub2_ncx_toc(ncx_xml: &str) -> Vec<TocEntryDto> {
             }
             Ok(Event::Text(ref e)) => {
                 if in_text {
-                    let t = e.unescape().map(|c| c.trim().to_string()).unwrap_or_default();
+                    let t = e
+                        .unescape()
+                        .map(|c| c.trim().to_string())
+                        .unwrap_or_default();
                     if !t.is_empty() {
                         pending_title = Some(t);
                     }

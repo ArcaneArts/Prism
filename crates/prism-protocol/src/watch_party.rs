@@ -166,9 +166,15 @@ pub struct WatchPartyChatDto {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WatchPartyClientMessage {
     /// Clock-sync probe; answered with `pong`.
-    Ping { client_time_ms: i64 },
+    Ping {
+        client_time_ms: i64,
+    },
     /// Readiness for a barrier epoch (`ready=false` when the member starts re-buffering).
-    BufferState { epoch: u64, ready: bool, position_ms: i64 },
+    BufferState {
+        epoch: u64,
+        ready: bool,
+        position_ms: i64,
+    },
     /// Periodic playback report (~every 500 ms while playing) used for drift correction.
     Report {
         position_ms: i64,
@@ -178,12 +184,24 @@ pub enum WatchPartyClientMessage {
         sampled_server_time_ms: i64,
     },
     Play,
-    Pause { position_ms: Option<i64> },
-    Seek { position_ms: i64 },
-    SetControlMode { mode: WatchPartyControlMode },
-    TransferHost { user_id: Uuid },
-    Chat { text: String },
-    Reaction { emoji: String },
+    Pause {
+        position_ms: Option<i64>,
+    },
+    Seek {
+        position_ms: i64,
+    },
+    SetControlMode {
+        mode: WatchPartyControlMode,
+    },
+    TransferHost {
+        user_id: Uuid,
+    },
+    Chat {
+        text: String,
+    },
+    Reaction {
+        emoji: String,
+    },
     /// The local media finished.
     Ended,
 }
@@ -198,9 +216,17 @@ pub enum WatchPartyServerMessage {
         server_time_ms: i64,
         recent_chat: Vec<WatchPartyChatDto>,
     },
-    Pong { client_time_ms: i64, server_time_ms: i64 },
-    State { state: WatchPartyStateDto, server_time_ms: i64 },
-    Members { members: Vec<WatchPartyMemberDto> },
+    Pong {
+        client_time_ms: i64,
+        server_time_ms: i64,
+    },
+    State {
+        state: WatchPartyStateDto,
+        server_time_ms: i64,
+    },
+    Members {
+        members: Vec<WatchPartyMemberDto>,
+    },
     /// Per-member drift correction: nudge `playback_rate` (|drift| below the hard bound) or, past
     /// the hard bound, seek to `hard_seek_to_ms`.
     Correction {
@@ -208,7 +234,14 @@ pub enum WatchPartyServerMessage {
         playback_rate: f32,
         hard_seek_to_ms: Option<i64>,
     },
-    Chat { message: WatchPartyChatDto },
-    Error { code: String, message: String },
-    Closed { reason: String },
+    Chat {
+        message: WatchPartyChatDto,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+    Closed {
+        reason: String,
+    },
 }

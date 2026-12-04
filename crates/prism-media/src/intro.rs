@@ -63,8 +63,16 @@ impl AudioPrint {
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect();
-        let voiced = bytes.get(hashes_end..hashes_end + n)?.iter().map(|b| *b != 0).collect();
-        Some(Self { hashes, voiced, window_start_ms: start })
+        let voiced = bytes
+            .get(hashes_end..hashes_end + n)?
+            .iter()
+            .map(|b| *b != 0)
+            .collect();
+        Some(Self {
+            hashes,
+            voiced,
+            window_start_ms: start,
+        })
     }
 }
 
@@ -159,7 +167,11 @@ pub fn fingerprint(samples: &[i16], window_start_ms: i64) -> AudioPrint {
         pos += HOP;
     }
     // Frame i's hash covers frames i and i+1 of the raw grid; shift so index 0 starts at the window.
-    AudioPrint { hashes, voiced, window_start_ms: window_start_ms + HOP_MS.round() as i64 }
+    AudioPrint {
+        hashes,
+        voiced,
+        window_start_ms: window_start_ms + HOP_MS.round() as i64,
+    }
 }
 
 // ---- Alignment ---------------------------------------------------------------------------------
@@ -191,12 +203,20 @@ pub struct MatchParams {
 
 impl Default for MatchParams {
     fn default() -> Self {
-        Self { max_bit_errors: 10, max_gap_frames: 6, min_frames: (10_000.0 / HOP_MS) as usize }
+        Self {
+            max_bit_errors: 10,
+            max_gap_frames: 6,
+            min_frames: (10_000.0 / HOP_MS) as usize,
+        }
     }
 }
 
 /// Longest run of matching audio shared by `a` and `b` (any relative offset).
-pub fn best_shared_segment(a: &AudioPrint, b: &AudioPrint, params: MatchParams) -> Option<SharedSegment> {
+pub fn best_shared_segment(
+    a: &AudioPrint,
+    b: &AudioPrint,
+    params: MatchParams,
+) -> Option<SharedSegment> {
     if a.hashes.is_empty() || b.hashes.is_empty() {
         return None;
     }
@@ -234,7 +254,9 @@ pub fn best_shared_segment(a: &AudioPrint, b: &AudioPrint, params: MatchParams) 
     let mut best: Option<SharedSegment> = None;
     for d in offsets {
         let i0 = (-d).max(0) as usize;
-        let i1 = (a.hashes.len() as i64).min(b.hashes.len() as i64 - d).max(0) as usize;
+        let i1 = (a.hashes.len() as i64)
+            .min(b.hashes.len() as i64 - d)
+            .max(0) as usize;
         let mut run: Option<(usize, usize, usize)> = None; // (start, last_match, matches)
         let consider = |run: Option<(usize, usize, usize)>, best: &mut Option<SharedSegment>| {
             if let Some((s, e, m)) = run {
@@ -247,7 +269,9 @@ pub fn best_shared_segment(a: &AudioPrint, b: &AudioPrint, params: MatchParams) 
                         b_end: (e as i64 + d) as usize,
                         matched_frames: m,
                     };
-                    if best.is_none_or(|b| (seg.frames(), seg.matched_frames) > (b.frames(), b.matched_frames)) {
+                    if best.is_none_or(|b| {
+                        (seg.frames(), seg.matched_frames) > (b.frames(), b.matched_frames)
+                    }) {
                         *best = Some(seg);
                     }
                 }
@@ -255,7 +279,9 @@ pub fn best_shared_segment(a: &AudioPrint, b: &AudioPrint, params: MatchParams) 
         };
         for i in i0..i1 {
             let j = (i as i64 + d) as usize;
-            let ok = a.voiced[i] && b.voiced[j] && (a.hashes[i] ^ b.hashes[j]).count_ones() <= params.max_bit_errors;
+            let ok = a.voiced[i]
+                && b.voiced[j]
+                && (a.hashes[i] ^ b.hashes[j]).count_ones() <= params.max_bit_errors;
             if !ok {
                 if let Some((_, last, _)) = run {
                     if i - last > params.max_gap_frames {
@@ -292,7 +318,10 @@ pub struct EpisodeRange {
 
 /// Season consensus: for each episode, the shared range agreed by the most other episodes.
 /// Returns `(range, confidence)` per episode (confidence = share of other episodes agreeing).
-pub fn season_consensus(prints: &[AudioPrint], params: MatchParams) -> Vec<Option<(EpisodeRange, f32)>> {
+pub fn season_consensus(
+    prints: &[AudioPrint],
+    params: MatchParams,
+) -> Vec<Option<(EpisodeRange, f32)>> {
     let n = prints.len();
     let mut per_episode: Vec<Vec<EpisodeRange>> = vec![Vec::new(); n];
     for x in 0..n {
@@ -300,8 +329,14 @@ pub fn season_consensus(prints: &[AudioPrint], params: MatchParams) -> Vec<Optio
             if let Some(seg) = best_shared_segment(&prints[x], &prints[y], params) {
                 let (xs, xe) = segment_ms(&prints[x], seg.a_start, seg.a_end);
                 let (ys, ye) = segment_ms(&prints[y], seg.b_start, seg.b_end);
-                per_episode[x].push(EpisodeRange { start_ms: xs, end_ms: xe });
-                per_episode[y].push(EpisodeRange { start_ms: ys, end_ms: ye });
+                per_episode[x].push(EpisodeRange {
+                    start_ms: xs,
+                    end_ms: xe,
+                });
+                per_episode[y].push(EpisodeRange {
+                    start_ms: ys,
+                    end_ms: ye,
+                });
             }
         }
     }
@@ -353,15 +388,29 @@ impl ChapterMarker {
 /// Classifies a chapter title (`Intro`, `Opening Credits`, `End Credits`, `Previously on…`).
 pub fn classify_chapter(title: &str) -> Option<ChapterMarker> {
     let t = title.trim().to_lowercase();
-    let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = t
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
     let has = |w: &str| words.contains(&w);
     if has("recap") || t.starts_with("previously") {
         Some(ChapterMarker::Recap)
     } else if has("preview") || t.starts_with("next time") || t.starts_with("next episode") {
         Some(ChapterMarker::Preview)
-    } else if has("intro") || has("opening") || has("op") || t == "theme" || t.contains("title sequence") {
+    } else if has("intro")
+        || has("opening")
+        || has("op")
+        || t == "theme"
+        || t.contains("title sequence")
+    {
         Some(ChapterMarker::Intro)
-    } else if has("credits") || has("credit") || has("ending") || has("outro") || has("ed") || has("endcredits") {
+    } else if has("credits")
+        || has("credit")
+        || has("ending")
+        || has("outro")
+        || has("ed")
+        || has("endcredits")
+    {
         Some(ChapterMarker::Credits)
     } else {
         None
@@ -384,12 +433,18 @@ pub async fn probe_chapters(path: &Path) -> Result<Vec<ProbedChapter>> {
         .await
         .map_err(|e| PrismError::Media(format!("failed to invoke ffprobe: {e}")))?;
     if !out.status.success() {
-        return Err(PrismError::Media(format!("ffprobe -show_chapters failed: {}", out.status)));
+        return Err(PrismError::Media(format!(
+            "ffprobe -show_chapters failed: {}",
+            out.status
+        )));
     }
-    let v: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| PrismError::Media(format!("invalid ffprobe JSON: {e}")))?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| PrismError::Media(format!("invalid ffprobe JSON: {e}")))?;
     let secs = |c: &serde_json::Value, k: &str| {
-        c.get(k).and_then(|x| x.as_str()).and_then(|s| s.parse::<f64>().ok()).map(|s| (s * 1000.0).round() as i64)
+        c.get(k)
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.parse::<f64>().ok())
+            .map(|s| (s * 1000.0).round() as i64)
     };
     Ok(v.get("chapters")
         .and_then(|c| c.as_array())
@@ -397,7 +452,12 @@ pub async fn probe_chapters(path: &Path) -> Result<Vec<ProbedChapter>> {
             arr.iter()
                 .filter_map(|c| {
                     Some(ProbedChapter {
-                        title: c.get("tags").and_then(|t| t.get("title")).and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                        title: c
+                            .get("tags")
+                            .and_then(|t| t.get("title"))
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         start_ms: secs(c, "start_time")?,
                         end_ms: secs(c, "end_time")?,
                     })
@@ -428,7 +488,11 @@ pub async fn decode_mono_pcm(path: &Path, start_ms: i64, duration_ms: i64) -> Re
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    Ok(out.stdout.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
+    Ok(out
+        .stdout
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect())
 }
 
 /// Head window searched for intros: the first 60% of the file, at most 10 minutes.
@@ -459,7 +523,9 @@ mod tests {
 
     fn noise(seconds: f64, seed: u64) -> Vec<i16> {
         let mut r = Rng(seed);
-        (0..(seconds * SAMPLE_RATE as f64) as usize).map(|_| (r.next() * 6000.0) as i16).collect()
+        (0..(seconds * SAMPLE_RATE as f64) as usize)
+            .map(|_| (r.next() * 6000.0) as i16)
+            .collect()
     }
 
     /// A "theme tune": a new pair of notes every 250 ms.
@@ -471,10 +537,14 @@ mod tests {
         (0..n)
             .map(|i| {
                 if i % note_len == 0 {
-                    freqs = (400.0 + (r.next() + 1.0) * 1000.0, 350.0 + (r.next() + 1.0) * 1200.0);
+                    freqs = (
+                        400.0 + (r.next() + 1.0) * 1000.0,
+                        350.0 + (r.next() + 1.0) * 1200.0,
+                    );
                 }
                 let t = i as f64 / SAMPLE_RATE as f64;
-                ((2.0 * std::f64::consts::PI * freqs.0 * t).sin() * 7000.0 + (2.0 * std::f64::consts::PI * freqs.1 * t).sin() * 5000.0)
+                ((2.0 * std::f64::consts::PI * freqs.0 * t).sin() * 7000.0
+                    + (2.0 * std::f64::consts::PI * freqs.1 * t).sin() * 5000.0)
                     as i16
             })
             .collect()
@@ -492,10 +562,14 @@ mod tests {
 
     #[test]
     fn fft_matches_a_pure_tone_bin() {
-        let mut re: Vec<f64> = (0..FRAME).map(|i| (2.0 * std::f64::consts::PI * 64.0 * i as f64 / FRAME as f64).sin()).collect();
+        let mut re: Vec<f64> = (0..FRAME)
+            .map(|i| (2.0 * std::f64::consts::PI * 64.0 * i as f64 / FRAME as f64).sin())
+            .collect();
         let mut im = vec![0.0; FRAME];
         fft_in_place(&mut re, &mut im);
-        let peak = (0..FRAME / 2).max_by(|a, b| (re[*a].hypot(im[*a])).total_cmp(&re[*b].hypot(im[*b]))).unwrap();
+        let peak = (0..FRAME / 2)
+            .max_by(|a, b| (re[*a].hypot(im[*a])).total_cmp(&re[*b].hypot(im[*b])))
+            .unwrap();
         assert_eq!(peak, 64);
     }
 
@@ -505,24 +579,43 @@ mod tests {
         let credits = jingle(15.0, 4242);
         let starts = [5.0, 12.25, 0.75];
         let total = 80.0;
-        let eps: Vec<Vec<i16>> = starts.iter().enumerate().map(|(k, s)| episode(*s, 1000 + k as u64, &intro, &credits, total)).collect();
-        let heads: Vec<AudioPrint> = eps.iter().map(|e| fingerprint(&e[..(48.0 * SAMPLE_RATE as f64) as usize], 0)).collect();
+        let eps: Vec<Vec<i16>> = starts
+            .iter()
+            .enumerate()
+            .map(|(k, s)| episode(*s, 1000 + k as u64, &intro, &credits, total))
+            .collect();
+        let heads: Vec<AudioPrint> = eps
+            .iter()
+            .map(|e| fingerprint(&e[..(48.0 * SAMPLE_RATE as f64) as usize], 0))
+            .collect();
         let intros = season_consensus(&heads, MatchParams::default());
         for (k, r) in intros.iter().enumerate() {
             let (range, conf) = r.expect("intro found");
             let (s, e) = (range.start_ms as f64 / 1000.0, range.end_ms as f64 / 1000.0);
-            assert!((s - starts[k]).abs() <= 1.0 && (e - (starts[k] + 20.0)).abs() <= 1.0, "ep{k}: {s}..{e} vs {}", starts[k]);
+            assert!(
+                (s - starts[k]).abs() <= 1.0 && (e - (starts[k] + 20.0)).abs() <= 1.0,
+                "ep{k}: {s}..{e} vs {}",
+                starts[k]
+            );
             assert_eq!(conf, 1.0);
         }
         let tail_start = 48.0;
         let tails: Vec<AudioPrint> = eps
             .iter()
-            .map(|e| fingerprint(&e[(tail_start * SAMPLE_RATE as f64) as usize..], (tail_start * 1000.0) as i64))
+            .map(|e| {
+                fingerprint(
+                    &e[(tail_start * SAMPLE_RATE as f64) as usize..],
+                    (tail_start * 1000.0) as i64,
+                )
+            })
             .collect();
         for r in season_consensus(&tails, MatchParams::default()) {
             let (range, _) = r.expect("credits found");
             let (s, e) = (range.start_ms as f64 / 1000.0, range.end_ms as f64 / 1000.0);
-            assert!((s - 65.0).abs() <= 1.0 && (e - 80.0).abs() <= 1.0, "credits {s}..{e}");
+            assert!(
+                (s - 65.0).abs() <= 1.0 && (e - 80.0).abs() <= 1.0,
+                "credits {s}..{e}"
+            );
         }
     }
 

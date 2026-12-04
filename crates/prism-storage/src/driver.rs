@@ -92,7 +92,12 @@ pub trait StorageDriver: Send + Sync {
 /// Fast content fingerprint combining file size + BLAKE3 of head (64 KiB),
 /// middle (64 KiB), and tail (64 KiB) slices — ideal for change detection and
 /// content-addressed artifact caching even on large S3 objects.
-pub fn compute_fast_fingerprint_bytes(size_bytes: u64, head: &[u8], mid: &[u8], tail: &[u8]) -> String {
+pub fn compute_fast_fingerprint_bytes(
+    size_bytes: u64,
+    head: &[u8],
+    mid: &[u8],
+    tail: &[u8],
+) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&size_bytes.to_le_bytes());
     hasher.update(head);

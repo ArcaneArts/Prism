@@ -8,9 +8,7 @@ use axum::Json;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
-use prism_core::{
-    CipherSuite, DetectedKind, JobType, PrismError, RelPath, UploadState,
-};
+use prism_core::{CipherSuite, DetectedKind, JobType, PrismError, RelPath, UploadState};
 use prism_crypto::{
     ciphertext_size_for_plaintext, PrismCryptFileKey, PRISM_CRYPT_DEFAULT_CHUNK_SIZE,
 };
@@ -46,7 +44,9 @@ pub async fn create_upload(
 
     if let Some(lib_id) = req.target_library_id {
         if !users_repo::check_library_access(state.db.pool(), &auth.user, lib_id, true).await? {
-            return Err(PrismError::Forbidden("no write permission on target library".into()).into());
+            return Err(
+                PrismError::Forbidden("no write permission on target library".into()).into(),
+            );
         }
     } else if !auth.user.is_admin && !auth.user.is_owner {
         // Check if member has read_write on at least one library attached to this source
@@ -59,17 +59,24 @@ pub async fn create_upload(
             }
         }
         if !allowed {
-            return Err(PrismError::Forbidden("no write permission on target source".into()).into());
+            return Err(
+                PrismError::Forbidden("no write permission on target source".into()).into(),
+            );
         }
     }
 
     let rel_path = RelPath::parse(&req.relative_path)?;
     if rel_path.is_root() {
-        return Err(PrismError::InvalidPath("upload relative_path must include a filename".into()).into());
+        return Err(
+            PrismError::InvalidPath("upload relative_path must include a filename".into()).into(),
+        );
     }
 
     // For encrypted S3 with object_id mode, store under `<uuid>.prismenc` so S3 never sees media titles!
-    let storage_key_rel = if source.driver_kind == "s3" && source.encrypt_s3 && source.s3_filename_mode == "object_id" {
+    let storage_key_rel = if source.driver_kind == "s3"
+        && source.encrypt_s3
+        && source.s3_filename_mode == "object_id"
+    {
         RelPath::parse(format!("{}.prismenc", prism_core::new_id()))?
     } else {
         rel_path.clone()
@@ -194,7 +201,10 @@ pub async fn presign_upload_part(
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
     let driver = state.resolve_source_driver(&source).await?;
     let ResolvedDriver::S3(s3) = driver else {
-        return Err(PrismError::BadRequest("presigned upload parts are only for S3 sources".into()).into());
+        return Err(PrismError::BadRequest(
+            "presigned upload parts are only for S3 sources".into(),
+        )
+        .into());
     };
     let backend_handle = session
         .staging_handle
@@ -251,8 +261,14 @@ pub async fn patch_upload_chunk(
     let part_number = ((offset / session.chunk_size_bytes.max(1) as u64) + 1) as u32;
     let driver = state.resolve_source_driver(&source).await?;
     let receipt = match driver {
-        ResolvedDriver::Local(d) => d.write_upload_part(&handle, part_number, offset, body).await?,
-        ResolvedDriver::S3(d) => d.write_upload_part(&handle, part_number, offset, body).await?,
+        ResolvedDriver::Local(d) => {
+            d.write_upload_part(&handle, part_number, offset, body)
+                .await?
+        }
+        ResolvedDriver::S3(d) => {
+            d.write_upload_part(&handle, part_number, offset, body)
+                .await?
+        }
     };
 
     let new_received = offset + receipt.size_bytes;
@@ -325,7 +341,10 @@ pub async fn complete_upload(
     };
 
     let rel = RelPath::parse(&session.relative_path)?;
-    let filename = rel.file_name().unwrap_or(&session.relative_path).to_string();
+    let filename = rel
+        .file_name()
+        .unwrap_or(&session.relative_path)
+        .to_string();
     let detected_kind = rel
         .extension()
         .map(DetectedKind::from_extension)
@@ -350,9 +369,10 @@ pub async fn complete_upload(
 
     // Persist the per-file AES-256-GCM encryption key for encrypted S3 objects!
     if source.encrypt_s3 {
-        if let (Some(wrapped), Some(salt)) =
-            (session.wrapped_file_key.as_deref(), session.file_salt.as_deref())
-        {
+        if let (Some(wrapped), Some(salt)) = (
+            session.wrapped_file_key.as_deref(),
+            session.file_salt.as_deref(),
+        ) {
             catalog_repo::upsert_file_encryption_key(
                 state.db.pool(),
                 so_row.id,

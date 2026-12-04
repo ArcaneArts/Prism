@@ -114,7 +114,9 @@ impl MusicBrainzClient {
             .get(url)
             .send()
             .await
-            .map_err(|e| PrismError::Internal(format!("MusicBrainz recording request failed: {e}")))?
+            .map_err(|e| {
+                PrismError::Internal(format!("MusicBrainz recording request failed: {e}"))
+            })?
             .error_for_status()
             .map_err(|e| PrismError::Internal(format!("MusicBrainz HTTP error: {e}")))?
             .json()

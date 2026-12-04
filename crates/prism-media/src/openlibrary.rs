@@ -88,18 +88,11 @@ impl OpenLibraryClient {
             .into_iter()
             .enumerate()
             .map(|(idx, d)| {
-                let author = d
-                    .author_name
-                    .as_ref()
-                    .and_then(|a| a.first())
-                    .cloned();
+                let author = d.author_name.as_ref().and_then(|a| a.first()).cloned();
                 let poster_url = d
                     .cover_i
                     .map(|cid| format!("{}/b/id/{cid}-L.jpg", self.covers_base));
-                let external_id = d
-                    .key
-                    .trim_start_matches("/works/")
-                    .to_string();
+                let external_id = d.key.trim_start_matches("/works/").to_string();
                 let confidence = (0.92 - (idx as f32 * 0.05)).clamp(0.4, 0.95);
                 IdentifyCandidateDto {
                     provider: "openlibrary".into(),

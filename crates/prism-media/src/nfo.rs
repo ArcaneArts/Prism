@@ -105,8 +105,12 @@ mod tests {
         assert_eq!(m.title.as_deref(), Some("Pilot"));
         assert_eq!(m.show_title.as_deref(), Some("Show"));
         assert_eq!(m.content_rating.as_deref(), Some("TV-14"));
-        let movie = parse_nfo_xml("<movie><title>M</title><mpaa>Rated PG-13</mpaa></movie>").unwrap();
+        let movie =
+            parse_nfo_xml("<movie><title>M</title><mpaa>Rated PG-13</mpaa></movie>").unwrap();
         assert_eq!(movie.content_rating.as_deref(), Some("PG-13"));
-        assert!(parse_nfo_xml("<movie><mpaa> </mpaa></movie>").unwrap().content_rating.is_none());
+        assert!(parse_nfo_xml("<movie><mpaa> </mpaa></movie>")
+            .unwrap()
+            .content_rating
+            .is_none());
     }
 }

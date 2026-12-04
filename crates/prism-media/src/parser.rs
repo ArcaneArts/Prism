@@ -60,8 +60,14 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
         .or_else(|| tv_x_regex().captures(stem));
 
     if let Some(caps) = tv_match {
-        let season: i32 = caps.get(1).and_then(|m| m.as_str().parse().ok()).unwrap_or(1);
-        let episode: i32 = caps.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(1);
+        let season: i32 = caps
+            .get(1)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(1);
+        let episode: i32 = caps
+            .get(2)
+            .and_then(|m| m.as_str().parse().ok())
+            .unwrap_or(1);
         let match_start = caps.get(0).map(|m| m.start()).unwrap_or(0);
         let prefix = stem[..match_start].trim();
 
@@ -118,7 +124,9 @@ pub fn parse_video_filename(filename: &str, relative_path: Option<&str>) -> Pars
     let normalized_for_ambig = clean_title.replace(['_', '-'], " ");
     let looks_ambiguous = clean_title.len() < 2
         || ambiguous_regex().is_match(normalized_for_ambig.trim())
-        || normalized_for_ambig.to_ascii_lowercase().starts_with("mystery clip");
+        || normalized_for_ambig
+            .to_ascii_lowercase()
+            .starts_with("mystery clip");
 
     ParsedVideoName {
         inferred_kind: ItemKind::Movie,
@@ -154,12 +162,9 @@ fn extract_title_and_year(raw: &str) -> (String, Option<i32>) {
 
 fn clean_separators(input: &str) -> String {
     let replaced = input.replace(['.', '_'], " ");
-    let trimmed = replaced
-        .trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '(' || c == '[');
-    trimmed
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let trimmed =
+        replaced.trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '(' || c == '[');
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn detect_edition(stem: &str) -> Option<String> {

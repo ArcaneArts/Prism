@@ -66,8 +66,9 @@ fn normalize_codec(codec: Option<&str>) -> Option<String> {
 }
 
 fn list_contains(list: &[String], value: &str) -> bool {
-    list.iter()
-        .any(|item| normalize_codec(Some(item)).as_deref() == Some(value) || item.eq_ignore_ascii_case(value))
+    list.iter().any(|item| {
+        normalize_codec(Some(item)).as_deref() == Some(value) || item.eq_ignore_ascii_case(value)
+    })
 }
 
 /// Core playback decision engine prioritizing Direct S3 Encrypted Streaming over Worker streaming/transcode.
@@ -116,7 +117,8 @@ pub fn decide_playback(
             if !profile.is_encrypted_s3 || caps.supports_s3_direct_decrypt {
                 return PlaybackDecision::DirectS3 {
                     reason: if profile.is_encrypted_s3 {
-                        "direct S3 presigned stream with client-side PrismCrypt v1 decryption".into()
+                        "direct S3 presigned stream with client-side PrismCrypt v1 decryption"
+                            .into()
                     } else {
                         "direct S3 presigned stream".into()
                     },

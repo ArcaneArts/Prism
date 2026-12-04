@@ -52,10 +52,7 @@ impl PrismDb {
     }
 
     pub fn is_embedded(&self) -> bool {
-        self.embedded
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+        self.embedded.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
     pub async fn shutdown(&self) {

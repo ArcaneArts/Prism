@@ -1,8 +1,8 @@
 use std::time::Duration;
 
+use prism_core::PrismError;
 use prism_db::repos::jobs as jobs_repo;
 use tokio::sync::watch;
-use prism_core::PrismError;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -11,11 +11,17 @@ use crate::state::WorkerState;
 
 /// Durable background job loops polling PostgreSQL `FOR UPDATE SKIP LOCKED`: the main queue, plus
 /// the cloud lane that downloads cloud-only files one at a time (see [`crate::cloud_files`]).
-pub fn spawn_job_worker(state: WorkerState, shutdown_rx: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+pub fn spawn_job_worker(
+    state: WorkerState,
+    shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // Nothing can be running yet: jobs a previous run left mid-way go back in the queue.
         match jobs_repo::requeue_interrupted_jobs(state.db.pool()).await {
-            Ok(n) if n > 0 => info!(jobs = n, "requeued jobs interrupted by the previous shutdown"),
+            Ok(n) if n > 0 => info!(
+                jobs = n,
+                "requeued jobs interrupted by the previous shutdown"
+            ),
             Ok(_) => {}
             Err(e) => warn!(error = %e, "could not requeue interrupted jobs"),
         }
@@ -76,7 +82,11 @@ async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
 }
 
 /// Records a job's outcome. `None` means it was interrupted by shutdown.
-async fn finish_job(state: &WorkerState, job: &jobs_repo::JobRow, result: Option<prism_core::Result<()>>) {
+async fn finish_job(
+    state: &WorkerState,
+    job: &jobs_repo::JobRow,
+    result: Option<prism_core::Result<()>>,
+) {
     let pool = state.db.pool();
     match result {
         None => {
@@ -85,7 +95,9 @@ async fn finish_job(state: &WorkerState, job: &jobs_repo::JobRow, result: Option
         Some(Ok(())) => {
             let _ = jobs_repo::complete_job(pool, job.id).await;
         }
-        Some(Err(PrismError::NeedsCloudDownload(file))) if !crate::cloud_files::in_cloud_lane() && !is_cloud_job(job) => {
+        Some(Err(PrismError::NeedsCloudDownload(file)))
+            if !crate::cloud_files::in_cloud_lane() && !is_cloud_job(job) =>
+        {
             info!(job_id = %job.id, job_type = %job.job_type, %file, "file is cloud-only; job moved to the cloud download lane");
             let _ = jobs_repo::move_job_to_cloud_lane(pool, job.id).await;
         }
@@ -97,7 +109,10 @@ async fn finish_job(state: &WorkerState, job: &jobs_repo::JobRow, result: Option
 }
 
 fn is_cloud_job(job: &jobs_repo::JobRow) -> bool {
-    job.payload.get("cloud_lane").and_then(|v| v.as_bool()).unwrap_or(false)
+    job.payload
+        .get("cloud_lane")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 /// While the cloud lane has a file downloaded, runs that file's other queued analysis jobs
@@ -147,9 +162,18 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
         }
         "detect_intro_credits" => crate::markers::run_marker_job(state, &job.payload).await,
         "fingerprint_audio" | "hash_keyframes" => {
-            if let Some(so_id) = job.payload.get("source_object_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+            if let Some(so_id) = job
+                .payload
+                .get("source_object_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
                 if job.job_type == "fingerprint_audio" {
-                    let check_tags = job.payload.get("check_tags").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let check_tags = job
+                        .payload
+                        .get("check_tags")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     crate::fingerprinting::run_audio_job(state, so_id, check_tags).await?;
                 } else {
                     crate::fingerprinting::run_keyframe_job(state, so_id).await?;
@@ -158,7 +182,12 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
             Ok(())
         }
         "analyze_loudness" => {
-            if let Some(so_id) = job.payload.get("source_object_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+            if let Some(so_id) = job
+                .payload
+                .get("source_object_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
                 crate::analysis::run_loudness_job(state, so_id).await?;
             }
             Ok(())
@@ -188,7 +217,12 @@ pub async fn job_summary(state: &WorkerState) -> prism_core::Result<JobSummary> 
     .fetch_one(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("job_summary: {e}")))?;
-    Ok(JobSummary { queued: row.0, running: row.1, cloud_waiting: row.2, failed_last_hour: row.3 })
+    Ok(JobSummary {
+        queued: row.0,
+        running: row.1,
+        cloud_waiting: row.2,
+        failed_last_hour: row.3,
+    })
 }
 
 /// Queues a scan of every source. Returns how many were queued.

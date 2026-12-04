@@ -41,10 +41,14 @@ pub fn download_blocking(path: &Path) -> Result<()> {
     let mut file = std::fs::File::open(path)
         .map_err(|e| PrismError::Storage(format!("open {} for download: {e}", path.display())))?;
     let mut byte = [0u8; 1];
-    file.read(&mut byte)
-        .map_err(|e| PrismError::Storage(format!("download {} from the cloud: {e}", path.display())))?;
+    file.read(&mut byte).map_err(|e| {
+        PrismError::Storage(format!("download {} from the cloud: {e}", path.display()))
+    })?;
     if is_cloud_placeholder(path) {
-        return Err(PrismError::Storage(format!("{} is still not available locally after download", path.display())));
+        return Err(PrismError::Storage(format!(
+            "{} is still not available locally after download",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -60,7 +64,9 @@ pub async fn download(path: &Path, timeout: std::time::Duration) -> Result<()> {
     let started = {
         use objc2_foundation::{NSFileManager, NSString, NSURL};
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-        NSFileManager::defaultManager().startDownloadingUbiquitousItemAtURL_error(&url).is_ok()
+        NSFileManager::defaultManager()
+            .startDownloadingUbiquitousItemAtURL_error(&url)
+            .is_ok()
     };
     #[cfg(not(target_os = "macos"))]
     let started = false;
@@ -96,7 +102,13 @@ pub fn evict_blocking(path: &Path) -> Result<()> {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         NSFileManager::defaultManager()
             .evictUbiquitousItemAtURL_error(&url)
-            .map_err(|e| PrismError::Storage(format!("remove download of {}: {}", path.display(), e.localizedDescription())))
+            .map_err(|e| {
+                PrismError::Storage(format!(
+                    "remove download of {}: {}",
+                    path.display(),
+                    e.localizedDescription()
+                ))
+            })
     }
     #[cfg(not(target_os = "macos"))]
     {

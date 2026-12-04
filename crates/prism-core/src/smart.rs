@@ -141,7 +141,10 @@ impl SmartSort {
 
 impl SmartField {
     pub fn is_text(&self) -> bool {
-        matches!(self, Self::Title | Self::Genre | Self::Artist | Self::Album | Self::Kind)
+        matches!(
+            self,
+            Self::Title | Self::Genre | Self::Artist | Self::Album | Self::Kind
+        )
     }
 
     pub fn is_bool(&self) -> bool {
@@ -157,7 +160,12 @@ impl SmartRule {
     /// Checks the operator/value combination is meaningful for the field.
     pub fn validate(&self) -> Result<()> {
         use SmartOperator::*;
-        let bad = |msg: &str| Err(PrismError::BadRequest(format!("smart rule {:?}: {msg}", self.field)));
+        let bad = |msg: &str| {
+            Err(PrismError::BadRequest(format!(
+                "smart rule {:?}: {msg}",
+                self.field
+            )))
+        };
         if self.field.is_bool() {
             return match (&self.operator, &self.value) {
                 (Is | IsNot, SmartValue::Bool(_)) => Ok(()),
@@ -234,25 +242,40 @@ mod tests {
         assert_eq!(group.rule_count(), 4);
         assert!(matches!(group.rules[1].value, SmartValue::Range(_)));
         group.validate().unwrap();
-        let reparsed: SmartRuleGroup = serde_json::from_value(serde_json::to_value(&group).unwrap()).unwrap();
+        let reparsed: SmartRuleGroup =
+            serde_json::from_value(serde_json::to_value(&group).unwrap()).unwrap();
         assert_eq!(reparsed, group);
     }
 
     #[test]
     fn rejects_mismatched_values() {
-        let rule = SmartRule { field: SmartField::Year, operator: SmartOperator::Contains, value: SmartValue::Text("19".into()) };
+        let rule = SmartRule {
+            field: SmartField::Year,
+            operator: SmartOperator::Contains,
+            value: SmartValue::Text("19".into()),
+        };
         assert!(rule.validate().is_err());
-        let rule = SmartRule { field: SmartField::Genre, operator: SmartOperator::Gt, value: SmartValue::Number(1.0) };
+        let rule = SmartRule {
+            field: SmartField::Genre,
+            operator: SmartOperator::Gt,
+            value: SmartValue::Number(1.0),
+        };
         assert!(rule.validate().is_err());
         let rule = SmartRule {
             field: SmartField::DurationMs,
             operator: SmartOperator::Between,
-            value: SmartValue::Range(SmartRange { min: 10.0, max: 1.0 }),
+            value: SmartValue::Range(SmartRange {
+                min: 10.0,
+                max: 1.0,
+            }),
         };
         assert!(rule.validate().is_err());
         let mut deep = SmartRuleGroup::default();
         for _ in 0..MAX_SMART_DEPTH {
-            deep = SmartRuleGroup { groups: vec![deep], ..Default::default() };
+            deep = SmartRuleGroup {
+                groups: vec![deep],
+                ..Default::default()
+            };
         }
         assert!(deep.validate().is_err());
     }

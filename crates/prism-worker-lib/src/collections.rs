@@ -10,7 +10,9 @@ use crate::state::WorkerState;
 
 /// Admin feature flag (default on): group movies into their TMDB collection.
 pub async fn tmdb_grouping_enabled(state: &WorkerState) -> Result<bool> {
-    Ok(crate::fingerprinting::feature_settings(state).await?.tmdb_collection_grouping_enabled)
+    Ok(crate::fingerprinting::feature_settings(state)
+        .await?
+        .tmdb_collection_grouping_enabled)
 }
 
 /// Adds a movie to the auto-grouped collection for its TMDB `belongs_to_collection`.
@@ -24,19 +26,37 @@ pub async fn group_into_tmdb_collection(
         return Ok(());
     }
     let pool = state.db.pool();
-    let row = collections_repo::upsert_tmdb_collection(pool, &collection.tmdb_id, &collection.name, None).await?;
+    let row =
+        collections_repo::upsert_tmdb_collection(pool, &collection.tmdb_id, &collection.name, None)
+            .await?;
     collections_repo::add_collection_item(pool, row.id, item_id, None).await?;
     if row.poster_artifact_id.is_none() || row.backdrop_artifact_id.is_none() {
         let key = format!("tmdb:collection:{}", collection.tmdb_id);
         let poster = match &collection.poster_url {
             Some(url) if row.poster_artifact_id.is_none() => {
-                crate::identifier::cache_remote_artwork(state, tmdb, &key, ArtifactKind::Poster, url).await.ok()
+                crate::identifier::cache_remote_artwork(
+                    state,
+                    tmdb,
+                    &key,
+                    ArtifactKind::Poster,
+                    url,
+                )
+                .await
+                .ok()
             }
             _ => row.poster_artifact_id,
         };
         let backdrop = match &collection.backdrop_url {
             Some(url) if row.backdrop_artifact_id.is_none() => {
-                crate::identifier::cache_remote_artwork(state, tmdb, &key, ArtifactKind::Backdrop, url).await.ok()
+                crate::identifier::cache_remote_artwork(
+                    state,
+                    tmdb,
+                    &key,
+                    ArtifactKind::Backdrop,
+                    url,
+                )
+                .await
+                .ok()
             }
             _ => row.backdrop_artifact_id,
         };
@@ -48,14 +68,23 @@ pub async fn group_into_tmdb_collection(
 /// Label for a version picker: an explicit ` - Label` suffix in the file name
 /// (`Movie (2024) - Director's Cut.mkv`), else the resolution (`2160p` → `4K`).
 pub fn version_label(filename: &str, height: Option<i32>) -> Option<String> {
-    let stem = filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(filename);
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(filename);
     if let Some((_, suffix)) = stem.rsplit_once(" - ") {
         let suffix = suffix.trim();
         if !suffix.is_empty() && !suffix.chars().all(|c| c.is_ascii_digit()) {
             return Some(suffix.to_string());
         }
     }
-    height.filter(|h| *h > 0).map(|h| if h >= 2000 { "4K".to_string() } else { format!("{h}p") })
+    height.filter(|h| *h > 0).map(|h| {
+        if h >= 2000 {
+            "4K".to_string()
+        } else {
+            format!("{h}p")
+        }
+    })
 }
 
 /// When another movie item in the same library already carries this provider id, moves
@@ -82,9 +111,14 @@ pub async fn merge_movie_versions(
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("version lookup failed: {e}")))?;
-    let Some(target) = target else { return Ok(item_id) };
+    let Some(target) = target else {
+        return Ok(item_id);
+    };
 
-    let mut tx = pool.begin().await.map_err(|e| PrismError::Database(format!("begin merge: {e}")))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin merge: {e}")))?;
     sqlx::query(
         "UPDATE media_files SET item_id = $2, role = CASE WHEN role = 'primary' THEN 'version' ELSE role END
          WHERE item_id = $1",
@@ -109,7 +143,9 @@ pub async fn merge_movie_versions(
         .execute(&mut *tx)
         .await
         .map_err(|e| PrismError::Database(format!("delete duplicate movie: {e}")))?;
-    tx.commit().await.map_err(|e| PrismError::Database(format!("commit merge: {e}")))?;
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit merge: {e}")))?;
 
     // Every playable file of a multi-version item gets a label for the picker.
     for f in catalog_repo::list_media_files_for_item(pool, target).await? {
@@ -133,9 +169,18 @@ mod tests {
 
     #[test]
     fn labels_from_suffix_or_resolution() {
-        assert_eq!(version_label("Movie (2024) - Director's Cut.mkv", Some(1080)).as_deref(), Some("Director's Cut"));
-        assert_eq!(version_label("Movie (2024).mkv", Some(2160)).as_deref(), Some("4K"));
-        assert_eq!(version_label("Movie (2024).mkv", Some(720)).as_deref(), Some("720p"));
+        assert_eq!(
+            version_label("Movie (2024) - Director's Cut.mkv", Some(1080)).as_deref(),
+            Some("Director's Cut")
+        );
+        assert_eq!(
+            version_label("Movie (2024).mkv", Some(2160)).as_deref(),
+            Some("4K")
+        );
+        assert_eq!(
+            version_label("Movie (2024).mkv", Some(720)).as_deref(),
+            Some("720p")
+        );
         assert_eq!(version_label("Movie - 2024.mkv", None), None);
     }
 }

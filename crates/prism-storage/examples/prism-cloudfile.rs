@@ -29,7 +29,14 @@ fn main() {
             eprintln!("{p}: {e}");
             failed = true;
         }
-        println!("{}\t{p}", if is_cloud_placeholder(path) { "cloud-only" } else { "local" });
+        println!(
+            "{}\t{p}",
+            if is_cloud_placeholder(path) {
+                "cloud-only"
+            } else {
+                "local"
+            }
+        );
     }
     std::process::exit(i32::from(failed));
 }

@@ -30,13 +30,17 @@ pub fn rating_rank(rating: Option<&str>) -> i32 {
 
 /// Every rating label understood by [`rating_rank`] (used for parity tests and profile editors).
 pub const KNOWN_RATINGS: &[&str] = &[
-    "TV-Y", "G", "U", "TV-G", "TV-Y7", "TV-Y7-FV", "PG", "TV-PG", "PG-13", "TV-14", "12", "12A", "R",
-    "TV-MA", "15", "16", "NC-17", "18", "X",
+    "TV-Y", "G", "U", "TV-G", "TV-Y7", "TV-Y7-FV", "PG", "TV-PG", "PG-13", "TV-14", "12", "12A",
+    "R", "TV-MA", "15", "16", "NC-17", "18", "X",
 ];
 
 /// Whether an item whose effective rating is `item_rating` may be shown to a profile limited to
 /// `max_rating` (`None` = unrestricted). Unrated items are only allowed when `allow_unrated`.
-pub fn rating_allowed(item_rating: Option<&str>, max_rating: Option<&str>, allow_unrated: bool) -> bool {
+pub fn rating_allowed(
+    item_rating: Option<&str>,
+    max_rating: Option<&str>,
+    allow_unrated: bool,
+) -> bool {
     let Some(max) = max_rating else {
         return true;
     };

@@ -26,7 +26,12 @@ const COLLECTION_SELECT: &str = "SELECT c.id, c.owner_user_id, c.name, c.overvie
     c.poster_artifact_id, c.backdrop_artifact_id, c.created_at, c.updated_at,
     (SELECT COUNT(*) FROM collection_items ci WHERE ci.collection_id = c.id) AS item_count FROM collections c";
 
-pub async fn create_collection(pool: &PgPool, owner_user_id: Option<Uuid>, name: &str, overview: Option<&str>) -> Result<CollectionRow> {
+pub async fn create_collection(
+    pool: &PgPool,
+    owner_user_id: Option<Uuid>,
+    name: &str,
+    overview: Option<&str>,
+) -> Result<CollectionRow> {
     let id = prism_core::new_id();
     sqlx::query("INSERT INTO collections (id, owner_user_id, name, overview, kind) VALUES ($1, $2, $3, $4, 'manual')")
         .bind(id)
@@ -36,11 +41,18 @@ pub async fn create_collection(pool: &PgPool, owner_user_id: Option<Uuid>, name:
         .execute(pool)
         .await
         .map_err(db_err("create_collection"))?;
-    get_collection(pool, id).await?.ok_or_else(|| PrismError::Database("collection vanished".into()))
+    get_collection(pool, id)
+        .await?
+        .ok_or_else(|| PrismError::Database("collection vanished".into()))
 }
 
 /// Finds or creates the auto-grouped collection for a TMDB collection id.
-pub async fn upsert_tmdb_collection(pool: &PgPool, tmdb_collection_id: &str, name: &str, overview: Option<&str>) -> Result<CollectionRow> {
+pub async fn upsert_tmdb_collection(
+    pool: &PgPool,
+    tmdb_collection_id: &str,
+    name: &str,
+    overview: Option<&str>,
+) -> Result<CollectionRow> {
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO collections (id, name, overview, kind, tmdb_collection_id) VALUES ($1, $2, $3, 'tmdb', $4)
          ON CONFLICT (tmdb_collection_id) WHERE tmdb_collection_id IS NOT NULL
@@ -54,24 +66,38 @@ pub async fn upsert_tmdb_collection(pool: &PgPool, tmdb_collection_id: &str, nam
     .fetch_one(pool)
     .await
     .map_err(db_err("upsert_tmdb_collection"))?;
-    get_collection(pool, id).await?.ok_or_else(|| PrismError::Database("collection vanished".into()))
+    get_collection(pool, id)
+        .await?
+        .ok_or_else(|| PrismError::Database("collection vanished".into()))
 }
 
-pub async fn update_collection(pool: &PgPool, id: Uuid, name: &str, overview: Option<&str>) -> Result<()> {
-    let res = sqlx::query("UPDATE collections SET name = $2, overview = $3, updated_at = NOW() WHERE id = $1")
-        .bind(id)
-        .bind(name.trim())
-        .bind(overview)
-        .execute(pool)
-        .await
-        .map_err(db_err("update_collection"))?;
+pub async fn update_collection(
+    pool: &PgPool,
+    id: Uuid,
+    name: &str,
+    overview: Option<&str>,
+) -> Result<()> {
+    let res = sqlx::query(
+        "UPDATE collections SET name = $2, overview = $3, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(name.trim())
+    .bind(overview)
+    .execute(pool)
+    .await
+    .map_err(db_err("update_collection"))?;
     if res.rows_affected() == 0 {
         return Err(PrismError::NotFound(format!("collection {id}")));
     }
     Ok(())
 }
 
-pub async fn set_collection_artwork(pool: &PgPool, id: Uuid, poster: Option<Uuid>, backdrop: Option<Uuid>) -> Result<()> {
+pub async fn set_collection_artwork(
+    pool: &PgPool,
+    id: Uuid,
+    poster: Option<Uuid>,
+    backdrop: Option<Uuid>,
+) -> Result<()> {
     sqlx::query(
         "UPDATE collections SET poster_artifact_id = COALESCE($2, poster_artifact_id),
              backdrop_artifact_id = COALESCE($3, backdrop_artifact_id), updated_at = NOW() WHERE id = $1",
@@ -116,7 +142,12 @@ pub async fn delete_collection(pool: &PgPool, id: Uuid) -> Result<()> {
     Ok(())
 }
 
-pub async fn add_collection_item(pool: &PgPool, collection_id: Uuid, item_id: Uuid, position: Option<i32>) -> Result<()> {
+pub async fn add_collection_item(
+    pool: &PgPool,
+    collection_id: Uuid,
+    item_id: Uuid,
+    position: Option<i32>,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO collection_items (collection_id, item_id, position)
          VALUES ($1, $2, COALESCE($3, (SELECT COALESCE(MAX(position) + 1, 0) FROM collection_items WHERE collection_id = $1)))
@@ -131,7 +162,11 @@ pub async fn add_collection_item(pool: &PgPool, collection_id: Uuid, item_id: Uu
     Ok(())
 }
 
-pub async fn remove_collection_item(pool: &PgPool, collection_id: Uuid, item_id: Uuid) -> Result<()> {
+pub async fn remove_collection_item(
+    pool: &PgPool,
+    collection_id: Uuid,
+    item_id: Uuid,
+) -> Result<()> {
     sqlx::query("DELETE FROM collection_items WHERE collection_id = $1 AND item_id = $2")
         .bind(collection_id)
         .bind(item_id)

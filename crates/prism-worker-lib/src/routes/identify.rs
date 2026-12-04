@@ -39,8 +39,9 @@ fn clean_media_stem(filename: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or(filename);
     // Strip leading track numbers like "01 - " or "02. "
-    let trimmed = stem
-        .trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-' || c == '.' || c == '_');
+    let trimmed = stem.trim_start_matches(|c: char| {
+        c.is_ascii_digit() || c == ' ' || c == '-' || c == '.' || c == '_'
+    });
     let candidate = if trimmed.is_empty() { stem } else { trimmed };
     candidate.replace(['.', '_'], " ").trim().to_string()
 }
@@ -80,9 +81,13 @@ pub async fn probe_identify(
         ItemKind::Track | ItemKind::Album => {
             let mb = build_musicbrainz_client(&state);
             let candidates = if effective_kind == ItemKind::Album {
-                mb.search_releases(&clean_query, None).await.unwrap_or_default()
+                mb.search_releases(&clean_query, None)
+                    .await
+                    .unwrap_or_default()
             } else {
-                mb.search_recordings(&clean_query, None).await.unwrap_or_default()
+                mb.search_recordings(&clean_query, None)
+                    .await
+                    .unwrap_or_default()
             };
             let confident_match = candidates.first().filter(|c| c.confidence >= 0.72).cloned();
             return Ok(Json(IdentifyProbeResponse {
@@ -168,10 +173,7 @@ pub async fn probe_identify(
             .unwrap_or_default(),
     };
 
-    let confident_match = candidates
-        .first()
-        .filter(|c| c.confidence >= 0.72)
-        .cloned();
+    let confident_match = candidates.first().filter(|c| c.confidence >= 0.72).cloned();
 
     Ok(Json(IdentifyProbeResponse {
         confident_match,

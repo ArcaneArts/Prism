@@ -1,8 +1,6 @@
 use prism_core::{Platform, WorkerRuntimeConfig};
 use prism_crypto::sign_relay_challenge;
-use prism_protocol::{
-    AuthResponse, BootstrapRequest, LoginRequest, RelaySettingsDto, UserDto,
-};
+use prism_protocol::{AuthResponse, BootstrapRequest, LoginRequest, RelaySettingsDto, UserDto};
 use prism_relay::{RelayConfig, RelayHandle};
 use prism_worker_lib::PrismWorkerHandle;
 

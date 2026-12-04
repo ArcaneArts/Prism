@@ -20,8 +20,9 @@ pub fn compute_opensubtitles_hash(file_size: u64, head: &[u8], tail: &[u8]) -> S
 }
 
 pub fn compute_opensubtitles_hash_from_file(path: &Path) -> Result<(String, String)> {
-    let mut f = File::open(path)
-        .map_err(|e| PrismError::Media(format!("open failed for hashing {}: {e}", path.display())))?;
+    let mut f = File::open(path).map_err(|e| {
+        PrismError::Media(format!("open failed for hashing {}: {e}", path.display()))
+    })?;
     let size = f
         .metadata()
         .map_err(|e| PrismError::Media(format!("metadata failed: {e}")))?

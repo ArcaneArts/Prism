@@ -174,11 +174,12 @@ fn same_file_version(stored: Option<&str>, seen: Option<&str>) -> bool {
         Some((len.parse().ok()?, ns.parse().ok()?))
     };
     match (parse(stored), parse(seen)) {
-        (Some((a_len, a_ns)), Some((b_len, b_ns))) => a_len == b_len && (a_ns - b_ns).abs() < 1_000_000,
+        (Some((a_len, a_ns)), Some((b_len, b_ns))) => {
+            a_len == b_len && (a_ns - b_ns).abs() < 1_000_000
+        }
         _ => false,
     }
 }
-
 
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_discovered_object(
@@ -208,7 +209,8 @@ pub async fn upsert_discovered_object(
     .map_err(|e| PrismError::Database(format!("lookup source_object failed: {e}")))?;
 
     if let Some(row) = existing {
-        let changed = !same_file_version(row.etag_or_mtime.as_deref(), etag_or_mtime) || row.size_bytes != size_bytes;
+        let changed = !same_file_version(row.etag_or_mtime.as_deref(), etag_or_mtime)
+            || row.size_bytes != size_bytes;
         if changed || row.is_missing {
             let updated = sqlx::query_as::<_, SourceObjectRow>(
                 r#"
@@ -625,7 +627,11 @@ pub async fn list_items_for_library(
     .map_err(|e| PrismError::Database(format!("list_items_for_library failed: {e}")))
 }
 
-pub async fn list_children_items(pool: &PgPool, parent_id: Uuid, restrictions: &ContentRestrictions) -> Result<Vec<MediaItemRow>> {
+pub async fn list_children_items(
+    pool: &PgPool,
+    parent_id: Uuid,
+    restrictions: &ContentRestrictions,
+) -> Result<Vec<MediaItemRow>> {
     let (rank, unrated) = restrictions.sql_binds();
     sqlx::query_as::<_, MediaItemRow>(&format!(
         r#"
@@ -920,9 +926,18 @@ mod version_tests {
     #[test]
     fn local_versions_tolerate_sync_mtime_jitter() {
         // Observed on iCloud Drive after a download + eviction round trip.
-        assert!(same_file_version(Some("1509091:1796361612533599976"), Some("1509091:1796361612533600091")));
-        assert!(!same_file_version(Some("1509091:1796361612533599976"), Some("1509091:1796361612535599976")));
-        assert!(!same_file_version(Some("1509091:1796361612533599976"), Some("1509092:1796361612533599976")));
+        assert!(same_file_version(
+            Some("1509091:1796361612533599976"),
+            Some("1509091:1796361612533600091")
+        ));
+        assert!(!same_file_version(
+            Some("1509091:1796361612533599976"),
+            Some("1509091:1796361612535599976")
+        ));
+        assert!(!same_file_version(
+            Some("1509091:1796361612533599976"),
+            Some("1509092:1796361612533599976")
+        ));
         assert!(same_file_version(Some("\"abc\""), Some("\"abc\"")));
         assert!(!same_file_version(Some("\"abc\""), Some("\"abd\"")));
         assert!(!same_file_version(None, Some("1:2")));

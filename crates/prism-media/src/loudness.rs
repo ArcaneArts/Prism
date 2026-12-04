@@ -41,7 +41,12 @@ pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| err("probe", e))?;
     let mut format = probed.format;
     let track = format
@@ -62,7 +67,9 @@ pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
-            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                break
+            }
             Err(SymphoniaError::ResetRequired) => break,
             Err(e) => return Err(err("read packet", e)),
         };
@@ -85,7 +92,10 @@ pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
             );
         }
         let needed = decoded.capacity() as u64;
-        if sample_buf.as_ref().is_none_or(|b| (b.capacity() as u64) < needed * channels as u64) {
+        if sample_buf
+            .as_ref()
+            .is_none_or(|b| (b.capacity() as u64) < needed * channels as u64)
+        {
             sample_buf = Some(SampleBuffer::<f32>::new(needed, spec));
         }
         let buf = sample_buf.as_mut().expect("sample buffer");
@@ -109,13 +119,21 @@ pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
     for ch in 0..channels {
         peak = peak.max(meter.true_peak(ch).unwrap_or(0.0));
     }
-    let true_peak_dbtp = if peak > 0.0 { 20.0 * peak.log10() } else { f64::NEG_INFINITY };
+    let true_peak_dbtp = if peak > 0.0 {
+        20.0 * peak.log10()
+    } else {
+        f64::NEG_INFINITY
+    };
     Ok(LoudnessMeasurement {
         integrated_lufs: integrated,
         loudness_range_lu: if lra.is_finite() { lra } else { 0.0 },
         true_peak_dbtp,
         track_gain_db: REPLAYGAIN_REFERENCE_LUFS - integrated,
-        duration_ms: if rate > 0 { frames * 1000 / rate as u64 } else { 0 },
+        duration_ms: if rate > 0 {
+            frames * 1000 / rate as u64
+        } else {
+            0
+        },
     })
 }
 
@@ -125,7 +143,14 @@ pub(crate) mod tests {
     use std::io::Write;
 
     /// Writes a 16-bit PCM WAV of a sine at `peak_dbfs` (AES17: full-scale sine = 0 dBFS).
-    pub fn write_sine_wav(path: &Path, freq_hz: f64, peak_dbfs: f64, seconds: f64, channels: u16, rate: u32) {
+    pub fn write_sine_wav(
+        path: &Path,
+        freq_hz: f64,
+        peak_dbfs: f64,
+        seconds: f64,
+        channels: u16,
+        rate: u32,
+    ) {
         let amp = 10f64.powf(peak_dbfs / 20.0);
         let frames = (seconds * rate as f64) as u32;
         let data_len = frames * channels as u32 * 2;
@@ -146,7 +171,10 @@ pub(crate) mod tests {
         f.write_all(&hdr).unwrap();
         let mut data = Vec::with_capacity(data_len as usize);
         for i in 0..frames {
-            let s = (amp * (2.0 * std::f64::consts::PI * freq_hz * i as f64 / rate as f64).sin() * 32767.0).round() as i16;
+            let s = (amp
+                * (2.0 * std::f64::consts::PI * freq_hz * i as f64 / rate as f64).sin()
+                * 32767.0)
+                .round() as i16;
             for _ in 0..channels {
                 data.extend_from_slice(&s.to_le_bytes());
             }
@@ -163,10 +191,22 @@ pub(crate) mod tests {
             write_sine_wav(&p, 1000.0, level, 20.0, 2, 48_000);
             let before = std::fs::metadata(&p).unwrap();
             let m = measure_r128_file(&p).unwrap();
-            assert!((m.integrated_lufs - level).abs() <= 0.5, "{level} dBFS sine -> {} LUFS", m.integrated_lufs);
+            assert!(
+                (m.integrated_lufs - level).abs() <= 0.5,
+                "{level} dBFS sine -> {} LUFS",
+                m.integrated_lufs
+            );
             assert!((m.track_gain_db - (-18.0 - level)).abs() <= 0.5);
-            assert!((m.true_peak_dbtp - level).abs() <= 0.6, "true peak {} for {level}", m.true_peak_dbtp);
-            assert!(m.loudness_range_lu < 1.0, "steady tone has ~0 LRA, got {}", m.loudness_range_lu);
+            assert!(
+                (m.true_peak_dbtp - level).abs() <= 0.6,
+                "true peak {} for {level}",
+                m.true_peak_dbtp
+            );
+            assert!(
+                m.loudness_range_lu < 1.0,
+                "steady tone has ~0 LRA, got {}",
+                m.loudness_range_lu
+            );
             assert!((m.duration_ms as i64 - 20_000).abs() <= 50);
             let after = std::fs::metadata(&p).unwrap();
             assert_eq!(before.len(), after.len());
@@ -181,7 +221,11 @@ pub(crate) mod tests {
         // A mono channel is weighted like one stereo channel, i.e. 3 dB below the stereo reading.
         write_sine_wav(&p, 1000.0, -20.0, 10.0, 1, 44_100);
         let m = measure_r128_file(&p).unwrap();
-        assert!((m.integrated_lufs - (-23.0)).abs() <= 0.5, "mono -20 dBFS -> {}", m.integrated_lufs);
+        assert!(
+            (m.integrated_lufs - (-23.0)).abs() <= 0.5,
+            "mono -20 dBFS -> {}",
+            m.integrated_lufs
+        );
     }
 
     #[test]

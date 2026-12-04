@@ -58,7 +58,12 @@ pub fn decode_mono_i16(path: &Path, max_seconds: u32) -> Result<(Vec<i16>, u32, 
         hint.with_extension(ext);
     }
     let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .format(
+            &hint,
+            mss,
+            &FormatOptions::default(),
+            &MetadataOptions::default(),
+        )
         .map_err(|e| err("probe", e))?;
     let mut format = probed.format;
     let track = format
@@ -83,7 +88,9 @@ pub fn decode_mono_i16(path: &Path, max_seconds: u32) -> Result<(Vec<i16>, u32, 
         }
         let packet = match format.next_packet() {
             Ok(p) => p,
-            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                break
+            }
             Err(SymphoniaError::ResetRequired) => break,
             Err(e) => return Err(err("read packet", e)),
         };
@@ -102,7 +109,10 @@ pub fn decode_mono_i16(path: &Path, max_seconds: u32) -> Result<(Vec<i16>, u32, 
         }
         let channels = spec.channels.count().max(1);
         let needed = decoded.capacity() as u64;
-        if sample_buf.as_ref().is_none_or(|b| (b.capacity() as u64) < needed * channels as u64) {
+        if sample_buf
+            .as_ref()
+            .is_none_or(|b| (b.capacity() as u64) < needed * channels as u64)
+        {
             sample_buf = Some(SampleBuffer::<i16>::new(needed, spec));
         }
         let buf = sample_buf.as_mut().expect("sample buffer");
@@ -116,7 +126,11 @@ pub fn decode_mono_i16(path: &Path, max_seconds: u32) -> Result<(Vec<i16>, u32, 
     if out.is_empty() || rate == 0 {
         return Err(err("decode", "no audio frames"));
     }
-    let full_frames = track.codec_params.n_frames.unwrap_or(decoded_frames).max(decoded_frames);
+    let full_frames = track
+        .codec_params
+        .n_frames
+        .unwrap_or(decoded_frames)
+        .max(decoded_frames);
     let duration_secs = (full_frames as f64 / rate as f64).round() as u32;
     if let Some(l) = limit_frames {
         out.truncate(l as usize);
@@ -128,7 +142,9 @@ pub fn decode_mono_i16(path: &Path, max_seconds: u32) -> Result<(Vec<i16>, u32, 
 pub fn fingerprint_pcm(samples: &[i16], sample_rate: u32) -> Result<Vec<u32>> {
     let config = chromaprint_config();
     let mut printer = Fingerprinter::new(&config);
-    printer.start(sample_rate, 1).map_err(|e| err("start", format!("{e:?}")))?;
+    printer
+        .start(sample_rate, 1)
+        .map_err(|e| err("start", format!("{e:?}")))?;
     printer.consume(samples);
     printer.finish();
     let fp = printer.fingerprint().to_vec();
@@ -143,7 +159,11 @@ pub fn chromaprint_file(path: &Path) -> Result<Chromaprint> {
     let (samples, rate, duration_secs) = decode_mono_i16(path, FINGERPRINT_MAX_SECONDS)?;
     let raw = fingerprint_pcm(&samples, rate)?;
     let encoded = encode_fingerprint(&raw);
-    Ok(Chromaprint { raw, encoded, duration_secs })
+    Ok(Chromaprint {
+        raw,
+        encoded,
+        duration_secs,
+    })
 }
 
 /// `chromaprint_encode_fingerprint(..., base64 = 1)`: compressed, URL-safe base64, no padding.
@@ -159,7 +179,11 @@ fn unpacked(data: &[u8], index: usize, bits: usize) -> Option<u8> {
     let byte = bit / 8;
     let shift = bit % 8;
     let lo = *data.get(byte)? as u16;
-    let hi = if shift + bits > 8 { *data.get(byte + 1)? as u16 } else { 0 };
+    let hi = if shift + bits > 8 {
+        *data.get(byte + 1)? as u16
+    } else {
+        0
+    };
     Some((((lo | (hi << 8)) >> shift) & ((1 << bits) - 1)) as u8)
 }
 
@@ -180,7 +204,8 @@ pub fn decode_fingerprint(encoded: &str) -> Result<(u8, Vec<u32>)> {
     let mut normal = Vec::new();
     let mut zeros = 0usize;
     while zeros < count {
-        let v = unpacked(body, normal.len(), 3).ok_or_else(|| err("decode", "normal bits truncated"))?;
+        let v = unpacked(body, normal.len(), 3)
+            .ok_or_else(|| err("decode", "normal bits truncated"))?;
         if v == 0 {
             zeros += 1;
         }
@@ -192,7 +217,8 @@ pub fn decode_fingerprint(encoded: &str) -> Result<(u8, Vec<u32>)> {
     let mut values = Vec::with_capacity(normal.len());
     for v in normal {
         if v == 7 {
-            let extra = unpacked(exceptional, ex_index, 5).ok_or_else(|| err("decode", "exceptional bits truncated"))?;
+            let extra = unpacked(exceptional, ex_index, 5)
+                .ok_or_else(|| err("decode", "exceptional bits truncated"))?;
             ex_index += 1;
             values.push(7 + extra as u32);
         } else {
@@ -232,7 +258,11 @@ pub fn fingerprint_similarity(a: &[u32], b: &[u32], max_offset: usize) -> f32 {
     let min_overlap = (a.len().min(b.len()) / 2).max(1);
     let mut best = 0.0f32;
     for shift in -(max_offset as isize)..=(max_offset as isize) {
-        let (sa, sb) = if shift >= 0 { (shift as usize, 0) } else { (0, (-shift) as usize) };
+        let (sa, sb) = if shift >= 0 {
+            (shift as usize, 0)
+        } else {
+            (0, (-shift) as usize)
+        };
         if sa >= a.len() || sb >= b.len() {
             continue;
         }
@@ -351,7 +381,11 @@ impl AcoustIdClient {
     }
 
     /// `POST /v2/lookup` with recordings + release metadata; results sorted by score.
-    pub async fn lookup(&self, fingerprint: &str, duration_secs: u32) -> Result<Vec<AcoustIdMatch>> {
+    pub async fn lookup(
+        &self,
+        fingerprint: &str,
+        duration_secs: u32,
+    ) -> Result<Vec<AcoustIdMatch>> {
         let duration = duration_secs.to_string();
         let resp = self
             .http
@@ -367,20 +401,28 @@ impl AcoustIdClient {
             .await
             .map_err(|e| PrismError::Internal(format!("AcoustID request failed: {e}")))?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|e| PrismError::Internal(format!("AcoustID read failed: {e}")))?;
-        let parsed: LookupResponse = serde_json::from_str(&text)
-            .map_err(|e| PrismError::Internal(format!("AcoustID HTTP {status}: invalid JSON ({e})")))?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| PrismError::Internal(format!("AcoustID read failed: {e}")))?;
+        let parsed: LookupResponse = serde_json::from_str(&text).map_err(|e| {
+            PrismError::Internal(format!("AcoustID HTTP {status}: invalid JSON ({e})"))
+        })?;
         if parsed.status != "ok" {
             let (code, message) = parsed
                 .error
                 .map(|e| (e.code.unwrap_or(0), e.message.unwrap_or_default()))
                 .unwrap_or((0, String::new()));
-            return Err(PrismError::Internal(format!("AcoustID error {code}: {message}")));
+            return Err(PrismError::Internal(format!(
+                "AcoustID error {code}: {message}"
+            )));
         }
         let mut out = Vec::new();
         for result in parsed.results {
             for rec in result.recordings {
-                let Some(title) = rec.title.filter(|t| !t.trim().is_empty()) else { continue };
+                let Some(title) = rec.title.filter(|t| !t.trim().is_empty()) else {
+                    continue;
+                };
                 let rg_release_dates = rec.releasegroups.iter().flat_map(|g| g.releases.iter());
                 let year = rec
                     .releases
@@ -405,7 +447,11 @@ impl AcoustIdClient {
                 });
             }
         }
-        out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         Ok(out)
     }
 }
@@ -417,7 +463,16 @@ mod tests {
     #[test]
     fn encode_decode_round_trip() {
         // Includes large bit gaps (exceptional values) and repeated sub-fingerprints.
-        let raw: Vec<u32> = vec![0, 1, 0x8000_0001, 0xFFFF_FFFF, 0x1234_5678, 0x1234_5678, 0x0001_0000, 0xDEAD_BEEF];
+        let raw: Vec<u32> = vec![
+            0,
+            1,
+            0x8000_0001,
+            0xFFFF_FFFF,
+            0x1234_5678,
+            0x1234_5678,
+            0x0001_0000,
+            0xDEAD_BEEF,
+        ];
         let encoded = encode_fingerprint(&raw);
         let (algorithm, decoded) = decode_fingerprint(&encoded).unwrap();
         assert_eq!(algorithm, 1, "TEST2 is algorithm id 1");
@@ -437,7 +492,9 @@ mod tests {
         assert!((fingerprint_similarity(&a, &a, 10) - 1.0).abs() < 1e-6);
         let shifted: Vec<u32> = a[5..].to_vec();
         assert!((fingerprint_similarity(&a, &shifted, 10) - 1.0).abs() < 1e-6);
-        let other: Vec<u32> = (0..200u32).map(|i| (i + 7).wrapping_mul(0x9E37_79B1).rotate_left(13)).collect();
+        let other: Vec<u32> = (0..200u32)
+            .map(|i| (i + 7).wrapping_mul(0x9E37_79B1).rotate_left(13))
+            .collect();
         assert!(fingerprint_similarity(&a, &other, 10) < 0.65);
     }
 }

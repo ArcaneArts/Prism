@@ -5,9 +5,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use prism_core::{
-    AccessMode, ContentType, DriverKind, ItemKind, WorkerRuntimeConfig,
-};
+use prism_core::{AccessMode, ContentType, DriverKind, ItemKind, WorkerRuntimeConfig};
 use prism_crypto::{encrypt_all, PrismCryptFileKey};
 use prism_protocol::{
     AuthResponse, BootstrapRequest, CompleteUploadPartDto, CompleteUploadRequest,
@@ -349,7 +347,10 @@ async fn passive_identification_trickplay_and_import_all_flow() {
 
     // Verify ffprobe + trickplay VTT/sprite artifacts were generated and are servable!
     let movie_detail: MediaItemDetailDto = http
-        .get(format!("{base}/api/v1/items/{}", watch_home.recent_movies[0].id))
+        .get(format!(
+            "{base}/api/v1/items/{}",
+            watch_home.recent_movies[0].id
+        ))
         .bearer_auth(&admin.access_token)
         .send()
         .await
@@ -359,7 +360,9 @@ async fn passive_identification_trickplay_and_import_all_flow() {
         .unwrap();
     assert_eq!(movie_detail.files[0].video_codec.as_deref(), Some("h264"));
     assert_eq!(movie_detail.files[0].width, Some(320));
-    let vtt_id = movie_detail.trickplay_vtt_artifact_id.expect("trickplay vtt generated");
+    let vtt_id = movie_detail
+        .trickplay_vtt_artifact_id
+        .expect("trickplay vtt generated");
     let vtt_text = http
         .get(format!("{base}/api/v1/artifacts/{vtt_id}"))
         .send()
@@ -425,7 +428,10 @@ async fn passive_identification_trickplay_and_import_all_flow() {
     .error_for_status()
     .unwrap();
 
-    assert!(media_dir.path().join("Unsorted/mystery_clip_01.mp4").exists());
+    assert!(media_dir
+        .path()
+        .join("Unsorted/mystery_clip_01.mp4")
+        .exists());
 
     // Test "Import All" pre-upload probe endpoint!
     let probe_good: IdentifyProbeResponse = http
@@ -466,10 +472,10 @@ async fn passive_identification_trickplay_and_import_all_flow() {
 
     // Optional Docker MinIO Encrypted S3 "Import All" Resumable Upload E2E!
     if let Ok(minio_ep) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
-        let minio_access = std::env::var("PRISM_TEST_MINIO_ACCESS_KEY")
-            .unwrap_or_else(|_| "minioadmin".into());
-        let minio_secret = std::env::var("PRISM_TEST_MINIO_SECRET_KEY")
-            .unwrap_or_else(|_| "minioadmin".into());
+        let minio_access =
+            std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
+        let minio_secret =
+            std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
         let bucket = format!("prism-import-{}", prism_core::new_id());
         // Create bucket on MinIO
         let s3_setup = prism_storage::S3Driver::new(prism_storage::S3Config {
@@ -567,11 +573,21 @@ async fn passive_identification_trickplay_and_import_all_flow() {
             .await
             .unwrap();
         assert!(up_sess.direct_s3_multipart);
-        let enc = up_sess.encryption.expect("per-file S3 encryption key issued");
+        let enc = up_sess
+            .encryption
+            .expect("per-file S3 encryption key issued");
 
         // Client encrypts bytes using PrismCrypt v1 and uploads directly to MinIO via presigned part URL!
-        let key_arr: [u8; 32] = STANDARD.decode(&enc.file_key_b64).unwrap().try_into().unwrap();
-        let salt_arr: [u8; 32] = STANDARD.decode(&enc.file_salt_b64).unwrap().try_into().unwrap();
+        let key_arr: [u8; 32] = STANDARD
+            .decode(&enc.file_key_b64)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let salt_arr: [u8; 32] = STANDARD
+            .decode(&enc.file_salt_b64)
+            .unwrap()
+            .try_into()
+            .unwrap();
         let fk = PrismCryptFileKey::from_parts(key_arr, salt_arr, enc.chunk_size_bytes).unwrap();
         let ciphertext = encrypt_all(&fk, &mp4_bytes).unwrap();
 
@@ -608,7 +624,10 @@ async fn passive_identification_trickplay_and_import_all_flow() {
             .to_string();
 
         let completed: serde_json::Value = http
-            .post(format!("{base}/api/v1/uploads/{}/complete", up_sess.upload_id))
+            .post(format!(
+                "{base}/api/v1/uploads/{}/complete",
+                up_sess.upload_id
+            ))
             .bearer_auth(&admin.access_token)
             .json(&CompleteUploadRequest {
                 parts: Some(vec![CompleteUploadPartDto {

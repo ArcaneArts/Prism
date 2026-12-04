@@ -1,9 +1,7 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use prism_core::{AccessMode, ContentType, DeliveryMode, DriverKind, WorkerRuntimeConfig};
-use prism_crypto::{
-    decrypt_all, encrypt_all, PrismCryptFileKey,
-};
+use prism_crypto::{decrypt_all, encrypt_all, PrismCryptFileKey};
 use prism_protocol::{
     AuthResponse, BootstrapRequest, ClientCapabilitiesDto, CompleteUploadPartDto,
     CompleteUploadRequest, CreateLibraryRequest, CreatePlaybackSessionRequest, CreateSourceRequest,
@@ -66,7 +64,11 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         .json()
         .await
         .unwrap();
-    assert!(hw["backends"].as_array().unwrap().iter().any(|b| b == "software"));
+    assert!(hw["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b == "software"));
 
     // Create local source & library
     let local_src: SourceDto = http
@@ -191,7 +193,10 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
     assert!(m3u8.contains("init.mp4"));
 
     let init_bytes = http
-        .get(format!("{base}/api/v1/transcode/{}/init.mp4", hls_session.session_id))
+        .get(format!(
+            "{base}/api/v1/transcode/{}/init.mp4",
+            hls_session.session_id
+        ))
         .bearer_auth(&admin.access_token)
         .send()
         .await
@@ -204,27 +209,28 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
     assert!(!init_bytes.is_empty());
 
     // Stop transcode session and assert temp directory was reaped!
-    http.delete(format!("{base}/api/v1/transcode/{}", hls_session.session_id))
-        .bearer_auth(&admin.access_token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    assert!(
-        !data_dir
-            .path()
-            .join("transcode")
-            .join(hls_session.session_id.to_string())
-            .exists()
-    );
+    http.delete(format!(
+        "{base}/api/v1/transcode/{}",
+        hls_session.session_id
+    ))
+    .bearer_auth(&admin.access_token)
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    assert!(!data_dir
+        .path()
+        .join("transcode")
+        .join(hls_session.session_id.to_string())
+        .exists());
 
     // 2. Direct Encrypted S3 Playback against Docker MinIO (proving 0 media bytes proxied through Worker!)
     if let Ok(minio_ep) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
-        let minio_access = std::env::var("PRISM_TEST_MINIO_ACCESS_KEY")
-            .unwrap_or_else(|_| "minioadmin".into());
-        let minio_secret = std::env::var("PRISM_TEST_MINIO_SECRET_KEY")
-            .unwrap_or_else(|_| "minioadmin".into());
+        let minio_access =
+            std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
+        let minio_secret =
+            std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
         let bucket = format!("prism-play-{}", prism_core::new_id());
         let s3_setup = prism_storage::S3Driver::new(prism_storage::S3Config {
             endpoint_url: Some(minio_ep.clone()),
@@ -313,15 +319,26 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             .unwrap();
         let up_enc = up_sess.encryption.unwrap();
         let fk = PrismCryptFileKey::from_parts(
-            STANDARD.decode(&up_enc.file_key_b64).unwrap().try_into().unwrap(),
-            STANDARD.decode(&up_enc.file_salt_b64).unwrap().try_into().unwrap(),
+            STANDARD
+                .decode(&up_enc.file_key_b64)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+            STANDARD
+                .decode(&up_enc.file_salt_b64)
+                .unwrap()
+                .try_into()
+                .unwrap(),
             up_enc.chunk_size_bytes,
         )
         .unwrap();
         let ciphertext = encrypt_all(&fk, &mp4_bytes).unwrap();
 
         let presign: PresignUploadPartResponse = http
-            .get(format!("{base}/api/v1/uploads/{}/parts/1/presign", up_sess.upload_id))
+            .get(format!(
+                "{base}/api/v1/uploads/{}/parts/1/presign",
+                up_sess.upload_id
+            ))
             .bearer_auth(&admin.access_token)
             .send()
             .await
@@ -329,14 +346,34 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             .json()
             .await
             .unwrap();
-        let put_resp = http.put(&presign.url).body(ciphertext).send().await.unwrap().error_for_status().unwrap();
-        let etag = put_resp.headers().get("etag").unwrap().to_str().unwrap().trim_matches('"').to_string();
+        let put_resp = http
+            .put(&presign.url)
+            .body(ciphertext)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let etag = put_resp
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .trim_matches('"')
+            .to_string();
 
         let completed: serde_json::Value = http
-            .post(format!("{base}/api/v1/uploads/{}/complete", up_sess.upload_id))
+            .post(format!(
+                "{base}/api/v1/uploads/{}/complete",
+                up_sess.upload_id
+            ))
             .bearer_auth(&admin.access_token)
             .json(&CompleteUploadRequest {
-                parts: Some(vec![CompleteUploadPartDto { part_number: 1, etag }]),
+                parts: Some(vec![CompleteUploadPartDto {
+                    part_number: 1,
+                    etag,
+                }]),
                 expected_blake3: None,
             })
             .send()
@@ -382,7 +419,9 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             "expected direct MinIO URL, got {}",
             s3_play.stream_url
         );
-        let dec_params = s3_play.decryption.expect("per-file decryption key returned");
+        let dec_params = s3_play
+            .decryption
+            .expect("per-file decryption key returned");
 
         // Fetch encrypted blob DIRECTLY from MinIO (0 media bytes through Worker!) and decrypt client-side!
         let direct_ct = http
@@ -398,8 +437,16 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         assert_eq!(&direct_ct[0..8], b"PRSMENC1");
 
         let client_fk = PrismCryptFileKey::from_parts(
-            STANDARD.decode(&dec_params.file_key_b64).unwrap().try_into().unwrap(),
-            STANDARD.decode(&dec_params.file_salt_b64).unwrap().try_into().unwrap(),
+            STANDARD
+                .decode(&dec_params.file_key_b64)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+            STANDARD
+                .decode(&dec_params.file_salt_b64)
+                .unwrap()
+                .try_into()
+                .unwrap(),
             dec_params.chunk_size_bytes,
         )
         .unwrap();

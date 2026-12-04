@@ -12,7 +12,8 @@ use axum::Json;
 use prism_core::PrismError;
 use prism_db::repos::profiles::{self as profiles_repo, ProfileInput, UserProfileRow};
 use prism_protocol::{
-    EffectiveRestrictionsDto, ProfileDto, ProfileListResponse, SelectProfileRequest, UpsertProfileRequest,
+    EffectiveRestrictionsDto, ProfileDto, ProfileListResponse, SelectProfileRequest,
+    UpsertProfileRequest,
 };
 use uuid::Uuid;
 
@@ -21,7 +22,12 @@ use crate::error::AppResult;
 use crate::state::WorkerState;
 
 fn to_dto(p: &UserProfileRow) -> ProfileDto {
-    let pref = |k: &str| p.preferences.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let pref = |k: &str| {
+        p.preferences
+            .get(k)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    };
     ProfileDto {
         id: p.id,
         name: p.name.clone(),
@@ -38,18 +44,29 @@ fn to_dto(p: &UserProfileRow) -> ProfileDto {
 }
 
 fn is_restricted(p: &UserProfileRow) -> bool {
-    p.is_kids || p.max_content_rating.as_deref().is_some_and(|r| !r.trim().is_empty()) || p.max_bitrate_bps.is_some()
+    p.is_kids
+        || p.max_content_rating
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty())
+        || p.max_bitrate_bps.is_some()
 }
 
 /// Profile management happens from the main profile only.
 async fn require_main_profile(state: &WorkerState, auth: &AuthUser) -> AppResult<()> {
     if auth.active_profile_id(state).await?.is_some() {
-        return Err(PrismError::Forbidden("switch to the account's main profile to manage profiles".into()).into());
+        return Err(PrismError::Forbidden(
+            "switch to the account's main profile to manage profiles".into(),
+        )
+        .into());
     }
     Ok(())
 }
 
-async fn owned_profile(state: &WorkerState, auth: &AuthUser, id: Uuid) -> AppResult<UserProfileRow> {
+async fn owned_profile(
+    state: &WorkerState,
+    auth: &AuthUser,
+    id: Uuid,
+) -> AppResult<UserProfileRow> {
     profiles_repo::get_profile(state.db.pool(), id)
         .await?
         .filter(|p| p.user_id == auth.user.id)
@@ -61,7 +78,12 @@ fn validate(req: &UpsertProfileRequest) -> AppResult<()> {
     if name.is_empty() || name.chars().count() > 40 {
         return Err(PrismError::BadRequest("profile name must be 1–40 characters".into()).into());
     }
-    if let Some(r) = req.max_content_rating.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+    if let Some(r) = req
+        .max_content_rating
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
         if prism_core::rating::rating_rank(Some(r)) >= 1000 {
             return Err(PrismError::BadRequest(format!("unknown content rating `{r}`")).into());
         }
@@ -74,8 +96,17 @@ fn validate(req: &UpsertProfileRequest) -> AppResult<()> {
             return Err(PrismError::BadRequest("PIN must be 4–8 digits".into()).into());
         }
     }
-    if req.is_kids && req.max_content_rating.as_deref().map(str::trim).unwrap_or("").is_empty() {
-        return Err(PrismError::BadRequest("a kids profile needs a maximum content rating".into()).into());
+    if req.is_kids
+        && req
+            .max_content_rating
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        return Err(
+            PrismError::BadRequest("a kids profile needs a maximum content rating".into()).into(),
+        );
     }
     Ok(())
 }
@@ -85,7 +116,11 @@ fn input(req: &UpsertProfileRequest) -> ProfileInput<'_> {
         name: req.name.trim(),
         avatar: req.avatar.as_deref(),
         is_kids: req.is_kids,
-        max_content_rating: req.max_content_rating.as_deref().map(str::trim).filter(|r| !r.is_empty()),
+        max_content_rating: req
+            .max_content_rating
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty()),
         // Kids profiles hide unrated media unless explicitly allowed.
         allow_unrated: req.allow_unrated.unwrap_or(!req.is_kids),
         max_bitrate_bps: req.max_bitrate_bps,
@@ -105,10 +140,16 @@ fn map_conflict(e: PrismError) -> crate::error::AppError {
     }
 }
 
-pub async fn list_profiles(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<ProfileListResponse>> {
+pub async fn list_profiles(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<ProfileListResponse>> {
     let active = auth.active_profile_id(&state).await?;
     let rows = profiles_repo::list_profiles(state.db.pool(), auth.user.id).await?;
-    Ok(Json(ProfileListResponse { active_profile_id: active, profiles: rows.iter().map(to_dto).collect() }))
+    Ok(Json(ProfileListResponse {
+        active_profile_id: active,
+        profiles: rows.iter().map(to_dto).collect(),
+    }))
 }
 
 pub async fn create_profile(
@@ -122,9 +163,14 @@ pub async fn create_profile(
         Some(pin) => Some(hash_pin(pin)?),
         None => None,
     };
-    let row = profiles_repo::create_profile(state.db.pool(), auth.user.id, &input(&req), pin_hash.as_deref())
-        .await
-        .map_err(map_conflict)?;
+    let row = profiles_repo::create_profile(
+        state.db.pool(),
+        auth.user.id,
+        &input(&req),
+        pin_hash.as_deref(),
+    )
+    .await
+    .map_err(map_conflict)?;
     Ok((StatusCode::CREATED, Json(to_dto(&row))))
 }
 
@@ -138,13 +184,19 @@ pub async fn update_profile(
     owned_profile(&state, &auth, profile_id).await?;
     validate(&req)?;
     let pool = state.db.pool();
-    profiles_repo::update_profile(pool, profile_id, &input(&req)).await.map_err(map_conflict)?;
+    profiles_repo::update_profile(pool, profile_id, &input(&req))
+        .await
+        .map_err(map_conflict)?;
     match req.pin.as_deref() {
         Some("") => profiles_repo::set_profile_pin(pool, profile_id, None).await?,
-        Some(pin) => profiles_repo::set_profile_pin(pool, profile_id, Some(&hash_pin(pin)?)).await?,
+        Some(pin) => {
+            profiles_repo::set_profile_pin(pool, profile_id, Some(&hash_pin(pin)?)).await?
+        }
         None => {}
     }
-    Ok(Json(to_dto(&owned_profile(&state, &auth, profile_id).await?)))
+    Ok(Json(to_dto(
+        &owned_profile(&state, &auth, profile_id).await?,
+    )))
 }
 
 pub async fn delete_profile(
@@ -177,7 +229,10 @@ pub async fn select_profile(
         let leaving_restricted = current.as_ref().is_some_and(is_restricted);
         let pin_ok = match (&target, req.pin.as_deref()) {
             (Some(t), Some(pin)) if t.pin_hash.is_some() => {
-                prism_crypto::password::verify_password(pin, t.pin_hash.as_deref().unwrap_or_default())?
+                prism_crypto::password::verify_password(
+                    pin,
+                    t.pin_hash.as_deref().unwrap_or_default(),
+                )?
             }
             _ => false,
         };
@@ -194,8 +249,14 @@ pub async fn select_profile(
             true
         };
         if !allowed {
-            let what = if target_has_pin { "the profile PIN" } else { "the account password" };
-            return Err(PrismError::Forbidden(format!("{what} is required to switch profiles")).into());
+            let what = if target_has_pin {
+                "the profile PIN"
+            } else {
+                "the account password"
+            };
+            return Err(
+                PrismError::Forbidden(format!("{what} is required to switch profiles")).into(),
+            );
         }
     }
     let family_id: Uuid = sqlx::query_scalar("SELECT family_id FROM sessions WHERE id = $1")
@@ -204,13 +265,20 @@ pub async fn select_profile(
         .await
         .map_err(|e| PrismError::Database(format!("session lookup: {e}")))?
         .ok_or_else(|| PrismError::Unauthorized("session not found".into()))?;
-    profiles_repo::set_session_family_profile(pool, family_id, target.as_ref().map(|t| t.id)).await?;
+    profiles_repo::set_session_family_profile(pool, family_id, target.as_ref().map(|t| t.id))
+        .await?;
     let rows = profiles_repo::list_profiles(pool, auth.user.id).await?;
-    Ok(Json(ProfileListResponse { active_profile_id: target.map(|t| t.id), profiles: rows.iter().map(to_dto).collect() }))
+    Ok(Json(ProfileListResponse {
+        active_profile_id: target.map(|t| t.id),
+        profiles: rows.iter().map(to_dto).collect(),
+    }))
 }
 
 /// The restrictions in force for this session (UI hints; enforcement is server-side).
-pub async fn get_restrictions(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<EffectiveRestrictionsDto>> {
+pub async fn get_restrictions(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<EffectiveRestrictionsDto>> {
     let r = auth.restrictions(&state).await?;
     Ok(Json(EffectiveRestrictionsDto {
         profile_id: r.profile_id,

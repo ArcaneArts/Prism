@@ -27,7 +27,11 @@ use crate::state::WorkerState;
 
 /// 404 (not 403, so restricted titles are not even confirmed to exist) when the caller's active
 /// profile / account limits exclude the item.
-pub(crate) async fn ensure_item_allowed(state: &WorkerState, auth: &AuthUser, item_id: Uuid) -> AppResult<ContentRestrictions> {
+pub(crate) async fn ensure_item_allowed(
+    state: &WorkerState,
+    auth: &AuthUser,
+    item_id: Uuid,
+) -> AppResult<ContentRestrictions> {
     let restrictions = auth.restrictions(state).await?;
     if !profiles_repo::item_allowed(state.db.pool(), item_id, &restrictions).await? {
         return Err(PrismError::NotFound("media item not found".into()).into());
@@ -36,11 +40,19 @@ pub(crate) async fn ensure_item_allowed(state: &WorkerState, auth: &AuthUser, it
 }
 
 /// Unidentified objects carry no rating, so restricted profiles never see the pending queue.
-async fn visible_pending_count(state: &WorkerState, restrictions: &ContentRestrictions, lib_ids: &[Uuid]) -> AppResult<i64> {
+async fn visible_pending_count(
+    state: &WorkerState,
+    restrictions: &ContentRestrictions,
+    lib_ids: &[Uuid],
+) -> AppResult<i64> {
     if restrictions.is_restricted() {
         return Ok(0);
     }
-    Ok(catalog_repo::list_pending_objects_for_libraries(state.db.pool(), lib_ids).await?.len() as i64)
+    Ok(
+        catalog_repo::list_pending_objects_for_libraries(state.db.pool(), lib_ids)
+            .await?
+            .len() as i64,
+    )
 }
 
 pub(crate) fn parse_item_kind(s: &str) -> ItemKind {
@@ -374,7 +386,8 @@ pub async fn watch_home(
         recent_video_podcasts.push(enrich_summary(&state, auth.user.id, r).await?);
     }
 
-    let collections = crate::routes::collections::visible_collections(&state, &auth, &lib_ids).await?;
+    let collections =
+        crate::routes::collections::visible_collections(&state, &auth, &lib_ids).await?;
 
     let featured = recent_movies
         .first()
@@ -424,7 +437,8 @@ pub(crate) async fn enrich_summary(
             }
         }
         "podcast_episode" => {
-            if let Some(p) = phase2_repo::get_podcast_episode_details(state.db.pool(), row.id).await?
+            if let Some(p) =
+                phase2_repo::get_podcast_episode_details(state.db.pool(), row.id).await?
             {
                 dto.author_or_artist = p.show_name;
                 dto.is_video_podcast = Some(p.is_video);
@@ -500,11 +514,42 @@ pub async fn listen_home(
     .await
     .map_err(|e| PrismError::Database(format!("listen_home continue failed: {e}")))?;
 
-    let album_rows = fetch_tab_items(state.db.pool(), &lib_ids, "listen", "album", 40, &restrictions).await?;
-    let track_rows = fetch_tab_items(state.db.pool(), &lib_ids, "listen", "track", 60, &restrictions).await?;
-    let audiobook_rows = fetch_tab_items(state.db.pool(), &lib_ids, "listen", "audiobook", 40, &restrictions).await?;
-    let podcast_rows =
-        fetch_tab_items(state.db.pool(), &lib_ids, "listen", "podcast_episode", 40, &restrictions).await?;
+    let album_rows = fetch_tab_items(
+        state.db.pool(),
+        &lib_ids,
+        "listen",
+        "album",
+        40,
+        &restrictions,
+    )
+    .await?;
+    let track_rows = fetch_tab_items(
+        state.db.pool(),
+        &lib_ids,
+        "listen",
+        "track",
+        60,
+        &restrictions,
+    )
+    .await?;
+    let audiobook_rows = fetch_tab_items(
+        state.db.pool(),
+        &lib_ids,
+        "listen",
+        "audiobook",
+        40,
+        &restrictions,
+    )
+    .await?;
+    let podcast_rows = fetch_tab_items(
+        state.db.pool(),
+        &lib_ids,
+        "listen",
+        "podcast_episode",
+        40,
+        &restrictions,
+    )
+    .await?;
 
     let mut continue_listening = Vec::with_capacity(continue_rows.len());
     for r in &continue_rows {
@@ -562,7 +607,15 @@ pub async fn read_home(
         }));
     }
 
-    let book_rows = fetch_tab_items(state.db.pool(), &lib_ids, "read", "ebook", 100, &restrictions).await?;
+    let book_rows = fetch_tab_items(
+        state.db.pool(),
+        &lib_ids,
+        "read",
+        "ebook",
+        100,
+        &restrictions,
+    )
+    .await?;
     let mut all_books = Vec::with_capacity(book_rows.len());
     let mut currently_reading = Vec::new();
     let mut recent_epubs = Vec::new();
@@ -570,11 +623,9 @@ pub async fn read_home(
 
     for r in &book_rows {
         let dto = enrich_summary(&state, auth.user.id, r).await?;
-        if dto
-            .progress
-            .as_ref()
-            .is_some_and(|p| !p.completed && (p.percent_complete > 0.0 || p.ebook_locator.is_some()))
-        {
+        if dto.progress.as_ref().is_some_and(|p| {
+            !p.completed && (p.percent_complete > 0.0 || p.ebook_locator.is_some())
+        }) {
             currently_reading.push(dto.clone());
         }
         match dto.ebook_format.as_deref() {
@@ -671,8 +722,14 @@ pub async fn search(
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
     let lib_ids = state.accessible_library_ids(&auth.user).await?;
     let restrictions = auth.restrictions(&state).await?;
-    let rows = catalog_repo::search_items(state.db.pool(), &lib_ids, &query.q, query.tab.as_deref(), &restrictions)
-        .await?;
+    let rows = catalog_repo::search_items(
+        state.db.pool(),
+        &lib_ids,
+        &query.q,
+        query.tab.as_deref(),
+        &restrictions,
+    )
+    .await?;
     Ok(Json(
         rows.iter()
             .map(|r| item_row_to_summary(r, None, None, None))
@@ -697,11 +754,12 @@ pub async fn get_item_detail(
         .await?
         .map(|p| progress_to_dto(&p));
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item_id).await?;
-    let child_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items WHERE parent_id = $1")
-        .bind(item_id)
-        .fetch_one(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("count children failed: {e}")))?;
+    let child_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM media_items WHERE parent_id = $1")
+            .bind(item_id)
+            .fetch_one(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("count children failed: {e}")))?;
 
     let genres: Vec<String> = sqlx::query_scalar(
         "SELECT g.name FROM genres g JOIN media_tags mt ON mt.genre_id = g.id WHERE mt.item_id = $1 ORDER BY g.name ASC",
@@ -857,7 +915,8 @@ pub async fn get_item_children(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     let restrictions = ensure_item_allowed(&state, &auth, item_id).await?;
-    let children = catalog_repo::list_children_items(state.db.pool(), item_id, &restrictions).await?;
+    let children =
+        catalog_repo::list_children_items(state.db.pool(), item_id, &restrictions).await?;
     let mut out = Vec::with_capacity(children.len());
     for c in &children {
         let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, c.id)
@@ -898,7 +957,8 @@ pub async fn update_progress(
     let item = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
-    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
+        .await?
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
@@ -961,7 +1021,8 @@ pub async fn stream_file(
     let item = catalog_repo::get_media_item(state.db.pool(), file.item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
-    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
+        .await?
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
@@ -1018,7 +1079,10 @@ pub async fn get_artifact(
         .map_err(|e| PrismError::Internal(format!("artifact response build failed: {e}")).into())
 }
 
-fn parse_range_header(headers: &HeaderMap, total_size: u64) -> prism_core::Result<(u64, u64, bool)> {
+fn parse_range_header(
+    headers: &HeaderMap,
+    total_size: u64,
+) -> prism_core::Result<(u64, u64, bool)> {
     const MAX_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
     let Some(range_val) = headers.get(header::RANGE) else {
         return Ok((0, total_size, false));

@@ -139,7 +139,11 @@ pub fn scan_audio_file(path: &Path) -> Result<AudioScanResult> {
         bit_depth: None,
         channels: None,
         codec: guess_audio_codec_from_ext(&ext),
-        container: if ext.is_empty() { None } else { Some(ext.clone()) },
+        container: if ext.is_empty() {
+            None
+        } else {
+            Some(ext.clone())
+        },
         replaygain_track_db: None,
         replaygain_album_db: None,
         lyrics_text: None,
@@ -171,11 +175,26 @@ pub fn scan_audio_file(path: &Path) -> Result<AudioScanResult> {
         }
 
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-            out.title = tag.title().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            out.artist = tag.artist().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            out.album = tag.album().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            out.genre = tag.genre().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-            out.comment = tag.comment().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            out.title = tag
+                .title()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.artist = tag
+                .artist()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.album = tag
+                .album()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.genre = tag
+                .genre()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            out.comment = tag
+                .comment()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             out.year = tag.year().map(|y| y as i32);
             out.track_number = tag.track().map(|t| t as i32);
             out.disc_number = tag.disk().map(|d| d as i32);
@@ -367,7 +386,10 @@ pub fn parse_audiobook_sidecar(dir: &Path) -> Option<AudiobookSidecarMeta> {
         if let Ok(raw) = std::fs::read_to_string(&json_path) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let mut meta = AudiobookSidecarMeta {
-                    title: v.get("title").and_then(|x| x.as_str()).map(ToString::to_string),
+                    title: v
+                        .get("title")
+                        .and_then(|x| x.as_str())
+                        .map(ToString::to_string),
                     author: v
                         .get("author")
                         .and_then(|x| x.as_str())
@@ -401,8 +423,14 @@ pub fn parse_audiobook_sidecar(dir: &Path) -> Option<AudiobookSidecarMeta> {
                         .get("publisher")
                         .and_then(|x| x.as_str())
                         .map(ToString::to_string),
-                    isbn: v.get("isbn").and_then(|x| x.as_str()).map(ToString::to_string),
-                    asin: v.get("asin").and_then(|x| x.as_str()).map(ToString::to_string),
+                    isbn: v
+                        .get("isbn")
+                        .and_then(|x| x.as_str())
+                        .map(ToString::to_string),
+                    asin: v
+                        .get("asin")
+                        .and_then(|x| x.as_str())
+                        .map(ToString::to_string),
                     description: v
                         .get("description")
                         .and_then(|x| x.as_str())
@@ -410,7 +438,10 @@ pub fn parse_audiobook_sidecar(dir: &Path) -> Option<AudiobookSidecarMeta> {
                     year: v
                         .get("publishedYear")
                         .or_else(|| v.get("year"))
-                        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+                        .and_then(|x| {
+                            x.as_i64()
+                                .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+                        })
                         .map(|y| y as i32),
                     chapters: Vec::new(),
                 };
@@ -419,12 +450,20 @@ pub fn parse_audiobook_sidecar(dir: &Path) -> Option<AudiobookSidecarMeta> {
                         let start_ms = c
                             .get("start_ms")
                             .and_then(|x| x.as_i64())
-                            .or_else(|| c.get("start").and_then(|x| x.as_f64()).map(|s| (s * 1000.0) as i64))
+                            .or_else(|| {
+                                c.get("start")
+                                    .and_then(|x| x.as_f64())
+                                    .map(|s| (s * 1000.0) as i64)
+                            })
                             .unwrap_or(0);
                         let end_ms = c
                             .get("end_ms")
                             .and_then(|x| x.as_i64())
-                            .or_else(|| c.get("end").and_then(|x| x.as_f64()).map(|s| (s * 1000.0) as i64))
+                            .or_else(|| {
+                                c.get("end")
+                                    .and_then(|x| x.as_f64())
+                                    .map(|s| (s * 1000.0) as i64)
+                            })
                             .unwrap_or(start_ms);
                         let title = c
                             .get("title")
@@ -448,7 +487,11 @@ pub fn parse_audiobook_sidecar(dir: &Path) -> Option<AudiobookSidecarMeta> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("opf")).unwrap_or(false) {
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.eq_ignore_ascii_case("opf"))
+            .unwrap_or(false)
+        {
             if let Ok(xml) = std::fs::read_to_string(&p) {
                 if let Some(parsed) = parse_opf_metadata(&xml) {
                     return Some(parsed);
@@ -505,7 +548,10 @@ pub fn parse_opf_metadata(xml: &str) -> Option<AudiobookSidecarMeta> {
                         }
                     }
                     "identifier" if meta.isbn.is_none() => {
-                        let digits: String = text.chars().filter(|c| c.is_ascii_digit() || *c == 'X').collect();
+                        let digits: String = text
+                            .chars()
+                            .filter(|c| c.is_ascii_digit() || *c == 'X')
+                            .collect();
                         if digits.len() == 10 || digits.len() == 13 {
                             meta.isbn = Some(digits);
                             found_any = true;
@@ -537,7 +583,11 @@ pub fn build_virtual_audiobook_timeline(
         sa.disc_number
             .unwrap_or(1)
             .cmp(&sb.disc_number.unwrap_or(1))
-            .then_with(|| sa.track_number.unwrap_or(i32::MAX).cmp(&sb.track_number.unwrap_or(i32::MAX)))
+            .then_with(|| {
+                sa.track_number
+                    .unwrap_or(i32::MAX)
+                    .cmp(&sb.track_number.unwrap_or(i32::MAX))
+            })
             .then_with(|| pa.file_name().cmp(&pb.file_name()))
     });
 

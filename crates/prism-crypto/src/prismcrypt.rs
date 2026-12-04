@@ -89,7 +89,9 @@ impl PrismCryptHeader {
 
     pub fn parse_and_verify(raw_slice: &[u8], file_key: &[u8; 32]) -> Result<Self> {
         if raw_slice.len() != PRISM_CRYPT_HEADER_LEN {
-            return Err(PrismError::Crypto("invalid PrismCrypt header length".into()));
+            return Err(PrismError::Crypto(
+                "invalid PrismCrypt header length".into(),
+            ));
         }
         let mut raw = [0u8; PRISM_CRYPT_HEADER_LEN];
         raw.copy_from_slice(raw_slice);
@@ -107,7 +109,9 @@ impl PrismCryptHeader {
             .ok_or_else(|| PrismError::Crypto(format!("unsupported cipher suite: {}", raw[9])))?;
         let chunk_size = u32::from_le_bytes(raw[10..14].try_into().unwrap());
         if chunk_size == 0 {
-            return Err(PrismError::Crypto("invalid zero chunk_size in header".into()));
+            return Err(PrismError::Crypto(
+                "invalid zero chunk_size in header".into(),
+            ));
         }
         let mut file_salt = [0u8; 32];
         file_salt.copy_from_slice(&raw[16..48]);
@@ -151,7 +155,11 @@ pub fn derive_chunk_nonce(file_salt: &[u8; 32], chunk_index: u64) -> [u8; 12] {
     nonce
 }
 
-fn build_chunk_aad(header_raw: &[u8; PRISM_CRYPT_HEADER_LEN], chunk_index: u64, is_final: bool) -> [u8; 73] {
+fn build_chunk_aad(
+    header_raw: &[u8; PRISM_CRYPT_HEADER_LEN],
+    chunk_index: u64,
+    is_final: bool,
+) -> [u8; 73] {
     let mut aad = [0u8; PRISM_CRYPT_HEADER_LEN + 8 + 1];
     aad[0..64].copy_from_slice(header_raw);
     aad[64..72].copy_from_slice(&chunk_index.to_le_bytes());
@@ -193,7 +201,9 @@ pub fn decrypt_chunk(
     ciphertext_with_tag: &[u8],
 ) -> Result<Vec<u8>> {
     if ciphertext_with_tag.len() < PRISM_CRYPT_TAG_LEN {
-        return Err(PrismError::Crypto("ciphertext chunk shorter than auth tag".into()));
+        return Err(PrismError::Crypto(
+            "ciphertext chunk shorter than auth tag".into(),
+        ));
     }
     let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&file_key.key));
     let nonce_bytes = derive_chunk_nonce(&file_key.salt, chunk_index);
@@ -331,7 +341,8 @@ pub fn decrypt_all(file_key: &PrismCryptFileKey, ciphertext: &[u8]) -> Result<Ve
     if ciphertext.len() < PRISM_CRYPT_HEADER_LEN + PRISM_CRYPT_TAG_LEN {
         return Err(PrismError::Crypto("ciphertext buffer too short".into()));
     }
-    let header = PrismCryptHeader::parse_and_verify(&ciphertext[0..PRISM_CRYPT_HEADER_LEN], &file_key.key)?;
+    let header =
+        PrismCryptHeader::parse_and_verify(&ciphertext[0..PRISM_CRYPT_HEADER_LEN], &file_key.key)?;
     let plaintext_len = plaintext_size_for_ciphertext(ciphertext.len() as u64, header.chunk_size)?;
     if plaintext_len == 0 {
         // Still authenticate the empty final chunk!
@@ -344,8 +355,13 @@ pub fn decrypt_all(file_key: &PrismCryptFileKey, ciphertext: &[u8]) -> Result<Ve
         )?;
         return Ok(Vec::new());
     }
-    let plan = map_plaintext_range_to_ciphertext(0..plaintext_len, header.chunk_size, ciphertext.len() as u64)?;
-    let body_slice = &ciphertext[plan.ciphertext_range.start as usize..plan.ciphertext_range.end as usize];
+    let plan = map_plaintext_range_to_ciphertext(
+        0..plaintext_len,
+        header.chunk_size,
+        ciphertext.len() as u64,
+    )?;
+    let body_slice =
+        &ciphertext[plan.ciphertext_range.start as usize..plan.ciphertext_range.end as usize];
     decrypt_range_from_slice(file_key, &header, &plan, body_slice)
 }
 
@@ -368,13 +384,18 @@ pub fn decrypt_range_from_slice(
         )));
     }
     let stride = header.chunk_size as usize + PRISM_CRYPT_TAG_LEN;
-    let mut assembled = Vec::with_capacity(plan.expected_plaintext_len + header.chunk_size as usize);
+    let mut assembled =
+        Vec::with_capacity(plan.expected_plaintext_len + header.chunk_size as usize);
 
     let mut offset = 0usize;
     for chunk_idx in plan.first_chunk..=plan.last_chunk {
         let is_final = chunk_idx + 1 == plan.total_chunks;
         let remaining = ciphertext_chunks.len() - offset;
-        let this_ct_len = if is_final { remaining } else { stride.min(remaining) };
+        let this_ct_len = if is_final {
+            remaining
+        } else {
+            stride.min(remaining)
+        };
         let ct_chunk = &ciphertext_chunks[offset..offset + this_ct_len];
         let pt = decrypt_chunk(file_key, header, chunk_idx, is_final, ct_chunk)?;
         assembled.extend_from_slice(&pt);
@@ -401,7 +422,9 @@ mod tests {
         let chunk_size = 1024;
         for size in [0usize, 1, 15, 16, 1023, 1024, 1025, 2048, 4099] {
             let fk = PrismCryptFileKey::generate(chunk_size).unwrap();
-            let plain: Vec<u8> = (0..size).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+            let plain: Vec<u8> = (0..size)
+                .map(|i| (i.wrapping_mul(31) % 251) as u8)
+                .collect();
             let enc = encrypt_all(&fk, &plain).unwrap();
             assert_eq!(
                 enc.len() as u64,
@@ -427,7 +450,8 @@ mod tests {
 
             // Truncate final chunk -> fail
             if size > chunk_size as usize {
-                let truncated = &enc[..PRISM_CRYPT_HEADER_LEN + chunk_size as usize + PRISM_CRYPT_TAG_LEN];
+                let truncated =
+                    &enc[..PRISM_CRYPT_HEADER_LEN + chunk_size as usize + PRISM_CRYPT_TAG_LEN];
                 assert!(decrypt_all(&fk, truncated).is_err());
             }
         }
@@ -442,7 +466,8 @@ mod tests {
         let c0 = enc[PRISM_CRYPT_HEADER_LEN..PRISM_CRYPT_HEADER_LEN + stride].to_vec();
         let c1 = enc[PRISM_CRYPT_HEADER_LEN + stride..PRISM_CRYPT_HEADER_LEN + 2 * stride].to_vec();
         enc[PRISM_CRYPT_HEADER_LEN..PRISM_CRYPT_HEADER_LEN + stride].copy_from_slice(&c1);
-        enc[PRISM_CRYPT_HEADER_LEN + stride..PRISM_CRYPT_HEADER_LEN + 2 * stride].copy_from_slice(&c0);
+        enc[PRISM_CRYPT_HEADER_LEN + stride..PRISM_CRYPT_HEADER_LEN + 2 * stride]
+            .copy_from_slice(&c0);
         assert!(decrypt_all(&fk, &enc).is_err());
     }
 

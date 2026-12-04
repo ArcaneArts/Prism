@@ -126,13 +126,12 @@ impl EmbeddedPostgres {
                 .await
             {
                 Ok(pool) => {
-                    let exists: Option<i32> = sqlx::query_scalar(
-                        "SELECT 1 FROM pg_database WHERE datname = $1",
-                    )
-                    .bind(PG_DB_NAME)
-                    .fetch_optional(&pool)
-                    .await
-                    .map_err(|e| PrismError::Database(format!("check db failed: {e}")))?;
+                    let exists: Option<i32> =
+                        sqlx::query_scalar("SELECT 1 FROM pg_database WHERE datname = $1")
+                            .bind(PG_DB_NAME)
+                            .fetch_optional(&pool)
+                            .await
+                            .map_err(|e| PrismError::Database(format!("check db failed: {e}")))?;
 
                     if exists.is_none() {
                         sqlx::query(&format!("CREATE DATABASE {PG_DB_NAME}"))
@@ -230,12 +229,17 @@ fn find_postgres_bin_dir() -> Result<PathBuf> {
     candidates.push(PathBuf::from("/opt/homebrew/bin"));
     candidates.push(PathBuf::from("/usr/local/bin"));
     for ver in ["17", "16", "15", "14"] {
-        candidates.push(PathBuf::from(format!("/opt/homebrew/opt/postgresql@{ver}/bin")));
+        candidates.push(PathBuf::from(format!(
+            "/opt/homebrew/opt/postgresql@{ver}/bin"
+        )));
         candidates.push(PathBuf::from(format!("/usr/lib/postgresql/{ver}/bin")));
     }
 
     for dir in candidates {
-        if dir.join("postgres").exists() && dir.join("initdb").exists() && dir.join("pg_ctl").exists() {
+        if dir.join("postgres").exists()
+            && dir.join("initdb").exists()
+            && dir.join("pg_ctl").exists()
+        {
             return Ok(dir);
         }
     }

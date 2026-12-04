@@ -61,7 +61,12 @@ fn build_vector(name: &str, seed: u8, chunk_size: u32, plaintext_len: usize) -> 
     if plaintext_len > 0 {
         let p = plaintext_len as u64;
         let c = chunk_size as u64;
-        let mut candidates = vec![(0, 1), (0, p), (p - 1, p), (p / 3, (2 * p / 3).max(p / 3 + 1))];
+        let mut candidates = vec![
+            (0, 1),
+            (0, p),
+            (p - 1, p),
+            (p / 3, (2 * p / 3).max(p / 3 + 1)),
+        ];
         if p > c {
             candidates.push((c - 1, c + 1));
             candidates.push((c, p));

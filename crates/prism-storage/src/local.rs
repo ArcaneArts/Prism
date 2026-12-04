@@ -161,7 +161,11 @@ impl StorageDriver for LocalFsDriver {
                 if entry.file_name() == STAGING_DIR_NAME {
                     continue;
                 }
-                if entry.path().components().any(|c| c.as_os_str() == STAGING_DIR_NAME) {
+                if entry
+                    .path()
+                    .components()
+                    .any(|c| c.as_os_str() == STAGING_DIR_NAME)
+                {
                     continue;
                 }
                 if !entry.file_type().is_file() {

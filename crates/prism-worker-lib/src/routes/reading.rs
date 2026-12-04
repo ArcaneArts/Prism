@@ -10,10 +10,11 @@ use prism_core::PrismError;
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo, reading as reading_repo};
 use prism_protocol::annotations_md::{self, AnnotatedTitle};
 use prism_protocol::{
-    AnnotationDto, AnnotationKind, AnnotationListResponse, AnnotationLocatorDto, BookshelfDetailResponse,
-    BookshelfDto, BookshelfItemRequest, CreateAnnotationRequest, GoalMetric, GoalPeriod, PdfRectDto,
-    ReadingGoalDto, RecordReadingSessionRequest, SeriesProgressDto, ServerEvent, UpdateAnnotationRequest,
-    UpsertBookshelfRequest, UpsertReadingGoalRequest,
+    AnnotationDto, AnnotationKind, AnnotationListResponse, AnnotationLocatorDto,
+    BookshelfDetailResponse, BookshelfDto, BookshelfItemRequest, CreateAnnotationRequest,
+    GoalMetric, GoalPeriod, PdfRectDto, ReadingGoalDto, RecordReadingSessionRequest,
+    SeriesProgressDto, ServerEvent, UpdateAnnotationRequest, UpsertBookshelfRequest,
+    UpsertReadingGoalRequest,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -58,7 +59,9 @@ fn annotation_dto(row: &reading_repo::AnnotationRow) -> AnnotationDto {
             position_ms: row.position_ms.unwrap_or(0),
             end_position_ms: row.end_position_ms,
         },
-        _ => AnnotationLocatorDto::EpubCfi { cfi_range: row.cfi_range.clone().unwrap_or_default() },
+        _ => AnnotationLocatorDto::EpubCfi {
+            cfi_range: row.cfi_range.clone().unwrap_or_default(),
+        },
     };
     AnnotationDto {
         id: row.id,
@@ -77,7 +80,11 @@ fn annotation_dto(row: &reading_repo::AnnotationRow) -> AnnotationDto {
 
 fn validate_color(color: Option<&str>) -> AppResult<()> {
     if let Some(c) = color {
-        if c.len() > 32 || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '#' || ch == '-') {
+        if c.len() > 32
+            || !c
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '#' || ch == '-')
+        {
             return Err(bad("color must be a short name or hex value"));
         }
     }
@@ -116,7 +123,9 @@ fn validate_cfi(cfi: &str) -> AppResult<()> {
         || !inner.starts_with('/')
         || !unbracketed.contains('!')
         || unbracketed.matches(',').count() > 2
-        || !unbracketed.chars().all(|c| c.is_ascii_digit() || "/!:,.~@".contains(c))
+        || !unbracketed
+            .chars()
+            .all(|c| c.is_ascii_digit() || "/!:,.~@".contains(c))
         || annotations_md::cfi_sort_key(cfi).len() < 2
     {
         return Err(bad("cfi_range is not a valid EPUB CFI"));
@@ -124,7 +133,10 @@ fn validate_cfi(cfi: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn validate_locator(item: &catalog_repo::MediaItemRow, locator: &AnnotationLocatorDto) -> AppResult<()> {
+fn validate_locator(
+    item: &catalog_repo::MediaItemRow,
+    locator: &AnnotationLocatorDto,
+) -> AppResult<()> {
     match locator {
         AnnotationLocatorDto::EpubCfi { cfi_range } => {
             if !READABLE_KINDS.contains(&item.item_kind.as_str()) {
@@ -144,13 +156,21 @@ fn validate_locator(item: &catalog_repo::MediaItemRow, locator: &AnnotationLocat
             }
             let in_unit = |v: f32| (0.0..=1.0).contains(&v);
             if !rects.iter().all(|r| {
-                in_unit(r.x) && in_unit(r.y) && r.width > 0.0 && r.height > 0.0 && r.x + r.width <= 1.001 && r.y + r.height <= 1.001
+                in_unit(r.x)
+                    && in_unit(r.y)
+                    && r.width > 0.0
+                    && r.height > 0.0
+                    && r.x + r.width <= 1.001
+                    && r.y + r.height <= 1.001
             }) {
                 return Err(bad("rects must be normalized 0..1 page coordinates"));
             }
             Ok(())
         }
-        AnnotationLocatorDto::AudioTime { position_ms, end_position_ms } => {
+        AnnotationLocatorDto::AudioTime {
+            position_ms,
+            end_position_ms,
+        } => {
             if !TIMED_KINDS.contains(&item.item_kind.as_str()) {
                 return Err(bad("timestamp locators are only valid on audio/video"));
             }
@@ -178,10 +198,14 @@ pub async fn list_annotations(
         .fetch_one(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("clock: {e}")))?;
-    let rows = reading_repo::list_annotations(state.db.pool(), auth.user.id, item_id, q.since).await?;
+    let rows =
+        reading_repo::list_annotations(state.db.pool(), auth.user.id, item_id, q.since).await?;
     let mut annotations: Vec<AnnotationDto> = rows.iter().map(annotation_dto).collect();
     annotations.sort_by(annotations_md::compare_annotations);
-    Ok(Json(AnnotationListResponse { annotations, server_time: now - Duration::seconds(SYNC_OVERLAP_SECS) }))
+    Ok(Json(AnnotationListResponse {
+        annotations,
+        server_time: now - Duration::seconds(SYNC_OVERLAP_SECS),
+    }))
 }
 
 pub async fn create_annotation(
@@ -194,14 +218,24 @@ pub async fn create_annotation(
     validate_locator(&item, &req.locator)?;
     validate_color(req.color.as_deref())?;
     validate_note(req.note_markdown.as_deref())?;
-    if req.selected_text.as_ref().is_some_and(|t| t.chars().count() > MAX_SELECTED_CHARS) {
+    if req
+        .selected_text
+        .as_ref()
+        .is_some_and(|t| t.chars().count() > MAX_SELECTED_CHARS)
+    {
         return Err(bad("selected_text is too long"));
     }
-    if req.chapter_title.as_ref().is_some_and(|t| t.chars().count() > 500) {
+    if req
+        .chapter_title
+        .as_ref()
+        .is_some_and(|t| t.chars().count() > 500)
+    {
         return Err(bad("chapter_title is too long"));
     }
     let (locator_type, cfi, page, rects, pos, end) = match &req.locator {
-        AnnotationLocatorDto::EpubCfi { cfi_range } => ("epub_cfi", Some(cfi_range.as_str()), None, None, None, None),
+        AnnotationLocatorDto::EpubCfi { cfi_range } => {
+            ("epub_cfi", Some(cfi_range.as_str()), None, None, None, None)
+        }
         AnnotationLocatorDto::PdfPage { page_number, rects } => (
             "pdf_page",
             None,
@@ -210,9 +244,17 @@ pub async fn create_annotation(
             None,
             None,
         ),
-        AnnotationLocatorDto::AudioTime { position_ms, end_position_ms } => {
-            ("audio_time", None, None, None, Some(*position_ms), *end_position_ms)
-        }
+        AnnotationLocatorDto::AudioTime {
+            position_ms,
+            end_position_ms,
+        } => (
+            "audio_time",
+            None,
+            None,
+            None,
+            Some(*position_ms),
+            *end_position_ms,
+        ),
     };
     let profile = auth.active_profile_id(&state).await?;
     let row = reading_repo::create_annotation(
@@ -235,7 +277,10 @@ pub async fn create_annotation(
         },
     )
     .await?;
-    state.emit(ServerEvent::AnnotationsChanged { user_id: auth.user.id, item_id });
+    state.emit(ServerEvent::AnnotationsChanged {
+        user_id: auth.user.id,
+        item_id,
+    });
     Ok((StatusCode::CREATED, Json(annotation_dto(&row))))
 }
 
@@ -256,7 +301,10 @@ pub async fn update_annotation(
         req.color.as_deref(),
     )
     .await?;
-    state.emit(ServerEvent::AnnotationsChanged { user_id: auth.user.id, item_id: row.item_id });
+    state.emit(ServerEvent::AnnotationsChanged {
+        user_id: auth.user.id,
+        item_id: row.item_id,
+    });
     Ok(Json(annotation_dto(&row)))
 }
 
@@ -265,15 +313,19 @@ pub async fn delete_annotation(
     auth: AuthUser,
     Path(annotation_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let item_id: Option<Uuid> = sqlx::query_scalar("SELECT item_id FROM annotations WHERE id = $1 AND user_id = $2")
-        .bind(annotation_id)
-        .bind(auth.user.id)
-        .fetch_optional(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("delete_annotation: {e}")))?;
+    let item_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT item_id FROM annotations WHERE id = $1 AND user_id = $2")
+            .bind(annotation_id)
+            .bind(auth.user.id)
+            .fetch_optional(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("delete_annotation: {e}")))?;
     reading_repo::delete_annotation(state.db.pool(), auth.user.id, annotation_id).await?;
     if let Some(item_id) = item_id {
-        state.emit(ServerEvent::AnnotationsChanged { user_id: auth.user.id, item_id });
+        state.emit(ServerEvent::AnnotationsChanged {
+            user_id: auth.user.id,
+            item_id,
+        });
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -281,17 +333,33 @@ pub async fn delete_annotation(
 fn markdown_response(filename_stem: &str, body: String) -> Response {
     let slug: String = filename_stem
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect::<String>()
         .split('-')
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("-");
-    let slug = if slug.is_empty() { "annotations".to_string() } else { slug };
+    let slug = if slug.is_empty() {
+        "annotations".to_string()
+    } else {
+        slug
+    };
     (
         [
-            (header::CONTENT_TYPE, "text/markdown; charset=utf-8".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{slug}-annotations.md\"")),
+            (
+                header::CONTENT_TYPE,
+                "text/markdown; charset=utf-8".to_string(),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{slug}-annotations.md\""),
+            ),
         ],
         body,
     )
@@ -307,11 +375,19 @@ pub async fn export_item_annotations(
     let summary = enrich_summary(&state, auth.user.id, &item).await?;
     let rows = reading_repo::list_annotations(state.db.pool(), auth.user.id, item_id, None).await?;
     let dtos: Vec<AnnotationDto> = rows.iter().map(annotation_dto).collect();
-    let md = annotations_md::render_item_markdown(&item.title, summary.author_or_artist.as_deref(), &dtos, 1);
+    let md = annotations_md::render_item_markdown(
+        &item.title,
+        summary.author_or_artist.as_deref(),
+        &dtos,
+        1,
+    );
     Ok(markdown_response(&item.title, md))
 }
 
-pub async fn export_all_annotations(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Response> {
+pub async fn export_all_annotations(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Response> {
     let viewer = Viewer::load(&state, &auth).await?;
     let rows = reading_repo::list_all_annotations(state.db.pool(), auth.user.id).await?;
     // Group (rows arrive grouped by item, most recently annotated first).
@@ -335,9 +411,16 @@ pub async fn export_all_annotations(State(state): State<WorkerState>, auth: Auth
     }
     let titles: Vec<AnnotatedTitle<'_>> = titled
         .iter()
-        .map(|(t, a, list)| AnnotatedTitle { title: t, author: a.as_deref(), annotations: list })
+        .map(|(t, a, list)| AnnotatedTitle {
+            title: t,
+            author: a.as_deref(),
+            annotations: list,
+        })
         .collect();
-    Ok(markdown_response("prism-library", annotations_md::render_library_markdown(&titles)))
+    Ok(markdown_response(
+        "prism-library",
+        annotations_md::render_library_markdown(&titles),
+    ))
 }
 
 // ---- Bookshelves ------------------------------------------------------------------------------
@@ -352,14 +435,22 @@ fn shelf_dto(row: &reading_repo::BookshelfRow) -> BookshelfDto {
     }
 }
 
-async fn own_shelf(state: &WorkerState, auth: &AuthUser, shelf_id: Uuid) -> AppResult<reading_repo::BookshelfRow> {
+async fn own_shelf(
+    state: &WorkerState,
+    auth: &AuthUser,
+    shelf_id: Uuid,
+) -> AppResult<reading_repo::BookshelfRow> {
     match reading_repo::get_bookshelf(state.db.pool(), shelf_id).await? {
         Some(row) if row.user_id == auth.user.id => Ok(row),
         _ => Err(PrismError::NotFound("bookshelf not found".into()).into()),
     }
 }
 
-fn validate_shelf_name(state_names: &[reading_repo::BookshelfRow], name: &str, except: Option<Uuid>) -> AppResult<()> {
+fn validate_shelf_name(
+    state_names: &[reading_repo::BookshelfRow],
+    name: &str,
+    except: Option<Uuid>,
+) -> AppResult<()> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 120 {
         return Err(bad("bookshelf name must be 1-120 characters"));
@@ -368,12 +459,17 @@ fn validate_shelf_name(state_names: &[reading_repo::BookshelfRow], name: &str, e
         .iter()
         .any(|s| Some(s.id) != except && s.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(PrismError::Conflict(format!("a bookshelf named '{name}' already exists")).into());
+        return Err(
+            PrismError::Conflict(format!("a bookshelf named '{name}' already exists")).into(),
+        );
     }
     Ok(())
 }
 
-pub async fn list_bookshelves(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<Vec<BookshelfDto>>> {
+pub async fn list_bookshelves(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<BookshelfDto>>> {
     let rows = reading_repo::list_bookshelves(state.db.pool(), auth.user.id).await?;
     Ok(Json(rows.iter().map(shelf_dto).collect()))
 }
@@ -385,7 +481,13 @@ pub async fn create_bookshelf(
 ) -> AppResult<(StatusCode, Json<BookshelfDto>)> {
     let existing = reading_repo::list_bookshelves(state.db.pool(), auth.user.id).await?;
     validate_shelf_name(&existing, &req.name, None)?;
-    let row = reading_repo::create_bookshelf(state.db.pool(), auth.user.id, &req.name, req.description.as_deref()).await?;
+    let row = reading_repo::create_bookshelf(
+        state.db.pool(),
+        auth.user.id,
+        &req.name,
+        req.description.as_deref(),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(shelf_dto(&row))))
 }
 
@@ -397,8 +499,15 @@ pub async fn get_bookshelf(
     let row = own_shelf(&state, &auth, shelf_id).await?;
     let viewer = Viewer::load(&state, &auth).await?;
     let ids = reading_repo::list_bookshelf_item_ids(state.db.pool(), shelf_id).await?;
-    let items = summaries(&state, &viewer, &ids).await?.into_iter().map(|(_, s)| s).collect();
-    Ok(Json(BookshelfDetailResponse { shelf: shelf_dto(&row), items }))
+    let items = summaries(&state, &viewer, &ids)
+        .await?
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    Ok(Json(BookshelfDetailResponse {
+        shelf: shelf_dto(&row),
+        items,
+    }))
 }
 
 pub async fn update_bookshelf(
@@ -410,7 +519,13 @@ pub async fn update_bookshelf(
     own_shelf(&state, &auth, shelf_id).await?;
     let existing = reading_repo::list_bookshelves(state.db.pool(), auth.user.id).await?;
     validate_shelf_name(&existing, &req.name, Some(shelf_id))?;
-    reading_repo::rename_bookshelf(state.db.pool(), shelf_id, &req.name, req.description.as_deref()).await?;
+    reading_repo::rename_bookshelf(
+        state.db.pool(),
+        shelf_id,
+        &req.name,
+        req.description.as_deref(),
+    )
+    .await?;
     let row = own_shelf(&state, &auth, shelf_id).await?;
     Ok(Json(shelf_dto(&row)))
 }
@@ -486,8 +601,12 @@ fn parse_period(s: &str) -> GoalPeriod {
     }
 }
 
-async fn goal_dto(state: &WorkerState, row: &reading_repo::ReadingGoalRow) -> AppResult<ReadingGoalDto> {
-    let (current, period_start) = reading_repo::goal_progress(state.db.pool(), row.user_id, &row.metric, &row.period).await?;
+async fn goal_dto(
+    state: &WorkerState,
+    row: &reading_repo::ReadingGoalRow,
+) -> AppResult<ReadingGoalDto> {
+    let (current, period_start) =
+        reading_repo::goal_progress(state.db.pool(), row.user_id, &row.metric, &row.period).await?;
     Ok(ReadingGoalDto {
         id: row.id,
         metric: parse_metric(&row.metric),
@@ -498,7 +617,10 @@ async fn goal_dto(state: &WorkerState, row: &reading_repo::ReadingGoalRow) -> Ap
     })
 }
 
-pub async fn list_goals(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<Vec<ReadingGoalDto>>> {
+pub async fn list_goals(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<ReadingGoalDto>>> {
     let rows = reading_repo::list_goals(state.db.pool(), auth.user.id).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -515,7 +637,14 @@ pub async fn upsert_goal(
     if !(1..=1_000_000).contains(&req.target) {
         return Err(bad("target must be between 1 and 1000000"));
     }
-    let row = reading_repo::upsert_goal(state.db.pool(), auth.user.id, metric_str(req.metric), period_str(req.period), req.target).await?;
+    let row = reading_repo::upsert_goal(
+        state.db.pool(),
+        auth.user.id,
+        metric_str(req.metric),
+        period_str(req.period),
+        req.target,
+    )
+    .await?;
     Ok(Json(goal_dto(&state, &row).await?))
 }
 
@@ -528,9 +657,13 @@ pub async fn delete_goal(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn series_progress(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<Vec<SeriesProgressDto>>> {
+pub async fn series_progress(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<SeriesProgressDto>>> {
     let viewer = Viewer::load(&state, &auth).await?;
-    let rows = reading_repo::series_progress(state.db.pool(), auth.user.id, &viewer.libraries).await?;
+    let rows =
+        reading_repo::series_progress(state.db.pool(), auth.user.id, &viewer.libraries).await?;
     Ok(Json(
         rows.into_iter()
             .map(|r| SeriesProgressDto {
@@ -556,11 +689,15 @@ pub async fn record_reading_session(
 ) -> AppResult<StatusCode> {
     let item = visible_item(&state, &auth, req.item_id).await?;
     if !SHELF_KINDS.contains(&item.item_kind.as_str()) {
-        return Err(bad("reading sessions are only recorded for books and audiobooks"));
+        return Err(bad(
+            "reading sessions are only recorded for books and audiobooks",
+        ));
     }
     // One report covers at most 15 minutes / 500 pages of reading.
     if !(0..=15 * 60_000).contains(&req.played_ms) || !(0..=500).contains(&req.pages_read) {
-        return Err(bad("played_ms must be 0..=900000 and pages_read 0..=500 per report"));
+        return Err(bad(
+            "played_ms must be 0..=900000 and pages_read 0..=500 per report",
+        ));
     }
     let profile = auth.active_profile_id(&state).await?;
     pl_repo::accumulate_play(

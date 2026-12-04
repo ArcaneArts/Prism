@@ -199,10 +199,12 @@ async fn probe_and_identify_inner(
 
     // Generate trickplay sprite + VTT for local video files (deduplicated by content_fingerprint)
     if obj.detected_kind == "video" {
-        if let (Some(ref local_path), Some(ref probe), Some(ref fingerprint)) = (&local_path_opt, &probe_opt, &fingerprint) {
+        if let (Some(ref local_path), Some(ref probe), Some(ref fingerprint)) =
+            (&local_path_opt, &probe_opt, &fingerprint)
+        {
             if let Some(dur) = probe.duration_ms {
-                let _ = ensure_trickplay_artifacts(state, obj.id, fingerprint, local_path, dur)
-                    .await;
+                let _ =
+                    ensure_trickplay_artifacts(state, obj.id, fingerprint, local_path, dur).await;
             }
         }
     }
@@ -244,7 +246,8 @@ async fn probe_and_identify_inner(
     if obj.detected_kind == "audio" {
         if let Some(ref lp) = local_path_opt {
             if let Ok(true) =
-                crate::phase2_ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items).await
+                crate::phase2_ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items)
+                    .await
             {
                 return Ok(());
             }
@@ -252,7 +255,8 @@ async fn probe_and_identify_inner(
     } else if obj.detected_kind == "ebook" {
         if let Some(ref lp) = local_path_opt {
             if let Ok(true) =
-                crate::phase2_ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items).await
+                crate::phase2_ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items)
+                    .await
             {
                 return Ok(());
             }
@@ -321,16 +325,22 @@ async fn probe_and_identify_inner(
                 episode_number: nfo.episode_number.or(parsed.episode_number),
             };
             for (item_id, _) in &pending_items {
-                if let Ok(final_id) = apply_identification_to_item(state, *item_id, &req, false).await {
+                if let Ok(final_id) =
+                    apply_identification_to_item(state, *item_id, &req, false).await
+                {
                     matched_any = true;
                     // Local NFO metadata wins over the provider's (or the "Episode N" fallback).
                     if let Some(ref ep_title) = episode_title {
-                        sqlx::query("UPDATE media_items SET title = $2, updated_at = NOW() WHERE id = $1")
-                            .bind(final_id)
-                            .bind(ep_title)
-                            .execute(state.db.pool())
-                            .await
-                            .map_err(|e| PrismError::Database(format!("set NFO episode title failed: {e}")))?;
+                        sqlx::query(
+                            "UPDATE media_items SET title = $2, updated_at = NOW() WHERE id = $1",
+                        )
+                        .bind(final_id)
+                        .bind(ep_title)
+                        .execute(state.db.pool())
+                        .await
+                        .map_err(|e| {
+                            PrismError::Database(format!("set NFO episode title failed: {e}"))
+                        })?;
                     }
                     if let Some(ref cert) = nfo_rating {
                         set_content_rating(state, final_id, cert).await?;
@@ -355,7 +365,11 @@ async fn probe_and_identify_inner(
                     .await
                     .unwrap_or_default(),
             };
-            if let Some(best) = candidates.into_iter().next().filter(|c| c.confidence >= 0.72) {
+            if let Some(best) = candidates
+                .into_iter()
+                .next()
+                .filter(|c| c.confidence >= 0.72)
+            {
                 let req = IdentifyItemRequest {
                     provider: best.provider,
                     external_id: best.external_id,
@@ -458,17 +472,35 @@ pub async fn apply_identification_to_item(
             let runtime_ms = details.as_ref().and_then(|d| d.runtime_ms);
             let tagline = details.as_ref().and_then(|d| d.tagline.clone());
 
-            let poster_id = if let (Some(ref tmdb), Some(ref url)) =
-                (&tmdb_opt, details.as_ref().and_then(|d| d.poster_url.clone()))
-            {
-                cache_remote_artwork(state, tmdb, &format!("tmdb:movie:{}", req.external_id), ArtifactKind::Poster, url).await.ok()
+            let poster_id = if let (Some(ref tmdb), Some(ref url)) = (
+                &tmdb_opt,
+                details.as_ref().and_then(|d| d.poster_url.clone()),
+            ) {
+                cache_remote_artwork(
+                    state,
+                    tmdb,
+                    &format!("tmdb:movie:{}", req.external_id),
+                    ArtifactKind::Poster,
+                    url,
+                )
+                .await
+                .ok()
             } else {
                 None
             };
-            let backdrop_id = if let (Some(ref tmdb), Some(ref url)) =
-                (&tmdb_opt, details.as_ref().and_then(|d| d.backdrop_url.clone()))
-            {
-                cache_remote_artwork(state, tmdb, &format!("tmdb:movie:{}", req.external_id), ArtifactKind::Backdrop, url).await.ok()
+            let backdrop_id = if let (Some(ref tmdb), Some(ref url)) = (
+                &tmdb_opt,
+                details.as_ref().and_then(|d| d.backdrop_url.clone()),
+            ) {
+                cache_remote_artwork(
+                    state,
+                    tmdb,
+                    &format!("tmdb:movie:{}", req.external_id),
+                    ArtifactKind::Backdrop,
+                    url,
+                )
+                .await
+                .ok()
             } else {
                 None
             };
@@ -542,12 +574,22 @@ pub async fn apply_identification_to_item(
             let item_id = if is_manual {
                 item_id
             } else {
-                crate::collections::merge_movie_versions(state, item.library_id, item_id, &req.provider, &req.external_id).await?
+                crate::collections::merge_movie_versions(
+                    state,
+                    item.library_id,
+                    item_id,
+                    &req.provider,
+                    &req.external_id,
+                )
+                .await?
             };
 
             if let (Some(d), Some(tmdb)) = (&details, &tmdb_opt) {
                 if let Some(ref c) = d.collection {
-                    if let Err(e) = crate::collections::group_into_tmdb_collection(state, tmdb, item_id, c).await {
+                    if let Err(e) =
+                        crate::collections::group_into_tmdb_collection(state, tmdb, item_id, c)
+                            .await
+                    {
                         tracing::warn!(%item_id, error = %e, "TMDB collection grouping failed");
                     }
                 }
@@ -584,17 +626,35 @@ pub async fn apply_identification_to_item(
             let show_overview = tv_details.as_ref().and_then(|d| d.overview.clone());
             let show_rating = tv_details.as_ref().and_then(|d| d.rating);
 
-            let poster_id = if let (Some(ref tmdb), Some(ref url)) =
-                (&tmdb_opt, tv_details.as_ref().and_then(|d| d.poster_url.clone()))
-            {
-                cache_remote_artwork(state, tmdb, &format!("tmdb:tv:{}", req.external_id), ArtifactKind::Poster, url).await.ok()
+            let poster_id = if let (Some(ref tmdb), Some(ref url)) = (
+                &tmdb_opt,
+                tv_details.as_ref().and_then(|d| d.poster_url.clone()),
+            ) {
+                cache_remote_artwork(
+                    state,
+                    tmdb,
+                    &format!("tmdb:tv:{}", req.external_id),
+                    ArtifactKind::Poster,
+                    url,
+                )
+                .await
+                .ok()
             } else {
                 None
             };
-            let backdrop_id = if let (Some(ref tmdb), Some(ref url)) =
-                (&tmdb_opt, tv_details.as_ref().and_then(|d| d.backdrop_url.clone()))
-            {
-                cache_remote_artwork(state, tmdb, &format!("tmdb:tv:{}", req.external_id), ArtifactKind::Backdrop, url).await.ok()
+            let backdrop_id = if let (Some(ref tmdb), Some(ref url)) = (
+                &tmdb_opt,
+                tv_details.as_ref().and_then(|d| d.backdrop_url.clone()),
+            ) {
+                cache_remote_artwork(
+                    state,
+                    tmdb,
+                    &format!("tmdb:tv:{}", req.external_id),
+                    ArtifactKind::Backdrop,
+                    url,
+                )
+                .await
+                .ok()
             } else {
                 None
             };
@@ -623,7 +683,9 @@ pub async fn apply_identification_to_item(
 
             let season_num = req.season_number.unwrap_or(1);
             let episode_num = req.episode_number.unwrap_or(1);
-            let season_id = ensure_season_item(state, item.library_id, series_id, season_num, poster_id).await?;
+            let season_id =
+                ensure_season_item(state, item.library_id, series_id, season_num, poster_id)
+                    .await?;
 
             let ep_details = if req.provider == "tmdb" {
                 if let Some(ref tmdb) = tmdb_opt {
@@ -644,13 +706,17 @@ pub async fn apply_identification_to_item(
             let ep_overview = ep_details.as_ref().and_then(|e| e.overview.clone());
             let ep_air_date = ep_details.as_ref().and_then(|e| e.air_date.clone());
             let ep_runtime = ep_details.as_ref().and_then(|e| e.runtime_ms);
-            let ep_still = if let (Some(ref tmdb), Some(ref url)) =
-                (&tmdb_opt, ep_details.as_ref().and_then(|e| e.still_url.clone()))
-            {
+            let ep_still = if let (Some(ref tmdb), Some(ref url)) = (
+                &tmdb_opt,
+                ep_details.as_ref().and_then(|e| e.still_url.clone()),
+            ) {
                 cache_remote_artwork(
                     state,
                     tmdb,
-                    &format!("tmdb:tv:{}:s{}e{}", req.external_id, season_num, episode_num),
+                    &format!(
+                        "tmdb:tv:{}:s{}e{}",
+                        req.external_id, season_num, episode_num
+                    ),
                     ArtifactKind::Thumb,
                     url,
                 )
@@ -906,12 +972,14 @@ async fn attach_genres(state: &WorkerState, item_id: Uuid, genres: &[String]) ->
                     .map_err(|e| PrismError::Database(format!("re-fetch genre failed: {e}")))?
             }
         };
-        sqlx::query("INSERT INTO media_tags (item_id, genre_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-            .bind(item_id)
-            .bind(gid)
-            .execute(state.db.pool())
-            .await
-            .map_err(|e| PrismError::Database(format!("attach genre failed: {e}")))?;
+        sqlx::query(
+            "INSERT INTO media_tags (item_id, genre_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(item_id)
+        .bind(gid)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("attach genre failed: {e}")))?;
     }
     Ok(())
 }
@@ -951,7 +1019,13 @@ pub(crate) async fn cache_remote_artwork(
     }
 
     let (bytes, mime) = tmdb.download_image(url).await?;
-    let ext = if mime.contains("png") { "png" } else if mime.contains("webp") { "webp" } else { "jpg" };
+    let ext = if mime.contains("png") {
+        "png"
+    } else if mime.contains("webp") {
+        "webp"
+    } else {
+        "jpg"
+    };
     let art_dir = state.artifacts_dir.join("artwork");
     tokio::fs::create_dir_all(&art_dir)
         .await

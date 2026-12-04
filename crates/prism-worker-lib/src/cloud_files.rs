@@ -39,13 +39,16 @@ pub fn is_cloud_only(path: &Path) -> bool {
 
 /// Download time limit: 10 minutes plus 1 s per MB.
 fn download_timeout(path: &Path) -> Duration {
-    let mb = std::fs::metadata(path).map(|m| m.len() / 1_000_000).unwrap_or(0);
+    let mb = std::fs::metadata(path)
+        .map(|m| m.len() / 1_000_000)
+        .unwrap_or(0);
     Duration::from_secs(600 + mb)
 }
 
 /// Cloud-only files currently downloaded for analysis, with how many leases use each.
-static DOWNLOADED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>> =
-    std::sync::LazyLock::new(Default::default);
+static DOWNLOADED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, usize>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// Keeps a file local while held. If the file was cloud-only, it was downloaded for analysis and
 /// the download is removed when the last lease on it drops (also on errors and cancellation), so
@@ -65,18 +68,28 @@ impl CloudLease {
         let mut map = DOWNLOADED.lock().unwrap_or_else(|e| e.into_inner());
         let users = map.get_mut(path)?;
         *users += 1;
-        Some(Self { downloaded: Some(path.to_path_buf()) })
+        Some(Self {
+            downloaded: Some(path.to_path_buf()),
+        })
     }
 
     fn first(path: &Path) -> Self {
-        *DOWNLOADED.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
-        Self { downloaded: Some(path.to_path_buf()) }
+        *DOWNLOADED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(path.to_path_buf())
+            .or_insert(0) += 1;
+        Self {
+            downloaded: Some(path.to_path_buf()),
+        }
     }
 }
 
 impl Drop for CloudLease {
     fn drop(&mut self) {
-        let Some(path) = self.downloaded.take() else { return };
+        let Some(path) = self.downloaded.take() else {
+            return;
+        };
         {
             let mut map = DOWNLOADED.lock().unwrap_or_else(|e| e.into_inner());
             match map.get_mut(&path) {
@@ -93,8 +106,12 @@ impl Drop for CloudLease {
             return;
         }
         match cloud::evict_blocking(&path) {
-            Ok(()) => info!(file = %path.display(), "removed the analysis download; the file is cloud-only again"),
-            Err(e) => warn!(file = %path.display(), error = %e, "could not remove the analysis download"),
+            Ok(()) => {
+                info!(file = %path.display(), "removed the analysis download; the file is cloud-only again")
+            }
+            Err(e) => {
+                warn!(file = %path.display(), error = %e, "could not remove the analysis download")
+            }
         }
     }
 }

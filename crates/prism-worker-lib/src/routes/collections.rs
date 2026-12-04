@@ -10,7 +10,9 @@ use axum::Json;
 use prism_core::PrismError;
 use prism_db::repos::collections::{self as collections_repo, CollectionRow};
 use prism_db::repos::profiles::visibility_predicate;
-use prism_protocol::{CollectionDetailResponse, CollectionDto, CollectionItemRequest, UpsertCollectionRequest};
+use prism_protocol::{
+    CollectionDetailResponse, CollectionDto, CollectionItemRequest, UpsertCollectionRequest,
+};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
@@ -50,22 +52,28 @@ async fn visible_counts(state: &WorkerState, viewer: &Viewer) -> AppResult<HashM
 
 /// Shared (TMDB / admin-owned) collections plus the caller's own.
 async fn readable(state: &WorkerState, user_id: Uuid, row: &CollectionRow) -> AppResult<bool> {
-    let Some(owner) = row.owner_user_id else { return Ok(true) };
+    let Some(owner) = row.owner_user_id else {
+        return Ok(true);
+    };
     if owner == user_id {
         return Ok(true);
     }
-    let admin: Option<bool> = sqlx::query_scalar("SELECT is_admin OR is_owner FROM users WHERE id = $1")
-        .bind(owner)
-        .fetch_optional(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("collection owner: {e}")))?;
+    let admin: Option<bool> =
+        sqlx::query_scalar("SELECT is_admin OR is_owner FROM users WHERE id = $1")
+            .bind(owner)
+            .fetch_optional(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("collection owner: {e}")))?;
     Ok(admin.unwrap_or(false))
 }
 
 /// Owner, or an admin acting as the main profile; TMDB collections are admin-only.
 async fn writable(state: &WorkerState, auth: &AuthUser, row: &CollectionRow) -> AppResult<()> {
     if auth.active_profile_id(state).await?.is_some() {
-        return Err(PrismError::Forbidden("switch to the account's main profile to edit collections".into()).into());
+        return Err(PrismError::Forbidden(
+            "switch to the account's main profile to edit collections".into(),
+        )
+        .into());
     }
     let is_admin = auth.user.is_admin || auth.user.is_owner;
     let ok = match row.owner_user_id {
@@ -73,13 +81,20 @@ async fn writable(state: &WorkerState, auth: &AuthUser, row: &CollectionRow) -> 
         None => is_admin,
     };
     if !ok {
-        return Err(PrismError::Forbidden("only the collection's owner or an admin can change it".into()).into());
+        return Err(PrismError::Forbidden(
+            "only the collection's owner or an admin can change it".into(),
+        )
+        .into());
     }
     Ok(())
 }
 
 /// Collections for the Watch home row (and `GET /collections`).
-pub(crate) async fn visible_collections(state: &WorkerState, auth: &AuthUser, lib_ids: &[Uuid]) -> AppResult<Vec<CollectionDto>> {
+pub(crate) async fn visible_collections(
+    state: &WorkerState,
+    auth: &AuthUser,
+    lib_ids: &[Uuid],
+) -> AppResult<Vec<CollectionDto>> {
     let mut viewer = Viewer::load(state, auth).await?;
     viewer.libraries.retain(|l| lib_ids.contains(l));
     let counts = visible_counts(state, &viewer).await?;
@@ -103,20 +118,44 @@ async fn load_readable(state: &WorkerState, auth: &AuthUser, id: Uuid) -> AppRes
     Ok(row)
 }
 
-async fn detail(state: &WorkerState, auth: &AuthUser, row: &CollectionRow) -> AppResult<CollectionDetailResponse> {
+async fn detail(
+    state: &WorkerState,
+    auth: &AuthUser,
+    row: &CollectionRow,
+) -> AppResult<CollectionDetailResponse> {
     let viewer = Viewer::load(state, auth).await?;
     let ids = collections_repo::list_collection_item_ids(state.db.pool(), row.id).await?;
-    let items: Vec<_> = summaries(state, &viewer, &ids).await?.into_iter().map(|(_, s)| s).collect();
-    Ok(CollectionDetailResponse { collection: to_dto(row, items.len() as i64), items })
+    let items: Vec<_> = summaries(state, &viewer, &ids)
+        .await?
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect();
+    Ok(CollectionDetailResponse {
+        collection: to_dto(row, items.len() as i64),
+        items,
+    })
 }
 
 /// Adds items the caller can see (others are rejected so ids cannot be probed).
-async fn add_items(state: &WorkerState, auth: &AuthUser, collection_id: Uuid, item_ids: &[Uuid]) -> AppResult<()> {
+async fn add_items(
+    state: &WorkerState,
+    auth: &AuthUser,
+    collection_id: Uuid,
+    item_ids: &[Uuid],
+) -> AppResult<()> {
     let viewer = Viewer::load(state, auth).await?;
     for id in item_ids {
         let item = prism_db::repos::catalog::get_media_item(state.db.pool(), *id).await?;
-        let Some(item) = item.filter(|i| matches!(i.item_kind.as_str(), "movie" | "series" | "episode" | "unclassified_video")) else {
-            return Err(PrismError::BadRequest(format!("item {id} cannot be added to a collection")).into());
+        let Some(item) = item.filter(|i| {
+            matches!(
+                i.item_kind.as_str(),
+                "movie" | "series" | "episode" | "unclassified_video"
+            )
+        }) else {
+            return Err(PrismError::BadRequest(format!(
+                "item {id} cannot be added to a collection"
+            ))
+            .into());
         };
         if !viewer.can_see(state, &item).await? {
             return Err(PrismError::NotFound(format!("item {id} not found")).into());
@@ -129,12 +168,17 @@ async fn add_items(state: &WorkerState, auth: &AuthUser, collection_id: Uuid, it
 fn validate_name(name: &str) -> AppResult<()> {
     let n = name.trim();
     if n.is_empty() || n.chars().count() > 120 {
-        return Err(PrismError::BadRequest("collection name must be 1–120 characters".into()).into());
+        return Err(
+            PrismError::BadRequest("collection name must be 1–120 characters".into()).into(),
+        );
     }
     Ok(())
 }
 
-pub async fn list_collections(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<Vec<CollectionDto>>> {
+pub async fn list_collections(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<CollectionDto>>> {
     let libs = state.accessible_library_ids(&auth.user).await?;
     Ok(Json(visible_collections(&state, &auth, &libs).await?))
 }
@@ -145,15 +189,27 @@ pub async fn create_collection(
     Json(req): Json<UpsertCollectionRequest>,
 ) -> AppResult<(StatusCode, Json<CollectionDetailResponse>)> {
     if auth.active_profile_id(&state).await?.is_some() {
-        return Err(PrismError::Forbidden("switch to the account's main profile to create collections".into()).into());
+        return Err(PrismError::Forbidden(
+            "switch to the account's main profile to create collections".into(),
+        )
+        .into());
     }
     validate_name(&req.name)?;
-    let row = collections_repo::create_collection(state.db.pool(), Some(auth.user.id), &req.name, req.overview.as_deref()).await?;
+    let row = collections_repo::create_collection(
+        state.db.pool(),
+        Some(auth.user.id),
+        &req.name,
+        req.overview.as_deref(),
+    )
+    .await?;
     if let Err(e) = add_items(&state, &auth, row.id, &req.item_ids).await {
         collections_repo::delete_collection(state.db.pool(), row.id).await?;
         return Err(e);
     }
-    Ok((StatusCode::CREATED, Json(detail(&state, &auth, &row).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(detail(&state, &auth, &row).await?),
+    ))
 }
 
 pub async fn get_collection(
@@ -178,7 +234,13 @@ pub async fn update_collection(
     let row = load_readable(&state, &auth, collection_id).await?;
     writable(&state, &auth, &row).await?;
     validate_name(&req.name)?;
-    collections_repo::update_collection(state.db.pool(), collection_id, &req.name, req.overview.as_deref()).await?;
+    collections_repo::update_collection(
+        state.db.pool(),
+        collection_id,
+        &req.name,
+        req.overview.as_deref(),
+    )
+    .await?;
     add_items(&state, &auth, collection_id, &req.item_ids).await?;
     let row = load_readable(&state, &auth, collection_id).await?;
     Ok(Json(detail(&state, &auth, &row).await?))
@@ -205,7 +267,13 @@ pub async fn add_collection_item(
     writable(&state, &auth, &row).await?;
     add_items(&state, &auth, collection_id, &[req.item_id]).await?;
     if let Some(pos) = req.position {
-        collections_repo::add_collection_item(state.db.pool(), collection_id, req.item_id, Some(pos)).await?;
+        collections_repo::add_collection_item(
+            state.db.pool(),
+            collection_id,
+            req.item_id,
+            Some(pos),
+        )
+        .await?;
     }
     Ok(Json(detail(&state, &auth, &row).await?))
 }

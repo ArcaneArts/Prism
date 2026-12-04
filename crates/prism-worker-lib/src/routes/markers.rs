@@ -30,18 +30,31 @@ pub async fn set_marker(
     Path((item_id, marker_type)): Path<(Uuid, String)>,
     Json(req): Json<SetMarkerRequest>,
 ) -> AppResult<Json<Vec<MediaMarkerDto>>> {
-    let parsed = MarkerType::parse(&marker_type).ok_or_else(|| PrismError::BadRequest("unknown marker type".into()))?;
+    let parsed = MarkerType::parse(&marker_type)
+        .ok_or_else(|| PrismError::BadRequest("unknown marker type".into()))?;
     if parsed != req.marker_type {
         return Err(PrismError::BadRequest("marker type in path and body differ".into()).into());
     }
     if req.start_ms < 0 || req.end_ms <= req.start_ms {
-        return Err(PrismError::BadRequest("marker range must satisfy 0 <= start_ms < end_ms".into()).into());
+        return Err(PrismError::BadRequest(
+            "marker range must satisfy 0 <= start_ms < end_ms".into(),
+        )
+        .into());
     }
     prism_db::repos::catalog::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
-    markers_repo::upsert_marker(state.db.pool(), item_id, None, parsed.as_str(), req.start_ms, req.end_ms, "manual", 1.0)
-        .await?;
+    markers_repo::upsert_marker(
+        state.db.pool(),
+        item_id,
+        None,
+        parsed.as_str(),
+        req.start_ms,
+        req.end_ms,
+        "manual",
+        1.0,
+    )
+    .await?;
     state.emit(ServerEvent::MarkersUpdated { item_id });
     Ok(Json(crate::markers::marker_dtos(&state, item_id).await?))
 }
@@ -52,14 +65,17 @@ pub async fn delete_marker(
     _admin: AdminUser,
     Path((item_id, marker_type)): Path<(Uuid, String)>,
 ) -> AppResult<StatusCode> {
-    let parsed = MarkerType::parse(&marker_type).ok_or_else(|| PrismError::BadRequest("unknown marker type".into()))?;
-    let removed = sqlx::query("DELETE FROM media_markers WHERE item_id = $1 AND marker_type = $2 AND source = 'manual'")
-        .bind(item_id)
-        .bind(parsed.as_str())
-        .execute(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("delete manual marker: {e}")))?
-        .rows_affected();
+    let parsed = MarkerType::parse(&marker_type)
+        .ok_or_else(|| PrismError::BadRequest("unknown marker type".into()))?;
+    let removed = sqlx::query(
+        "DELETE FROM media_markers WHERE item_id = $1 AND marker_type = $2 AND source = 'manual'",
+    )
+    .bind(item_id)
+    .bind(parsed.as_str())
+    .execute(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("delete manual marker: {e}")))?
+    .rows_affected();
     if removed == 0 {
         return Err(PrismError::NotFound("no manual marker of that type".into()).into());
     }
@@ -76,17 +92,26 @@ pub async fn detect_markers(
     let queued = crate::markers::enqueue_for_item(&state, item_id).await?;
     if !queued {
         // Already queued (debounce bumped) or not a video item.
-        let kind: Option<String> = sqlx::query_scalar("SELECT item_kind FROM media_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_optional(state.db.pool())
-            .await
-            .map_err(|e| PrismError::Database(format!("detect_markers: {e}")))?;
+        let kind: Option<String> =
+            sqlx::query_scalar("SELECT item_kind FROM media_items WHERE id = $1")
+                .bind(item_id)
+                .fetch_optional(state.db.pool())
+                .await
+                .map_err(|e| PrismError::Database(format!("detect_markers: {e}")))?;
         match kind.as_deref() {
             None => return Err(PrismError::NotFound("item not found".into()).into()),
             Some("episode" | "movie") => {}
-            Some(_) => return Err(PrismError::BadRequest("intro/credits detection applies to movies and episodes".into()).into()),
+            Some(_) => {
+                return Err(PrismError::BadRequest(
+                    "intro/credits detection applies to movies and episodes".into(),
+                )
+                .into())
+            }
         }
     }
     // `queued: false` means an already-queued run for the same season was pushed back instead.
-    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "queued": queued }))))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "queued": queued })),
+    ))
 }

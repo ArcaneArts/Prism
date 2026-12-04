@@ -159,12 +159,13 @@ mod tests {
             RelPath::parse("movies/Inception/").unwrap().as_str(),
             "movies/Inception"
         );
+        assert_eq!(RelPath::parse("a/b.mkv").unwrap().extension(), Some("mkv"));
         assert_eq!(
-            RelPath::parse("a/b.mkv").unwrap().extension(),
-            Some("mkv")
-        );
-        assert_eq!(
-            RelPath::parse("a/b.mkv").unwrap().parent().unwrap().as_str(),
+            RelPath::parse("a/b.mkv")
+                .unwrap()
+                .parent()
+                .unwrap()
+                .as_str(),
             "a"
         );
     }

@@ -1,9 +1,7 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use prism_core::{
-    ContentType, DriverKind, JobState, JobType, PrismError, RelPath, S3FilenameMode,
-};
+use prism_core::{ContentType, DriverKind, JobState, JobType, PrismError, RelPath, S3FilenameMode};
 use prism_crypto::hash_password;
 use prism_db::repos::{
     jobs as jobs_repo, storage as storage_repo, users as users_repo, worker as worker_repo,
@@ -325,7 +323,12 @@ pub async fn create_library(
         }
     }
 
-    let dto = build_library_dto(&state, &lib, Some(prism_core::LibraryAccessLevel::ReadWrite)).await?;
+    let dto = build_library_dto(
+        &state,
+        &lib,
+        Some(prism_core::LibraryAccessLevel::ReadWrite),
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(dto)))
 }
 
@@ -474,7 +477,10 @@ pub async fn get_provider_settings(
 ) -> AppResult<Json<ProviderSettingsDto>> {
     let secrets = state.load_provider_secrets().await?;
     Ok(Json(ProviderSettingsDto {
-        tmdb_configured: secrets.tmdb_api_key.as_deref().is_some_and(|k| !k.is_empty()),
+        tmdb_configured: secrets
+            .tmdb_api_key
+            .as_deref()
+            .is_some_and(|k| !k.is_empty()),
         tmdb_api_key: None, // Never echo secret key back in plaintext!
     }))
 }
@@ -484,14 +490,24 @@ pub async fn update_provider_settings(
     _admin: AdminUser,
     Json(req): Json<ProviderSettingsDto>,
 ) -> AppResult<Json<ProviderSettingsDto>> {
-    let mut secrets = state.load_provider_secrets().await.unwrap_or(ProviderSecrets::default());
+    let mut secrets = state
+        .load_provider_secrets()
+        .await
+        .unwrap_or(ProviderSecrets::default());
     if let Some(key) = req.tmdb_api_key {
         let trimmed = key.trim().to_string();
-        secrets.tmdb_api_key = if trimmed.is_empty() { None } else { Some(trimmed) };
+        secrets.tmdb_api_key = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
     }
     state.save_provider_secrets(&secrets).await?;
     Ok(Json(ProviderSettingsDto {
-        tmdb_configured: secrets.tmdb_api_key.as_deref().is_some_and(|k| !k.is_empty()),
+        tmdb_configured: secrets
+            .tmdb_api_key
+            .as_deref()
+            .is_some_and(|k| !k.is_empty()),
         tmdb_api_key: None,
     }))
 }
@@ -581,10 +597,12 @@ pub async fn list_jobs(
 fn expand_home(raw: &str) -> std::path::PathBuf {
     let home = || std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     match raw.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') => match home() {
-            Some(h) => std::path::PathBuf::from(h).join(rest.trim_start_matches(['/', '\\'])),
-            None => std::path::PathBuf::from(raw),
-        },
+        Some(rest) if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') => {
+            match home() {
+                Some(h) => std::path::PathBuf::from(h).join(rest.trim_start_matches(['/', '\\'])),
+                None => std::path::PathBuf::from(raw),
+            }
+        }
         _ => std::path::PathBuf::from(raw),
     }
 }
@@ -598,7 +616,13 @@ mod expand_home_tests {
         let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME set in tests"));
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("~/Movies"), home.join("Movies"));
-        assert_eq!(expand_home("/srv/media"), std::path::PathBuf::from("/srv/media"));
-        assert_eq!(expand_home("~other/x"), std::path::PathBuf::from("~other/x"));
+        assert_eq!(
+            expand_home("/srv/media"),
+            std::path::PathBuf::from("/srv/media")
+        );
+        assert_eq!(
+            expand_home("~other/x"),
+            std::path::PathBuf::from("~other/x")
+        );
     }
 }

@@ -11,7 +11,10 @@
 //! (`markers::list_markers` prefers manual > chapter > fingerprint).
 
 use prism_core::{JobType, PrismError, Result};
-use prism_db::repos::{catalog as catalog_repo, fingerprints as fingerprints_repo, jobs as jobs_repo, markers as markers_repo};
+use prism_db::repos::{
+    catalog as catalog_repo, fingerprints as fingerprints_repo, jobs as jobs_repo,
+    markers as markers_repo,
+};
 use prism_media::intro::{self, AudioPrint, MatchParams};
 use prism_protocol::events::ServerEvent;
 use prism_protocol::phase3::{MarkerType, MediaMarkerDto};
@@ -51,7 +54,10 @@ pub async fn marker_dtos(state: &WorkerState, item_id: Uuid) -> Result<Vec<Media
 /// Queues (debounced) detection for the scope an item belongs to: its season for episodes,
 /// otherwise the item itself. Only video items are considered.
 pub async fn enqueue_for_item(state: &WorkerState, item_id: Uuid) -> Result<bool> {
-    if !crate::fingerprinting::feature_settings(state).await?.intro_detection_enabled {
+    if !crate::fingerprinting::feature_settings(state)
+        .await?
+        .intro_detection_enabled
+    {
         return Ok(false);
     }
     let row: Option<(String, Option<Uuid>)> =
@@ -60,7 +66,9 @@ pub async fn enqueue_for_item(state: &WorkerState, item_id: Uuid) -> Result<bool
             .fetch_optional(state.db.pool())
             .await
             .map_err(|e| PrismError::Database(format!("enqueue_for_item: {e}")))?;
-    let Some((kind, parent)) = row else { return Ok(false) };
+    let Some((kind, parent)) = row else {
+        return Ok(false);
+    };
     let scope = match (kind.as_str(), parent) {
         ("episode", Some(season)) => format!("season:{season}"),
         ("episode" | "movie", _) => format!("item:{item_id}"),
@@ -88,9 +96,13 @@ struct Analyzed {
 
 /// Background job body.
 pub async fn run_marker_job(state: &WorkerState, payload: &serde_json::Value) -> Result<()> {
-    let scope = payload.get("scope").and_then(|v| v.as_str()).unwrap_or_default();
+    let scope = payload
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
     let item_ids: Vec<Uuid> = if let Some(season) = scope.strip_prefix("season:") {
-        let season = Uuid::parse_str(season).map_err(|e| PrismError::BadRequest(format!("bad scope: {e}")))?;
+        let season = Uuid::parse_str(season)
+            .map_err(|e| PrismError::BadRequest(format!("bad scope: {e}")))?;
         sqlx::query_scalar(
             "SELECT mi.id FROM media_items mi LEFT JOIN episode_details ed ON ed.item_id = mi.id
              WHERE mi.parent_id = $1 AND mi.item_kind = 'episode'
@@ -103,7 +115,9 @@ pub async fn run_marker_job(state: &WorkerState, payload: &serde_json::Value) ->
     } else if let Some(item) = scope.strip_prefix("item:") {
         vec![Uuid::parse_str(item).map_err(|e| PrismError::BadRequest(format!("bad scope: {e}")))?]
     } else {
-        return Err(PrismError::BadRequest(format!("unknown marker scope `{scope}`")));
+        return Err(PrismError::BadRequest(format!(
+            "unknown marker scope `{scope}`"
+        )));
     };
 
     let mut analyzed = Vec::new();
@@ -121,7 +135,10 @@ pub async fn run_marker_job(state: &WorkerState, payload: &serde_json::Value) ->
     let heads: Vec<AudioPrint> = analyzed.iter().map(|a| a.head.clone()).collect();
     let tails: Vec<AudioPrint> = analyzed.iter().map(|a| a.tail.clone()).collect();
     let (intros, credits) = tokio::task::spawn_blocking(move || {
-        (intro::season_consensus(&heads, params), intro::season_consensus(&tails, params))
+        (
+            intro::season_consensus(&heads, params),
+            intro::season_consensus(&tails, params),
+        )
     })
     .await
     .map_err(|e| PrismError::Internal(format!("intro alignment panicked: {e}")))?;
@@ -132,20 +149,46 @@ pub async fn run_marker_job(state: &WorkerState, payload: &serde_json::Value) ->
         if let Some((r, conf)) = intros[i] {
             let len = r.end_ms - r.start_ms;
             if (INTRO_MIN_MS..=INTRO_MAX_MS).contains(&len) && !a.chapter_types.contains(&"intro") {
-                markers_repo::upsert_marker(pool, a.item_id, Some(a.media_file_id), "intro", r.start_ms.max(0), r.end_ms, "fingerprint", conf)
-                    .await?;
+                markers_repo::upsert_marker(
+                    pool,
+                    a.item_id,
+                    Some(a.media_file_id),
+                    "intro",
+                    r.start_ms.max(0),
+                    r.end_ms,
+                    "fingerprint",
+                    conf,
+                )
+                .await?;
             }
         }
         if let Some((r, conf)) = credits[i] {
-            let end = if a.duration_ms - r.end_ms <= CREDITS_SNAP_MS { a.duration_ms } else { r.end_ms };
+            let end = if a.duration_ms - r.end_ms <= CREDITS_SNAP_MS {
+                a.duration_ms
+            } else {
+                r.end_ms
+            };
             if end - r.start_ms >= INTRO_MIN_MS && !a.chapter_types.contains(&"credits") {
-                markers_repo::upsert_marker(pool, a.item_id, Some(a.media_file_id), "credits", r.start_ms.max(0), end, "fingerprint", conf)
-                    .await?;
+                markers_repo::upsert_marker(
+                    pool,
+                    a.item_id,
+                    Some(a.media_file_id),
+                    "credits",
+                    r.start_ms.max(0),
+                    end,
+                    "fingerprint",
+                    conf,
+                )
+                .await?;
             }
         }
         state.emit(ServerEvent::MarkersUpdated { item_id: a.item_id });
     }
-    debug!(scope, items = analyzed.len(), "intro/credits detection finished");
+    debug!(
+        scope,
+        items = analyzed.len(),
+        "intro/credits detection finished"
+    );
     Ok(())
 }
 
@@ -153,10 +196,20 @@ pub async fn run_marker_job(state: &WorkerState, payload: &serde_json::Value) ->
 async fn analyze_item(state: &WorkerState, item_id: Uuid) -> Result<Option<Analyzed>> {
     let pool = state.db.pool();
     let files = catalog_repo::list_media_files_for_item(pool, item_id).await?;
-    let Some(file) = files.iter().find(|f| f.role == "primary").or_else(|| files.first()) else {
+    let Some(file) = files
+        .iter()
+        .find(|f| f.role == "primary")
+        .or_else(|| files.first())
+    else {
         return Ok(None);
     };
-    let Some(ObjectAnalysis { duration_ms, head, tail, chapters }) = object_analysis(state, file).await? else {
+    let Some(ObjectAnalysis {
+        duration_ms,
+        head,
+        tail,
+        chapters,
+    }) = object_analysis(state, file).await?
+    else {
         return Ok(None);
     };
 
@@ -164,15 +217,33 @@ async fn analyze_item(state: &WorkerState, item_id: Uuid) -> Result<Option<Analy
     markers_repo::delete_markers(pool, item_id, Some("chapter")).await?;
     let mut chapter_types = Vec::new();
     for ch in &chapters {
-        let Some(kind) = intro::classify_chapter(&ch.title) else { continue };
+        let Some(kind) = intro::classify_chapter(&ch.title) else {
+            continue;
+        };
         if ch.end_ms <= ch.start_ms || chapter_types.contains(&kind.as_str()) {
             continue;
         }
-        markers_repo::upsert_marker(pool, item_id, Some(file.id), kind.as_str(), ch.start_ms.max(0), ch.end_ms, "chapter", 1.0)
-            .await?;
+        markers_repo::upsert_marker(
+            pool,
+            item_id,
+            Some(file.id),
+            kind.as_str(),
+            ch.start_ms.max(0),
+            ch.end_ms,
+            "chapter",
+            1.0,
+        )
+        .await?;
         chapter_types.push(kind.as_str());
     }
-    Ok(Some(Analyzed { item_id, media_file_id: file.id, duration_ms, head, tail, chapter_types }))
+    Ok(Some(Analyzed {
+        item_id,
+        media_file_id: file.id,
+        duration_ms,
+        head,
+        tail,
+        chapter_types,
+    }))
 }
 
 /// What intro detection needs from one file: its chapters and head / tail audio prints.
@@ -210,15 +281,29 @@ fn decode_chapters(json: &str) -> Option<Vec<intro::ProbedChapter>> {
 /// Chapters + head / tail prints of a file, cached per source object in `media_fingerprints`
 /// (prints in `data`, chapters as JSON in `encoded`). The file is only opened on a cache miss,
 /// so a cloud-only file analyzed once never has to be downloaded again for intro detection.
-async fn object_analysis(state: &WorkerState, file: &catalog_repo::MediaFileJoinedRow) -> Result<Option<ObjectAnalysis>> {
+async fn object_analysis(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+) -> Result<Option<ObjectAnalysis>> {
     let pool = state.db.pool();
     let cached = fingerprints_repo::get_fingerprint(pool, file.source_object_id, PRINT_KIND)
         .await?
         .filter(|f| f.algorithm_version == PRINT_VERSION);
-    let cached_prints = cached.as_ref().and_then(|f| Some((f.duration_ms?, decode_prints(&f.data)?)));
-    let cached_chapters = cached.as_ref().and_then(|f| decode_chapters(f.encoded.as_deref()?));
-    if let (Some((duration_ms, (head, tail))), Some(chapters)) = (cached_prints.clone(), cached_chapters) {
-        return Ok(Some(ObjectAnalysis { duration_ms, head, tail, chapters }));
+    let cached_prints = cached
+        .as_ref()
+        .and_then(|f| Some((f.duration_ms?, decode_prints(&f.data)?)));
+    let cached_chapters = cached
+        .as_ref()
+        .and_then(|f| decode_chapters(f.encoded.as_deref()?));
+    if let (Some((duration_ms, (head, tail))), Some(chapters)) =
+        (cached_prints.clone(), cached_chapters)
+    {
+        return Ok(Some(ObjectAnalysis {
+            duration_ms,
+            head,
+            tail,
+            chapters,
+        }));
     }
 
     let materialized = crate::analysis::materialize_media_file(state, file).await?;
@@ -236,7 +321,10 @@ async fn object_analysis(state: &WorkerState, file: &catalog_repo::MediaFileJoin
             let head_pcm = intro::decode_mono_pcm(&path, 0, head_len).await?;
             let tail_pcm = intro::decode_mono_pcm(&path, tail_start, tail_len).await?;
             let prints = tokio::task::spawn_blocking(move || {
-                (intro::fingerprint(&head_pcm, 0), intro::fingerprint(&tail_pcm, tail_start))
+                (
+                    intro::fingerprint(&head_pcm, 0),
+                    intro::fingerprint(&tail_pcm, tail_start),
+                )
             })
             .await
             .map_err(|e| PrismError::Internal(format!("intro fingerprint panicked: {e}")))?;
@@ -256,23 +344,33 @@ async fn object_analysis(state: &WorkerState, file: &catalog_repo::MediaFileJoin
         Some(&encode_chapters(&chapters)),
     )
     .await?;
-    Ok(Some(ObjectAnalysis { duration_ms, head, tail, chapters }))
+    Ok(Some(ObjectAnalysis {
+        duration_ms,
+        head,
+        tail,
+        chapters,
+    }))
 }
 
 /// Caches a video's intro-detection inputs while it is local (used while a cloud-only file is
 /// downloaded for its probe, so the later season job does not download it again).
 pub async fn prepare_object(state: &WorkerState, source_object_id: Uuid) -> Result<()> {
-    if !crate::fingerprinting::feature_settings(state).await?.intro_detection_enabled {
+    if !crate::fingerprinting::feature_settings(state)
+        .await?
+        .intro_detection_enabled
+    {
         return Ok(());
     }
-    let Some(file) = crate::analysis::primary_file_for_object(state, source_object_id).await? else {
+    let Some(file) = crate::analysis::primary_file_for_object(state, source_object_id).await?
+    else {
         return Ok(());
     };
-    let kind: Option<String> = sqlx::query_scalar("SELECT item_kind FROM media_items WHERE id = $1")
-        .bind(file.item_id)
-        .fetch_optional(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("prepare_object kind: {e}")))?;
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT item_kind FROM media_items WHERE id = $1")
+            .bind(file.item_id)
+            .fetch_optional(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("prepare_object kind: {e}")))?;
     if matches!(kind.as_deref(), Some("episode" | "movie")) {
         object_analysis(state, &file).await?;
     }
@@ -302,8 +400,18 @@ mod tests {
 
     #[test]
     fn prints_round_trip_through_blob() {
-        let head = intro::fingerprint(&(0..40_000).map(|i| ((i * 37 % 2000) as i16) - 1000).collect::<Vec<_>>(), 0);
-        let tail = intro::fingerprint(&(0..30_000).map(|i| ((i * 91 % 3000) as i16) - 1500).collect::<Vec<_>>(), 52_000);
+        let head = intro::fingerprint(
+            &(0..40_000)
+                .map(|i| ((i * 37 % 2000) as i16) - 1000)
+                .collect::<Vec<_>>(),
+            0,
+        );
+        let tail = intro::fingerprint(
+            &(0..30_000)
+                .map(|i| ((i * 91 % 3000) as i16) - 1500)
+                .collect::<Vec<_>>(),
+            52_000,
+        );
         let (h, t) = decode_prints(&encode_prints(&head, &tail)).unwrap();
         assert_eq!(h, head);
         assert_eq!(t, tail);

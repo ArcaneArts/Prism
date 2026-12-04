@@ -5,7 +5,10 @@
 //! Base set: Listen-tab playable items (`track`, `audiobook`, `podcast_episode`). When no rule
 //! mentions `kind`, the playlist is implicitly restricted to music tracks.
 
-use prism_core::smart::{SmartField, SmartMatch, SmartOperator, SmartRule, SmartRuleGroup, SmartSort, SmartValue, MAX_SMART_LIMIT};
+use prism_core::smart::{
+    SmartField, SmartMatch, SmartOperator, SmartRule, SmartRuleGroup, SmartSort, SmartValue,
+    MAX_SMART_LIMIT,
+};
 use prism_core::Result;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -95,13 +98,19 @@ impl Compiler {
     fn rule(&mut self, rule: &SmartRule) -> String {
         let field = rule.field;
         if field == SmartField::Genre {
-            let SmartValue::Text(t) = &rule.value else { return "FALSE".into() };
+            let SmartValue::Text(t) = &rule.value else {
+                return "FALSE".into();
+            };
             let (pred, negate) = self.text_cmp("g.name", rule.operator, t);
             let exists = format!(
                 "EXISTS (SELECT 1 FROM media_tags tg JOIN genres g ON g.id = tg.genre_id \
                  WHERE (tg.item_id = mi.id OR tg.item_id = mi.parent_id) AND {pred})"
             );
-            return if negate { format!("NOT {exists}") } else { exists };
+            return if negate {
+                format!("NOT {exists}")
+            } else {
+                exists
+            };
         }
         let expr = field_expr(field);
         match &rule.value {
@@ -155,7 +164,8 @@ impl Compiler {
 }
 
 fn mentions_kind(group: &SmartRuleGroup) -> bool {
-    group.rules.iter().any(|r| r.field == SmartField::Kind) || group.groups.iter().any(mentions_kind)
+    group.rules.iter().any(|r| r.field == SmartField::Kind)
+        || group.groups.iter().any(mentions_kind)
 }
 
 /// Validates and compiles rules into a WHERE fragment + ORDER BY with bound values.
@@ -166,7 +176,11 @@ pub fn compile(rules: &SmartRuleGroup, sort: SmartSort) -> Result<CompiledSmart>
     if !mentions_kind(rules) {
         where_sql = format!("mi.item_kind = 'track' AND {where_sql}");
     }
-    Ok(CompiledSmart { where_sql, order_sql: sort_sql(sort), binds: c.binds })
+    Ok(CompiledSmart {
+        where_sql,
+        order_sql: sort_sql(sort),
+        binds: c.binds,
+    })
 }
 
 /// Full SQL text for a compiled playlist (exposed for tests / EXPLAIN).
@@ -225,7 +239,10 @@ pub async fn evaluate(
             SmartBind::Bool(v) => q.bind(*v),
         };
     }
-    q.bind(limit).fetch_all(pool).await.map_err(db_err("evaluate_smart_playlist"))
+    q.bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err("evaluate_smart_playlist"))
 }
 
 #[cfg(test)]
@@ -234,7 +251,11 @@ mod tests {
     use prism_core::smart::SmartRange;
 
     fn rule(field: SmartField, operator: SmartOperator, value: SmartValue) -> SmartRule {
-        SmartRule { field, operator, value }
+        SmartRule {
+            field,
+            operator,
+            value,
+        }
     }
 
     #[test]
@@ -242,20 +263,43 @@ mod tests {
         let g = SmartRuleGroup {
             match_mode: SmartMatch::All,
             rules: vec![
-                rule(SmartField::Genre, SmartOperator::Is, SmartValue::Text("Jazz'; DROP TABLE users;--".into())),
-                rule(SmartField::Year, SmartOperator::Between, SmartValue::Range(SmartRange { min: 1960.0, max: 1969.0 })),
+                rule(
+                    SmartField::Genre,
+                    SmartOperator::Is,
+                    SmartValue::Text("Jazz'; DROP TABLE users;--".into()),
+                ),
+                rule(
+                    SmartField::Year,
+                    SmartOperator::Between,
+                    SmartValue::Range(SmartRange {
+                        min: 1960.0,
+                        max: 1969.0,
+                    }),
+                ),
             ],
             groups: vec![SmartRuleGroup {
                 match_mode: SmartMatch::Any,
                 rules: vec![
-                    rule(SmartField::Favorite, SmartOperator::Is, SmartValue::Bool(true)),
-                    rule(SmartField::PlayCount, SmartOperator::Gte, SmartValue::Number(3.0)),
+                    rule(
+                        SmartField::Favorite,
+                        SmartOperator::Is,
+                        SmartValue::Bool(true),
+                    ),
+                    rule(
+                        SmartField::PlayCount,
+                        SmartOperator::Gte,
+                        SmartValue::Number(3.0),
+                    ),
                 ],
                 groups: vec![],
             }],
         };
         let c = compile(&g, SmartSort::YearDesc).unwrap();
-        assert!(!c.where_sql.contains("DROP"), "values must never be inlined: {}", c.where_sql);
+        assert!(
+            !c.where_sql.contains("DROP"),
+            "values must never be inlined: {}",
+            c.where_sql
+        );
         assert!(c.where_sql.starts_with("mi.item_kind = 'track' AND ("));
         assert!(c.where_sql.contains(" OR "));
         assert_eq!(c.binds.len(), 5);
@@ -267,13 +311,21 @@ mod tests {
     #[test]
     fn kind_rule_lifts_the_implicit_track_filter_and_rejects_invalid_rules() {
         let g = SmartRuleGroup {
-            rules: vec![rule(SmartField::Kind, SmartOperator::Is, SmartValue::Text("audiobook".into()))],
+            rules: vec![rule(
+                SmartField::Kind,
+                SmartOperator::Is,
+                SmartValue::Text("audiobook".into()),
+            )],
             ..Default::default()
         };
         let c = compile(&g, SmartSort::TitleAsc).unwrap();
         assert!(!c.where_sql.contains("mi.item_kind = 'track'"));
         let bad = SmartRuleGroup {
-            rules: vec![rule(SmartField::Year, SmartOperator::Contains, SmartValue::Text("19".into()))],
+            rules: vec![rule(
+                SmartField::Year,
+                SmartOperator::Contains,
+                SmartValue::Text("19".into()),
+            )],
             ..Default::default()
         };
         assert!(compile(&bad, SmartSort::TitleAsc).is_err());

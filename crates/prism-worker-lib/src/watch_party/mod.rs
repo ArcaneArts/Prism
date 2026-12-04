@@ -11,7 +11,8 @@ use chrono::{DateTime, Utc};
 use prism_core::{PrismError, Result};
 use prism_db::repos::{catalog as catalog_repo, watch_party as wp_repo};
 use prism_protocol::{
-    WatchPartyChatDto, WatchPartyControlMode, WatchPartyRoomDto, WatchPartyServerMessage, WatchPartyStatus,
+    WatchPartyChatDto, WatchPartyControlMode, WatchPartyRoomDto, WatchPartyServerMessage,
+    WatchPartyStatus,
 };
 use tokio::sync::{broadcast, watch, Mutex};
 use uuid::Uuid;
@@ -45,7 +46,10 @@ pub struct LiveRoom {
 impl LiveRoom {
     pub fn send(&self, target: Option<Uuid>, msg: &WatchPartyServerMessage) {
         if let Ok(json) = serde_json::to_string(msg) {
-            let _ = self.tx.send(Outbound { target, json: json.into() });
+            let _ = self.tx.send(Outbound {
+                target,
+                json: json.into(),
+            });
         }
     }
 
@@ -83,7 +87,10 @@ impl Default for WatchPartyHub {
 
 impl WatchPartyHub {
     pub fn new(cfg: SyncConfig) -> Self {
-        Self { rooms: Mutex::new(HashMap::new()), cfg }
+        Self {
+            rooms: Mutex::new(HashMap::new()),
+            cfg,
+        }
     }
 
     pub fn config(&self) -> SyncConfig {
@@ -143,14 +150,17 @@ impl WatchPartyHub {
             .await?
             .ok_or_else(|| PrismError::NotFound(format!("watch party {room_id}")))?;
         if row.closed_at.is_some() {
-            return Err(PrismError::NotFound(format!("watch party {room_id} has ended")));
+            return Err(PrismError::NotFound(format!(
+                "watch party {room_id} has ended"
+            )));
         }
         let (item_title, duration) = Self::item_meta(state, row.item_id).await?;
-        let members: Vec<(Uuid, String, DateTime<Utc>)> = wp_repo::list_members(state.db.pool(), room_id, true)
-            .await?
-            .into_iter()
-            .map(|m| (m.user_id, m.display_name, m.joined_at))
-            .collect();
+        let members: Vec<(Uuid, String, DateTime<Utc>)> =
+            wp_repo::list_members(state.db.pool(), room_id, true)
+                .await?
+                .into_iter()
+                .map(|m| (m.user_id, m.display_name, m.joined_at))
+                .collect();
         let engine = RoomEngine::restore(
             self.cfg,
             row.host_user_id,
@@ -163,7 +173,10 @@ impl WatchPartyHub {
             now_ms(),
         );
         let mut rooms = self.rooms.lock().await;
-        let room = rooms.entry(room_id).or_insert_with(|| Arc::new(Self::live(&row, item_title, engine))).clone();
+        let room = rooms
+            .entry(room_id)
+            .or_insert_with(|| Arc::new(Self::live(&row, item_title, engine)))
+            .clone();
         Ok(room)
     }
 
@@ -188,7 +201,11 @@ impl WatchPartyHub {
             let mut engine = room.engine.lock().await;
             let now = now_ms();
             let fx = op(&mut engine, now);
-            let snapshot = (engine.state(), engine.members(), engine.projected_position(now));
+            let snapshot = (
+                engine.state(),
+                engine.members(),
+                engine.projected_position(now),
+            );
             // Fan-out happens under the engine lock so messages are totally ordered per room.
             emit_effects(room, &fx, &snapshot.0, &snapshot.1, now);
             (fx, snapshot)
@@ -201,7 +218,10 @@ impl WatchPartyHub {
     }
 
     /// Spawns the periodic ticker (barrier timeouts, auto-end, member presence refresh).
-    pub fn spawn_ticker(state: WorkerState, mut shutdown: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
+    pub fn spawn_ticker(
+        state: WorkerState,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(250));
             let mut presence_tick = 0u32;
@@ -244,13 +264,29 @@ fn emit_effects(
         match fx {
             Effect::BroadcastState if !sent_state => {
                 sent_state = true;
-                room.send(None, &WatchPartyServerMessage::State { state: state_dto.clone(), server_time_ms: now });
+                room.send(
+                    None,
+                    &WatchPartyServerMessage::State {
+                        state: state_dto.clone(),
+                        server_time_ms: now,
+                    },
+                );
             }
             Effect::BroadcastMembers if !sent_members => {
                 sent_members = true;
-                room.send(None, &WatchPartyServerMessage::Members { members: members.to_vec() });
+                room.send(
+                    None,
+                    &WatchPartyServerMessage::Members {
+                        members: members.to_vec(),
+                    },
+                );
             }
-            Effect::Correct { user, drift_ms, playback_rate, hard_seek_to_ms } => {
+            Effect::Correct {
+                user,
+                drift_ms,
+                playback_rate,
+                hard_seek_to_ms,
+            } => {
                 room.send(
                     Some(*user),
                     &WatchPartyServerMessage::Correction {
@@ -260,11 +296,26 @@ fn emit_effects(
                     },
                 );
             }
-            Effect::Error { user, code, message } => {
-                room.send(Some(*user), &WatchPartyServerMessage::Error { code: code.to_string(), message: message.clone() });
+            Effect::Error {
+                user,
+                code,
+                message,
+            } => {
+                room.send(
+                    Some(*user),
+                    &WatchPartyServerMessage::Error {
+                        code: code.to_string(),
+                        message: message.clone(),
+                    },
+                );
             }
             Effect::Close => {
-                room.send(None, &WatchPartyServerMessage::Closed { reason: "the watch party has ended".into() });
+                room.send(
+                    None,
+                    &WatchPartyServerMessage::Closed {
+                        reason: "the watch party has ended".into(),
+                    },
+                );
             }
             _ => {}
         }
@@ -298,8 +349,21 @@ async fn persist_effects(
         }
     }
     for fx in effects {
-        if let Effect::Log { user, event_type, position_ms } = fx {
-            let _ = wp_repo::append_event(pool, room.id, *user, event_type, *position_ms, &serde_json::json!({})).await;
+        if let Effect::Log {
+            user,
+            event_type,
+            position_ms,
+        } = fx
+        {
+            let _ = wp_repo::append_event(
+                pool,
+                room.id,
+                *user,
+                event_type,
+                *position_ms,
+                &serde_json::json!({}),
+            )
+            .await;
         }
     }
     if effects.contains(&Effect::Close) {
@@ -307,7 +371,11 @@ async fn persist_effects(
     }
 }
 
-async fn sync_host_and_mode(state: &WorkerState, room_id: Uuid, snapshot: &prism_protocol::WatchPartyStateDto) -> Result<()> {
+async fn sync_host_and_mode(
+    state: &WorkerState,
+    room_id: Uuid,
+    snapshot: &prism_protocol::WatchPartyStateDto,
+) -> Result<()> {
     let pool = state.db.pool();
     let row = wp_repo::get_room(pool, room_id).await?;
     if let Some(row) = row {
@@ -321,14 +389,25 @@ async fn sync_host_and_mode(state: &WorkerState, room_id: Uuid, snapshot: &prism
     Ok(())
 }
 
-pub fn chat_row_to_dto(row: &wp_repo::WatchPartyEventRow, names: &HashMap<Uuid, String>) -> Option<WatchPartyChatDto> {
+pub fn chat_row_to_dto(
+    row: &wp_repo::WatchPartyEventRow,
+    names: &HashMap<Uuid, String>,
+) -> Option<WatchPartyChatDto> {
     let user_id = row.user_id?;
     Some(WatchPartyChatDto {
         id: row.id,
         user_id,
-        display_name: names.get(&user_id).cloned().unwrap_or_else(|| "Someone".into()),
+        display_name: names
+            .get(&user_id)
+            .cloned()
+            .unwrap_or_else(|| "Someone".into()),
         kind: row.event_type.clone(),
-        text: row.payload.get("text").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        text: row
+            .payload
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
         position_ms: row.position_ms,
         created_at: row.created_at,
     })
@@ -339,5 +418,9 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 pub fn generate_invite_code() -> String {
     let bytes = *Uuid::new_v4().as_bytes();
-    bytes.iter().take(6).map(|b| CODE_ALPHABET[*b as usize % CODE_ALPHABET.len()] as char).collect()
+    bytes
+        .iter()
+        .take(6)
+        .map(|b| CODE_ALPHABET[*b as usize % CODE_ALPHABET.len()] as char)
+        .collect()
 }

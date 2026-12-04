@@ -12,8 +12,8 @@ use prism_media::{
 #[tokio::test]
 async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
     let tmp = tempfile::tempdir().unwrap();
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/generate_fixtures.sh");
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/generate_fixtures.sh");
     let status = Command::new("bash")
         .arg(&script)
         .arg(tmp.path())
@@ -22,7 +22,9 @@ async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
     assert!(status.success(), "generate_fixtures.sh failed");
 
     // 1. FLAC music scan (lofty + ReplayGain + synced .lrc lyrics + folder cover.png + untouched inode!)
-    let flac_path = tmp.path().join("Music/Public Domain/02 - Moonlight Sonata.flac");
+    let flac_path = tmp
+        .path()
+        .join("Music/Public Domain/02 - Moonlight Sonata.flac");
     let orig_meta = std::fs::metadata(&flac_path).unwrap();
     let flac = scan_audio_file(&flac_path).unwrap();
     assert_eq!(flac.title.as_deref(), Some("Moonlight Sonata"));
@@ -34,7 +36,11 @@ async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
     assert!(flac.duration_ms.unwrap_or(0) >= 1500);
     assert!(flac.sample_rate.unwrap_or(0) > 0);
     assert!(flac.replaygain_track_db.is_some());
-    assert!(flac.lyrics_lrc.as_deref().unwrap_or("").contains("Adagio sostenuto"));
+    assert!(flac
+        .lyrics_lrc
+        .as_deref()
+        .unwrap_or("")
+        .contains("Adagio sostenuto"));
     assert!(flac.folder_cover_path.is_some());
     let after_meta = std::fs::metadata(&flac_path).unwrap();
     assert_eq!(orig_meta.len(), after_meta.len());
@@ -67,11 +73,18 @@ async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
     let m4b = scan_audio_file(&m4b_path).unwrap();
     assert!(m4b.is_audiobook_hint);
     assert_eq!(
-        classify_owned_media("Audiobooks/Short Story.m4b", DetectedKind::Audio, Some(&m4b), None),
+        classify_owned_media(
+            "Audiobooks/Short Story.m4b",
+            DetectedKind::Audio,
+            Some(&m4b),
+            None
+        ),
         OwnedMediaClassification::Audiobook
     );
 
-    let pod_audio_path = tmp.path().join("Podcasts/Rust Unpacked/S01E01 - Ownership Basics.mp3");
+    let pod_audio_path = tmp
+        .path()
+        .join("Podcasts/Rust Unpacked/S01E01 - Ownership Basics.mp3");
     let pod_audio = scan_audio_file(&pod_audio_path).unwrap();
     assert!(pod_audio.is_podcast_hint);
     let audio_pod_cls = classify_owned_media(
@@ -168,7 +181,11 @@ async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
     assert_eq!(books[0].item_kind, ItemKind::Audiobook);
     assert_eq!(books[0].year, Some(1895));
 
-    let aud = ol.lookup_audnexus_by_asin("B08G9PRS1K").await.unwrap().unwrap();
+    let aud = ol
+        .lookup_audnexus_by_asin("B08G9PRS1K")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(aud.title, "Project Hail Mary");
     assert_eq!(aud.narrators[0].name, "Ray Porter");
 

@@ -20,7 +20,10 @@ pub struct AdminUser(pub AuthUser);
 pub fn extract_bearer_or_query_token(parts: &Parts) -> Option<String> {
     if let Some(auth_val) = parts.headers.get(axum::http::header::AUTHORIZATION) {
         if let Ok(auth_str) = auth_val.to_str() {
-            if let Some(tok) = auth_str.strip_prefix("Bearer ").or_else(|| auth_str.strip_prefix("bearer ")) {
+            if let Some(tok) = auth_str
+                .strip_prefix("Bearer ")
+                .or_else(|| auth_str.strip_prefix("bearer "))
+            {
                 let trimmed = tok.trim();
                 if !trimmed.is_empty() {
                     return Some(trimmed.to_string());
@@ -47,8 +50,11 @@ impl FromRequestParts<WorkerState> for AuthUser {
         parts: &mut Parts,
         state: &WorkerState,
     ) -> std::result::Result<Self, Self::Rejection> {
-        let token = extract_bearer_or_query_token(parts)
-            .ok_or_else(|| AppError(PrismError::Unauthorized("missing authentication token".into())))?;
+        let token = extract_bearer_or_query_token(parts).ok_or_else(|| {
+            AppError(PrismError::Unauthorized(
+                "missing authentication token".into(),
+            ))
+        })?;
         let claims = verify_access_jwt(&state.identity, &token)?;
         let active = sessions_repo::is_session_active(state.db.pool(), claims.sid).await?;
         if !active {
@@ -60,7 +66,9 @@ impl FromRequestParts<WorkerState> for AuthUser {
             .await?
             .ok_or_else(|| AppError(PrismError::Unauthorized("user not found".into())))?;
         if user.is_disabled {
-            return Err(AppError(PrismError::Forbidden("user account is disabled".into())));
+            return Err(AppError(PrismError::Forbidden(
+                "user account is disabled".into(),
+            )));
         }
         Ok(AuthUser {
             user,
@@ -78,10 +86,17 @@ impl FromRequestParts<WorkerState> for AdminUser {
     ) -> std::result::Result<Self, Self::Rejection> {
         let auth = AuthUser::from_request_parts(parts, state).await?;
         if !auth.user.is_admin && !auth.user.is_owner {
-            return Err(AppError(PrismError::Forbidden("admin privileges required".into())));
+            return Err(AppError(PrismError::Forbidden(
+                "admin privileges required".into(),
+            )));
         }
         // Sub-profiles (e.g. a kids profile on an admin's account) never act as admin.
-        if auth.active_profile_id(state).await.map_err(AppError)?.is_some() {
+        if auth
+            .active_profile_id(state)
+            .await
+            .map_err(AppError)?
+            .is_some()
+        {
             return Err(AppError(PrismError::Forbidden(
                 "switch to the account's main profile for admin actions".into(),
             )));
@@ -103,6 +118,7 @@ impl AuthUser {
         state: &WorkerState,
     ) -> prism_core::Result<prism_db::repos::profiles::ContentRestrictions> {
         let profile = self.active_profile_id(state).await?;
-        prism_db::repos::profiles::resolve_restrictions(state.db.pool(), self.user.id, profile).await
+        prism_db::repos::profiles::resolve_restrictions(state.db.pool(), self.user.id, profile)
+            .await
     }
 }

@@ -83,7 +83,8 @@ impl PlaylistAccess {
     }
 }
 
-const PLAYLIST_COLS: &str = "id, owner_user_id, name, description, kind, visibility, smart_rules, smart_sort, \
+const PLAYLIST_COLS: &str =
+    "id, owner_user_id, name, description, kind, visibility, smart_rules, smart_sort, \
     smart_limit, cover_artifact_id, created_at, updated_at";
 
 #[allow(clippy::too_many_arguments)]
@@ -147,11 +148,13 @@ pub async fn update_playlist(
 }
 
 pub async fn get_playlist(pool: &PgPool, playlist_id: Uuid) -> Result<Option<PlaylistRow>> {
-    sqlx::query_as::<_, PlaylistRow>(&format!("SELECT {PLAYLIST_COLS} FROM playlists WHERE id = $1"))
-        .bind(playlist_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err("get_playlist"))
+    sqlx::query_as::<_, PlaylistRow>(&format!(
+        "SELECT {PLAYLIST_COLS} FROM playlists WHERE id = $1"
+    ))
+    .bind(playlist_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("get_playlist"))
 }
 
 pub async fn delete_playlist(pool: &PgPool, playlist_id: Uuid) -> Result<()> {
@@ -178,7 +181,11 @@ pub async fn list_playlists_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec
     .map_err(db_err("list_playlists_for_user"))
 }
 
-pub async fn playlist_access(pool: &PgPool, playlist_id: Uuid, user_id: Uuid) -> Result<PlaylistAccess> {
+pub async fn playlist_access(
+    pool: &PgPool,
+    playlist_id: Uuid,
+    user_id: Uuid,
+) -> Result<PlaylistAccess> {
     let row: Option<(Uuid, String, Option<bool>)> = sqlx::query_as(
         "SELECT p.owner_user_id, p.visibility, c.can_edit
          FROM playlists p LEFT JOIN playlist_collaborators c ON c.playlist_id = p.id AND c.user_id = $2
@@ -200,24 +207,36 @@ pub async fn playlist_access(pool: &PgPool, playlist_id: Uuid, user_id: Uuid) ->
 }
 
 /// Appends items to the end of a manual playlist (in the given order).
-pub async fn append_items(pool: &PgPool, playlist_id: Uuid, item_ids: &[Uuid], added_by: Uuid) -> Result<Vec<PlaylistEntryRow>> {
+pub async fn append_items(
+    pool: &PgPool,
+    playlist_id: Uuid,
+    item_ids: &[Uuid],
+    added_by: Uuid,
+) -> Result<Vec<PlaylistEntryRow>> {
     let mut tx = pool.begin().await.map_err(db_err("append_items"))?;
     // Serialize concurrent appends from collaborators on the same playlist.
-    let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM playlists WHERE id = $1 FOR UPDATE")
-        .bind(playlist_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err("append_items"))?;
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT kind FROM playlists WHERE id = $1 FOR UPDATE")
+            .bind(playlist_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err("append_items"))?;
     match kind.as_deref() {
         None => return Err(PrismError::NotFound(format!("playlist {playlist_id}"))),
-        Some("smart") => return Err(PrismError::BadRequest("smart playlists are rule-based; items cannot be added".into())),
+        Some("smart") => {
+            return Err(PrismError::BadRequest(
+                "smart playlists are rule-based; items cannot be added".into(),
+            ))
+        }
         _ => {}
     }
-    let mut next: i32 = sqlx::query_scalar("SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = $1")
-        .bind(playlist_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err("append_items"))?;
+    let mut next: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_items WHERE playlist_id = $1",
+    )
+    .bind(playlist_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err("append_items"))?;
     let mut out = Vec::with_capacity(item_ids.len());
     for item_id in item_ids {
         let row = sqlx::query_as::<_, PlaylistEntryRow>(
@@ -271,7 +290,9 @@ pub async fn reorder_entries(pool: &PgPool, playlist_id: Uuid, entry_ids: &[Uuid
     current.sort();
     wanted.sort();
     if current != wanted {
-        return Err(PrismError::BadRequest("reorder must list every playlist entry exactly once".into()));
+        return Err(PrismError::BadRequest(
+            "reorder must list every playlist entry exactly once".into(),
+        ));
     }
     for (pos, id) in entry_ids.iter().enumerate() {
         sqlx::query("UPDATE playlist_items SET position = $3 WHERE playlist_id = $1 AND id = $2")
@@ -301,7 +322,12 @@ pub async fn list_entries(pool: &PgPool, playlist_id: Uuid) -> Result<Vec<Playli
     .map_err(db_err("list_entries"))
 }
 
-pub async fn set_collaborator(pool: &PgPool, playlist_id: Uuid, user_id: Uuid, can_edit: bool) -> Result<()> {
+pub async fn set_collaborator(
+    pool: &PgPool,
+    playlist_id: Uuid,
+    user_id: Uuid,
+    can_edit: bool,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO playlist_collaborators (playlist_id, user_id, can_edit) VALUES ($1, $2, $3)
          ON CONFLICT (playlist_id, user_id) DO UPDATE SET can_edit = EXCLUDED.can_edit",
@@ -325,7 +351,10 @@ pub async fn remove_collaborator(pool: &PgPool, playlist_id: Uuid, user_id: Uuid
     Ok(())
 }
 
-pub async fn list_collaborators(pool: &PgPool, playlist_id: Uuid) -> Result<Vec<PlaylistCollaboratorRow>> {
+pub async fn list_collaborators(
+    pool: &PgPool,
+    playlist_id: Uuid,
+) -> Result<Vec<PlaylistCollaboratorRow>> {
     sqlx::query_as::<_, PlaylistCollaboratorRow>(
         "SELECT c.playlist_id, c.user_id, c.can_edit, c.added_at, u.username, u.display_name
          FROM playlist_collaborators c JOIN users u ON u.id = c.user_id
@@ -339,7 +368,13 @@ pub async fn list_collaborators(pool: &PgPool, playlist_id: Uuid) -> Result<Vec<
 
 // ---- Ratings & favourites ----------------------------------------------------------------------
 
-pub async fn set_item_rating(pool: &PgPool, user_id: Uuid, item_id: Uuid, rating: Option<i16>, favorite: Option<bool>) -> Result<()> {
+pub async fn set_item_rating(
+    pool: &PgPool,
+    user_id: Uuid,
+    item_id: Uuid,
+    rating: Option<i16>,
+    favorite: Option<bool>,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO user_item_ratings (user_id, item_id, rating, favorite) VALUES ($1, $2, $3, COALESCE($4, FALSE))
          ON CONFLICT (user_id, item_id) DO UPDATE
@@ -357,13 +392,19 @@ pub async fn set_item_rating(pool: &PgPool, user_id: Uuid, item_id: Uuid, rating
     Ok(())
 }
 
-pub async fn get_item_rating(pool: &PgPool, user_id: Uuid, item_id: Uuid) -> Result<Option<(Option<i16>, bool)>> {
-    sqlx::query_as("SELECT rating, favorite FROM user_item_ratings WHERE user_id = $1 AND item_id = $2")
-        .bind(user_id)
-        .bind(item_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err("get_item_rating"))
+pub async fn get_item_rating(
+    pool: &PgPool,
+    user_id: Uuid,
+    item_id: Uuid,
+) -> Result<Option<(Option<i16>, bool)>> {
+    sqlx::query_as(
+        "SELECT rating, favorite FROM user_item_ratings WHERE user_id = $1 AND item_id = $2",
+    )
+    .bind(user_id)
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("get_item_rating"))
 }
 
 // ---- Play history & stats ---------------------------------------------------------------------
@@ -439,11 +480,30 @@ pub async fn accumulate_play(
     .map_err(db_err("accumulate_play"))?;
     match updated {
         Some(row) => Ok(row),
-        None => record_play(pool, user_id, profile_id, item_id, item_kind, context, Utc::now(), delta_ms, delta_pages, completed).await,
+        None => {
+            record_play(
+                pool,
+                user_id,
+                profile_id,
+                item_id,
+                item_kind,
+                context,
+                Utc::now(),
+                delta_ms,
+                delta_pages,
+                completed,
+            )
+            .await
+        }
     }
 }
 
-pub async fn list_history(pool: &PgPool, user_id: Uuid, kinds: &[String], limit: i64) -> Result<Vec<PlayHistoryRow>> {
+pub async fn list_history(
+    pool: &PgPool,
+    user_id: Uuid,
+    kinds: &[String],
+    limit: i64,
+) -> Result<Vec<PlayHistoryRow>> {
     sqlx::query_as::<_, PlayHistoryRow>(
         "SELECT id, user_id, profile_id, item_id, item_kind, context, started_at, ended_at, played_ms, pages_read, completed
          FROM play_history WHERE user_id = $1 AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))
@@ -458,7 +518,12 @@ pub async fn list_history(pool: &PgPool, user_id: Uuid, kinds: &[String], limit:
 }
 
 /// Total played milliseconds / pages / completions since `since` for item kinds `kinds`.
-pub async fn totals_since(pool: &PgPool, user_id: Uuid, kinds: &[String], since: DateTime<Utc>) -> Result<(i64, i64, i64)> {
+pub async fn totals_since(
+    pool: &PgPool,
+    user_id: Uuid,
+    kinds: &[String],
+    since: DateTime<Utc>,
+) -> Result<(i64, i64, i64)> {
     sqlx::query_as(
         "SELECT COALESCE(SUM(played_ms), 0)::BIGINT, COALESCE(SUM(pages_read), 0)::BIGINT,
                 COUNT(DISTINCT item_id) FILTER (WHERE completed)
@@ -474,7 +539,13 @@ pub async fn totals_since(pool: &PgPool, user_id: Uuid, kinds: &[String], since:
 }
 
 /// Top tracks (by item) for a user since `since`.
-pub async fn top_items(pool: &PgPool, user_id: Uuid, kinds: &[String], since: DateTime<Utc>, limit: i64) -> Result<Vec<TopEntryRow>> {
+pub async fn top_items(
+    pool: &PgPool,
+    user_id: Uuid,
+    kinds: &[String],
+    since: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<TopEntryRow>> {
     sqlx::query_as::<_, TopEntryRow>(
         "SELECT i.title AS key, h.item_id AS item_id, COUNT(*)::BIGINT AS play_count, COALESCE(SUM(h.played_ms), 0)::BIGINT AS played_ms
          FROM play_history h JOIN media_items i ON i.id = h.item_id
@@ -492,7 +563,12 @@ pub async fn top_items(pool: &PgPool, user_id: Uuid, kinds: &[String], since: Da
 }
 
 /// Top artists for a user since `since` (music tracks only).
-pub async fn top_artists(pool: &PgPool, user_id: Uuid, since: DateTime<Utc>, limit: i64) -> Result<Vec<TopEntryRow>> {
+pub async fn top_artists(
+    pool: &PgPool,
+    user_id: Uuid,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> Result<Vec<TopEntryRow>> {
     sqlx::query_as::<_, TopEntryRow>(
         "SELECT COALESCE(NULLIF(t.artist_name, ''), NULLIF(t.album_artist, ''), 'Unknown Artist') AS key,
                 NULL::UUID AS item_id, COUNT(*)::BIGINT AS play_count, COALESCE(SUM(h.played_ms), 0)::BIGINT AS played_ms
@@ -509,7 +585,12 @@ pub async fn top_artists(pool: &PgPool, user_id: Uuid, since: DateTime<Utc>, lim
 }
 
 /// Number of play sessions (history rows) since `since` for item kinds `kinds`.
-pub async fn count_plays_since(pool: &PgPool, user_id: Uuid, kinds: &[String], since: DateTime<Utc>) -> Result<i64> {
+pub async fn count_plays_since(
+    pool: &PgPool,
+    user_id: Uuid,
+    kinds: &[String],
+    since: DateTime<Utc>,
+) -> Result<i64> {
     sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM play_history WHERE user_id = $1 AND started_at >= $3
            AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))",

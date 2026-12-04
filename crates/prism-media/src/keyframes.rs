@@ -31,7 +31,9 @@ pub struct KeyframeHash {
 /// Sample positions (‰): evenly spread over 5%..95% to stay clear of cold opens and fades.
 pub fn sample_positions(count: usize) -> Vec<u16> {
     let count = count.max(1);
-    (0..count).map(|i| (50.0 + 900.0 * (i as f64 + 0.5) / count as f64).round() as u16).collect()
+    (0..count)
+        .map(|i| (50.0 + 900.0 * (i as f64 + 0.5) / count as f64).round() as u16)
+        .collect()
 }
 
 /// Grabs one 32×32 grayscale frame at `at_ms`.
@@ -41,8 +43,19 @@ pub async fn grab_gray_frame(path: &Path, at_ms: i64) -> Result<Vec<u8>> {
         .arg(format!("{:.3}", at_ms.max(0) as f64 / 1000.0))
         .arg("-i")
         .arg(path)
-        .args(["-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn", "-vf"])
-        .arg(format!("scale={KEYFRAME_SIDE}:{KEYFRAME_SIDE}:flags=area,format=gray"))
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+        ])
+        .arg(format!(
+            "scale={KEYFRAME_SIDE}:{KEYFRAME_SIDE}:flags=area,format=gray"
+        ))
         .args(["-f", "rawvideo", "pipe:1"])
         .kill_on_drop(true)
         .output()
@@ -55,13 +68,20 @@ pub async fn grab_gray_frame(path: &Path, at_ms: i64) -> Result<Vec<u8>> {
         )));
     }
     if out.stdout.len() != KEYFRAME_SIDE * KEYFRAME_SIDE {
-        return Err(PrismError::Media(format!("ffmpeg returned {} bytes for a keyframe", out.stdout.len())));
+        return Err(PrismError::Media(format!(
+            "ffmpeg returned {} bytes for a keyframe",
+            out.stdout.len()
+        )));
     }
     Ok(out.stdout)
 }
 
 /// Samples and hashes `count` frames of a video of `duration_ms`.
-pub async fn hash_video_keyframes(path: &Path, duration_ms: i64, count: usize) -> Result<Vec<KeyframeHash>> {
+pub async fn hash_video_keyframes(
+    path: &Path,
+    duration_ms: i64,
+    count: usize,
+) -> Result<Vec<KeyframeHash>> {
     if duration_ms <= 0 {
         return Err(PrismError::Media("video has no duration to sample".into()));
     }
@@ -70,15 +90,19 @@ pub async fn hash_video_keyframes(path: &Path, duration_ms: i64, count: usize) -
     for pos in sample_positions(count) {
         let at = duration_ms * pos as i64 / 1000;
         match grab_gray_frame(path, at).await {
-            Ok(frame) if is_informative(&frame) => {
-                out.push(KeyframeHash { position_permille: pos, dhash: dhash(&frame), phash: phash(&frame) })
-            }
+            Ok(frame) if is_informative(&frame) => out.push(KeyframeHash {
+                position_permille: pos,
+                dhash: dhash(&frame),
+                phash: phash(&frame),
+            }),
             Ok(_) => {}
             Err(e) => last_err = Some(e),
         }
     }
     if out.is_empty() {
-        return Err(last_err.unwrap_or_else(|| PrismError::Media("no informative frames to hash".into())));
+        return Err(
+            last_err.unwrap_or_else(|| PrismError::Media("no informative frames to hash".into()))
+        );
     }
     Ok(out)
 }
@@ -139,7 +163,9 @@ pub fn phash(gray: &[u8]) -> u64 {
     let mut rows = vec![0.0f64; n * 8];
     for y in 0..n {
         for u in 0..8 {
-            rows[y * 8 + u] = (0..n).map(|x| gray[y * n + x] as f64 * cos[u * n + x]).sum();
+            rows[y * 8 + u] = (0..n)
+                .map(|x| gray[y * n + x] as f64 * cos[u * n + x])
+                .sum();
         }
     }
     let mut coeffs = [0.0f64; 64];
@@ -178,14 +204,25 @@ pub fn encode_hashes(frames: &[KeyframeHash], use_phash: bool) -> Vec<u8> {
 pub fn decode_hashes(dhash_blob: &[u8], phash_blob: &[u8]) -> Vec<KeyframeHash> {
     let parse = |blob: &[u8]| -> Vec<(u16, u64)> {
         blob.chunks_exact(10)
-            .map(|c| (u16::from_le_bytes([c[0], c[1]]), u64::from_le_bytes(c[2..10].try_into().unwrap())))
+            .map(|c| {
+                (
+                    u16::from_le_bytes([c[0], c[1]]),
+                    u64::from_le_bytes(c[2..10].try_into().unwrap()),
+                )
+            })
             .collect()
     };
     let d = parse(dhash_blob);
     let p = parse(phash_blob);
     d.iter()
         .filter_map(|&(pos, dh)| {
-            p.iter().find(|(pp, _)| *pp == pos).map(|&(_, ph)| KeyframeHash { position_permille: pos, dhash: dh, phash: ph })
+            p.iter()
+                .find(|(pp, _)| *pp == pos)
+                .map(|&(_, ph)| KeyframeHash {
+                    position_permille: pos,
+                    dhash: dh,
+                    phash: ph,
+                })
         })
         .collect()
 }
@@ -213,14 +250,19 @@ impl KeyframeComparison {
 
 /// Compares a candidate's frames against a reference's: each candidate frame takes its closest
 /// reference frame (by combined Hamming distance) within [`POSITION_TOLERANCE_PERMILLE`].
-pub fn compare_keyframes(candidate: &[KeyframeHash], reference: &[KeyframeHash]) -> KeyframeComparison {
+pub fn compare_keyframes(
+    candidate: &[KeyframeHash],
+    reference: &[KeyframeHash],
+) -> KeyframeComparison {
     let mut compared = 0usize;
     let mut matched = 0usize;
     let (mut dsum, mut psum) = (0u64, 0u64);
     for c in candidate {
         let best = reference
             .iter()
-            .filter(|r| r.position_permille.abs_diff(c.position_permille) <= POSITION_TOLERANCE_PERMILLE)
+            .filter(|r| {
+                r.position_permille.abs_diff(c.position_permille) <= POSITION_TOLERANCE_PERMILLE
+            })
             .map(|r| (hamming(c.dhash, r.dhash), hamming(c.phash, r.phash)))
             .min_by_key(|(d, p)| d + p);
         if let Some((d, p)) = best {
@@ -257,7 +299,11 @@ mod tests {
     #[test]
     fn hashes_are_stable_under_small_noise_and_differ_across_images() {
         let a = gradient(1);
-        let noisy: Vec<u8> = a.iter().enumerate().map(|(i, &v)| v.saturating_add((i % 3) as u8)).collect();
+        let noisy: Vec<u8> = a
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| v.saturating_add((i % 3) as u8))
+            .collect();
         let b = gradient(9);
         assert!(hamming(phash(&a), phash(&noisy)) <= 4);
         assert!(hamming(dhash(&a), dhash(&noisy)) <= 6);
@@ -276,15 +322,28 @@ mod tests {
         let frames: Vec<KeyframeHash> = sample_positions(4)
             .into_iter()
             .enumerate()
-            .map(|(i, p)| KeyframeHash { position_permille: p, dhash: 0xABCD << i, phash: 0x1357_9BDF << i })
+            .map(|(i, p)| KeyframeHash {
+                position_permille: p,
+                dhash: 0xABCD << i,
+                phash: 0x1357_9BDF << i,
+            })
             .collect();
-        let back = decode_hashes(&encode_hashes(&frames, false), &encode_hashes(&frames, true));
+        let back = decode_hashes(
+            &encode_hashes(&frames, false),
+            &encode_hashes(&frames, true),
+        );
         assert_eq!(back, frames);
         let cmp = compare_keyframes(&frames, &frames);
         assert_eq!((cmp.compared, cmp.matched), (4, 4));
         assert_eq!(cmp.confidence(), 1.0);
-        let inverted: Vec<KeyframeHash> =
-            frames.iter().map(|f| KeyframeHash { dhash: !f.dhash, phash: !f.phash, ..*f }).collect();
+        let inverted: Vec<KeyframeHash> = frames
+            .iter()
+            .map(|f| KeyframeHash {
+                dhash: !f.dhash,
+                phash: !f.phash,
+                ..*f
+            })
+            .collect();
         assert_eq!(compare_keyframes(&inverted, &frames).matched, 0);
     }
 

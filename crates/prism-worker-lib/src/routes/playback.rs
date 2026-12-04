@@ -35,7 +35,8 @@ pub async fn create_playback_session(
     let item = catalog_repo::get_media_item(state.db.pool(), req.item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
-    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
+        .await?
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
@@ -44,7 +45,9 @@ pub async fn create_playback_session(
 
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item.id).await?;
     let primary_file = if let Some(fid) = req.media_file_id {
-        files.iter().find(|f| f.id == fid && (f.role == "primary" || f.role == "version"))
+        files
+            .iter()
+            .find(|f| f.id == fid && (f.role == "primary" || f.role == "version"))
     } else {
         files
             .iter()
@@ -97,10 +100,7 @@ pub async fn create_playback_session(
                 .unwrap_or_else(|| "vtt".into());
             SubtitleTrackDto {
                 id: sub.id,
-                label: sub
-                    .language
-                    .clone()
-                    .unwrap_or_else(|| sub.filename.clone()),
+                label: sub.language.clone().unwrap_or_else(|| sub.filename.clone()),
                 language: sub.language.clone(),
                 format: ext.clone(),
                 url: if ext == "srt" {
@@ -120,7 +120,9 @@ pub async fn create_playback_session(
     match decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
-                return Err(PrismError::Internal("DirectS3 decision on non-S3 driver".into()).into());
+                return Err(
+                    PrismError::Internal("DirectS3 decision on non-S3 driver".into()).into(),
+                );
             };
             let ttl = Duration::from_secs(PRESIGN_PLAYBACK_TTL_SECS);
             let expires_at = Utc::now() + ChronoDuration::seconds(PRESIGN_PLAYBACK_TTL_SECS as i64);
@@ -158,7 +160,7 @@ pub async fn create_playback_session(
                     subtitles,
                     duration_ms: item.duration_ms,
                     decision_reason: reason,
-                markers: markers.clone(),
+                    markers: markers.clone(),
                 }))
             } else {
                 let url = s3
@@ -166,7 +168,9 @@ pub async fn create_playback_session(
                         &rel_key,
                         ttl,
                         PresignHeaders {
-                            content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
+                            content_type: Some(
+                                guess_mime_from_filename(&primary_file.filename).into(),
+                            ),
                             content_disposition: None,
                         },
                     )
@@ -182,7 +186,7 @@ pub async fn create_playback_session(
                     subtitles,
                     duration_ms: item.duration_ms,
                     decision_reason: reason,
-                markers: markers.clone(),
+                    markers: markers.clone(),
                 }))
             }
         }
@@ -196,7 +200,7 @@ pub async fn create_playback_session(
             subtitles,
             duration_ms: item.duration_ms,
             decision_reason: reason,
-                markers: markers.clone(),
+            markers: markers.clone(),
         })),
         PlaybackDecision::WorkerHls { mode, reason } => {
             let (input_path, cleanup_input) = match driver {
@@ -211,7 +215,8 @@ pub async fn create_playback_session(
                         let enc = EncryptedS3Driver::new(s3);
                         let ct_size = primary_file
                             .ciphertext_size_bytes
-                            .unwrap_or(primary_file.size_bytes) as u64;
+                            .unwrap_or(primary_file.size_bytes)
+                            as u64;
                         enc.read_decrypted_range(
                             &rel_key,
                             &fk,
@@ -223,9 +228,9 @@ pub async fn create_playback_session(
                         s3.read_range(&rel_key, 0..primary_file.size_bytes as u64)
                             .await?
                     };
-                    tokio::fs::write(&tmp_path, &bytes)
-                        .await
-                        .map_err(|e| PrismError::Transcode(format!("write temp input failed: {e}")))?;
+                    tokio::fs::write(&tmp_path, &bytes).await.map_err(|e| {
+                        PrismError::Transcode(format!("write temp input failed: {e}"))
+                    })?;
                     (tmp_path, true)
                 }
             };
@@ -313,7 +318,8 @@ pub async fn serve_subtitle(
     let item = catalog_repo::get_media_item(state.db.pool(), file.item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
-    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false).await?
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
+        .await?
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }

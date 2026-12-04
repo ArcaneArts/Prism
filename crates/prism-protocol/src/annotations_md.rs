@@ -58,32 +58,52 @@ fn locator_rank(l: &AnnotationLocatorDto) -> u8 {
 
 fn pdf_top_left(rects: &[crate::PdfRectDto]) -> (f32, f32) {
     let y = rects.iter().map(|r| r.y).fold(f32::INFINITY, f32::min);
-    let x = rects.iter().filter(|r| r.y <= y + 0.005).map(|r| r.x).fold(f32::INFINITY, f32::min);
-    (if y.is_finite() { y } else { 0.0 }, if x.is_finite() { x } else { 0.0 })
+    let x = rects
+        .iter()
+        .filter(|r| r.y <= y + 0.005)
+        .map(|r| r.x)
+        .fold(f32::INFINITY, f32::min);
+    (
+        if y.is_finite() { y } else { 0.0 },
+        if x.is_finite() { x } else { 0.0 },
+    )
 }
 
 /// Reading order: EPUB by CFI, PDF by page then position on the page, audio by timestamp;
 /// ties broken by creation time and id.
 pub fn compare_annotations(a: &AnnotationDto, b: &AnnotationDto) -> Ordering {
     let by_locator = match (&a.locator, &b.locator) {
-        (AnnotationLocatorDto::EpubCfi { cfi_range: x }, AnnotationLocatorDto::EpubCfi { cfi_range: y }) => {
-            cfi_sort_key(x).cmp(&cfi_sort_key(y))
-        }
         (
-            AnnotationLocatorDto::PdfPage { page_number: pa, rects: ra },
-            AnnotationLocatorDto::PdfPage { page_number: pb, rects: rb },
+            AnnotationLocatorDto::EpubCfi { cfi_range: x },
+            AnnotationLocatorDto::EpubCfi { cfi_range: y },
+        ) => cfi_sort_key(x).cmp(&cfi_sort_key(y)),
+        (
+            AnnotationLocatorDto::PdfPage {
+                page_number: pa,
+                rects: ra,
+            },
+            AnnotationLocatorDto::PdfPage {
+                page_number: pb,
+                rects: rb,
+            },
         ) => pa.cmp(pb).then_with(|| {
             let (ya, xa) = pdf_top_left(ra);
             let (yb, xb) = pdf_top_left(rb);
             ya.total_cmp(&yb).then(xa.total_cmp(&xb))
         }),
         (
-            AnnotationLocatorDto::AudioTime { position_ms: pa, .. },
-            AnnotationLocatorDto::AudioTime { position_ms: pb, .. },
+            AnnotationLocatorDto::AudioTime {
+                position_ms: pa, ..
+            },
+            AnnotationLocatorDto::AudioTime {
+                position_ms: pb, ..
+            },
         ) => pa.cmp(pb),
         (x, y) => locator_rank(x).cmp(&locator_rank(y)),
     };
-    by_locator.then(a.created_at.cmp(&b.created_at)).then(a.id.cmp(&b.id))
+    by_locator
+        .then(a.created_at.cmp(&b.created_at))
+        .then(a.id.cmp(&b.id))
 }
 
 /// `h:mm:ss`
@@ -100,9 +120,9 @@ fn section_heading(a: &AnnotationDto) -> String {
     let chapter = non_empty(a.chapter_title.as_deref());
     match &a.locator {
         AnnotationLocatorDto::EpubCfi { .. } => chapter.unwrap_or("Untitled section").to_string(),
-        AnnotationLocatorDto::PdfPage { page_number, .. } => {
-            chapter.map(str::to_string).unwrap_or_else(|| format!("Page {page_number}"))
-        }
+        AnnotationLocatorDto::PdfPage { page_number, .. } => chapter
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Page {page_number}")),
         AnnotationLocatorDto::AudioTime { .. } => chapter.unwrap_or("Bookmarks").to_string(),
     }
 }
@@ -119,9 +139,18 @@ fn meta_line(a: &AnnotationDto) -> String {
     let mut parts = vec![kind_label(a.kind).to_string()];
     match &a.locator {
         AnnotationLocatorDto::EpubCfi { .. } => {}
-        AnnotationLocatorDto::PdfPage { page_number, .. } => parts.push(format!("p. {page_number}")),
-        AnnotationLocatorDto::AudioTime { position_ms, end_position_ms } => parts.push(match end_position_ms {
-            Some(end) if *end > *position_ms => format!("{}–{}", format_timestamp(*position_ms), format_timestamp(*end)),
+        AnnotationLocatorDto::PdfPage { page_number, .. } => {
+            parts.push(format!("p. {page_number}"))
+        }
+        AnnotationLocatorDto::AudioTime {
+            position_ms,
+            end_position_ms,
+        } => parts.push(match end_position_ms {
+            Some(end) if *end > *position_ms => format!(
+                "{}–{}",
+                format_timestamp(*position_ms),
+                format_timestamp(*end)
+            ),
             _ => format_timestamp(*position_ms),
         }),
     }
@@ -138,8 +167,16 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// Markdown for one title's annotations. `level` is the heading level of the title (1 for a
 /// single-title export, 2 when nested in a library export). Tombstones are skipped.
-pub fn render_item_markdown(title: &str, author: Option<&str>, annotations: &[AnnotationDto], level: usize) -> String {
-    let mut live: Vec<&AnnotationDto> = annotations.iter().filter(|a| a.deleted_at.is_none()).collect();
+pub fn render_item_markdown(
+    title: &str,
+    author: Option<&str>,
+    annotations: &[AnnotationDto],
+    level: usize,
+) -> String {
+    let mut live: Vec<&AnnotationDto> = annotations
+        .iter()
+        .filter(|a| a.deleted_at.is_none())
+        .collect();
     live.sort_by(|a, b| compare_annotations(a, b));
     let h = "#".repeat(level.max(1));
     let mut out = format!("{h} {}\n\n", title.trim());
@@ -160,7 +197,11 @@ pub fn render_item_markdown(title: &str, author: Option<&str>, annotations: &[An
                 .lines()
                 .map(|l| {
                     let l = l.trim_end();
-                    if l.is_empty() { ">".to_string() } else { format!("> {l}") }
+                    if l.is_empty() {
+                        ">".to_string()
+                    } else {
+                        format!("> {l}")
+                    }
                 })
                 .collect();
             out.push_str(&quoted.join("\n"));
@@ -185,7 +226,15 @@ pub struct AnnotatedTitle<'a> {
 
 /// Markdown for every annotated title (titles in the given order).
 pub fn render_library_markdown(titles: &[AnnotatedTitle<'_>]) -> String {
-    let total: usize = titles.iter().map(|t| t.annotations.iter().filter(|a| a.deleted_at.is_none()).count()).sum();
+    let total: usize = titles
+        .iter()
+        .map(|t| {
+            t.annotations
+                .iter()
+                .filter(|a| a.deleted_at.is_none())
+                .count()
+        })
+        .sum();
     let mut out = format!(
         "# Prism annotations\n\n_{} · {}_\n",
         plural(titles.len(), "title", "titles"),
@@ -228,7 +277,9 @@ mod tests {
     }
 
     fn fixture(name: &str) -> String {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/annotations").join(name);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/annotations")
+            .join(name);
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
@@ -243,10 +294,23 @@ mod tests {
     fn library_export_nests_titles() {
         let input: GoldenInput = serde_json::from_str(&fixture("export_input.json")).unwrap();
         let md = render_library_markdown(&[
-            AnnotatedTitle { title: &input.title, author: input.author.as_deref(), annotations: &input.annotations },
-            AnnotatedTitle { title: "Empty", author: None, annotations: &[] },
+            AnnotatedTitle {
+                title: &input.title,
+                author: input.author.as_deref(),
+                annotations: &input.annotations,
+            },
+            AnnotatedTitle {
+                title: "Empty",
+                author: None,
+                annotations: &[],
+            },
         ]);
-        assert!(md.starts_with("# Prism annotations\n\n_2 titles · 5 annotations_\n\n## A Tale of Prism\n"), "{md}");
+        assert!(
+            md.starts_with(
+                "# Prism annotations\n\n_2 titles · 5 annotations_\n\n## A Tale of Prism\n"
+            ),
+            "{md}"
+        );
         assert!(md.contains("\n### Chapter 1: Ownership\n"));
         assert!(md.ends_with("## Empty\n\n_0 annotations_\n"));
     }

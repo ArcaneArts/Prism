@@ -69,7 +69,11 @@ pub async fn upsert_fingerprint(
     .map_err(db_err("upsert_fingerprint"))
 }
 
-pub async fn get_fingerprint(pool: &PgPool, source_object_id: Uuid, kind: &str) -> Result<Option<FingerprintRow>> {
+pub async fn get_fingerprint(
+    pool: &PgPool,
+    source_object_id: Uuid,
+    kind: &str,
+) -> Result<Option<FingerprintRow>> {
     sqlx::query_as::<_, FingerprintRow>(&format!(
         "SELECT {FP_COLS} FROM media_fingerprints WHERE source_object_id = $1 AND fingerprint_kind = $2
          ORDER BY algorithm_version DESC LIMIT 1"
@@ -83,7 +87,10 @@ pub async fn get_fingerprint(pool: &PgPool, source_object_id: Uuid, kind: &str) 
 
 /// Fingerprints of `kind` for source objects attached to identified (matched/manual) items,
 /// returned with that item id — the reference set keyframe-hash matching compares against.
-pub async fn list_identified_fingerprints(pool: &PgPool, kind: &str) -> Result<Vec<(Uuid, FingerprintRow)>> {
+pub async fn list_identified_fingerprints(
+    pool: &PgPool,
+    kind: &str,
+) -> Result<Vec<(Uuid, FingerprintRow)>> {
     #[derive(FromRow)]
     struct Joined {
         item_id: Uuid,
@@ -96,7 +103,11 @@ pub async fn list_identified_fingerprints(pool: &PgPool, kind: &str) -> Result<V
          JOIN media_files mf ON mf.source_object_id = f.source_object_id
          JOIN media_items i ON i.id = mf.item_id
          WHERE f.fingerprint_kind = $1 AND i.identification_state IN ('matched', 'manual')",
-        FP_COLS.split(", ").map(|c| format!("f.{c}")).collect::<Vec<_>>().join(", ")
+        FP_COLS
+            .split(", ")
+            .map(|c| format!("f.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
     .bind(kind)
     .fetch_all(pool)
@@ -107,14 +118,21 @@ pub async fn list_identified_fingerprints(pool: &PgPool, kind: &str) -> Result<V
 
 /// Fingerprints of `kind` for source objects that still wait for identification (linked to a
 /// pending/uncategorized item) — the candidates a new reference fingerprint is matched against.
-pub async fn list_unidentified_fingerprints(pool: &PgPool, kind: &str) -> Result<Vec<FingerprintRow>> {
+pub async fn list_unidentified_fingerprints(
+    pool: &PgPool,
+    kind: &str,
+) -> Result<Vec<FingerprintRow>> {
     sqlx::query_as::<_, FingerprintRow>(&format!(
         "SELECT {} FROM media_fingerprints f
          WHERE f.fingerprint_kind = $1
            AND EXISTS (SELECT 1 FROM media_files mf JOIN media_items i ON i.id = mf.item_id
                        WHERE mf.source_object_id = f.source_object_id
                          AND i.identification_state IN ('pending', 'uncategorized'))",
-        FP_COLS.split(", ").map(|c| format!("f.{c}")).collect::<Vec<_>>().join(", ")
+        FP_COLS
+            .split(", ")
+            .map(|c| format!("f.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
     .bind(kind)
     .fetch_all(pool)
@@ -167,7 +185,10 @@ pub async fn upsert_suggestion(
     .map_err(db_err("upsert_suggestion"))
 }
 
-pub async fn list_suggestions(pool: &PgPool, source_object_id: Uuid) -> Result<Vec<IdentifySuggestionRow>> {
+pub async fn list_suggestions(
+    pool: &PgPool,
+    source_object_id: Uuid,
+) -> Result<Vec<IdentifySuggestionRow>> {
     sqlx::query_as::<_, IdentifySuggestionRow>(
         "SELECT id, source_object_id, provider, external_id, item_kind, title, year, confidence, payload, created_at
          FROM identify_suggestions WHERE source_object_id = $1 ORDER BY confidence DESC, created_at",
@@ -190,15 +211,20 @@ pub async fn clear_suggestions(pool: &PgPool, source_object_id: Uuid) -> Result<
 // ---- Admin feature settings (worker_config.feature_settings) ------------------------------------
 
 pub async fn get_feature_settings(pool: &PgPool) -> Result<serde_json::Value> {
-    sqlx::query_scalar::<_, serde_json::Value>("SELECT feature_settings FROM worker_config WHERE id = 1")
-        .fetch_optional(pool)
-        .await
-        .map(|v| v.unwrap_or_else(|| serde_json::json!({})))
-        .map_err(db_err("get_feature_settings"))
+    sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT feature_settings FROM worker_config WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .map(|v| v.unwrap_or_else(|| serde_json::json!({})))
+    .map_err(db_err("get_feature_settings"))
 }
 
 /// Shallow-merges `patch` into the stored feature settings and returns the result.
-pub async fn merge_feature_settings(pool: &PgPool, patch: &serde_json::Value) -> Result<serde_json::Value> {
+pub async fn merge_feature_settings(
+    pool: &PgPool,
+    patch: &serde_json::Value,
+) -> Result<serde_json::Value> {
     sqlx::query_scalar::<_, serde_json::Value>(
         "UPDATE worker_config SET feature_settings = feature_settings || $1::jsonb, updated_at = NOW()
          WHERE id = 1 RETURNING feature_settings",

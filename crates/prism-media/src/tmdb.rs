@@ -151,7 +151,12 @@ struct TmdbCollectionJson {
 fn pick_country_rating(entries: impl Iterator<Item = (String, Option<String>)>) -> Option<String> {
     let mut first = None;
     for (country, rating) in entries {
-        let Some(r) = rating.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()) else { continue };
+        let Some(r) = rating
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+        else {
+            continue;
+        };
         if country.eq_ignore_ascii_case("US") {
             return Some(r);
         }
@@ -217,7 +222,9 @@ impl TmdbClient {
         if self.api_key.len() > 64 {
             self.http.get(url).bearer_auth(&self.api_key)
         } else {
-            self.http.get(url).query(&[("api_key", self.api_key.as_str())])
+            self.http
+                .get(url)
+                .query(&[("api_key", self.api_key.as_str())])
         }
     }
 
@@ -338,10 +345,17 @@ impl TmdbClient {
             .await
             .map_err(|e| PrismError::Provider(format!("TMDB movie detail decode failed: {e}")))?;
 
-        let content_rating = pick_country_rating(d.release_dates.into_iter().flat_map(|r| r.results).flat_map(|c| {
-            let country = c.iso_3166_1;
-            c.release_dates.into_iter().map(move |r| (country.clone(), r.certification))
-        }));
+        let content_rating = pick_country_rating(
+            d.release_dates
+                .into_iter()
+                .flat_map(|r| r.results)
+                .flat_map(|c| {
+                    let country = c.iso_3166_1;
+                    c.release_dates
+                        .into_iter()
+                        .map(move |r| (country.clone(), r.certification))
+                }),
+        );
         let collection = d.belongs_to_collection.map(|c| TmdbCollectionRef {
             tmdb_id: c.id.to_string(),
             name: c.name,
@@ -380,7 +394,10 @@ impl TmdbClient {
             .map_err(|e| PrismError::Provider(format!("TMDB tv detail decode failed: {e}")))?;
 
         let content_rating = pick_country_rating(
-            d.content_ratings.into_iter().flat_map(|r| r.results).map(|c| (c.iso_3166_1, c.rating)),
+            d.content_ratings
+                .into_iter()
+                .flat_map(|r| r.results)
+                .map(|c| (c.iso_3166_1, c.rating)),
         );
         Ok(TmdbTvDetails {
             content_rating,
@@ -497,13 +514,24 @@ mod rating_tests {
                 {"iso_3166_1": "US", "release_dates": [{"certification": ""}, {"certification": "PG-13"}]}]},
             "belongs_to_collection": {"id": 88, "name": "Box", "poster_path": null, "backdrop_path": null}}"#;
         let d: TmdbMovieDetailJson = serde_json::from_str(json).unwrap();
-        let rating = pick_country_rating(d.release_dates.into_iter().flat_map(|r| r.results).flat_map(|c| {
-            let country = c.iso_3166_1;
-            c.release_dates.into_iter().map(move |r| (country.clone(), r.certification))
-        }));
+        let rating = pick_country_rating(
+            d.release_dates
+                .into_iter()
+                .flat_map(|r| r.results)
+                .flat_map(|c| {
+                    let country = c.iso_3166_1;
+                    c.release_dates
+                        .into_iter()
+                        .map(move |r| (country.clone(), r.certification))
+                }),
+        );
         assert_eq!(rating.as_deref(), Some("PG-13"));
         assert_eq!(d.belongs_to_collection.unwrap().id, 88);
-        assert_eq!(pick_country_rating([("GB".to_string(), Some("15".to_string()))].into_iter()).as_deref(), Some("15"));
+        assert_eq!(
+            pick_country_rating([("GB".to_string(), Some("15".to_string()))].into_iter())
+                .as_deref(),
+            Some("15")
+        );
         let bare: TmdbMovieDetailJson = serde_json::from_str(r#"{"id": 1, "title": "x"}"#).unwrap();
         assert!(bare.release_dates.is_none() && bare.belongs_to_collection.is_none());
     }

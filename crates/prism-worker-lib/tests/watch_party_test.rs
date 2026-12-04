@@ -13,12 +13,15 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use prism_core::{ClientTab, ContentType, IdentificationState, ItemKind, LibraryAccessLevel, Platform, WorkerRuntimeConfig};
+use prism_core::{
+    ClientTab, ContentType, IdentificationState, ItemKind, LibraryAccessLevel, Platform,
+    WorkerRuntimeConfig,
+};
 use prism_db::repos::{catalog, profiles, storage, users, watch_party as wp_repo};
 use prism_protocol::{
-    AuthResponse, BootstrapRequest, CreateUserRequest, CreateWatchPartyRequest, JoinWatchPartyRequest, LoginRequest,
-    UserDto, WatchPartyClientMessage, WatchPartyControlMode, WatchPartyRoomDto, WatchPartyServerMessage,
-    WatchPartyStateDto, WatchPartyStatus,
+    AuthResponse, BootstrapRequest, CreateUserRequest, CreateWatchPartyRequest,
+    JoinWatchPartyRequest, LoginRequest, UserDto, WatchPartyClientMessage, WatchPartyControlMode,
+    WatchPartyRoomDto, WatchPartyServerMessage, WatchPartyStateDto, WatchPartyStatus,
 };
 use prism_worker_lib::PrismWorkerHandle;
 use tokio::sync::mpsc;
@@ -104,9 +107,15 @@ impl SimClient {
 }
 
 async fn spawn_client(name: &'static str, ws_url: String, net: NetProfile) -> SimClient {
-    let (ws, _) = tokio_tungstenite::connect_async(ws_url).await.expect("ws connect");
+    let (ws, _) = tokio_tungstenite::connect_async(ws_url)
+        .await
+        .expect("ws connect");
     let (mut sink, mut stream) = ws.split();
-    let player = Arc::new(StdMutex::new(Player { rate: 1.0, best_rtt: i64::MAX, ..Default::default() }));
+    let player = Arc::new(StdMutex::new(Player {
+        rate: 1.0,
+        best_rtt: i64::MAX,
+        ..Default::default()
+    }));
     let latency = Duration::from_millis(net.latency_ms);
     let local = move || wall() + net.clock_offset_ms;
 
@@ -116,7 +125,10 @@ async fn spawn_client(name: &'static str, ws_url: String, net: NetProfile) -> Si
     tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
             let at = tokio::time::Instant::now() + latency;
-            if stamped_tx.send((at, serde_json::to_string(&msg).unwrap())).is_err() {
+            if stamped_tx
+                .send((at, serde_json::to_string(&msg).unwrap()))
+                .is_err()
+            {
                 break;
             }
         }
@@ -132,13 +144,18 @@ async fn spawn_client(name: &'static str, ws_url: String, net: NetProfile) -> Si
 
     // Incoming: delivered to the player logic `latency` after arrival (a separate delay stage so
     // the player loop itself never blocks).
-    let (stamped_in_tx, mut stamped_in_rx) = mpsc::unbounded_channel::<(tokio::time::Instant, WatchPartyServerMessage)>();
+    let (stamped_in_tx, mut stamped_in_rx) =
+        mpsc::unbounded_channel::<(tokio::time::Instant, WatchPartyServerMessage)>();
     let (in_tx, mut in_rx) = mpsc::unbounded_channel::<WatchPartyServerMessage>();
     tokio::spawn(async move {
         while let Some(Ok(msg)) = stream.next().await {
             if let Message::Text(t) = msg {
-                let parsed: WatchPartyServerMessage = serde_json::from_str(&t).expect("server message parses");
-                if stamped_in_tx.send((tokio::time::Instant::now() + latency, parsed)).is_err() {
+                let parsed: WatchPartyServerMessage =
+                    serde_json::from_str(&t).expect("server message parses");
+                if stamped_in_tx
+                    .send((tokio::time::Instant::now() + latency, parsed))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -235,7 +252,12 @@ async fn spawn_client(name: &'static str, ws_url: String, net: NetProfile) -> Si
         }
     });
 
-    SimClient { name, net, player, out: out_tx }
+    SimClient {
+        name,
+        net,
+        player,
+        out: out_tx,
+    }
 }
 
 fn apply_state(
@@ -264,9 +286,14 @@ fn apply_state(
                 let delay = Duration::from_millis(net.buffer_delay_ms);
                 tokio::spawn(async move {
                     tokio::time::sleep(delay).await;
-                    let _ = out.send(WatchPartyClientMessage::BufferState { epoch, ready: true, position_ms });
+                    let _ = out.send(WatchPartyClientMessage::BufferState {
+                        epoch,
+                        ready: true,
+                        position_ms,
+                    });
                 });
-                p.ready_sent_wall.push((epoch, wall() + net.buffer_delay_ms as i64));
+                p.ready_sent_wall
+                    .push((epoch, wall() + net.buffer_delay_ms as i64));
             }
         }
         WatchPartyStatus::Playing => {
@@ -279,7 +306,9 @@ fn apply_state(
                 p.scheduled_start_local = Some(local_anchor + net.start_error_ms);
             } else {
                 let server_now = now as f64 + offset;
-                p.base_pos = state.position_ms as f64 + (server_now - state.anchor_server_time_ms as f64) * state.playback_rate as f64;
+                p.base_pos = state.position_ms as f64
+                    + (server_now - state.anchor_server_time_ms as f64)
+                        * state.playback_rate as f64;
                 p.base_local = now;
                 p.playing = true;
                 p.rate = 1.0;
@@ -305,7 +334,10 @@ fn spread(clients: &[&SimClient]) -> f64 {
 async fn wait_until(what: &str, timeout_ms: u64, mut f: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
     while !f() {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for: {what}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -314,11 +346,26 @@ async fn wait_until(what: &str, timeout_ms: u64, mut f: impl FnMut() -> bool) {
 fn assert_barrier_gated(clients: &[&SimClient], epoch: u64) -> i64 {
     let last_ready = clients
         .iter()
-        .map(|c| c.p().ready_sent_wall.iter().filter(|(e, _)| *e == epoch).map(|(_, t)| *t).max().expect("ready sent"))
+        .map(|c| {
+            c.p()
+                .ready_sent_wall
+                .iter()
+                .filter(|(e, _)| *e == epoch)
+                .map(|(_, t)| *t)
+                .max()
+                .expect("ready sent")
+        })
         .max()
         .unwrap();
     for c in clients {
-        let started = c.p().play_started_wall.iter().filter(|(e, _)| *e == epoch).map(|(_, t)| *t).min().expect("started");
+        let started = c
+            .p()
+            .play_started_wall
+            .iter()
+            .filter(|(e, _)| *e == epoch)
+            .map(|(_, t)| *t)
+            .min()
+            .expect("started");
         assert!(
             started >= last_ready,
             "{} started epoch {epoch} at {started} before the slowest member was buffered at {last_ready}",
@@ -414,18 +461,45 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     let carol = login(&http, &base, "carol", "carol-password").await;
 
     // Library + items created straight in Postgres (the sync engine never touches media bytes).
-    let lib = storage::create_library(&pool, "Movies", ContentType::Movies, None, None, None).await.unwrap();
-    let hidden = storage::create_library(&pool, "Private", ContentType::Movies, None, None, None).await.unwrap();
+    let lib = storage::create_library(&pool, "Movies", ContentType::Movies, None, None, None)
+        .await
+        .unwrap();
+    let hidden = storage::create_library(&pool, "Private", ContentType::Movies, None, None, None)
+        .await
+        .unwrap();
     for user in [bob.user.id, carol.user.id] {
-        users::set_user_library_permissions(&pool, user, &[(lib.id, LibraryAccessLevel::Read, false, true)]).await.unwrap();
+        users::set_user_library_permissions(
+            &pool,
+            user,
+            &[(lib.id, LibraryAccessLevel::Read, false, true)],
+        )
+        .await
+        .unwrap();
     }
     let mk = |library: Uuid, title: &'static str, rating: &'static str| {
         let pool = pool.clone();
         async move {
-            let item = catalog::create_media_item(&pool, library, None, ItemKind::Movie, ClientTab::Watch, IdentificationState::Matched, title, None, Some(2001), Some(5_400_000), &serde_json::json!({}))
+            let item = catalog::create_media_item(
+                &pool,
+                library,
+                None,
+                ItemKind::Movie,
+                ClientTab::Watch,
+                IdentificationState::Matched,
+                title,
+                None,
+                Some(2001),
+                Some(5_400_000),
+                &serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE media_items SET content_rating = $2 WHERE id = $1")
+                .bind(item.id)
+                .bind(rating)
+                .execute(&pool)
                 .await
                 .unwrap();
-            sqlx::query("UPDATE media_items SET content_rating = $2 WHERE id = $1").bind(item.id).bind(rating).execute(&pool).await.unwrap();
             item.id
         }
     };
@@ -439,7 +513,13 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
         async move {
             http.post(format!("{base}/api/v1/watch-party"))
                 .bearer_auth(token)
-                .json(&CreateWatchPartyRequest { item_id, media_file_id: None, name: None, control_mode: None, start_position_ms: None })
+                .json(&CreateWatchPartyRequest {
+                    item_id,
+                    media_file_id: None,
+                    name: None,
+                    control_mode: None,
+                    start_position_ms: None,
+                })
                 .send()
                 .await
                 .unwrap()
@@ -458,68 +538,202 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
         }
     };
 
-    let room: WatchPartyRoomDto = create(alice.access_token.clone(), family_movie).await.error_for_status().unwrap().json().await.unwrap();
+    let room: WatchPartyRoomDto = create(alice.access_token.clone(), family_movie)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(room.state.status, WatchPartyStatus::Idle);
     assert_eq!(room.state.control_mode, WatchPartyControlMode::HostOnly);
     assert_eq!(room.invite_code.len(), 6);
     // Members who have not joined cannot open the room or its socket.
-    let peek = http.get(format!("{base}/api/v1/watch-party/{}", room.id)).bearer_auth(&bob.access_token).send().await.unwrap();
+    let peek = http
+        .get(format!("{base}/api/v1/watch-party/{}", room.id))
+        .bearer_auth(&bob.access_token)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(peek.status(), reqwest::StatusCode::FORBIDDEN);
-    let joined: WatchPartyRoomDto = join(bob.access_token.clone(), room.invite_code.to_lowercase()).await.error_for_status().unwrap().json().await.unwrap();
+    let joined: WatchPartyRoomDto = join(bob.access_token.clone(), room.invite_code.to_lowercase())
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(joined.members.len(), 2);
-    join(carol.access_token.clone(), room.invite_code.clone()).await.error_for_status().unwrap();
+    join(carol.access_token.clone(), room.invite_code.clone())
+        .await
+        .error_for_status()
+        .unwrap();
 
     // Library permissions and kids-profile ceilings are enforced on create and join.
-    assert_eq!(create(bob.access_token.clone(), private_movie).await.status(), reqwest::StatusCode::FORBIDDEN);
-    let scary: WatchPartyRoomDto = create(alice.access_token.clone(), scary_movie).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(
+        create(bob.access_token.clone(), private_movie)
+            .await
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    let scary: WatchPartyRoomDto = create(alice.access_token.clone(), scary_movie)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let kids = profiles::create_profile(
         &pool,
         carol.user.id,
-        &profiles::ProfileInput { name: "Carol Jr", is_kids: true, max_content_rating: Some("PG"), allow_unrated: false, ..Default::default() },
+        &profiles::ProfileInput {
+            name: "Carol Jr",
+            is_kids: true,
+            max_content_rating: Some("PG"),
+            allow_unrated: false,
+            ..Default::default()
+        },
         None,
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE sessions SET active_profile_id = $2 WHERE user_id = $1").bind(carol.user.id).bind(kids.id).execute(&pool).await.unwrap();
-    assert_eq!(join(carol.access_token.clone(), scary.invite_code.clone()).await.status(), reqwest::StatusCode::FORBIDDEN);
-    assert_eq!(create(carol.access_token.clone(), scary_movie).await.status(), reqwest::StatusCode::FORBIDDEN);
-    assert_eq!(join(bob.access_token.clone(), scary.invite_code.clone()).await.status(), reqwest::StatusCode::OK);
+    sqlx::query("UPDATE sessions SET active_profile_id = $2 WHERE user_id = $1")
+        .bind(carol.user.id)
+        .bind(kids.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        join(carol.access_token.clone(), scary.invite_code.clone())
+            .await
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        create(carol.access_token.clone(), scary_movie)
+            .await
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        join(bob.access_token.clone(), scary.invite_code.clone())
+            .await
+            .status(),
+        reqwest::StatusCode::OK
+    );
 
     // Three members with very different networks.
-    let ws_base = format!("ws://{}/api/v1/watch-party/{}/ws", handle.local_addr, room.id);
-    let a = spawn_client("alice", format!("{ws_base}?token={}", alice.access_token), NetProfile { latency_ms: 15, buffer_delay_ms: 60, clock_offset_ms: 0, start_error_ms: 0 }).await;
-    let b = spawn_client("bob", format!("{ws_base}?token={}", bob.access_token), NetProfile { latency_ms: 110, buffer_delay_ms: 450, clock_offset_ms: 4_000, start_error_ms: 30 }).await;
-    let c = spawn_client("carol", format!("{ws_base}?token={}", carol.access_token), NetProfile { latency_ms: 240, buffer_delay_ms: 1_600, clock_offset_ms: -2_500, start_error_ms: 260 }).await;
+    let ws_base = format!(
+        "ws://{}/api/v1/watch-party/{}/ws",
+        handle.local_addr, room.id
+    );
+    let a = spawn_client(
+        "alice",
+        format!("{ws_base}?token={}", alice.access_token),
+        NetProfile {
+            latency_ms: 15,
+            buffer_delay_ms: 60,
+            clock_offset_ms: 0,
+            start_error_ms: 0,
+        },
+    )
+    .await;
+    let b = spawn_client(
+        "bob",
+        format!("{ws_base}?token={}", bob.access_token),
+        NetProfile {
+            latency_ms: 110,
+            buffer_delay_ms: 450,
+            clock_offset_ms: 4_000,
+            start_error_ms: 30,
+        },
+    )
+    .await;
+    let c = spawn_client(
+        "carol",
+        format!("{ws_base}?token={}", carol.access_token),
+        NetProfile {
+            latency_ms: 240,
+            buffer_delay_ms: 1_600,
+            clock_offset_ms: -2_500,
+            start_error_ms: 260,
+        },
+    )
+    .await;
     let all = [&a, &b, &c];
-    wait_until("welcome + clock sync", 10_000, || all.iter().all(|c| { let p = c.p(); p.welcomed && p.offset_ms.is_some() && p.best_rtt < 1_000 })).await;
+    wait_until("welcome + clock sync", 10_000, || {
+        all.iter().all(|c| {
+            let p = c.p();
+            p.welcomed && p.offset_ms.is_some() && p.best_rtt < 1_000
+        })
+    })
+    .await;
     for cl in &all {
         let off = cl.p().offset_ms.unwrap();
-        assert!((off + cl.net.clock_offset_ms as f64).abs() < 30.0, "{} clock offset estimate {off} vs true {}", cl.name, -cl.net.clock_offset_ms);
+        assert!(
+            (off + cl.net.clock_offset_ms as f64).abs() < 30.0,
+            "{} clock offset estimate {off} vs true {}",
+            cl.name,
+            -cl.net.clock_offset_ms
+        );
     }
     {
-        let live = handle.state.watch_parties.get_loaded(room.id).await.unwrap();
+        let live = handle
+            .state
+            .watch_parties
+            .get_loaded(room.id)
+            .await
+            .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while live.engine.lock().await.connected_members().len() < 3 {
-            assert!(tokio::time::Instant::now() < deadline, "members never connected");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "members never connected"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
     // Host-only: Bob cannot start playback.
     b.send(WatchPartyClientMessage::Play);
-    wait_until("bob forbidden", 3_000, || b.p().errors.iter().any(|e| e == "forbidden")).await;
+    wait_until("bob forbidden", 3_000, || {
+        b.p().errors.iter().any(|e| e == "forbidden")
+    })
+    .await;
     assert_eq!(a.p().state.as_ref().unwrap().status, WatchPartyStatus::Idle);
 
     // ---- Play: barrier waits for Carol's slow buffering, then a synchronized start ----
     a.send(WatchPartyClientMessage::Play);
-    wait_until("all playing after initial barrier", 15_000, || all.iter().all(|c| c.p().playing)).await;
+    wait_until("all playing after initial barrier", 15_000, || {
+        all.iter().all(|c| c.p().playing)
+    })
+    .await;
     let epoch1 = a.p().state.as_ref().unwrap().barrier_epoch;
     let last_ready = assert_barrier_gated(&all, epoch1);
-    let alice_ready = a.p().ready_sent_wall.iter().find(|(e, _)| *e == epoch1).unwrap().1;
-    let alice_start = a.p().play_started_wall.iter().find(|(e, _)| *e == epoch1).unwrap().1;
-    assert!(alice_start - alice_ready >= 1_400, "Alice must wait at the barrier for Carol (waited {} ms)", alice_start - alice_ready);
+    let alice_ready = a
+        .p()
+        .ready_sent_wall
+        .iter()
+        .find(|(e, _)| *e == epoch1)
+        .unwrap()
+        .1;
+    let alice_start = a
+        .p()
+        .play_started_wall
+        .iter()
+        .find(|(e, _)| *e == epoch1)
+        .unwrap()
+        .1;
+    assert!(
+        alice_start - alice_ready >= 1_400,
+        "Alice must wait at the barrier for Carol (waited {} ms)",
+        alice_start - alice_ready
+    );
     assert!(alice_start >= last_ready);
-    eprintln!("[watch-party] alice waited {} ms at the initial barrier for carol", alice_start - alice_ready);
+    eprintln!(
+        "[watch-party] alice waited {} ms at the initial barrier for carol",
+        alice_start - alice_ready
+    );
 
     tokio::time::sleep(Duration::from_secs(6)).await;
     let worst = sample_max_spread(&all, 2_500).await;
@@ -527,20 +741,43 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     assert!(worst < 300.0, "spread after play was {worst:.0} ms");
     {
         let cp = c.p();
-        eprintln!("[watch-party] carol nudges={} hard_seeks={} corrections={}", cp.nudges, cp.hard_seeks, cp.corrections);
+        eprintln!(
+            "[watch-party] carol nudges={} hard_seeks={} corrections={}",
+            cp.nudges, cp.hard_seeks, cp.corrections
+        );
     }
-    assert!(c.p().nudges > 0, "Carol's 260 ms late start should have been nudged");
-    assert_eq!(c.p().hard_seeks, 0, "small drift is corrected by rate nudges, never by seeking");
+    assert!(
+        c.p().nudges > 0,
+        "Carol's 260 ms late start should have been nudged"
+    );
+    assert_eq!(
+        c.p().hard_seeks,
+        0,
+        "small drift is corrected by rate nudges, never by seeking"
+    );
     let pos = a.position_now();
     assert!((7_000.0..12_000.0).contains(&pos), "playing position {pos}");
 
     // ---- Seek: everyone re-barriers at the new position, again gated on Carol ----
-    a.send(WatchPartyClientMessage::Seek { position_ms: 1_800_000 });
-    wait_until("seek barrier", 5_000, || all.iter().all(|c| c.p().state.as_ref().is_some_and(|s| s.barrier_epoch > epoch1))).await;
+    a.send(WatchPartyClientMessage::Seek {
+        position_ms: 1_800_000,
+    });
+    wait_until("seek barrier", 5_000, || {
+        all.iter().all(|c| {
+            c.p()
+                .state
+                .as_ref()
+                .is_some_and(|s| s.barrier_epoch > epoch1)
+        })
+    })
+    .await;
     wait_until("all playing after seek", 15_000, || {
         all.iter().all(|c| {
             let p = c.p();
-            p.playing && p.state.as_ref().is_some_and(|s| s.status == WatchPartyStatus::Playing && s.barrier_epoch > epoch1)
+            p.playing
+                && p.state.as_ref().is_some_and(|s| {
+                    s.status == WatchPartyStatus::Playing && s.barrier_epoch > epoch1
+                })
         })
     })
     .await;
@@ -551,7 +788,10 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     eprintln!("[watch-party] max spread after seek: {worst:.1} ms");
     assert!(worst < 300.0, "spread after seek was {worst:.0} ms");
     let pos = b.position_now();
-    assert!((1_804_000.0..1_810_000.0).contains(&pos), "post-seek position {pos}");
+    assert!(
+        (1_804_000.0..1_810_000.0).contains(&pos),
+        "post-seek position {pos}"
+    );
 
     // ---- A member jumps far ahead (e.g. a local glitch): the server orders a hard re-seek ----
     {
@@ -567,17 +807,44 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     assert!(worst < 300.0, "spread after hard seek was {worst:.0} ms");
 
     // ---- Open control: Bob pauses for everyone; paused positions agree exactly ----
-    a.send(WatchPartyClientMessage::SetControlMode { mode: WatchPartyControlMode::Open });
-    wait_until("open mode", 3_000, || b.p().state.as_ref().is_some_and(|s| s.control_mode == WatchPartyControlMode::Open)).await;
+    a.send(WatchPartyClientMessage::SetControlMode {
+        mode: WatchPartyControlMode::Open,
+    });
+    wait_until("open mode", 3_000, || {
+        b.p()
+            .state
+            .as_ref()
+            .is_some_and(|s| s.control_mode == WatchPartyControlMode::Open)
+    })
+    .await;
     b.send(WatchPartyClientMessage::Pause { position_ms: None });
-    wait_until("all paused", 3_000, || all.iter().all(|c| { let p = c.p(); !p.playing && p.state.as_ref().is_some_and(|s| s.status == WatchPartyStatus::Paused) })).await;
+    wait_until("all paused", 3_000, || {
+        all.iter().all(|c| {
+            let p = c.p();
+            !p.playing
+                && p.state
+                    .as_ref()
+                    .is_some_and(|s| s.status == WatchPartyStatus::Paused)
+        })
+    })
+    .await;
     assert!(spread(&all) < 1.0, "paused members show the same frame");
     let paused_at = a.position_now();
 
     // ---- Chat / reactions fan out to everyone ----
-    c.send(WatchPartyClientMessage::Chat { text: "  popcorn time  ".into() });
-    c.send(WatchPartyClientMessage::Reaction { emoji: "🍿".into() });
-    wait_until("chat delivered", 3_000, || all.iter().all(|cl| { let p = cl.p(); p.chats.iter().any(|t| t == "popcorn time") && p.chats.iter().any(|t| t == "🍿") })).await;
+    c.send(WatchPartyClientMessage::Chat {
+        text: "  popcorn time  ".into(),
+    });
+    c.send(WatchPartyClientMessage::Reaction {
+        emoji: "🍿".into()
+    });
+    wait_until("chat delivered", 3_000, || {
+        all.iter().all(|cl| {
+            let p = cl.p();
+            p.chats.iter().any(|t| t == "popcorn time") && p.chats.iter().any(|t| t == "🍿")
+        })
+    })
+    .await;
 
     // ---- Persistence & host hand-off ----
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -585,10 +852,17 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
     assert_eq!(row.status, "paused");
     assert!((row.position_ms as f64 - paused_at).abs() < 1.0);
     assert_eq!(row.control_mode, "open");
-    let chat_rows = wp_repo::recent_events(&pool, room.id, &["chat", "reaction"], 10).await.unwrap();
+    let chat_rows = wp_repo::recent_events(&pool, room.id, &["chat", "reaction"], 10)
+        .await
+        .unwrap();
     assert_eq!(chat_rows.len(), 2);
 
-    let left = http.post(format!("{base}/api/v1/watch-party/{}/leave", room.id)).bearer_auth(&alice.access_token).send().await.unwrap();
+    let left = http
+        .post(format!("{base}/api/v1/watch-party/{}/leave", room.id))
+        .bearer_auth(&alice.access_token)
+        .send()
+        .await
+        .unwrap();
     assert!(left.status().is_success());
     let after: WatchPartyRoomDto = http
         .get(format!("{base}/api/v1/watch-party/{}", room.id))
@@ -601,14 +875,40 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
         .json()
         .await
         .unwrap();
-    assert_eq!(after.state.host_user_id, bob.user.id, "hosting passes to the earliest remaining member");
+    assert_eq!(
+        after.state.host_user_id, bob.user.id,
+        "hosting passes to the earliest remaining member"
+    );
     assert_eq!(after.members.len(), 2);
-    let closed_by_member = http.delete(format!("{base}/api/v1/watch-party/{}", room.id)).bearer_auth(&carol.access_token).send().await.unwrap();
+    let closed_by_member = http
+        .delete(format!("{base}/api/v1/watch-party/{}", room.id))
+        .bearer_auth(&carol.access_token)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(closed_by_member.status(), reqwest::StatusCode::FORBIDDEN);
-    let closed = http.delete(format!("{base}/api/v1/watch-party/{}", room.id)).bearer_auth(&bob.access_token).send().await.unwrap();
+    let closed = http
+        .delete(format!("{base}/api/v1/watch-party/{}", room.id))
+        .bearer_auth(&bob.access_token)
+        .send()
+        .await
+        .unwrap();
     assert!(closed.status().is_success());
-    assert!(wp_repo::get_room(&pool, room.id).await.unwrap().unwrap().closed_at.is_some());
-    let rooms: Vec<WatchPartyRoomDto> = http.get(format!("{base}/api/v1/watch-party")).bearer_auth(&bob.access_token).send().await.unwrap().json().await.unwrap();
+    assert!(wp_repo::get_room(&pool, room.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .closed_at
+        .is_some());
+    let rooms: Vec<WatchPartyRoomDto> = http
+        .get(format!("{base}/api/v1/watch-party"))
+        .bearer_auth(&bob.access_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert!(rooms.iter().all(|r| r.id != room.id));
 
     handle.shutdown().await;

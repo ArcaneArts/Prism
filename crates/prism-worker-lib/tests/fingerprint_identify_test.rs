@@ -13,7 +13,9 @@ use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use prism_core::WorkerRuntimeConfig;
 use prism_media::acoustid::{chromaprint_file, decode_fingerprint, fingerprint_similarity};
-use prism_protocol::{AuthResponse, IdentifySuggestionsResponse, MediaItemDetailDto, PendingObjectDto};
+use prism_protocol::{
+    AuthResponse, IdentifySuggestionsResponse, MediaItemDetailDto, PendingObjectDto,
+};
 use prism_worker_lib::PrismWorkerHandle;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -26,14 +28,29 @@ struct Api {
 }
 
 impl Api {
-    async fn call(&self, method: Method, token: &str, path: &str, body: Option<Value>) -> reqwest::Response {
-        let mut req = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(token);
+    async fn call(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> reqwest::Response {
+        let mut req = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(token);
         if let Some(b) = body {
             req = req.json(&b);
         }
         req.send().await.unwrap()
     }
-    async fn ok<T: serde::de::DeserializeOwned>(&self, method: Method, token: &str, path: &str, body: Option<Value>) -> T {
+    async fn ok<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        token: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> T {
         let res = self.call(method, token, path, body).await;
         let status = res.status();
         let text = res.text().await.unwrap();
@@ -55,7 +72,10 @@ where
         if let Some(v) = f().await {
             return v;
         }
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -70,7 +90,12 @@ fn snapshot(root: &Path) -> Vec<(String, u64, u64, i64)> {
                 stack.push(p);
             } else {
                 let md = std::fs::metadata(&p).unwrap();
-                out.push((p.display().to_string(), md.ino(), md.len(), md.mtime() * 1_000_000_000 + md.mtime_nsec()));
+                out.push((
+                    p.display().to_string(),
+                    md.ino(),
+                    md.len(),
+                    md.mtime() * 1_000_000_000 + md.mtime_nsec(),
+                ));
             }
         }
     }
@@ -84,7 +109,11 @@ fn ffmpeg(args: &[&str]) {
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "ffmpeg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "ffmpeg {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// A 20 s H.264 "original" from a lavfi source, plus a silent-safe sine audio track.
@@ -92,9 +121,30 @@ fn make_original(path: &Path, source: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let sep = if source.contains('=') { ':' } else { '=' };
     ffmpeg(&[
-        "-f", "lavfi", "-i", &format!("{source}{sep}size=320x240:rate=25"), "-f", "lavfi", "-i", "sine=frequency=330:duration=20",
-        "-t", "20", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k",
-        "-shortest", path.to_str().unwrap(),
+        "-f",
+        "lavfi",
+        "-i",
+        &format!("{source}{sep}size=320x240:rate=25"),
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=330:duration=20",
+        "-t",
+        "20",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-shortest",
+        path.to_str().unwrap(),
     ]);
 }
 
@@ -102,14 +152,41 @@ fn make_original(path: &Path, source: &str) {
 fn reencode_video(src: &Path, dst: &Path) {
     std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
     ffmpeg(&[
-        "-i", src.to_str().unwrap(), "-vf", "scale=176:132", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
-        "-b:v", "150k", "-c:a", "libopus", "-b:a", "32k", "-map_metadata", "-1", dst.to_str().unwrap(),
+        "-i",
+        src.to_str().unwrap(),
+        "-vf",
+        "scale=176:132",
+        "-c:v",
+        "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "8",
+        "-b:v",
+        "150k",
+        "-c:a",
+        "libopus",
+        "-b:a",
+        "32k",
+        "-map_metadata",
+        "-1",
+        dst.to_str().unwrap(),
     ]);
 }
 
 fn melody(path: &Path) {
     let expr = "0.35*sin(2*PI*220*pow(2,mod(floor(t*3)*7,12)/12)*t)+0.25*sin(2*PI*330*pow(2,mod(floor(t*2)*5,12)/12)*t)";
-    ffmpeg(&["-f", "lavfi", "-i", &format!("aevalsrc='{expr}':s=44100:d=30"), "-ac", "2", "-c:a", "pcm_s16le", path.to_str().unwrap()]);
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        &format!("aevalsrc='{expr}':s=44100:d=30"),
+        "-ac",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        path.to_str().unwrap(),
+    ]);
 }
 
 fn tmdb_movie(id: i64) -> Option<Value> {
@@ -119,8 +196,10 @@ fn tmdb_movie(id: i64) -> Option<Value> {
         9103 => ("Copper Valley", 2021),
         _ => return None,
     };
-    Some(json!({"id": id, "title": title, "release_date": format!("{year}-05-01"), "overview": format!("{title} overview"),
-                "genres": [], "runtime": 1, "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "PG"}]}]}}))
+    Some(
+        json!({"id": id, "title": title, "release_date": format!("{year}-05-01"), "overview": format!("{title} overview"),
+                "genres": [], "runtime": 1, "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "PG"}]}]}}),
+    )
 }
 
 async fn start_mock_tmdb() -> String {
@@ -163,7 +242,10 @@ struct LookupForm {
 
 /// AcoustID mock: answers with the catalog recording only for a fingerprint that decodes and
 /// really matches the reference (and for the right API key).
-async fn start_mock_acoustid(reference: Vec<u32>, hits: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
+async fn start_mock_acoustid(
+    reference: Vec<u32>,
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new().route(
@@ -215,15 +297,37 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     reencode_video(&glacier, &media.join("Unsorted/VID_0042.webm"));
     // Copper Valley arrives later, together with its stubborn copy.
     let copper_original: PathBuf = originals.join("Copper Valley (2021).mp4");
-    make_original(&copper_original, "mandelbrot=start_x=-0.5:start_y=0.6:start_scale=2:end_scale=0.02");
+    make_original(
+        &copper_original,
+        "mandelbrot=start_x=-0.5:start_y=0.6:start_scale=2:end_scale=0.02",
+    );
     let wav = originals.join("song.wav");
     melody(&wav);
     std::fs::create_dir_all(media.join("Music")).unwrap();
-    ffmpeg(&["-i", wav.to_str().unwrap(), "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "96k", media.join("Music/track01.mp3").to_str().unwrap()]);
+    ffmpeg(&[
+        "-i",
+        wav.to_str().unwrap(),
+        "-map_metadata",
+        "-1",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "96k",
+        media.join("Music/track01.mp3").to_str().unwrap(),
+    ]);
     // Has a title tag but no artist: tagged music is never sent to AcoustID.
     ffmpeg(&[
-        "-f", "lavfi", "-i", "sine=frequency=523:duration=8", "-metadata", "title=Titled Song", "-c:a", "libmp3lame",
-        "-b:a", "64k", media.join("Music/titled.mp3").to_str().unwrap(),
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=523:duration=8",
+        "-metadata",
+        "title=Titled Song",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "64k",
+        media.join("Music/titled.mp3").to_str().unwrap(),
     ]);
 
     let reference = chromaprint_file(&wav).unwrap().raw;
@@ -245,7 +349,10 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     )
     .await
     .unwrap();
-    let api = Api { http: reqwest::Client::new(), base: format!("http://{}", handle.local_addr) };
+    let api = Api {
+        http: reqwest::Client::new(),
+        base: format!("http://{}", handle.local_addr),
+    };
     let admin: AuthResponse = api
         .http
         .post(format!("{}/api/v1/auth/bootstrap", api.base))
@@ -257,8 +364,13 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         .await
         .unwrap();
     let a = admin.access_token.clone();
-    api.ok::<Value>(Method::PUT, &a, "/api/v1/admin/settings/providers", Some(json!({"tmdb_configured": true, "tmdb_api_key": "mock"})))
-        .await;
+    api.ok::<Value>(
+        Method::PUT,
+        &a,
+        "/api/v1/admin/settings/providers",
+        Some(json!({"tmdb_configured": true, "tmdb_api_key": "mock"})),
+    )
+    .await;
     let bob_user: Value = api
         .ok(Method::POST, &a, "/api/v1/admin/users", Some(json!({"username": "bob", "display_name": "Bob", "password": "bob-password", "is_admin": false})))
         .await;
@@ -297,36 +409,89 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     let b = bob.access_token.clone();
 
     // ---- Off by default: ingestion runs, no fingerprinting happens -----------------------------
-    let pending: Vec<PendingObjectDto> = wait_for("VID_0042 uncategorized, 2 movies, track imported", 120, || async {
-        let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
-        let movies: Vec<Value> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=movie"), None).await;
-        let tracks: Vec<Value> = api.ok(Method::GET, &a, &format!("/api/v1/libraries/{lib_id}/items?kind=track"), None).await;
-        let vid_ready = pending_named(&p, "VID_0042.webm").is_some_and(|o| format!("{:?}", o.processing_state) == "Uncategorized");
-        (vid_ready && movies.len() == 2 && tracks.len() == 2).then_some(p)
-    })
+    let pending: Vec<PendingObjectDto> = wait_for(
+        "VID_0042 uncategorized, 2 movies, track imported",
+        120,
+        || async {
+            let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
+            let movies: Vec<Value> = api
+                .ok(
+                    Method::GET,
+                    &a,
+                    &format!("/api/v1/libraries/{lib_id}/items?kind=movie"),
+                    None,
+                )
+                .await;
+            let tracks: Vec<Value> = api
+                .ok(
+                    Method::GET,
+                    &a,
+                    &format!("/api/v1/libraries/{lib_id}/items?kind=track"),
+                    None,
+                )
+                .await;
+            let vid_ready = pending_named(&p, "VID_0042.webm")
+                .is_some_and(|o| format!("{:?}", o.processing_state) == "Uncategorized");
+            (vid_ready && movies.len() == 2 && tracks.len() == 2).then_some(p)
+        },
+    )
     .await;
-    assert!(pending_named(&pending, "track01.mp3").is_none(), "untagged music is not pending while AcoustID is off");
+    assert!(
+        pending_named(&pending, "track01.mp3").is_none(),
+        "untagged music is not pending while AcoustID is off"
+    );
     let vid = pending_named(&pending, "VID_0042.webm").unwrap().clone();
     assert_eq!(vid.suggestion_count, 0);
-    let settings: Value = api.ok(Method::GET, &a, "/api/v1/admin/settings/features", None).await;
+    let settings: Value = api
+        .ok(Method::GET, &a, "/api/v1/admin/settings/features", None)
+        .await;
     assert_eq!(settings["acoustid_enabled"], false);
     assert_eq!(settings["keyframe_hashing_enabled"], false);
     assert_eq!(settings["intro_detection_enabled"], true);
     tokio::time::sleep(Duration::from_secs(2)).await;
     let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
     assert!(
-        !jobs.iter().any(|j| matches!(j["job_type"].as_str(), Some("hash_keyframes" | "fingerprint_audio"))),
+        !jobs.iter().any(|j| matches!(
+            j["job_type"].as_str(),
+            Some("hash_keyframes" | "fingerprint_audio")
+        )),
         "no fingerprint jobs while the helpers are off"
     );
-    let s: IdentifySuggestionsResponse = api.ok(Method::GET, &a, &format!("/api/v1/pending/{}/suggestions", vid.source_object_id), None).await;
+    let s: IdentifySuggestionsResponse = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/pending/{}/suggestions", vid.source_object_id),
+            None,
+        )
+        .await;
     assert!(s.suggestions.is_empty() && !s.analysis_pending);
     assert_eq!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     // Admin-only settings.
-    assert_eq!(api.status(Method::GET, &b, "/api/v1/admin/settings/features", None).await, 403);
-    assert_eq!(api.status(Method::PUT, &b, "/api/v1/admin/settings/features", Some(json!({"keyframe_hashing_enabled": true}))).await, 403);
     assert_eq!(
-        api.status(Method::PUT, &a, "/api/v1/admin/settings/features", Some(json!({"acoustid_base_url": "not a url"}))).await,
+        api.status(Method::GET, &b, "/api/v1/admin/settings/features", None)
+            .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::PUT,
+            &b,
+            "/api/v1/admin/settings/features",
+            Some(json!({"keyframe_hashing_enabled": true}))
+        )
+        .await,
+        403
+    );
+    assert_eq!(
+        api.status(
+            Method::PUT,
+            &a,
+            "/api/v1/admin/settings/features",
+            Some(json!({"acoustid_base_url": "not a url"}))
+        )
+        .await,
         400
     );
 
@@ -341,24 +506,44 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         .await;
     assert_eq!(settings["acoustid_enabled"], true);
     assert_eq!(settings["keyframe_hashing_enabled"], true);
-    assert_eq!(settings["acoustid_api_key"], Value::Null, "the key is never echoed");
+    assert_eq!(
+        settings["acoustid_api_key"],
+        Value::Null,
+        "the key is never echoed"
+    );
     assert_eq!(settings["acoustid_key_configured"], true);
     assert_eq!(settings["acoustid_base_url"], acoustid.as_str());
 
     // Wait for every keyframe job (candidate and references) to settle, then read the result.
-    let vid_suggestions: IdentifySuggestionsResponse = wait_for("keyframe jobs done with a suggestion for VID_0042", 120, || async {
-        let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
-        let failed: Vec<&Value> = jobs.iter().filter(|j| j["job_type"] == "hash_keyframes" && j["state"] == "failed").collect();
-        assert!(failed.is_empty(), "keyframe jobs failed: {failed:?}");
-        let started = jobs.iter().any(|j| j["job_type"] == "hash_keyframes");
-        let busy = jobs.iter().any(|j| j["job_type"] == "hash_keyframes" && matches!(j["state"].as_str(), Some("queued" | "running")));
-        if !started || busy {
-            return None;
-        }
-        let s: IdentifySuggestionsResponse =
-            api.ok(Method::GET, &a, &format!("/api/v1/pending/{}/suggestions", vid.source_object_id), None).await;
-        (!s.suggestions.is_empty()).then_some(s)
-    })
+    let vid_suggestions: IdentifySuggestionsResponse = wait_for(
+        "keyframe jobs done with a suggestion for VID_0042",
+        120,
+        || async {
+            let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
+            let failed: Vec<&Value> = jobs
+                .iter()
+                .filter(|j| j["job_type"] == "hash_keyframes" && j["state"] == "failed")
+                .collect();
+            assert!(failed.is_empty(), "keyframe jobs failed: {failed:?}");
+            let started = jobs.iter().any(|j| j["job_type"] == "hash_keyframes");
+            let busy = jobs.iter().any(|j| {
+                j["job_type"] == "hash_keyframes"
+                    && matches!(j["state"].as_str(), Some("queued" | "running"))
+            });
+            if !started || busy {
+                return None;
+            }
+            let s: IdentifySuggestionsResponse = api
+                .ok(
+                    Method::GET,
+                    &a,
+                    &format!("/api/v1/pending/{}/suggestions", vid.source_object_id),
+                    None,
+                )
+                .await;
+            (!s.suggestions.is_empty()).then_some(s)
+        },
+    )
     .await;
     let top = &vid_suggestions.suggestions[0];
     assert_eq!(top.provider, "keyframe_hash");
@@ -366,65 +551,146 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     assert_eq!(top.title, "Glacier Run");
     assert_eq!(top.year, Some(2019));
     assert!(top.confidence >= 0.9, "confidence {}", top.confidence);
-    assert!(top.evidence.contains("keyframes within"), "{}", top.evidence);
     assert!(
-        vid_suggestions.suggestions.iter().all(|s| s.title != "Lantern Coast"),
+        top.evidence.contains("keyframes within"),
+        "{}",
+        top.evidence
+    );
+    assert!(
+        vid_suggestions
+            .suggestions
+            .iter()
+            .all(|s| s.title != "Lantern Coast"),
         "a different video must not be suggested: {:?}",
         vid_suggestions.suggestions
     );
 
     // Untagged music is flagged into Pending and looked up on AcoustID.
-    let track = wait_for("track01 in pending with an AcoustID suggestion", 120, || async {
-        let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
-        pending_named(&p, "track01.mp3").filter(|o| o.suggestion_count > 0).cloned()
-    })
+    let track = wait_for(
+        "track01 in pending with an AcoustID suggestion",
+        120,
+        || async {
+            let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
+            pending_named(&p, "track01.mp3")
+                .filter(|o| o.suggestion_count > 0)
+                .cloned()
+        },
+    )
     .await;
     wait_for("fingerprint_audio jobs done", 60, || async {
         let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
-        let audio: Vec<&Value> = jobs.iter().filter(|j| j["job_type"] == "fingerprint_audio").collect();
+        let audio: Vec<&Value> = jobs
+            .iter()
+            .filter(|j| j["job_type"] == "fingerprint_audio")
+            .collect();
         assert!(audio.iter().all(|j| j["state"] != "failed"), "{audio:?}");
         (audio.len() == 2 && audio.iter().all(|j| j["state"] == "succeeded")).then_some(())
     })
     .await;
     let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
-    assert!(pending_named(&p, "titled.mp3").is_none(), "a titled track is not stubborn");
-    let track_s: IdentifySuggestionsResponse =
-        api.ok(Method::GET, &a, &format!("/api/v1/pending/{}/suggestions", track.source_object_id), None).await;
+    assert!(
+        pending_named(&p, "titled.mp3").is_none(),
+        "a titled track is not stubborn"
+    );
+    let track_s: IdentifySuggestionsResponse = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/pending/{}/suggestions", track.source_object_id),
+            None,
+        )
+        .await;
     let rec = &track_s.suggestions[0];
-    assert_eq!((rec.provider.as_str(), rec.external_id.as_str(), rec.title.as_str()), ("acoustid", RECORDING_ID, "Glass Harbor"));
+    assert_eq!(
+        (
+            rec.provider.as_str(),
+            rec.external_id.as_str(),
+            rec.title.as_str()
+        ),
+        ("acoustid", RECORDING_ID, "Glass Harbor")
+    );
     assert_eq!(rec.detail.as_deref(), Some("The Tidelines — Low Water"));
     assert_eq!(rec.year, Some(2017));
     assert!(rec.evidence.starts_with("AcoustID score"));
     assert!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
     // Read-only users see suggestions but cannot apply them; restricted callers get 404.
-    let bob_view: IdentifySuggestionsResponse =
-        api.ok(Method::GET, &b, &format!("/api/v1/pending/{}/suggestions", track.source_object_id), None).await;
+    let bob_view: IdentifySuggestionsResponse = api
+        .ok(
+            Method::GET,
+            &b,
+            &format!("/api/v1/pending/{}/suggestions", track.source_object_id),
+            None,
+        )
+        .await;
     assert_eq!(bob_view.suggestions.len(), track_s.suggestions.len());
     assert_eq!(
-        api.status(Method::POST, &b, &format!("/api/v1/pending/{}/suggestions/{}/apply", track.source_object_id, rec.id), None).await,
+        api.status(
+            Method::POST,
+            &b,
+            &format!(
+                "/api/v1/pending/{}/suggestions/{}/apply",
+                track.source_object_id, rec.id
+            ),
+            None
+        )
+        .await,
         403
     );
     assert_eq!(
-        api.status(Method::POST, &a, &format!("/api/v1/pending/{}/suggestions/{}/apply", vid.source_object_id, rec.id), None).await,
+        api.status(
+            Method::POST,
+            &a,
+            &format!(
+                "/api/v1/pending/{}/suggestions/{}/apply",
+                vid.source_object_id, rec.id
+            ),
+            None
+        )
+        .await,
         404,
         "a suggestion only applies to its own object"
     );
 
     // ---- Apply both suggestions ------------------------------------------------------------------
     let applied: Value = api
-        .ok(Method::POST, &a, &format!("/api/v1/pending/{}/suggestions/{}/apply", vid.source_object_id, top.id), None)
+        .ok(
+            Method::POST,
+            &a,
+            &format!(
+                "/api/v1/pending/{}/suggestions/{}/apply",
+                vid.source_object_id, top.id
+            ),
+            None,
+        )
         .await;
     let vid_item = applied["item_ids"][0].as_str().unwrap().to_string();
-    let d: MediaItemDetailDto = api.ok(Method::GET, &a, &format!("/api/v1/items/{vid_item}"), None).await;
+    let d: MediaItemDetailDto = api
+        .ok(Method::GET, &a, &format!("/api/v1/items/{vid_item}"), None)
+        .await;
     assert_eq!(d.summary.title, "Glacier Run");
     assert_eq!(d.external_ids["tmdb"], "9101");
     assert_eq!(format!("{:?}", d.summary.identification_state), "Manual");
 
     let applied: Value = api
-        .ok(Method::POST, &a, &format!("/api/v1/pending/{}/suggestions/{}/apply", track.source_object_id, rec.id), None)
+        .ok(
+            Method::POST,
+            &a,
+            &format!(
+                "/api/v1/pending/{}/suggestions/{}/apply",
+                track.source_object_id, rec.id
+            ),
+            None,
+        )
         .await;
     let track_item = applied["item_ids"][0].as_str().unwrap().to_string();
-    let d: MediaItemDetailDto = api.ok(Method::GET, &a, &format!("/api/v1/items/{track_item}"), None).await;
+    let d: MediaItemDetailDto = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/items/{track_item}"),
+            None,
+        )
+        .await;
     assert_eq!(d.summary.title, "Glass Harbor");
     assert_eq!(d.external_ids["musicbrainz"], RECORDING_ID);
     let meta = d.track_meta.expect("track meta");
@@ -432,35 +698,87 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     assert_eq!(meta.album_name.as_deref(), Some("Low Water"));
 
     let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
-    assert!(pending_named(&p, "VID_0042.webm").is_none() && pending_named(&p, "track01.mp3").is_none(), "{p:?}");
-    let s: IdentifySuggestionsResponse = api.ok(Method::GET, &a, &format!("/api/v1/pending/{}/suggestions", vid.source_object_id), None).await;
-    assert!(s.suggestions.is_empty(), "suggestions are cleared once applied");
+    assert!(
+        pending_named(&p, "VID_0042.webm").is_none() && pending_named(&p, "track01.mp3").is_none(),
+        "{p:?}"
+    );
+    let s: IdentifySuggestionsResponse = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/pending/{}/suggestions", vid.source_object_id),
+            None,
+        )
+        .await;
+    assert!(
+        s.suggestions.is_empty(),
+        "suggestions are cleared once applied"
+    );
 
     // ---- New arrivals: a stubborn copy and its reference in the same scan (order-independent) ----
     reencode_video(&copper_original, &media.join("Unsorted/VID_0099.webm"));
     std::fs::create_dir_all(media.join("Movies/Copper Valley (2021)")).unwrap();
-    std::fs::copy(&copper_original, media.join("Movies/Copper Valley (2021)/Copper Valley (2021).mp4")).unwrap();
+    std::fs::copy(
+        &copper_original,
+        media.join("Movies/Copper Valley (2021)/Copper Valley (2021).mp4"),
+    )
+    .unwrap();
     let mut before = before;
     let mut added = snapshot(&media);
     added.retain(|e| e.0.contains("Copper Valley") || e.0.contains("VID_0099"));
     before.extend(added);
     before.sort();
-    let st = api.status(Method::POST, &a, &format!("/api/v1/admin/sources/{src_id}/scan"), None).await;
+    let st = api
+        .status(
+            Method::POST,
+            &a,
+            &format!("/api/v1/admin/sources/{src_id}/scan"),
+            None,
+        )
+        .await;
     assert!((200..300).contains(&st), "scan: {st}");
     let copper = wait_for("keyframe suggestion for VID_0099", 120, || async {
         let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
         let o = pending_named(&p, "VID_0099.webm")?.clone();
-        let s: IdentifySuggestionsResponse =
-            api.ok(Method::GET, &a, &format!("/api/v1/pending/{}/suggestions", o.source_object_id), None).await;
-        s.suggestions.iter().any(|x| x.external_id == "tmdb-9103").then_some(s)
+        let s: IdentifySuggestionsResponse = api
+            .ok(
+                Method::GET,
+                &a,
+                &format!("/api/v1/pending/{}/suggestions", o.source_object_id),
+                None,
+            )
+            .await;
+        s.suggestions
+            .iter()
+            .any(|x| x.external_id == "tmdb-9103")
+            .then_some(s)
     })
     .await;
-    assert!(copper.suggestions.iter().all(|x| x.title != "Glacier Run" && x.title != "Lantern Coast"), "{:?}", copper.suggestions);
+    assert!(
+        copper
+            .suggestions
+            .iter()
+            .all(|x| x.title != "Glacier Run" && x.title != "Lantern Coast"),
+        "{:?}",
+        copper.suggestions
+    );
 
     // Disabling a helper stops new analysis.
-    api.ok::<Value>(Method::PUT, &a, "/api/v1/admin/settings/features", Some(json!({"keyframe_hashing_enabled": false, "acoustid_enabled": false})))
+    api.ok::<Value>(
+        Method::PUT,
+        &a,
+        "/api/v1/admin/settings/features",
+        Some(json!({"keyframe_hashing_enabled": false, "acoustid_enabled": false})),
+    )
+    .await;
+    let queued: Value = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/admin/fingerprints/analyze",
+            Some(json!({})),
+        )
         .await;
-    let queued: Value = api.ok(Method::POST, &a, "/api/v1/admin/fingerprints/analyze", Some(json!({}))).await;
     assert_eq!(queued["queued"], 0);
 
     // ---- Non-destructive: fingerprinting / hashing never touched a source file -------------------

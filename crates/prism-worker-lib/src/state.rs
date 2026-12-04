@@ -42,7 +42,10 @@ pub struct WorkerState {
 }
 
 impl WorkerState {
-    pub async fn initialize(config: WorkerRuntimeConfig, setup_token: Option<String>) -> Result<Self> {
+    pub async fn initialize(
+        config: WorkerRuntimeConfig,
+        setup_token: Option<String>,
+    ) -> Result<Self> {
         std::fs::create_dir_all(&config.data_dir)
             .map_err(|e| PrismError::Internal(format!("failed to create data_dir: {e}")))?;
         let artifacts_dir = config
@@ -127,7 +130,9 @@ impl WorkerState {
     ) -> Result<S3Driver> {
         let conn = storage_repo::get_storage_connection(self.db.pool(), conn_id)
             .await?
-            .ok_or_else(|| PrismError::NotFound(format!("storage connection {conn_id} not found")))?;
+            .ok_or_else(|| {
+                PrismError::NotFound(format!("storage connection {conn_id} not found"))
+            })?;
         let creds_bytes = self.kek.unwrap(&conn.encrypted_credentials_blob)?;
         let credentials: S3Credentials = serde_json::from_slice(&creds_bytes)
             .map_err(|e| PrismError::Crypto(format!("invalid S3 credentials blob: {e}")))?;
@@ -143,19 +148,29 @@ impl WorkerState {
         }))
     }
 
-    pub async fn resolve_source_driver(&self, source: &storage_repo::SourceRow) -> Result<ResolvedDriver> {
+    pub async fn resolve_source_driver(
+        &self,
+        source: &storage_repo::SourceRow,
+    ) -> Result<ResolvedDriver> {
         match source.driver_kind.as_str() {
-            "local_fs" => Ok(ResolvedDriver::Local(LocalFsDriver::new(&source.root_path_or_prefix)?)),
+            "local_fs" => Ok(ResolvedDriver::Local(LocalFsDriver::new(
+                &source.root_path_or_prefix,
+            )?)),
             "s3" => {
                 let conn_id = source.storage_connection_id.ok_or_else(|| {
-                    PrismError::Internal(format!("S3 source {} missing storage_connection_id", source.id))
+                    PrismError::Internal(format!(
+                        "S3 source {} missing storage_connection_id",
+                        source.id
+                    ))
                 })?;
                 let driver = self
                     .resolve_s3_connection_driver(conn_id, &source.root_path_or_prefix)
                     .await?;
                 Ok(ResolvedDriver::S3(driver))
             }
-            other => Err(PrismError::Internal(format!("unsupported source driver_kind: {other}"))),
+            other => Err(PrismError::Internal(format!(
+                "unsupported source driver_kind: {other}"
+            ))),
         }
     }
 

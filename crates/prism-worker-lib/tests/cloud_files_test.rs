@@ -26,7 +26,11 @@ use serde_json::{json, Value};
 const CLOUD_MOVIES: [(&str, &str, i64); 3] = [
     ("Glacier Run (2019).mp4", "mandelbrot", 9101),
     ("Lantern Coast (2018).mp4", "testsrc2", 9102),
-    ("Copper Valley (2021).mp4", "mandelbrot=start_x=-0.5:start_y=0.6:start_scale=2:end_scale=0.02", 9103),
+    (
+        "Copper Valley (2021).mp4",
+        "mandelbrot=start_x=-0.5:start_y=0.6:start_scale=2:end_scale=0.02",
+        9103,
+    ),
 ];
 const LOCAL_MOVIE: &str = "Harbor Lights (2020).mp4";
 
@@ -36,15 +40,40 @@ fn ffmpeg(args: &[&str]) {
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "ffmpeg {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "ffmpeg {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn make_movie(path: &Path, source: &str) {
     let sep = if source.contains('=') { ':' } else { '=' };
     ffmpeg(&[
-        "-f", "lavfi", "-i", &format!("{source}{sep}size=320x240:rate=25"), "-f", "lavfi", "-i", "sine=frequency=330:duration=20",
-        "-t", "20", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k",
-        "-shortest", path.to_str().unwrap(),
+        "-f",
+        "lavfi",
+        "-i",
+        &format!("{source}{sep}size=320x240:rate=25"),
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=330:duration=20",
+        "-t",
+        "20",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-shortest",
+        path.to_str().unwrap(),
     ]);
 }
 
@@ -56,8 +85,10 @@ fn tmdb_movie(id: i64) -> Option<Value> {
         9104 => ("Harbor Lights", 2020),
         _ => return None,
     };
-    Some(json!({"id": id, "title": title, "release_date": format!("{year}-05-01"), "overview": format!("{title} overview"),
-                "genres": [], "runtime": 1, "release_dates": {"results": []}}))
+    Some(
+        json!({"id": id, "title": title, "release_date": format!("{year}-05-01"), "overview": format!("{title} overview"),
+                "genres": [], "runtime": 1, "release_dates": {"results": []}}),
+    )
 }
 
 async fn start_mock_tmdb() -> String {
@@ -116,11 +147,17 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
         eprintln!("skipped: set PRISM_TEST_CLOUD_DIR to a folder inside iCloud Drive (or another synced drive)");
         return;
     };
-    let root = Path::new(&cloud_root).join(format!(".prism-cloud-test-{}", uuid::Uuid::new_v4().simple()));
+    let root = Path::new(&cloud_root).join(format!(
+        ".prism-cloud-test-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     let _cleanup = RemoveOnDrop(root.clone());
     let movies = root.join("Movies");
     std::fs::create_dir_all(&movies).unwrap();
-    let cloud_files: Vec<PathBuf> = CLOUD_MOVIES.iter().map(|(name, _, _)| movies.join(name)).collect();
+    let cloud_files: Vec<PathBuf> = CLOUD_MOVIES
+        .iter()
+        .map(|(name, _, _)| movies.join(name))
+        .collect();
     for ((_, source, _), path) in CLOUD_MOVIES.iter().zip(&cloud_files) {
         make_movie(path, source);
     }
@@ -131,12 +168,20 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     for p in &cloud_files {
         while evict_blocking(p).is_err() || !is_cloud_placeholder(p) {
-            assert!(std::time::Instant::now() < deadline, "{} never uploaded / could not be evicted", p.display());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} never uploaded / could not be evicted",
+                p.display()
+            );
             std::thread::sleep(Duration::from_secs(1));
         }
     }
     assert!(!is_cloud_placeholder(&local_file));
-    let before: Vec<_> = cloud_files.iter().chain([&local_file]).map(|p| size_and_mtime(p)).collect();
+    let before: Vec<_> = cloud_files
+        .iter()
+        .chain([&local_file])
+        .map(|p| size_and_mtime(p))
+        .collect();
 
     let log = Arc::new(Mutex::new(DownloadLog::default()));
     let stop = Arc::new(AtomicBool::new(false));
@@ -187,7 +232,10 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
         .await
         .unwrap();
     let call = |method: reqwest::Method, path: &str, body: Value| {
-        http.request(method, format!("{base}{path}")).bearer_auth(&admin.access_token).json(&body).send()
+        http.request(method, format!("{base}{path}"))
+            .bearer_auth(&admin.access_token)
+            .json(&body)
+            .send()
     };
     let ok = |r: reqwest::Response| async move {
         let status = r.status();
@@ -195,9 +243,23 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
         assert!(status.is_success(), "{status} {text}");
         serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
     };
-    ok(call(reqwest::Method::PUT, "/api/v1/admin/settings/providers", json!({"tmdb_configured": true, "tmdb_api_key": "mock"})).await.unwrap()).await;
+    ok(call(
+        reqwest::Method::PUT,
+        "/api/v1/admin/settings/providers",
+        json!({"tmdb_configured": true, "tmdb_api_key": "mock"}),
+    )
+    .await
+    .unwrap())
+    .await;
     // Intro detection is on by default; keyframe hashing is opt-in. Both need the file contents.
-    ok(call(reqwest::Method::PUT, "/api/v1/admin/settings/features", json!({"keyframe_hashing_enabled": true})).await.unwrap()).await;
+    ok(call(
+        reqwest::Method::PUT,
+        "/api/v1/admin/settings/features",
+        json!({"keyframe_hashing_enabled": true}),
+    )
+    .await
+    .unwrap())
+    .await;
     let src = ok(call(reqwest::Method::POST, "/api/v1/admin/sources", json!({
         "name": "iCloud", "driver_kind": "local_fs", "storage_connection_id": null, "encrypt_s3": false,
         "s3_filename_mode": "plaintext", "root_path_or_prefix": root.to_str().unwrap(),
@@ -209,7 +271,14 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
         "default_upload_subpath": null,
         "sources": [{"source_id": src_id, "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": false}]
     })).await.unwrap()).await;
-    ok(call(reqwest::Method::POST, &format!("/api/v1/admin/sources/{src_id}/scan"), json!({})).await.unwrap()).await;
+    ok(call(
+        reqwest::Method::POST,
+        &format!("/api/v1/admin/sources/{src_id}/scan"),
+        json!({}),
+    )
+    .await
+    .unwrap())
+    .await;
 
     let pool = handle.state.db.pool().clone();
     let tmdb_ids = || async {
@@ -227,11 +296,20 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
     loop {
         let ids = tmdb_ids().await;
         if ids.len() >= 4 {
-            let local_now = cloud_files.iter().filter(|p| !is_cloud_placeholder(p)).count();
-            assert!(local_now <= 1, "identification must not download the files ({local_now} local)");
+            let local_now = cloud_files
+                .iter()
+                .filter(|p| !is_cloud_placeholder(p))
+                .count();
+            assert!(
+                local_now <= 1,
+                "identification must not download the files ({local_now} local)"
+            );
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "movies were not identified by filename: {ids:?}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "movies were not identified by filename: {ids:?}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(tmdb_ids().await, ["9101", "9102", "9103", "9104"]);
@@ -239,22 +317,30 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
     // 2. The cloud lane drains: every file probed, intro prints and keyframe hashes cached.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
     loop {
-        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE state IN ('queued', 'running')")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let probed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE video_codec IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let open: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE state IN ('queued', 'running')")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let probed: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE video_codec IS NOT NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         if open == 0 && probed == 4 {
             break;
         }
-        assert!(tokio::time::Instant::now() < deadline, "cloud lane did not finish: {open} open jobs, {probed}/4 probed");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "cloud lane did not finish: {open} open jobs, {probed}/4 probed"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     let failed: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT job_type, error_message FROM jobs WHERE state = 'failed'").fetch_all(&pool).await.unwrap();
+        sqlx::query_as("SELECT job_type, error_message FROM jobs WHERE state = 'failed'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     assert!(failed.is_empty(), "failed jobs: {failed:?}");
     let cached = |kind: &'static str| {
         let pool = pool.clone();
@@ -269,10 +355,22 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
             .unwrap()
         }
     };
-    let mut all_names: Vec<&str> = CLOUD_MOVIES.iter().map(|(n, _, _)| *n).chain([LOCAL_MOVIE]).collect();
+    let mut all_names: Vec<&str> = CLOUD_MOVIES
+        .iter()
+        .map(|(n, _, _)| *n)
+        .chain([LOCAL_MOVIE])
+        .collect();
     all_names.sort();
-    assert_eq!(cached("intro_audio").await, all_names, "intro prints + chapters cached for every movie");
-    assert_eq!(cached("keyframe_phash").await, all_names, "keyframe hashes for every movie");
+    assert_eq!(
+        cached("intro_audio").await,
+        all_names,
+        "intro prints + chapters cached for every movie"
+    );
+    assert_eq!(
+        cached("keyframe_phash").await,
+        all_names,
+        "keyframe hashes for every movie"
+    );
 
     stop.store(true, Ordering::SeqCst);
     sampler.join().unwrap();
@@ -281,32 +379,79 @@ async fn cloud_only_files_are_cataloged_without_download_then_analyzed_one_at_a_
         (l.max_local_at_once, l.downloads.clone())
     };
     println!("downloads: {downloads:?}, max local at once: {max_local_at_once}");
-    assert_eq!(max_local_at_once, 1, "cloud files must be downloaded one at a time");
+    assert_eq!(
+        max_local_at_once, 1,
+        "cloud files must be downloaded one at a time"
+    );
     for p in &cloud_files {
-        assert_eq!(downloads.get(p), Some(&1), "{} should be downloaded exactly once", p.display());
-        assert!(is_cloud_placeholder(p), "{} should be cloud-only again", p.display());
+        assert_eq!(
+            downloads.get(p),
+            Some(&1),
+            "{} should be downloaded exactly once",
+            p.display()
+        );
+        assert!(
+            is_cloud_placeholder(p),
+            "{} should be cloud-only again",
+            p.display()
+        );
     }
-    assert!(!is_cloud_placeholder(&local_file), "an already-downloaded file is never evicted");
+    assert!(
+        !is_cloud_placeholder(&local_file),
+        "an already-downloaded file is never evicted"
+    );
     // Prism never writes to the files. (iCloud itself hands back the modification time with
     // sub-microsecond jitter after a download + eviction, so times are compared to 1 ms.)
-    let after: Vec<_> = cloud_files.iter().chain([&local_file]).map(|p| size_and_mtime(p)).collect();
-    for (p, ((len_a, t_a), (len_b, t_b))) in cloud_files.iter().chain([&local_file]).zip(before.iter().zip(&after)) {
-        let drift = t_a.duration_since(*t_b).or_else(|_| t_b.duration_since(*t_a)).unwrap();
-        assert!(len_a == len_b && drift < Duration::from_millis(1), "{} changed: {drift:?}", p.display());
+    let after: Vec<_> = cloud_files
+        .iter()
+        .chain([&local_file])
+        .map(|p| size_and_mtime(p))
+        .collect();
+    for (p, ((len_a, t_a), (len_b, t_b))) in cloud_files
+        .iter()
+        .chain([&local_file])
+        .zip(before.iter().zip(&after))
+    {
+        let drift = t_a
+            .duration_since(*t_b)
+            .or_else(|_| t_b.duration_since(*t_a))
+            .unwrap();
+        assert!(
+            len_a == len_b && drift < Duration::from_millis(1),
+            "{} changed: {drift:?}",
+            p.display()
+        );
     }
 
     // 3. A rescan sees the same files: nothing is re-queued and nothing is downloaded again.
     let analysis_jobs = || async {
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE job_type <> 'scan_source'").fetch_one(&pool).await.unwrap()
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM jobs WHERE job_type <> 'scan_source'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
     };
     let jobs_before = analysis_jobs().await;
-    ok(call(reqwest::Method::POST, &format!("/api/v1/admin/sources/{src_id}/scan"), json!({})).await.unwrap()).await;
+    ok(call(
+        reqwest::Method::POST,
+        &format!("/api/v1/admin/sources/{src_id}/scan"),
+        json!({}),
+    )
+    .await
+    .unwrap())
+    .await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < deadline {
-        assert!(cloud_files.iter().all(|p| is_cloud_placeholder(p)), "a rescan must not download anything");
+        assert!(
+            cloud_files.iter().all(|p| is_cloud_placeholder(p)),
+            "a rescan must not download anything"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(analysis_jobs().await, jobs_before, "a rescan of unchanged files queues no work");
+    assert_eq!(
+        analysis_jobs().await,
+        jobs_before,
+        "a rescan of unchanged files queues no work"
+    );
 
     handle.shutdown().await;
 }

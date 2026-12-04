@@ -8,7 +8,10 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "prism-worker", about = "Prism standalone pure-Rust media worker")]
+#[command(
+    name = "prism-worker",
+    about = "Prism standalone pure-Rust media worker"
+)]
 struct Args {
     #[arg(long, env = "PRISM_BIND_ADDR", default_value = "127.0.0.1:8420")]
     bind: SocketAddr,
@@ -32,7 +35,9 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
         .init();
 
     let args = Args::parse();

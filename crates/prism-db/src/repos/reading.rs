@@ -199,7 +199,12 @@ pub async fn list_all_annotations(pool: &PgPool, user_id: Uuid) -> Result<Vec<An
 const SHELF_SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, b.sort_order, b.created_at, b.updated_at,
     (SELECT COUNT(*) FROM bookshelf_items bi WHERE bi.bookshelf_id = b.id) AS item_count FROM bookshelves b";
 
-pub async fn create_bookshelf(pool: &PgPool, user_id: Uuid, name: &str, description: Option<&str>) -> Result<BookshelfRow> {
+pub async fn create_bookshelf(
+    pool: &PgPool,
+    user_id: Uuid,
+    name: &str,
+    description: Option<&str>,
+) -> Result<BookshelfRow> {
     let id = prism_core::new_id();
     sqlx::query(
         "INSERT INTO bookshelves (id, user_id, name, description, sort_order)
@@ -212,17 +217,26 @@ pub async fn create_bookshelf(pool: &PgPool, user_id: Uuid, name: &str, descript
     .execute(pool)
     .await
     .map_err(db_err("create_bookshelf"))?;
-    get_bookshelf(pool, id).await?.ok_or_else(|| PrismError::Database("bookshelf vanished".into()))
+    get_bookshelf(pool, id)
+        .await?
+        .ok_or_else(|| PrismError::Database("bookshelf vanished".into()))
 }
 
-pub async fn rename_bookshelf(pool: &PgPool, shelf_id: Uuid, name: &str, description: Option<&str>) -> Result<()> {
-    sqlx::query("UPDATE bookshelves SET name = $2, description = $3, updated_at = NOW() WHERE id = $1")
-        .bind(shelf_id)
-        .bind(name.trim())
-        .bind(description)
-        .execute(pool)
-        .await
-        .map_err(db_err("rename_bookshelf"))?;
+pub async fn rename_bookshelf(
+    pool: &PgPool,
+    shelf_id: Uuid,
+    name: &str,
+    description: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE bookshelves SET name = $2, description = $3, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(shelf_id)
+    .bind(name.trim())
+    .bind(description)
+    .execute(pool)
+    .await
+    .map_err(db_err("rename_bookshelf"))?;
     Ok(())
 }
 
@@ -235,11 +249,13 @@ pub async fn get_bookshelf(pool: &PgPool, shelf_id: Uuid) -> Result<Option<Books
 }
 
 pub async fn list_bookshelves(pool: &PgPool, user_id: Uuid) -> Result<Vec<BookshelfRow>> {
-    sqlx::query_as::<_, BookshelfRow>(&format!("{SHELF_SELECT} WHERE b.user_id = $1 ORDER BY b.sort_order, b.name"))
-        .bind(user_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db_err("list_bookshelves"))
+    sqlx::query_as::<_, BookshelfRow>(&format!(
+        "{SHELF_SELECT} WHERE b.user_id = $1 ORDER BY b.sort_order, b.name"
+    ))
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list_bookshelves"))
 }
 
 pub async fn delete_bookshelf(pool: &PgPool, shelf_id: Uuid) -> Result<()> {
@@ -276,16 +292,24 @@ pub async fn remove_from_bookshelf(pool: &PgPool, shelf_id: Uuid, item_id: Uuid)
 }
 
 pub async fn list_bookshelf_item_ids(pool: &PgPool, shelf_id: Uuid) -> Result<Vec<Uuid>> {
-    sqlx::query_scalar("SELECT item_id FROM bookshelf_items WHERE bookshelf_id = $1 ORDER BY position, added_at")
-        .bind(shelf_id)
-        .fetch_all(pool)
-        .await
-        .map_err(db_err("list_bookshelf_item_ids"))
+    sqlx::query_scalar(
+        "SELECT item_id FROM bookshelf_items WHERE bookshelf_id = $1 ORDER BY position, added_at",
+    )
+    .bind(shelf_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list_bookshelf_item_ids"))
 }
 
 // ---- Reading goals -----------------------------------------------------------------------------
 
-pub async fn upsert_goal(pool: &PgPool, user_id: Uuid, metric: &str, period: &str, target: i32) -> Result<ReadingGoalRow> {
+pub async fn upsert_goal(
+    pool: &PgPool,
+    user_id: Uuid,
+    metric: &str,
+    period: &str,
+    target: i32,
+) -> Result<ReadingGoalRow> {
     sqlx::query_as::<_, ReadingGoalRow>(
         "INSERT INTO reading_goals (id, user_id, metric, period, target) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (user_id, metric, period) DO UPDATE SET target = EXCLUDED.target, updated_at = NOW()
@@ -324,7 +348,12 @@ pub async fn delete_goal(pool: &PgPool, user_id: Uuid, goal_id: Uuid) -> Result<
 
 /// Progress for a goal over its current period window, computed from play history (reading
 /// sessions log pages & minutes; finishing a book logs a completion).
-pub async fn goal_progress(pool: &PgPool, user_id: Uuid, metric: &str, period: &str) -> Result<(i64, DateTime<Utc>)> {
+pub async fn goal_progress(
+    pool: &PgPool,
+    user_id: Uuid,
+    metric: &str,
+    period: &str,
+) -> Result<(i64, DateTime<Utc>)> {
     let since: DateTime<Utc> = sqlx::query_scalar("SELECT date_trunc($1, NOW())")
         .bind(period)
         .fetch_one(pool)
@@ -356,7 +385,11 @@ pub async fn goal_progress(pool: &PgPool, user_id: Uuid, metric: &str, period: &
 
 /// Per-series completion for ebooks and audiobooks the user can access, plus the next unfinished
 /// entry (lowest series index not completed).
-pub async fn series_progress(pool: &PgPool, user_id: Uuid, library_ids: &[Uuid]) -> Result<Vec<SeriesProgressRow>> {
+pub async fn series_progress(
+    pool: &PgPool,
+    user_id: Uuid,
+    library_ids: &[Uuid],
+) -> Result<Vec<SeriesProgressRow>> {
     sqlx::query_as::<_, SeriesProgressRow>(
         "WITH entries AS (
             SELECT e.series_name, 'ebook' AS kind, e.series_index, i.id, i.title, i.sort_title

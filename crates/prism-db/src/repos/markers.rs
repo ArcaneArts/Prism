@@ -67,13 +67,15 @@ pub async fn upsert_marker(
 }
 
 pub async fn delete_markers(pool: &PgPool, item_id: Uuid, source: Option<&str>) -> Result<u64> {
-    sqlx::query("DELETE FROM media_markers WHERE item_id = $1 AND ($2::text IS NULL OR source = $2)")
-        .bind(item_id)
-        .bind(source)
-        .execute(pool)
-        .await
-        .map(|r| r.rows_affected())
-        .map_err(db_err("delete_markers"))
+    sqlx::query(
+        "DELETE FROM media_markers WHERE item_id = $1 AND ($2::text IS NULL OR source = $2)",
+    )
+    .bind(item_id)
+    .bind(source)
+    .execute(pool)
+    .await
+    .map(|r| r.rows_affected())
+    .map_err(db_err("delete_markers"))
 }
 
 /// Effective markers for an item: one per type, preferring manual > chapter > fingerprint.

@@ -287,7 +287,11 @@ pub async fn get_user_preferences(pool: &PgPool, user_id: Uuid) -> Result<serde_
 }
 
 /// Shallow-merges `patch` into the user's preferences document.
-pub async fn merge_user_preferences(pool: &PgPool, user_id: Uuid, patch: &serde_json::Value) -> Result<serde_json::Value> {
+pub async fn merge_user_preferences(
+    pool: &PgPool,
+    user_id: Uuid,
+    patch: &serde_json::Value,
+) -> Result<serde_json::Value> {
     sqlx::query_scalar::<_, serde_json::Value>(
         "UPDATE users SET preferences = preferences || $2, updated_at = NOW() WHERE id = $1 RETURNING preferences",
     )

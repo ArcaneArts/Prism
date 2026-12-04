@@ -35,11 +35,7 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
 
     for obj in &objects {
         let rel_str = obj.relative_path.as_str();
-        let filename = obj
-            .relative_path
-            .file_name()
-            .unwrap_or(rel_str)
-            .to_string();
+        let filename = obj.relative_path.file_name().unwrap_or(rel_str).to_string();
         let detected_kind = obj
             .relative_path
             .extension()
@@ -81,12 +77,9 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
             DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
         ) {
             for lib in &attached_libs {
-                let _ = catalog_repo::ensure_pending_item_for_object(
-                    state.db.pool(),
-                    lib.id,
-                    &so_row,
-                )
-                .await?;
+                let _ =
+                    catalog_repo::ensure_pending_item_for_object(state.db.pool(), lib.id, &so_row)
+                        .await?;
             }
 
             if is_new_or_changed {

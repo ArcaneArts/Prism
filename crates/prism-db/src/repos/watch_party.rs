@@ -51,9 +51,11 @@ pub struct WatchPartyEventRow {
     pub created_at: DateTime<Utc>,
 }
 
-const ROOM_COLS: &str = "id, invite_code, name, host_user_id, host_profile_id, item_id, media_file_id, control_mode, \
+const ROOM_COLS: &str =
+    "id, invite_code, name, host_user_id, host_profile_id, item_id, media_file_id, control_mode, \
     status, position_ms, playback_rate, state_version, created_at, updated_at, closed_at";
-const MEMBER_COLS: &str = "room_id, user_id, profile_id, display_name, role, joined_at, last_seen_at, left_at";
+const MEMBER_COLS: &str =
+    "room_id, user_id, profile_id, display_name, role, joined_at, last_seen_at, left_at";
 
 #[allow(clippy::too_many_arguments)]
 pub async fn create_room(
@@ -98,14 +100,19 @@ pub async fn create_room(
 }
 
 pub async fn get_room(pool: &PgPool, room_id: Uuid) -> Result<Option<WatchPartyRoomRow>> {
-    sqlx::query_as::<_, WatchPartyRoomRow>(&format!("SELECT {ROOM_COLS} FROM watch_party_rooms WHERE id = $1"))
-        .bind(room_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err("get_room"))
+    sqlx::query_as::<_, WatchPartyRoomRow>(&format!(
+        "SELECT {ROOM_COLS} FROM watch_party_rooms WHERE id = $1"
+    ))
+    .bind(room_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("get_room"))
 }
 
-pub async fn get_room_by_code(pool: &PgPool, invite_code: &str) -> Result<Option<WatchPartyRoomRow>> {
+pub async fn get_room_by_code(
+    pool: &PgPool,
+    invite_code: &str,
+) -> Result<Option<WatchPartyRoomRow>> {
     sqlx::query_as::<_, WatchPartyRoomRow>(&format!(
         "SELECT {ROOM_COLS} FROM watch_party_rooms WHERE UPPER(invite_code) = UPPER($1)"
     ))
@@ -157,26 +164,34 @@ pub async fn upsert_member(
 }
 
 pub async fn mark_member_left(pool: &PgPool, room_id: Uuid, user_id: Uuid) -> Result<()> {
-    sqlx::query("UPDATE watch_party_members SET left_at = NOW() WHERE room_id = $1 AND user_id = $2")
-        .bind(room_id)
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .map_err(db_err("mark_member_left"))?;
+    sqlx::query(
+        "UPDATE watch_party_members SET left_at = NOW() WHERE room_id = $1 AND user_id = $2",
+    )
+    .bind(room_id)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .map_err(db_err("mark_member_left"))?;
     Ok(())
 }
 
 pub async fn touch_member(pool: &PgPool, room_id: Uuid, user_id: Uuid) -> Result<()> {
-    sqlx::query("UPDATE watch_party_members SET last_seen_at = NOW() WHERE room_id = $1 AND user_id = $2")
-        .bind(room_id)
-        .bind(user_id)
-        .execute(pool)
-        .await
-        .map_err(db_err("touch_member"))?;
+    sqlx::query(
+        "UPDATE watch_party_members SET last_seen_at = NOW() WHERE room_id = $1 AND user_id = $2",
+    )
+    .bind(room_id)
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .map_err(db_err("touch_member"))?;
     Ok(())
 }
 
-pub async fn list_members(pool: &PgPool, room_id: Uuid, active_only: bool) -> Result<Vec<WatchPartyMemberRow>> {
+pub async fn list_members(
+    pool: &PgPool,
+    room_id: Uuid,
+    active_only: bool,
+) -> Result<Vec<WatchPartyMemberRow>> {
     sqlx::query_as::<_, WatchPartyMemberRow>(&format!(
         "SELECT {MEMBER_COLS} FROM watch_party_members
          WHERE room_id = $1 AND ($2 = FALSE OR left_at IS NULL)
@@ -284,7 +299,12 @@ pub async fn append_event(
 }
 
 /// Most recent events of the given types (e.g. `["chat", "reaction"]`), oldest first.
-pub async fn recent_events(pool: &PgPool, room_id: Uuid, event_types: &[&str], limit: i64) -> Result<Vec<WatchPartyEventRow>> {
+pub async fn recent_events(
+    pool: &PgPool,
+    room_id: Uuid,
+    event_types: &[&str],
+    limit: i64,
+) -> Result<Vec<WatchPartyEventRow>> {
     let types: Vec<String> = event_types.iter().map(|s| s.to_string()).collect();
     let mut rows = sqlx::query_as::<_, WatchPartyEventRow>(
         "SELECT id, room_id, user_id, event_type, position_ms, payload, created_at

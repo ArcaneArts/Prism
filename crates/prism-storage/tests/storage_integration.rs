@@ -120,8 +120,15 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
     assert_ne!(&raw_s3_bytes[64..128], &plaintext[0..64]);
 
     // Prefix isolation: tv_s3 sees 0 objects, movies_s3 & movies_s3_mirror both see 1 object!
-    assert!(tv_s3.list_prefix(&RelPath::root()).await.unwrap().is_empty());
-    assert_eq!(movies_s3.list_prefix(&RelPath::root()).await.unwrap().len(), 1);
+    assert!(tv_s3
+        .list_prefix(&RelPath::root())
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        movies_s3.list_prefix(&RelPath::root()).await.unwrap().len(),
+        1
+    );
     assert_eq!(
         movies_s3_mirror
             .list_prefix(&RelPath::root())
@@ -263,7 +270,10 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
         )
         .await
         .unwrap();
-    assert_eq!(mp_meta.size_bytes, (part1_data.len() + part2_data.len()) as u64);
+    assert_eq!(
+        mp_meta.size_bytes,
+        (part1_data.len() + part2_data.len()) as u64
+    );
 
     // Cleanup objects
     movies_s3.delete(&obj_key).await.unwrap();

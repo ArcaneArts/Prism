@@ -303,9 +303,17 @@ pub struct PdfRectDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AnnotationLocatorDto {
-    EpubCfi { cfi_range: String },
-    PdfPage { page_number: i32, rects: Vec<PdfRectDto> },
-    AudioTime { position_ms: i64, end_position_ms: Option<i64> },
+    EpubCfi {
+        cfi_range: String,
+    },
+    PdfPage {
+        page_number: i32,
+        rects: Vec<PdfRectDto>,
+    },
+    AudioTime {
+        position_ms: i64,
+        end_position_ms: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

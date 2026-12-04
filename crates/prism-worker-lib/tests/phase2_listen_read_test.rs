@@ -26,8 +26,8 @@ use prism_worker_lib::PrismWorkerHandle;
 #[tokio::test]
 async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
     let media_dir = tempfile::tempdir().unwrap();
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/generate_fixtures.sh");
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/generate_fixtures.sh");
     let status = Command::new("bash")
         .arg(&script)
         .arg(media_dir.path())
@@ -36,11 +36,17 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
     assert!(status.success());
 
     // Record original sizes/paths of multi-file audiobook & ebooks to assert zero file moving!
-    let ab_part1 = media_dir.path().join("Audiobooks/The Time Machine/01 - Chapter 1.mp3");
-    let ab_part2 = media_dir.path().join("Audiobooks/The Time Machine/02 - Chapter 2.mp3");
+    let ab_part1 = media_dir
+        .path()
+        .join("Audiobooks/The Time Machine/01 - Chapter 1.mp3");
+    let ab_part2 = media_dir
+        .path()
+        .join("Audiobooks/The Time Machine/02 - Chapter 2.mp3");
     let epub_path = media_dir.path().join("Books/A Tale of Prism.epub");
     let pdf_path = media_dir.path().join("Books/Sample Guide.pdf");
-    let flac_path = media_dir.path().join("Music/Public Domain/02 - Moonlight Sonata.flac");
+    let flac_path = media_dir
+        .path()
+        .join("Music/Public Domain/02 - Moonlight Sonata.flac");
     assert!(ab_part1.exists() && ab_part2.exists() && epub_path.exists() && pdf_path.exists());
 
     // Start deterministic mock MusicBrainz + OpenLibrary server
@@ -262,7 +268,11 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         .unwrap();
     let tm = moonlight_detail.track_meta.expect("track_meta populated");
     assert!(tm.replaygain_track_db.is_some());
-    assert!(tm.lyrics_lrc.as_deref().unwrap_or("").contains("Adagio sostenuto"));
+    assert!(tm
+        .lyrics_lrc
+        .as_deref()
+        .unwrap_or("")
+        .contains("Adagio sostenuto"));
 
     // Verify Multi-file Folder Audiobook merged into 1 item with 2 virtual chapters & untouched files!
     let time_machine = listen_home
@@ -279,9 +289,20 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         .json()
         .await
         .unwrap();
-    assert_eq!(ab_detail.chapters.len(), 2, "multi-file audiobook must have 2 virtual chapters");
-    assert_eq!(ab_detail.files.len(), 2, "multi-file audiobook must attach both files");
-    assert_eq!(ab_detail.audiobook_meta.as_ref().unwrap().author.as_deref(), Some("H. G. Wells"));
+    assert_eq!(
+        ab_detail.chapters.len(),
+        2,
+        "multi-file audiobook must have 2 virtual chapters"
+    );
+    assert_eq!(
+        ab_detail.files.len(),
+        2,
+        "multi-file audiobook must attach both files"
+    );
+    assert_eq!(
+        ab_detail.audiobook_meta.as_ref().unwrap().author.as_deref(),
+        Some("H. G. Wells")
+    );
     assert!(ab_part1.exists() && ab_part2.exists(), "zero files moved!");
 
     // Verify Video Podcast routed to Watch, Audio Podcast routed to Listen
@@ -407,10 +428,10 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
 
     // 4. Optional Docker MinIO Direct Encrypted S3 check for FLAC, EPUB 3, and progressive byte-range PDF!
     if let Ok(minio_ep) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
-        let minio_access = std::env::var("PRISM_TEST_MINIO_ACCESS_KEY")
-            .unwrap_or_else(|_| "minioadmin".into());
-        let minio_secret = std::env::var("PRISM_TEST_MINIO_SECRET_KEY")
-            .unwrap_or_else(|_| "minioadmin".into());
+        let minio_access =
+            std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
+        let minio_secret =
+            std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
         let bucket = format!("prism-p2-{}", prism_core::new_id());
         let s3_setup = prism_storage::S3Driver::new(prism_storage::S3Config {
             endpoint_url: Some(minio_ep.clone()),
@@ -497,9 +518,19 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
             .unwrap();
 
         for (file_path, rel_name, kind, title) in [
-            (&flac_path, "Moonlight.flac", ItemKind::Track, "Moonlight Sonata"),
+            (
+                &flac_path,
+                "Moonlight.flac",
+                ItemKind::Track,
+                "Moonlight Sonata",
+            ),
             (&epub_path, "Prism.epub", ItemKind::Ebook, "A Tale of Prism"),
-            (&pdf_path, "Sample.pdf", ItemKind::Ebook, "Prism Sample Guide"),
+            (
+                &pdf_path,
+                "Sample.pdf",
+                ItemKind::Ebook,
+                "Prism Sample Guide",
+            ),
         ] {
             let plaintext = std::fs::read(file_path).unwrap();
             let up: UploadSessionResponse = http
@@ -532,13 +563,24 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                 .unwrap();
             assert!(up.direct_s3_multipart);
             let enc = up.encryption.expect("per-file AES-256-GCM params");
-            let key: [u8; 32] = STANDARD.decode(&enc.file_key_b64).unwrap().try_into().unwrap();
-            let salt: [u8; 32] = STANDARD.decode(&enc.file_salt_b64).unwrap().try_into().unwrap();
+            let key: [u8; 32] = STANDARD
+                .decode(&enc.file_key_b64)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let salt: [u8; 32] = STANDARD
+                .decode(&enc.file_salt_b64)
+                .unwrap()
+                .try_into()
+                .unwrap();
             let fk = PrismCryptFileKey::from_parts(key, salt, enc.chunk_size_bytes).unwrap();
             let ciphertext = encrypt_all(&fk, &plaintext).unwrap();
 
             let presigned: PresignUploadPartResponse = http
-                .get(format!("{base}/api/v1/uploads/{}/parts/1/presign", up.upload_id))
+                .get(format!(
+                    "{base}/api/v1/uploads/{}/parts/1/presign",
+                    up.upload_id
+                ))
                 .bearer_auth(&admin.access_token)
                 .send()
                 .await
@@ -590,8 +632,19 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                     subtitle_stream_index: None,
                     capabilities: ClientCapabilitiesDto {
                         video_codecs: vec!["h264".into()],
-                        audio_codecs: vec!["flac".into(), "aac".into(), "mp3".into(), "opus".into()],
-                        containers: vec!["mp4".into(), "flac".into(), "mp3".into(), "epub".into(), "pdf".into()],
+                        audio_codecs: vec![
+                            "flac".into(),
+                            "aac".into(),
+                            "mp3".into(),
+                            "opus".into(),
+                        ],
+                        containers: vec![
+                            "mp4".into(),
+                            "flac".into(),
+                            "mp3".into(),
+                            "epub".into(),
+                            "pdf".into(),
+                        ],
                         supports_s3_direct_decrypt: true,
                         max_bitrate_bps: None,
                     },
@@ -625,7 +678,10 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                 .await
                 .unwrap();
             let decrypted = decrypt_all(&fk, &direct_bytes).unwrap();
-            assert_eq!(decrypted, plaintext, "direct MinIO AES-256-GCM decrypt mismatch for {rel_name}");
+            assert_eq!(
+                decrypted, plaintext,
+                "direct MinIO AES-256-GCM decrypt mismatch for {rel_name}"
+            );
 
             // For PDF: also prove progressive byte-range decryption directly from MinIO!
             if rel_name.ends_with(".pdf") {

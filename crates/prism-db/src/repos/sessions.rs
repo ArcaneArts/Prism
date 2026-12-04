@@ -1,6 +1,8 @@
 use chrono::{DateTime, Duration, Utc};
 use prism_core::{Platform, PrismError, Result};
-use prism_crypto::{generate_opaque_token, generate_relay_linkage_key, hash_token, RelayLinkageMaterial};
+use prism_crypto::{
+    generate_opaque_token, generate_relay_linkage_key, hash_token, RelayLinkageMaterial,
+};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -136,7 +138,9 @@ pub async fn rotate_refresh_token(
     }
 
     if existing.revoked_at.is_some() || existing.expires_at < Utc::now() {
-        return Err(PrismError::Unauthorized("session expired or revoked".into()));
+        return Err(PrismError::Unauthorized(
+            "session expired or revoked".into(),
+        ));
     }
 
     let new_session_id = prism_core::new_id();

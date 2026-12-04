@@ -65,25 +65,51 @@ pub struct Correction {
 /// Rate nudge for a member that is `drift_ms` ahead (positive) or behind (negative).
 pub fn compute_correction(drift_ms: i64, cfg: &SyncConfig) -> Correction {
     if drift_ms.abs() > cfg.hard_seek_ms {
-        return Correction { drift_ms, playback_rate: 1.0, hard_seek: true };
+        return Correction {
+            drift_ms,
+            playback_rate: 1.0,
+            hard_seek: true,
+        };
     }
     if drift_ms.abs() <= cfg.deadband_ms {
-        return Correction { drift_ms, playback_rate: 1.0, hard_seek: false };
+        return Correction {
+            drift_ms,
+            playback_rate: 1.0,
+            hard_seek: false,
+        };
     }
-    let nudge = (drift_ms as f64 / cfg.correction_horizon_ms).clamp(-cfg.max_nudge as f64, cfg.max_nudge as f64);
-    Correction { drift_ms, playback_rate: (1.0 - nudge) as f32, hard_seek: false }
+    let nudge = (drift_ms as f64 / cfg.correction_horizon_ms)
+        .clamp(-cfg.max_nudge as f64, cfg.max_nudge as f64);
+    Correction {
+        drift_ms,
+        playback_rate: (1.0 - nudge) as f32,
+        hard_seek: false,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     BroadcastState,
     BroadcastMembers,
-    Correct { user: Uuid, drift_ms: i64, playback_rate: f32, hard_seek_to_ms: Option<i64> },
-    Error { user: Uuid, code: &'static str, message: String },
+    Correct {
+        user: Uuid,
+        drift_ms: i64,
+        playback_rate: f32,
+        hard_seek_to_ms: Option<i64>,
+    },
+    Error {
+        user: Uuid,
+        code: &'static str,
+        message: String,
+    },
     /// The authoritative snapshot changed; persist it.
     Persist,
     /// Append to the room event log.
-    Log { user: Option<Uuid>, event_type: &'static str, position_ms: Option<i64> },
+    Log {
+        user: Option<Uuid>,
+        event_type: &'static str,
+        position_ms: Option<i64>,
+    },
     /// Everyone left; the room should be closed.
     Close,
 }
@@ -213,7 +239,10 @@ impl RoomEngine {
     }
 
     fn earliest_member(&self) -> Option<Uuid> {
-        self.members.iter().min_by_key(|(_, m)| m.joined_seq).map(|(id, _)| *id)
+        self.members
+            .iter()
+            .min_by_key(|(_, m)| m.joined_seq)
+            .map(|(id, _)| *id)
     }
 
     fn clamp_position(&self, pos: i64) -> i64 {
@@ -257,10 +286,16 @@ impl RoomEngine {
         self.members.len()
     }
     pub fn connected_members(&self) -> Vec<Uuid> {
-        self.members.iter().filter(|(_, m)| m.connections > 0).map(|(id, _)| *id).collect()
+        self.members
+            .iter()
+            .filter(|(_, m)| m.connections > 0)
+            .map(|(id, _)| *id)
+            .collect()
     }
     pub fn is_ready(&self, user: Uuid) -> bool {
-        self.members.get(&user).is_some_and(|m| m.ready_epoch == Some(self.epoch))
+        self.members
+            .get(&user)
+            .is_some_and(|m| m.ready_epoch == Some(self.epoch))
     }
 
     /// Authoritative media position at server time `at`.
@@ -305,7 +340,11 @@ impl RoomEngine {
             .map(|(id, m)| WatchPartyMemberDto {
                 user_id: *id,
                 display_name: m.display_name.clone(),
-                role: if *id == self.host { WatchPartyRole::Host } else { WatchPartyRole::Member },
+                role: if *id == self.host {
+                    WatchPartyRole::Host
+                } else {
+                    WatchPartyRole::Member
+                },
                 connected: m.connections > 0,
                 ready: m.ready_epoch == Some(self.epoch),
                 last_position_ms: m.last_position_ms,
@@ -350,11 +389,18 @@ impl RoomEngine {
         if self.status != WatchPartyStatus::Buffering {
             return;
         }
-        let connected: Vec<&Member> = self.members.values().filter(|m| m.connections > 0).collect();
+        let connected: Vec<&Member> = self
+            .members
+            .values()
+            .filter(|m| m.connections > 0)
+            .collect();
         if connected.is_empty() {
             return;
         }
-        let ready = connected.iter().filter(|m| m.ready_epoch == Some(self.epoch)).count();
+        let ready = connected
+            .iter()
+            .filter(|m| m.ready_epoch == Some(self.epoch))
+            .count();
         let complete = ready == connected.len() || (force && ready > 0);
         if !complete {
             return;
@@ -362,7 +408,11 @@ impl RoomEngine {
         if self.resume_after_barrier {
             self.status = WatchPartyStatus::Playing;
             self.anchor_ms = now_ms + self.cfg.start_lead_ms;
-            fx.push(Effect::Log { user: None, event_type: "play", position_ms: Some(self.position_ms) });
+            fx.push(Effect::Log {
+                user: None,
+                event_type: "play",
+                position_ms: Some(self.position_ms),
+            });
         } else {
             self.status = WatchPartyStatus::Paused;
             self.anchor_ms = now_ms;
@@ -394,7 +444,11 @@ impl RoomEngine {
         if self.members.remove(&user).is_none() {
             return fx;
         }
-        fx.push(Effect::Log { user: Some(user), event_type: "leave", position_ms: None });
+        fx.push(Effect::Log {
+            user: Some(user),
+            event_type: "leave",
+            position_ms: None,
+        });
         if self.members.is_empty() {
             self.closed = true;
             self.status = WatchPartyStatus::Closed;
@@ -448,10 +502,19 @@ impl RoomEngine {
 
     // ---- Client messages --------------------------------------------------------------------
 
-    pub fn handle(&mut self, user: Uuid, msg: &WatchPartyClientMessage, now_ms: i64) -> Vec<Effect> {
+    pub fn handle(
+        &mut self,
+        user: Uuid,
+        msg: &WatchPartyClientMessage,
+        now_ms: i64,
+    ) -> Vec<Effect> {
         let mut fx = Vec::new();
         if self.closed || !self.members.contains_key(&user) {
-            fx.push(Effect::Error { user, code: "not_member", message: "you are not in this watch party".into() });
+            fx.push(Effect::Error {
+                user,
+                code: "not_member",
+                message: "you are not in this watch party".into(),
+            });
             return fx;
         }
         use WatchPartyClientMessage as M;
@@ -479,7 +542,11 @@ impl RoomEngine {
                     WatchPartyStatus::Ended => self.open_barrier(0, true, now_ms, &mut fx),
                     _ => self.open_barrier(self.position_ms, true, now_ms, &mut fx),
                 }
-                fx.push(Effect::Log { user: Some(user), event_type: "play_requested", position_ms: Some(self.position_ms) });
+                fx.push(Effect::Log {
+                    user: Some(user),
+                    event_type: "play_requested",
+                    position_ms: Some(self.position_ms),
+                });
             }
             M::Pause { .. } => {
                 if !self.can_control(user) {
@@ -499,7 +566,11 @@ impl RoomEngine {
                     }
                     _ => {}
                 }
-                fx.push(Effect::Log { user: Some(user), event_type: "pause", position_ms: Some(self.position_ms) });
+                fx.push(Effect::Log {
+                    user: Some(user),
+                    event_type: "pause",
+                    position_ms: Some(self.position_ms),
+                });
             }
             M::Seek { position_ms } => {
                 if !self.can_control(user) {
@@ -512,9 +583,17 @@ impl RoomEngine {
                     _ => false,
                 };
                 self.open_barrier(*position_ms, resume, now_ms, &mut fx);
-                fx.push(Effect::Log { user: Some(user), event_type: "seek", position_ms: Some(self.position_ms) });
+                fx.push(Effect::Log {
+                    user: Some(user),
+                    event_type: "seek",
+                    position_ms: Some(self.position_ms),
+                });
             }
-            M::BufferState { epoch, ready, position_ms } => {
+            M::BufferState {
+                epoch,
+                ready,
+                position_ms,
+            } => {
                 if let Some(m) = self.members.get_mut(&user) {
                     m.last_position_ms = Some(*position_ms);
                 }
@@ -522,7 +601,10 @@ impl RoomEngine {
                     return fx; // stale ack for an older barrier
                 }
                 if *ready {
-                    let changed = self.members.get(&user).is_some_and(|m| m.ready_epoch != Some(self.epoch));
+                    let changed = self
+                        .members
+                        .get(&user)
+                        .is_some_and(|m| m.ready_epoch != Some(self.epoch));
                     if let Some(m) = self.members.get_mut(&user) {
                         m.ready_epoch = Some(self.epoch);
                     }
@@ -542,7 +624,11 @@ impl RoomEngine {
                     if self.status == WatchPartyStatus::Playing && now_ms >= self.anchor_ms {
                         // Member stalled mid-playback: everyone waits for them at the current point.
                         let pos = self.projected_position(now_ms);
-                        fx.push(Effect::Log { user: Some(user), event_type: "stall", position_ms: Some(pos) });
+                        fx.push(Effect::Log {
+                            user: Some(user),
+                            event_type: "stall",
+                            position_ms: Some(pos),
+                        });
                         self.open_barrier(pos, true, now_ms, &mut fx);
                     } else if self.status == WatchPartyStatus::Buffering {
                         fx.push(Effect::BroadcastMembers);
@@ -550,7 +636,12 @@ impl RoomEngine {
                     }
                 }
             }
-            M::Report { position_ms, playing, sampled_server_time_ms, .. } => {
+            M::Report {
+                position_ms,
+                playing,
+                sampled_server_time_ms,
+                ..
+            } => {
                 let sampled = (*sampled_server_time_ms).min(now_ms);
                 if let Some(m) = self.members.get_mut(&user) {
                     m.last_position_ms = Some(*position_ms);
@@ -587,41 +678,68 @@ impl RoomEngine {
             }
             M::SetControlMode { mode } => {
                 if user != self.host {
-                    fx.push(Effect::Error { user, code: "forbidden", message: "only the host can change controls".into() });
+                    fx.push(Effect::Error {
+                        user,
+                        code: "forbidden",
+                        message: "only the host can change controls".into(),
+                    });
                     return fx;
                 }
                 if self.control_mode != *mode {
                     self.control_mode = *mode;
                     self.bump(&mut fx);
-                    fx.push(Effect::Log { user: Some(user), event_type: "control_mode", position_ms: None });
+                    fx.push(Effect::Log {
+                        user: Some(user),
+                        event_type: "control_mode",
+                        position_ms: None,
+                    });
                 }
             }
             M::TransferHost { user_id } => {
                 if user != self.host {
-                    fx.push(Effect::Error { user, code: "forbidden", message: "only the host can transfer hosting".into() });
+                    fx.push(Effect::Error {
+                        user,
+                        code: "forbidden",
+                        message: "only the host can transfer hosting".into(),
+                    });
                     return fx;
                 }
                 if !self.members.contains_key(user_id) {
-                    fx.push(Effect::Error { user, code: "not_member", message: "that user is not in this watch party".into() });
+                    fx.push(Effect::Error {
+                        user,
+                        code: "not_member",
+                        message: "that user is not in this watch party".into(),
+                    });
                     return fx;
                 }
                 if *user_id != self.host {
                     self.host = *user_id;
                     self.bump(&mut fx);
                     fx.push(Effect::BroadcastMembers);
-                    fx.push(Effect::Log { user: Some(user), event_type: "transfer_host", position_ms: None });
+                    fx.push(Effect::Log {
+                        user: Some(user),
+                        event_type: "transfer_host",
+                        position_ms: None,
+                    });
                 }
             }
             M::Ended => {
                 if self.status == WatchPartyStatus::Playing {
                     let pos = self.projected_position(now_ms);
-                    let near_end = self.duration_ms.map(|d| pos >= d - self.cfg.end_tolerance_ms).unwrap_or(true);
+                    let near_end = self
+                        .duration_ms
+                        .map(|d| pos >= d - self.cfg.end_tolerance_ms)
+                        .unwrap_or(true);
                     if near_end {
                         self.position_ms = self.duration_ms.unwrap_or(pos);
                         self.anchor_ms = now_ms;
                         self.status = WatchPartyStatus::Ended;
                         self.bump(&mut fx);
-                        fx.push(Effect::Log { user: Some(user), event_type: "ended", position_ms: Some(self.position_ms) });
+                        fx.push(Effect::Log {
+                            user: Some(user),
+                            event_type: "ended",
+                            position_ms: Some(self.position_ms),
+                        });
                     }
                 }
             }
@@ -633,11 +751,17 @@ impl RoomEngine {
     /// Periodic housekeeping: barrier timeouts.
     pub fn tick(&mut self, now_ms: i64) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if self.status == WatchPartyStatus::Buffering && now_ms - self.barrier_started_ms >= self.cfg.barrier_timeout_ms {
+        if self.status == WatchPartyStatus::Buffering
+            && now_ms - self.barrier_started_ms >= self.cfg.barrier_timeout_ms
+        {
             let before = self.version;
             self.try_complete_barrier(now_ms, true, &mut fx);
             if self.version != before {
-                fx.push(Effect::Log { user: None, event_type: "barrier_timeout", position_ms: Some(self.position_ms) });
+                fx.push(Effect::Log {
+                    user: None,
+                    event_type: "barrier_timeout",
+                    position_ms: Some(self.position_ms),
+                });
             }
         }
         if self.status == WatchPartyStatus::Playing {
@@ -678,7 +802,15 @@ mod tests {
     }
 
     fn room_with(members: u8, mode: WatchPartyControlMode) -> RoomEngine {
-        let mut e = RoomEngine::new(SyncConfig::default(), uid(1), "host", mode, 0, Some(3_600_000), T0);
+        let mut e = RoomEngine::new(
+            SyncConfig::default(),
+            uid(1),
+            "host",
+            mode,
+            0,
+            Some(3_600_000),
+            T0,
+        );
         for i in 2..=members {
             e.add_member(uid(i), &format!("m{i}"), T0);
         }
@@ -690,7 +822,15 @@ mod tests {
 
     fn ready(e: &mut RoomEngine, user: Uuid, now: i64) -> Vec<Effect> {
         let epoch = e.epoch();
-        e.handle(user, &M::BufferState { epoch, ready: true, position_ms: 0 }, now)
+        e.handle(
+            user,
+            &M::BufferState {
+                epoch,
+                ready: true,
+                position_ms: 0,
+            },
+            now,
+        )
     }
 
     #[test]
@@ -701,12 +841,20 @@ mod tests {
         assert_eq!(e.waiting_for().len(), 3);
         ready(&mut e, uid(1), T0 + 10);
         ready(&mut e, uid(2), T0 + 20);
-        assert_eq!(e.status(), WatchPartyStatus::Buffering, "member 3 is not ready yet");
+        assert_eq!(
+            e.status(),
+            WatchPartyStatus::Buffering,
+            "member 3 is not ready yet"
+        );
         assert_eq!(e.waiting_for(), vec![uid(3)]);
         ready(&mut e, uid(3), T0 + 5_000);
         assert_eq!(e.status(), WatchPartyStatus::Playing);
         assert_eq!(e.anchor_ms(), T0 + 5_000 + e.config().start_lead_ms);
-        assert_eq!(e.projected_position(T0 + 5_000), 0, "nobody starts before the anchor");
+        assert_eq!(
+            e.projected_position(T0 + 5_000),
+            0,
+            "nobody starts before the anchor"
+        );
         assert_eq!(e.projected_position(e.anchor_ms() + 1_000), 1_000);
     }
 
@@ -718,12 +866,26 @@ mod tests {
         ready(&mut e, uid(2), T0);
         assert_eq!(e.status(), WatchPartyStatus::Playing);
         let epoch = e.epoch();
-        e.handle(uid(2), &M::Seek { position_ms: 600_000 }, T0 + 10_000);
+        e.handle(
+            uid(2),
+            &M::Seek {
+                position_ms: 600_000,
+            },
+            T0 + 10_000,
+        );
         assert_eq!(e.status(), WatchPartyStatus::Buffering);
         assert_eq!(e.epoch(), epoch + 1);
         assert_eq!(e.projected_position(T0 + 20_000), 600_000);
         // A stale ack for the previous epoch does not count.
-        e.handle(uid(1), &M::BufferState { epoch, ready: true, position_ms: 0 }, T0 + 10_100);
+        e.handle(
+            uid(1),
+            &M::BufferState {
+                epoch,
+                ready: true,
+                position_ms: 0,
+            },
+            T0 + 10_100,
+        );
         assert!(!e.is_ready(uid(1)));
         ready(&mut e, uid(1), T0 + 10_200);
         ready(&mut e, uid(2), T0 + 10_300);
@@ -735,15 +897,45 @@ mod tests {
     fn host_only_rejects_member_control_and_open_allows_it() {
         let mut e = room_with(2, WatchPartyControlMode::HostOnly);
         let fx = e.handle(uid(2), &M::Play, T0);
-        assert!(matches!(fx[0], Effect::Error { code: "forbidden", .. }));
+        assert!(matches!(
+            fx[0],
+            Effect::Error {
+                code: "forbidden",
+                ..
+            }
+        ));
         assert_eq!(e.status(), WatchPartyStatus::Idle);
-        let fx = e.handle(uid(2), &M::SetControlMode { mode: WatchPartyControlMode::Open }, T0);
-        assert!(matches!(fx[0], Effect::Error { code: "forbidden", .. }));
-        e.handle(uid(1), &M::SetControlMode { mode: WatchPartyControlMode::Open }, T0);
+        let fx = e.handle(
+            uid(2),
+            &M::SetControlMode {
+                mode: WatchPartyControlMode::Open,
+            },
+            T0,
+        );
+        assert!(matches!(
+            fx[0],
+            Effect::Error {
+                code: "forbidden",
+                ..
+            }
+        ));
+        e.handle(
+            uid(1),
+            &M::SetControlMode {
+                mode: WatchPartyControlMode::Open,
+            },
+            T0,
+        );
         e.handle(uid(2), &M::Play, T0);
         assert_eq!(e.status(), WatchPartyStatus::Buffering);
         let fx = e.handle(uid(9), &M::Play, T0);
-        assert!(matches!(fx[0], Effect::Error { code: "not_member", .. }));
+        assert!(matches!(
+            fx[0],
+            Effect::Error {
+                code: "not_member",
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -769,7 +961,15 @@ mod tests {
         }
         let anchor = e.anchor_ms();
         let epoch = e.epoch();
-        e.handle(uid(3), &M::BufferState { epoch, ready: false, position_ms: 4_000 }, anchor + 4_000);
+        e.handle(
+            uid(3),
+            &M::BufferState {
+                epoch,
+                ready: false,
+                position_ms: 4_000,
+            },
+            anchor + 4_000,
+        );
         assert_eq!(e.status(), WatchPartyStatus::Buffering);
         assert_eq!(e.projected_position(anchor + 9_000), 4_000);
         ready(&mut e, uid(1), anchor + 4_100);
@@ -788,7 +988,13 @@ mod tests {
         assert!(e.tick(T0 + 1_000).is_empty());
         let fx = e.tick(T0 + e.config().barrier_timeout_ms + 1);
         assert_eq!(e.status(), WatchPartyStatus::Playing);
-        assert!(fx.iter().any(|f| matches!(f, Effect::Log { event_type: "barrier_timeout", .. })));
+        assert!(fx.iter().any(|f| matches!(
+            f,
+            Effect::Log {
+                event_type: "barrier_timeout",
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -810,14 +1016,32 @@ mod tests {
         ready(&mut e, uid(1), T0);
         ready(&mut e, uid(2), T0);
         let a = e.anchor_ms();
-        let report = |pos: i64, at: i64| M::Report { position_ms: pos, playing: true, playback_rate: 1.0, sampled_server_time_ms: at };
+        let report = |pos: i64, at: i64| M::Report {
+            position_ms: pos,
+            playing: true,
+            playback_rate: 1.0,
+            sampled_server_time_ms: at,
+        };
         let fx = e.handle(uid(2), &report(10_200, a + 10_000), a + 10_050);
-        let Effect::Correct { drift_ms, playback_rate, hard_seek_to_ms, .. } = fx[0] else { panic!("{fx:?}") };
+        let Effect::Correct {
+            drift_ms,
+            playback_rate,
+            hard_seek_to_ms,
+            ..
+        } = fx[0]
+        else {
+            panic!("{fx:?}")
+        };
         assert_eq!(drift_ms, 200);
         assert!((0.95..1.0).contains(&playback_rate));
         assert_eq!(hard_seek_to_ms, None);
         let fx = e.handle(uid(2), &report(10_000 - 9_000, a + 10_000), a + 10_050);
-        let Effect::Correct { hard_seek_to_ms, .. } = fx[0] else { panic!() };
+        let Effect::Correct {
+            hard_seek_to_ms, ..
+        } = fx[0]
+        else {
+            panic!()
+        };
         assert_eq!(hard_seek_to_ms, Some(10_050));
         // Reports before the shared start instant never produce corrections.
         assert!(e.handle(uid(2), &report(0, a - 100), a - 50).is_empty());
@@ -839,7 +1063,11 @@ mod tests {
         );
         assert_eq!(e.status(), WatchPartyStatus::Paused);
         assert_eq!(e.projected_position(T0 + 50_000), 42_000);
-        assert_eq!(e.host(), uid(1), "missing host falls back to the earliest member");
+        assert_eq!(
+            e.host(),
+            uid(1),
+            "missing host falls back to the earliest member"
+        );
         assert_eq!(e.version(), 7);
     }
 

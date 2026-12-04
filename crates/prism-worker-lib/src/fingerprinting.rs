@@ -36,7 +36,13 @@ pub const UNKNOWN_ARTIST: &str = "Unknown Artist";
 
 pub fn settings_from_json(v: &serde_json::Value) -> FeatureSettingsDto {
     let flag = |k: &str, default: bool| v.get(k).and_then(|x| x.as_bool()).unwrap_or(default);
-    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let text = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     FeatureSettingsDto {
         acoustid_enabled: flag("acoustid_enabled", false),
         acoustid_api_key: text("acoustid_api_key"),
@@ -50,16 +56,27 @@ pub fn settings_from_json(v: &serde_json::Value) -> FeatureSettingsDto {
 }
 
 pub async fn feature_settings(state: &WorkerState) -> Result<FeatureSettingsDto> {
-    Ok(settings_from_json(&fp_repo::get_feature_settings(state.db.pool()).await?))
+    Ok(settings_from_json(
+        &fp_repo::get_feature_settings(state.db.pool()).await?,
+    ))
 }
 
 // ---- Job scheduling ----------------------------------------------------------------------------
 
 async fn enqueue(state: &WorkerState, job: JobType, source_object_id: Uuid) -> Result<bool> {
-    enqueue_payload(state, job, json!({ "source_object_id": source_object_id.to_string() })).await
+    enqueue_payload(
+        state,
+        job,
+        json!({ "source_object_id": source_object_id.to_string() }),
+    )
+    .await
 }
 
-async fn enqueue_payload(state: &WorkerState, job: JobType, payload: serde_json::Value) -> Result<bool> {
+async fn enqueue_payload(
+    state: &WorkerState,
+    job: JobType,
+    payload: serde_json::Value,
+) -> Result<bool> {
     jobs_repo::enqueue_job_unless_pending(state.db.pool(), job, payload, "source_object_id").await
 }
 
@@ -74,7 +91,11 @@ pub async fn on_video_ingested(state: &WorkerState, source_object_id: Uuid) -> R
 
 /// Untagged music (no title and no artist tags) is still imported and playable by filename; with
 /// AcoustID on it is also listed in Pending and fingerprinted for suggestions.
-pub async fn on_untagged_tracks(state: &WorkerState, source_object_id: Uuid, item_ids: &[Uuid]) -> Result<()> {
+pub async fn on_untagged_tracks(
+    state: &WorkerState,
+    source_object_id: Uuid,
+    item_ids: &[Uuid],
+) -> Result<()> {
     if item_ids.is_empty() || !feature_settings(state).await?.acoustid_enabled {
         return Ok(());
     }
@@ -83,7 +104,11 @@ pub async fn on_untagged_tracks(state: &WorkerState, source_object_id: Uuid, ite
     Ok(())
 }
 
-async fn flag_for_identification(state: &WorkerState, source_object_id: Uuid, item_ids: &[Uuid]) -> Result<()> {
+async fn flag_for_identification(
+    state: &WorkerState,
+    source_object_id: Uuid,
+    item_ids: &[Uuid],
+) -> Result<()> {
     let pool = state.db.pool();
     sqlx::query(
         "UPDATE media_items SET identification_state = 'uncategorized', updated_at = NOW()
@@ -109,14 +134,19 @@ pub async fn queue_analysis(state: &WorkerState, only: Option<Uuid>) -> Result<i
     let pool = state.db.pool();
     let mut queued = 0i64;
     if let Some(id) = only {
-        let kind: Option<String> = sqlx::query_scalar("SELECT detected_kind FROM source_objects WHERE id = $1")
-            .bind(id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| PrismError::Database(format!("queue_analysis lookup: {e}")))?;
+        let kind: Option<String> =
+            sqlx::query_scalar("SELECT detected_kind FROM source_objects WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| PrismError::Database(format!("queue_analysis lookup: {e}")))?;
         match kind.as_deref() {
-            Some("video") if settings.keyframe_hashing_enabled => queued += enqueue(state, JobType::HashKeyframes, id).await? as i64,
-            Some("audio") if settings.acoustid_enabled => queued += enqueue(state, JobType::FingerprintAudio, id).await? as i64,
+            Some("video") if settings.keyframe_hashing_enabled => {
+                queued += enqueue(state, JobType::HashKeyframes, id).await? as i64
+            }
+            Some("audio") if settings.acoustid_enabled => {
+                queued += enqueue(state, JobType::FingerprintAudio, id).await? as i64
+            }
             Some(_) => {}
             None => return Err(PrismError::NotFound("source object not found".into())),
         }
@@ -198,7 +228,11 @@ fn raw_to_bytes(raw: &[u32]) -> Vec<u8> {
 /// Background job: Chromaprint fingerprint + AcoustID lookup for one audio object. With
 /// `check_tags` (library backfill) the file's tags are read first: tagged music is left alone,
 /// untagged music is flagged into Pending before the lookup.
-pub async fn run_audio_job(state: &WorkerState, source_object_id: Uuid, check_tags: bool) -> Result<()> {
+pub async fn run_audio_job(
+    state: &WorkerState,
+    source_object_id: Uuid,
+    check_tags: bool,
+) -> Result<()> {
     let settings = feature_settings(state).await?;
     if !settings.acoustid_enabled {
         return Ok(());
@@ -231,7 +265,10 @@ pub async fn run_audio_job(state: &WorkerState, source_object_id: Uuid, check_ta
         .await?
         .filter(|f| f.algorithm_version == CHROMAPRINT_ALGORITHM_VERSION && f.encoded.is_some());
     let (encoded, duration_secs) = match stored {
-        Some(f) => (f.encoded.unwrap_or_default(), (f.duration_ms.unwrap_or(0) / 1000) as u32),
+        Some(f) => (
+            f.encoded.unwrap_or_default(),
+            (f.duration_ms.unwrap_or(0) / 1000) as u32,
+        ),
         None => {
             let Some(file) = primary_file_for_object(state, source_object_id).await? else {
                 return Ok(());
@@ -257,10 +294,16 @@ pub async fn run_audio_job(state: &WorkerState, source_object_id: Uuid, check_ta
         }
     };
 
-    let client = AcoustIdClient::new(settings.acoustid_base_url.clone(), settings.acoustid_api_key.clone().unwrap_or_default());
+    let client = AcoustIdClient::new(
+        settings.acoustid_base_url.clone(),
+        settings.acoustid_api_key.clone().unwrap_or_default(),
+    );
     let matches = client.lookup(&encoded, duration_secs).await?;
     let mut seen = std::collections::HashSet::new();
-    for m in matches.into_iter().filter(|m| m.score >= ACOUSTID_MIN_SCORE) {
+    for m in matches
+        .into_iter()
+        .filter(|m| m.score >= ACOUSTID_MIN_SCORE)
+    {
         if seen.len() >= MAX_SUGGESTIONS || !seen.insert(m.recording_id.clone()) {
             continue;
         }
@@ -305,13 +348,17 @@ pub async fn run_audio_job(state: &WorkerState, source_object_id: Uuid, check_ta
 
 // ---- Keyframe perceptual hashes ----------------------------------------------------------------
 
-async fn stored_keyframes(state: &WorkerState, source_object_id: Uuid) -> Result<Option<Vec<KeyframeHash>>> {
+async fn stored_keyframes(
+    state: &WorkerState,
+    source_object_id: Uuid,
+) -> Result<Option<Vec<KeyframeHash>>> {
     let pool = state.db.pool();
     let d = fp_repo::get_fingerprint(pool, source_object_id, "keyframe_dhash").await?;
     let p = fp_repo::get_fingerprint(pool, source_object_id, "keyframe_phash").await?;
     Ok(match (d, p) {
         (Some(d), Some(p))
-            if d.algorithm_version == KEYFRAME_ALGORITHM_VERSION && p.algorithm_version == KEYFRAME_ALGORITHM_VERSION =>
+            if d.algorithm_version == KEYFRAME_ALGORITHM_VERSION
+                && p.algorithm_version == KEYFRAME_ALGORITHM_VERSION =>
         {
             Some(keyframes::decode_hashes(&d.data, &p.data))
         }
@@ -330,18 +377,25 @@ pub async fn run_keyframe_job(state: &WorkerState, source_object_id: Uuid) -> Re
             return Ok(());
         };
         let materialized = materialize_media_file(state, &file).await?;
-        let probed = prism_media::probe_local_file(materialized.path()).await.ok().and_then(|p| p.duration_ms);
+        let probed = prism_media::probe_local_file(materialized.path())
+            .await
+            .ok()
+            .and_then(|p| p.duration_ms);
         let duration_ms = match probed {
             Some(d) => d,
-            None => sqlx::query_scalar::<_, Option<i64>>("SELECT duration_ms FROM media_items WHERE id = $1")
-                .bind(file.item_id)
-                .fetch_optional(state.db.pool())
-                .await
-                .map_err(|e| PrismError::Database(format!("keyframe duration: {e}")))?
-                .flatten()
-                .unwrap_or(0),
+            None => sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT duration_ms FROM media_items WHERE id = $1",
+            )
+            .bind(file.item_id)
+            .fetch_optional(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("keyframe duration: {e}")))?
+            .flatten()
+            .unwrap_or(0),
         };
-        let frames = keyframes::hash_video_keyframes(materialized.path(), duration_ms, KEYFRAME_SAMPLES).await?;
+        let frames =
+            keyframes::hash_video_keyframes(materialized.path(), duration_ms, KEYFRAME_SAMPLES)
+                .await?;
         drop(materialized);
         for (kind, use_phash) in [("keyframe_dhash", false), ("keyframe_phash", true)] {
             fp_repo::upsert_fingerprint(
@@ -361,7 +415,10 @@ pub async fn run_keyframe_job(state: &WorkerState, source_object_id: Uuid) -> Re
 }
 
 /// Loads every stored keyframe set of `rows`' source objects.
-async fn load_sets(state: &WorkerState, ids: impl Iterator<Item = Uuid>) -> Result<HashMap<Uuid, Vec<KeyframeHash>>> {
+async fn load_sets(
+    state: &WorkerState,
+    ids: impl Iterator<Item = Uuid>,
+) -> Result<HashMap<Uuid, Vec<KeyframeHash>>> {
     let mut out = HashMap::new();
     for id in ids {
         if out.contains_key(&id) {
@@ -386,13 +443,24 @@ async fn is_identified(state: &WorkerState, source_object_id: Uuid) -> Result<bo
 }
 
 async fn match_keyframes(state: &WorkerState, source_object_id: Uuid) -> Result<()> {
-    let Some(mine) = stored_keyframes(state, source_object_id).await? else { return Ok(()) };
+    let Some(mine) = stored_keyframes(state, source_object_id).await? else {
+        return Ok(());
+    };
     let pool = state.db.pool();
     if is_identified(state, source_object_id).await? {
         // A new reference: offer it to every pending video it matches.
-        let Some(item_id) = identified_item_for_object(state, source_object_id).await? else { return Ok(()) };
+        let Some(item_id) = identified_item_for_object(state, source_object_id).await? else {
+            return Ok(());
+        };
         let pending = fp_repo::list_unidentified_fingerprints(pool, "keyframe_phash").await?;
-        let sets = load_sets(state, pending.iter().map(|f| f.source_object_id).filter(|id| *id != source_object_id)).await?;
+        let sets = load_sets(
+            state,
+            pending
+                .iter()
+                .map(|f| f.source_object_id)
+                .filter(|id| *id != source_object_id),
+        )
+        .await?;
         for (candidate, frames) in sets {
             let cmp = keyframes::compare_keyframes(&frames, &mine);
             if cmp.confidence() >= KEYFRAME_MIN_CONFIDENCE && cmp.matched >= KEYFRAME_MIN_MATCHED {
@@ -411,9 +479,15 @@ async fn match_keyframes(state: &WorkerState, source_object_id: Uuid) -> Result<
         let mut scored: Vec<(Uuid, keyframes::KeyframeComparison)> = sets
             .iter()
             .map(|(so, frames)| (by_object[so], keyframes::compare_keyframes(&mine, frames)))
-            .filter(|(_, c)| c.confidence() >= KEYFRAME_MIN_CONFIDENCE && c.matched >= KEYFRAME_MIN_MATCHED)
+            .filter(|(_, c)| {
+                c.confidence() >= KEYFRAME_MIN_CONFIDENCE && c.matched >= KEYFRAME_MIN_MATCHED
+            })
             .collect();
-        scored.sort_by(|a, b| b.1.confidence().partial_cmp(&a.1.confidence()).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| {
+            b.1.confidence()
+                .partial_cmp(&a.1.confidence())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         for (item_id, cmp) in scored.into_iter().take(MAX_SUGGESTIONS) {
             suggest_from_item(state, source_object_id, item_id, &cmp).await?;
         }
@@ -421,7 +495,10 @@ async fn match_keyframes(state: &WorkerState, source_object_id: Uuid) -> Result<
     Ok(())
 }
 
-async fn identified_item_for_object(state: &WorkerState, source_object_id: Uuid) -> Result<Option<Uuid>> {
+async fn identified_item_for_object(
+    state: &WorkerState,
+    source_object_id: Uuid,
+) -> Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT i.id FROM media_files mf JOIN media_items i ON i.id = mf.item_id
          WHERE mf.source_object_id = $1 AND i.identification_state IN ('matched', 'manual')
@@ -484,10 +561,19 @@ async fn suggest_from_item(
                 season_number: None,
                 episode_number: None,
             };
-            (req, format!("tmdb-{tmdb}"), r.title.clone(), r.year, format!("Same picture as “{}” in your library", r.title))
+            (
+                req,
+                format!("tmdb-{tmdb}"),
+                r.title.clone(),
+                r.year,
+                format!("Same picture as “{}” in your library", r.title),
+            )
         }
         "episode" => {
-            let (Some(tmdb), Some(s), Some(e)) = (r.series_tmdb, r.season_number, r.episode_number) else { return Ok(()) };
+            let (Some(tmdb), Some(s), Some(e)) = (r.series_tmdb, r.season_number, r.episode_number)
+            else {
+                return Ok(());
+            };
             let series = r.series_title.unwrap_or_else(|| r.title.clone());
             let req = IdentifyItemRequest {
                 provider: "tmdb".into(),
@@ -535,12 +621,23 @@ async fn suggest_from_item(
 
 /// Applies a suggestion to the object's items as a manual identification; returns the
 /// identified item ids. The object's remaining suggestions are cleared.
-pub async fn apply_suggestion(state: &WorkerState, suggestion: &fp_repo::IdentifySuggestionRow, item_ids: &[Uuid]) -> Result<Vec<Uuid>> {
-    let req: IdentifyItemRequest = serde_json::from_value(suggestion.payload.get("identify").cloned().unwrap_or_default())
-        .map_err(|e| PrismError::Internal(format!("suggestion has no identification: {e}")))?;
+pub async fn apply_suggestion(
+    state: &WorkerState,
+    suggestion: &fp_repo::IdentifySuggestionRow,
+    item_ids: &[Uuid],
+) -> Result<Vec<Uuid>> {
+    let req: IdentifyItemRequest = serde_json::from_value(
+        suggestion
+            .payload
+            .get("identify")
+            .cloned()
+            .unwrap_or_default(),
+    )
+    .map_err(|e| PrismError::Internal(format!("suggestion has no identification: {e}")))?;
     let mut done = Vec::new();
     for item_id in item_ids {
-        let final_id = crate::identifier::apply_identification_to_item(state, *item_id, &req, true).await?;
+        let final_id =
+            crate::identifier::apply_identification_to_item(state, *item_id, &req, true).await?;
         if req.item_kind == ItemKind::Track {
             let artist = suggestion.payload.get("artist").and_then(|v| v.as_str());
             let album = suggestion.payload.get("album").and_then(|v| v.as_str());
@@ -570,8 +667,14 @@ mod tests {
     fn helpers_are_off_by_default_and_analysis_on() {
         let s = settings_from_json(&json!({}));
         assert!(!s.acoustid_enabled && !s.keyframe_hashing_enabled);
-        assert!(s.intro_detection_enabled && s.loudness_analysis_enabled && s.tmdb_collection_grouping_enabled);
-        let s = settings_from_json(&json!({"acoustid_enabled": true, "acoustid_base_url": "  ", "acoustid_api_key": "k"}));
+        assert!(
+            s.intro_detection_enabled
+                && s.loudness_analysis_enabled
+                && s.tmdb_collection_grouping_enabled
+        );
+        let s = settings_from_json(
+            &json!({"acoustid_enabled": true, "acoustid_base_url": "  ", "acoustid_api_key": "k"}),
+        );
         assert!(s.acoustid_enabled);
         assert_eq!(s.acoustid_base_url, None);
         assert_eq!(s.acoustid_api_key.as_deref(), Some("k"));

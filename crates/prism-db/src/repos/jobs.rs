@@ -99,10 +99,11 @@ pub async fn requeue_job(pool: &PgPool, id: Uuid) -> Result<()> {
 
 /// At startup no job can still be running: requeues the ones a previous run left mid-way.
 pub async fn requeue_interrupted_jobs(pool: &PgPool) -> Result<u64> {
-    let r = sqlx::query("UPDATE jobs SET state = 'queued', started_at = NULL WHERE state = 'running'")
-        .execute(pool)
-        .await
-        .map_err(|e| PrismError::Database(format!("requeue_interrupted_jobs failed: {e}")))?;
+    let r =
+        sqlx::query("UPDATE jobs SET state = 'queued', started_at = NULL WHERE state = 'running'")
+            .execute(pool)
+            .await
+            .map_err(|e| PrismError::Database(format!("requeue_interrupted_jobs failed: {e}")))?;
     Ok(r.rows_affected())
 }
 
@@ -155,7 +156,10 @@ pub async fn enqueue_debounced_job(
     dedupe_key: &str,
     delay_secs: i64,
 ) -> Result<bool> {
-    let key = payload.get(dedupe_key).and_then(|v| v.as_str()).map(str::to_string);
+    let key = payload
+        .get(dedupe_key)
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     if let Some(key) = key.as_deref() {
         let bumped = sqlx::query(
             "UPDATE jobs SET run_after = NOW() + make_interval(secs => $4::double precision)
@@ -194,7 +198,10 @@ pub async fn enqueue_job_unless_pending(
     payload: serde_json::Value,
     dedupe_key: &str,
 ) -> Result<bool> {
-    let value = payload.get(dedupe_key).and_then(|v| v.as_str()).map(str::to_string);
+    let value = payload
+        .get(dedupe_key)
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     if let Some(value) = value.as_deref() {
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM jobs WHERE job_type = $1 AND state IN ('queued', 'running')

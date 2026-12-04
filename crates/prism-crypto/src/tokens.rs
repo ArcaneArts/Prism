@@ -131,8 +131,7 @@ pub fn generate_relay_linkage_key() -> RelayLinkageMaterial {
 /// 100% natively compatible with browser WebCrypto (`crypto.subtle`)!
 pub fn sign_relay_challenge(linkage_key: &str, challenge_nonce: &[u8]) -> [u8; 32] {
     let derived_key = Sha256::digest(linkage_key.as_bytes());
-    let mut mac =
-        HmacSha256::new_from_slice(&derived_key).expect("HMAC accepts 32-byte key");
+    let mut mac = HmacSha256::new_from_slice(&derived_key).expect("HMAC accepts 32-byte key");
     mac.update(challenge_nonce);
     mac.finalize().into_bytes().into()
 }
@@ -179,6 +178,10 @@ mod tests {
         let nonce = b"random-relay-nonce-1234";
         let proof = sign_relay_challenge(&mat.linkage_key, nonce);
         assert!(verify_relay_challenge(&mat.key_hash, nonce, &proof));
-        assert!(!verify_relay_challenge(&mat.key_hash, b"wrong-nonce", &proof));
+        assert!(!verify_relay_challenge(
+            &mat.key_hash,
+            b"wrong-nonce",
+            &proof
+        ));
     }
 }

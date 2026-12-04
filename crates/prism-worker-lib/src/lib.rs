@@ -59,7 +59,10 @@ pub fn build_router(state: WorkerState) -> Router {
             post(routes::fingerprints::apply_suggestion),
         )
         .route("/api/v1/search", get(routes::catalog::search))
-        .route("/api/v1/items/{item_id}", get(routes::catalog::get_item_detail))
+        .route(
+            "/api/v1/items/{item_id}",
+            get(routes::catalog::get_item_detail),
+        )
         .route(
             "/api/v1/items/{item_id}/children",
             get(routes::catalog::get_item_children),
@@ -68,7 +71,10 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/progress/{item_id}",
             put(routes::catalog::update_progress),
         )
-        .route("/api/v1/stream/{file_id}", get(routes::catalog::stream_file))
+        .route(
+            "/api/v1/stream/{file_id}",
+            get(routes::catalog::stream_file),
+        )
         .route(
             "/api/v1/playback/session",
             post(routes::playback::create_playback_session),
@@ -90,7 +96,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::catalog::get_artifact),
         )
         // Identification & "Import All" / Resumable Uploads
-        .route("/api/v1/identify/probe", post(routes::identify::probe_identify))
+        .route(
+            "/api/v1/identify/probe",
+            post(routes::identify::probe_identify),
+        )
         .route(
             "/api/v1/identify/search",
             get(routes::identify::search_identify),
@@ -120,19 +129,28 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/playlists",
             get(routes::playlists::list_playlists).post(routes::playlists::create_playlist),
         )
-        .route("/api/v1/playlists/smart/preview", post(routes::playlists::preview_smart_playlist))
+        .route(
+            "/api/v1/playlists/smart/preview",
+            post(routes::playlists::preview_smart_playlist),
+        )
         .route(
             "/api/v1/playlists/{playlist_id}",
             get(routes::playlists::get_playlist)
                 .patch(routes::playlists::update_playlist)
                 .delete(routes::playlists::delete_playlist),
         )
-        .route("/api/v1/playlists/{playlist_id}/items", post(routes::playlists::add_playlist_items))
+        .route(
+            "/api/v1/playlists/{playlist_id}/items",
+            post(routes::playlists::add_playlist_items),
+        )
         .route(
             "/api/v1/playlists/{playlist_id}/items/{entry_id}",
             delete(routes::playlists::remove_playlist_entry),
         )
-        .route("/api/v1/playlists/{playlist_id}/order", put(routes::playlists::reorder_playlist))
+        .route(
+            "/api/v1/playlists/{playlist_id}/order",
+            put(routes::playlists::reorder_playlist),
+        )
         .route(
             "/api/v1/playlists/{playlist_id}/collaborators",
             put(routes::playlists::set_playlist_collaborator),
@@ -145,50 +163,91 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/items/{item_id}/rating",
             get(routes::playlists::get_item_rating).put(routes::playlists::set_item_rating),
         )
-        .route("/api/v1/items/{item_id}/loudness", get(routes::playlists::get_item_loudness))
+        .route(
+            "/api/v1/items/{item_id}/loudness",
+            get(routes::playlists::get_item_loudness),
+        )
         .route("/api/v1/me/history", get(routes::playlists::list_history))
-        .route("/api/v1/me/stats/listening", get(routes::playlists::listening_stats))
+        .route(
+            "/api/v1/me/stats/listening",
+            get(routes::playlists::listening_stats),
+        )
         .route(
             "/api/v1/me/preferences/playback",
-            get(routes::playlists::get_playback_preferences).put(routes::playlists::set_playback_preferences),
+            get(routes::playlists::get_playback_preferences)
+                .put(routes::playlists::set_playback_preferences),
         )
-        .route("/api/v1/admin/loudness/analyze", post(routes::playlists::analyze_missing_loudness))
+        .route(
+            "/api/v1/admin/loudness/analyze",
+            post(routes::playlists::analyze_missing_loudness),
+        )
         .route(
             "/api/v1/admin/settings/features",
-            get(routes::fingerprints::get_feature_settings).put(routes::fingerprints::update_feature_settings),
+            get(routes::fingerprints::get_feature_settings)
+                .put(routes::fingerprints::update_feature_settings),
         )
-        .route("/api/v1/admin/fingerprints/analyze", post(routes::fingerprints::analyze))
+        .route(
+            "/api/v1/admin/fingerprints/analyze",
+            post(routes::fingerprints::analyze),
+        )
         .route(
             "/api/v1/items/{item_id}/annotations",
             get(routes::reading::list_annotations).post(routes::reading::create_annotation),
         )
-        .route("/api/v1/items/{item_id}/annotations/export", get(routes::reading::export_item_annotations))
+        .route(
+            "/api/v1/items/{item_id}/annotations/export",
+            get(routes::reading::export_item_annotations),
+        )
         .route(
             "/api/v1/annotations/{annotation_id}",
             patch(routes::reading::update_annotation).delete(routes::reading::delete_annotation),
         )
-        .route("/api/v1/me/annotations/export", get(routes::reading::export_all_annotations))
-        .route("/api/v1/me/profiles", get(routes::profiles::list_profiles).post(routes::profiles::create_profile))
-        .route("/api/v1/me/profiles/select", post(routes::profiles::select_profile))
+        .route(
+            "/api/v1/me/annotations/export",
+            get(routes::reading::export_all_annotations),
+        )
+        .route(
+            "/api/v1/me/profiles",
+            get(routes::profiles::list_profiles).post(routes::profiles::create_profile),
+        )
+        .route(
+            "/api/v1/me/profiles/select",
+            post(routes::profiles::select_profile),
+        )
         .route(
             "/api/v1/me/profiles/{profile_id}",
             put(routes::profiles::update_profile).delete(routes::profiles::delete_profile),
         )
-        .route("/api/v1/me/restrictions", get(routes::profiles::get_restrictions))
-        .route("/api/v1/collections", get(routes::collections::list_collections).post(routes::collections::create_collection))
+        .route(
+            "/api/v1/me/restrictions",
+            get(routes::profiles::get_restrictions),
+        )
+        .route(
+            "/api/v1/collections",
+            get(routes::collections::list_collections).post(routes::collections::create_collection),
+        )
         .route(
             "/api/v1/collections/{collection_id}",
             get(routes::collections::get_collection)
                 .put(routes::collections::update_collection)
                 .delete(routes::collections::delete_collection),
         )
-        .route("/api/v1/collections/{collection_id}/items", post(routes::collections::add_collection_item))
+        .route(
+            "/api/v1/collections/{collection_id}/items",
+            post(routes::collections::add_collection_item),
+        )
         .route(
             "/api/v1/collections/{collection_id}/items/{item_id}",
             delete(routes::collections::remove_collection_item),
         )
-        .route("/api/v1/items/{item_id}/markers", get(routes::markers::list_markers))
-        .route("/api/v1/items/{item_id}/markers/detect", post(routes::markers::detect_markers))
+        .route(
+            "/api/v1/items/{item_id}/markers",
+            get(routes::markers::list_markers),
+        )
+        .route(
+            "/api/v1/items/{item_id}/markers/detect",
+            post(routes::markers::detect_markers),
+        )
         .route(
             "/api/v1/items/{item_id}/markers/{marker_type}",
             put(routes::markers::set_marker).delete(routes::markers::delete_marker),
@@ -203,7 +262,10 @@ pub fn build_router(state: WorkerState) -> Router {
                 .patch(routes::reading::update_bookshelf)
                 .delete(routes::reading::delete_bookshelf),
         )
-        .route("/api/v1/bookshelves/{shelf_id}/items", post(routes::reading::add_bookshelf_item))
+        .route(
+            "/api/v1/bookshelves/{shelf_id}/items",
+            post(routes::reading::add_bookshelf_item),
+        )
         .route(
             "/api/v1/bookshelves/{shelf_id}/items/{item_id}",
             delete(routes::reading::remove_bookshelf_item),
@@ -212,28 +274,46 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/me/reading-goals",
             get(routes::reading::list_goals).put(routes::reading::upsert_goal),
         )
-        .route("/api/v1/me/reading-goals/{goal_id}", delete(routes::reading::delete_goal))
-        .route("/api/v1/me/series-progress", get(routes::reading::series_progress))
-        .route("/api/v1/me/reading-sessions", post(routes::reading::record_reading_session))
+        .route(
+            "/api/v1/me/reading-goals/{goal_id}",
+            delete(routes::reading::delete_goal),
+        )
+        .route(
+            "/api/v1/me/series-progress",
+            get(routes::reading::series_progress),
+        )
+        .route(
+            "/api/v1/me/reading-sessions",
+            post(routes::reading::record_reading_session),
+        )
         // Watch Together
         .route(
             "/api/v1/watch-party",
-            get(routes::watch_party::list_watch_parties).post(routes::watch_party::create_watch_party),
+            get(routes::watch_party::list_watch_parties)
+                .post(routes::watch_party::create_watch_party),
         )
-        .route("/api/v1/watch-party/join", post(routes::watch_party::join_watch_party))
+        .route(
+            "/api/v1/watch-party/join",
+            post(routes::watch_party::join_watch_party),
+        )
         .route(
             "/api/v1/watch-party/{room_id}",
-            get(routes::watch_party::get_watch_party).delete(routes::watch_party::close_watch_party),
+            get(routes::watch_party::get_watch_party)
+                .delete(routes::watch_party::close_watch_party),
         )
         .route(
             "/api/v1/watch-party/{room_id}/leave",
             post(routes::watch_party::leave_watch_party),
         )
-        .route("/api/v1/watch-party/{room_id}/ws", get(routes::watch_party::watch_party_ws))
+        .route(
+            "/api/v1/watch-party/{room_id}/ws",
+            get(routes::watch_party::watch_party_ws),
+        )
         // Admin API
         .route(
             "/api/v1/admin/storage-connections",
-            get(routes::admin::list_storage_connections).post(routes::admin::create_storage_connection),
+            get(routes::admin::list_storage_connections)
+                .post(routes::admin::create_storage_connection),
         )
         .route(
             "/api/v1/admin/storage-connections/{conn_id}/test",
@@ -251,7 +331,10 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/admin/sources/{source_id}/scan",
             post(routes::admin::scan_source_now),
         )
-        .route("/api/v1/admin/libraries", post(routes::admin::create_library))
+        .route(
+            "/api/v1/admin/libraries",
+            post(routes::admin::create_library),
+        )
         .route(
             "/api/v1/admin/libraries/{library_id}/sources",
             put(routes::admin::update_library_sources),
@@ -287,8 +370,7 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route(
             "/api/v1/admin/health",
-            delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED })
-                .get(|| async { "ok" }),
+            delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }).get(|| async { "ok" }),
         )
         .fallback(routes::static_web::serve_embedded_web)
         .layer(cors)
@@ -324,7 +406,8 @@ impl PrismWorkerHandle {
 
         let job_task = worker_loop::spawn_job_worker(state.clone(), job_shutdown_rx);
         let relay_task = relay_client::spawn_relay_publisher(state.clone(), relay_shutdown_rx);
-        let watch_party_task = watch_party::WatchPartyHub::spawn_ticker(state.clone(), watch_party_shutdown_rx);
+        let watch_party_task =
+            watch_party::WatchPartyHub::spawn_ticker(state.clone(), watch_party_shutdown_rx);
         let router = build_router(state.clone());
 
         let server_task = tokio::spawn(async move {

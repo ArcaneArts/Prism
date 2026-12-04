@@ -8,10 +8,13 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use axum::Json;
 use prism_core::PrismError;
-use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo, profiles as profiles_repo, users as users_repo, watch_party as wp_repo};
+use prism_db::repos::{
+    catalog as catalog_repo, phase2 as phase2_repo, profiles as profiles_repo, users as users_repo,
+    watch_party as wp_repo,
+};
 use prism_protocol::{
-    CreateWatchPartyRequest, JoinWatchPartyRequest, WatchPartyChatDto, WatchPartyClientMessage, WatchPartyControlMode,
-    WatchPartyRoomDto, WatchPartyServerMessage,
+    CreateWatchPartyRequest, JoinWatchPartyRequest, WatchPartyChatDto, WatchPartyClientMessage,
+    WatchPartyControlMode, WatchPartyRoomDto, WatchPartyServerMessage,
 };
 use uuid::Uuid;
 
@@ -25,7 +28,11 @@ const MAX_REACTION_LEN: usize = 16;
 
 /// Ensures the caller may watch `item_id` together: a video item in a library they can read and
 /// within their (profile) rating ceiling. Enforced on create *and* on every join.
-async fn ensure_watchable(state: &WorkerState, auth: &AuthUser, item_id: Uuid) -> AppResult<catalog_repo::MediaItemRow> {
+async fn ensure_watchable(
+    state: &WorkerState,
+    auth: &AuthUser,
+    item_id: Uuid,
+) -> AppResult<catalog_repo::MediaItemRow> {
     let pool = state.db.pool();
     let item = catalog_repo::get_media_item(pool, item_id)
         .await?
@@ -42,20 +49,33 @@ async fn ensure_watchable(state: &WorkerState, auth: &AuthUser, item_id: Uuid) -
         _ => false,
     };
     if !video {
-        return Err(PrismError::BadRequest("watch parties support movies, TV episodes and video podcasts".into()).into());
+        return Err(PrismError::BadRequest(
+            "watch parties support movies, TV episodes and video podcasts".into(),
+        )
+        .into());
     }
     let restrictions = auth.restrictions(state).await?;
     if !profiles_repo::item_allowed(pool, item_id, &restrictions).await? {
-        return Err(PrismError::Forbidden("this title is above the active profile's rating limit".into()).into());
+        return Err(PrismError::Forbidden(
+            "this title is above the active profile's rating limit".into(),
+        )
+        .into());
     }
     Ok(item)
 }
 
-async fn member_room(state: &WorkerState, auth: &AuthUser, room_id: Uuid) -> AppResult<Arc<LiveRoom>> {
+async fn member_room(
+    state: &WorkerState,
+    auth: &AuthUser,
+    room_id: Uuid,
+) -> AppResult<Arc<LiveRoom>> {
     let room = state.watch_parties.get_or_load(state, room_id).await?;
     let is_member = room.engine.lock().await.is_member(auth.user.id);
     if !is_member {
-        return Err(PrismError::Forbidden("join this watch party with its invite code first".into()).into());
+        return Err(PrismError::Forbidden(
+            "join this watch party with its invite code first".into(),
+        )
+        .into());
     }
     Ok(room)
 }
@@ -68,9 +88,15 @@ pub async fn create_watch_party(
     let item = ensure_watchable(&state, &auth, req.item_id).await?;
     let pool = state.db.pool();
     if let Some(file_id) = req.media_file_id {
-        let belongs = catalog_repo::list_media_files_for_item(pool, item.id).await?.iter().any(|f| f.id == file_id);
+        let belongs = catalog_repo::list_media_files_for_item(pool, item.id)
+            .await?
+            .iter()
+            .any(|f| f.id == file_id);
         if !belongs {
-            return Err(PrismError::BadRequest("media_file_id does not belong to this item".into()).into());
+            return Err(PrismError::BadRequest(
+                "media_file_id does not belong to this item".into(),
+            )
+            .into());
         }
     }
     let name = req
@@ -105,18 +131,33 @@ pub async fn create_watch_party(
             Err(e) => return Err(e.into()),
         }
     }
-    let mut row = row.ok_or_else(|| PrismError::Internal("could not allocate an invite code".into()))?;
+    let mut row =
+        row.ok_or_else(|| PrismError::Internal("could not allocate an invite code".into()))?;
     if let Some(start) = req.start_position_ms.filter(|p| *p > 0) {
         wp_repo::save_room_state(pool, row.id, "idle", start, 1.0, 1).await?;
         row.position_ms = start;
         row.state_version = 1;
     }
-    let room = state.watch_parties.insert_new(&state, &row, &auth.user.display_name).await?;
-    wp_repo::append_event(pool, row.id, Some(auth.user.id), "create", Some(row.position_ms), &serde_json::json!({})).await?;
+    let room = state
+        .watch_parties
+        .insert_new(&state, &row, &auth.user.display_name)
+        .await?;
+    wp_repo::append_event(
+        pool,
+        row.id,
+        Some(auth.user.id),
+        "create",
+        Some(row.position_ms),
+        &serde_json::json!({}),
+    )
+    .await?;
     Ok(Json(room.dto().await))
 }
 
-pub async fn list_watch_parties(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<Json<Vec<WatchPartyRoomDto>>> {
+pub async fn list_watch_parties(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<WatchPartyRoomDto>>> {
     let rows = wp_repo::list_rooms_for_user(state.db.pool(), auth.user.id).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
@@ -145,7 +186,9 @@ pub async fn join_watch_party(
     let row = wp_repo::get_room_by_code(pool, &req.invite_code)
         .await?
         .filter(|r| r.closed_at.is_none())
-        .ok_or_else(|| PrismError::NotFound("no active watch party with that invite code".into()))?;
+        .ok_or_else(|| {
+            PrismError::NotFound("no active watch party with that invite code".into())
+        })?;
     // Library + kids-profile enforcement for every joiner, not only the host.
     ensure_watchable(&state, &auth, row.item_id).await?;
     let room = state.watch_parties.get_or_load(&state, row.id).await?;
@@ -153,8 +196,19 @@ pub async fn join_watch_party(
     wp_repo::upsert_member(pool, row.id, auth.user.id, profile, &auth.user.display_name).await?;
     let name = auth.user.display_name.clone();
     let user = auth.user.id;
-    state.watch_parties.run(&state, &room, move |e, now| e.add_member(user, &name, now)).await?;
-    wp_repo::append_event(pool, row.id, Some(user), "join", None, &serde_json::json!({})).await?;
+    state
+        .watch_parties
+        .run(&state, &room, move |e, now| e.add_member(user, &name, now))
+        .await?;
+    wp_repo::append_event(
+        pool,
+        row.id,
+        Some(user),
+        "join",
+        None,
+        &serde_json::json!({}),
+    )
+    .await?;
     Ok(Json(room.dto().await))
 }
 
@@ -166,7 +220,10 @@ pub async fn leave_watch_party(
     let room = member_room(&state, &auth, room_id).await?;
     wp_repo::mark_member_left(state.db.pool(), room_id, auth.user.id).await?;
     let user = auth.user.id;
-    state.watch_parties.run(&state, &room, move |e, now| e.remove_member(user, now)).await?;
+    state
+        .watch_parties
+        .run(&state, &room, move |e, now| e.remove_member(user, now))
+        .await?;
     Ok(Json(serde_json::json!({ "left": true })))
 }
 
@@ -179,7 +236,10 @@ pub async fn close_watch_party(
     if room.engine.lock().await.host() != auth.user.id {
         return Err(PrismError::Forbidden("only the host can end the watch party".into()).into());
     }
-    state.watch_parties.run(&state, &room, |e, _| e.close()).await?;
+    state
+        .watch_parties
+        .run(&state, &room, |e, _| e.close())
+        .await?;
     Ok(Json(serde_json::json!({ "closed": true })))
 }
 
@@ -216,7 +276,12 @@ async fn send_json(socket: &mut WebSocket, msg: &WatchPartyServerMessage) -> boo
     }
 }
 
-async fn handle_socket(mut socket: WebSocket, state: WorkerState, room: Arc<LiveRoom>, auth: AuthUser) {
+async fn handle_socket(
+    mut socket: WebSocket,
+    state: WorkerState,
+    room: Arc<LiveRoom>,
+    auth: AuthUser,
+) {
     let user = auth.user.id;
     let mut rx = room.tx.subscribe();
     let welcome = WatchPartyServerMessage::Welcome {
@@ -229,7 +294,9 @@ async fn handle_socket(mut socket: WebSocket, state: WorkerState, room: Arc<Live
         return;
     }
     let hub = state.watch_parties.clone();
-    let _ = hub.run(&state, &room, move |e, now| e.connect(user, now)).await;
+    let _ = hub
+        .run(&state, &room, move |e, now| e.connect(user, now))
+        .await;
 
     loop {
         tokio::select! {
@@ -298,6 +365,8 @@ async fn handle_socket(mut socket: WebSocket, state: WorkerState, room: Arc<Live
             }
         }
     }
-    let _ = hub.run(&state, &room, move |e, now| e.disconnect(user, now)).await;
+    let _ = hub
+        .run(&state, &room, move |e, now| e.disconnect(user, now))
+        .await;
     let _ = wp_repo::touch_member(state.db.pool(), room.id, user).await;
 }

@@ -89,7 +89,10 @@ pub async fn create_storage_connection(
     .map_err(|e| PrismError::Database(format!("create_storage_connection failed: {e}")))
 }
 
-pub async fn get_storage_connection(pool: &PgPool, id: Uuid) -> Result<Option<StorageConnectionRow>> {
+pub async fn get_storage_connection(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<Option<StorageConnectionRow>> {
     sqlx::query_as::<_, StorageConnectionRow>(
         r#"
         SELECT id, name, kind, endpoint_url, region, bucket, encrypted_credentials_blob, path_style, presign_public_endpoint_url, created_at
@@ -262,7 +265,10 @@ pub async fn set_library_sources(
     Ok(())
 }
 
-pub async fn list_library_sources(pool: &PgPool, library_id: Uuid) -> Result<Vec<LibrarySourceRow>> {
+pub async fn list_library_sources(
+    pool: &PgPool,
+    library_id: Uuid,
+) -> Result<Vec<LibrarySourceRow>> {
     sqlx::query_as::<_, LibrarySourceRow>(
         r#"
         SELECT library_id, source_id, priority, include_globs, exclude_globs, allow_uploads
