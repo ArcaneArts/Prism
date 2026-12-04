@@ -97,6 +97,8 @@ export class WatchPartySyncController {
   private ackedEpoch = 0;
   private readySentEpoch = 0;
   private started = false;
+  /** Set when playback starts; cleared once the position is re-checked with frames moving. */
+  private alignAfterStart = false;
   private playbackRate = 1;
   private lastDriftMs: number | null = null;
   private stallSince: number | null = null;
@@ -299,8 +301,11 @@ export class WatchPartySyncController {
   tick(): void {
     const now = this.clock.now();
 
-    // Clock sync: a quick burst on join, then a slow refresh.
-    const pingEvery = this.pingsSent < PING_BURST ? 120 : 5000;
+    // Clock sync: a quick burst on join, faster refreshes while our best RTT is still poor
+    // (e.g. a member who joined on a congested link that later recovers), then a slow refresh.
+    const bestRtt = this.rttMs();
+    const pingEvery =
+      this.pingsSent < PING_BURST ? 120 : bestRtt === null || bestRtt > 250 ? 400 : 5000;
     if (now - this.lastPingAt >= pingEvery) {
       this.lastPingAt = now;
       this.pingsSent += 1;
@@ -314,6 +319,13 @@ export class WatchPartySyncController {
       if (this.readySentEpoch < s.barrier_epoch && this.media.canPlayThrough()) {
         if (Math.abs(this.media.currentTimeMs() - s.position_ms) <= 250) {
           this.readySentEpoch = s.barrier_epoch;
+          // Refresh clock offset right as we clear a barrier so any earlier congestion doesn't
+          // skew the shared anchor instant.
+          if (bestRtt === null || bestRtt > 150) {
+            this.lastPingAt = now;
+            this.pingsSent += 1;
+            this.send({ type: "ping", client_time_ms: now });
+          }
           this.send({ type: "buffer_state", epoch: s.barrier_epoch, ready: true, position_ms: Math.round(this.media.currentTimeMs()) });
         } else {
           // The barrier seek was lost (e.g. issued before the media loaded): retry it.
@@ -336,6 +348,7 @@ export class WatchPartySyncController {
       // Late joiner / media still loading: wait until data is available at the live position.
       if (!this.media.canPlayThrough()) return;
       this.started = true;
+      this.alignAfterStart = true;
       this.seekIfFar(this.expectedPositionMs());
       this.setRate(1);
       if (this.media.paused() && !this.pendingPlay) {
@@ -355,6 +368,14 @@ export class WatchPartySyncController {
     }
 
     if (!this.started) return;
+
+    // play() can resolve long after it was called (busy device, slow decoder start), so the
+    // position sought before it is stale by then. Re-check once frames are actually moving;
+    // the server's rate nudge alone takes seconds to absorb a few hundred ms.
+    if (this.alignAfterStart && !this.media.paused() && !this.media.isStalled()) {
+      this.alignAfterStart = false;
+      this.seekIfFar(this.expectedPositionMs());
+    }
 
     // Stall detection → ask the room to wait for us.
     if (this.media.isStalled()) {

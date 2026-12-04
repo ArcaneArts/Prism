@@ -272,6 +272,66 @@ describe("WatchPartySyncController", () => {
     ]);
   });
 
+  it("re-aligns once when play() resolves late", async () => {
+    const { ctl, media, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "buffering", position_ms: 10_000, barrier_epoch: 1, version: 2 }));
+    ctl.tick();
+    const anchor = serverNow() + 400;
+    ctl.handleServerMessage({ type: "state", server_time_ms: serverNow(), state: state({ status: "playing", position_ms: 10_000, anchor_server_time_ms: anchor, barrier_epoch: 1, version: 3 }) });
+    // play() takes 350 ms to actually start the media.
+    let release!: () => void;
+    media.play = () =>
+      new Promise<void>((resolve) => {
+        media.playCalls += 1;
+        release = () => {
+          media.advance();
+          media.isPaused = false;
+          resolve();
+        };
+      });
+    clock.t += 400;
+    ctl.tick();
+    expect(media.playCalls).toBe(1);
+    clock.t += 350;
+    release();
+    await Promise.resolve();
+    expect(Math.abs(media.currentTimeMs() - ctl.expectedPositionMs())).toBeGreaterThan(300);
+    ctl.tick();
+    expect(Math.abs(media.currentTimeMs() - ctl.expectedPositionMs())).toBeLessThanOrEqual(2);
+    // Only once: small later differences are left to the server's rate nudges.
+    const seeks = media.seeks.length;
+    media.pos -= 60;
+    clock.t += 100;
+    ctl.tick();
+    expect(media.seeks.length).toBe(seeks);
+  });
+
+  it("refreshes the clock offset when clearing a barrier after high-RTT congestion", () => {
+    const { ctl, sent, clock, serverNow, offset } = setup();
+    // Simulate 6 congested asymmetric pings on join (1000ms up, 2200ms down -> skewed offset).
+    for (let i = 0; i < 6; i++) {
+      ctl.tick();
+      const ping = sent.filter((m) => m.type === "ping").at(-1) as { client_time_ms: number };
+      clock.t += 1000;
+      const serverTime = serverNow();
+      clock.t += 2200;
+      ctl.handleServerMessage({ type: "pong", client_time_ms: ping.client_time_ms, server_time_ms: serverTime });
+    }
+    expect(Math.abs((ctl.clockOffsetMs() ?? 0) - offset)).toBeGreaterThan(500);
+    // Network recovers as the barrier completes; controller must re-ping immediately.
+    const pingsBefore = sent.filter((m) => m.type === "ping").length;
+    welcome(ctl, state({ status: "buffering", position_ms: 0, barrier_epoch: 1, version: 2 }));
+    const pingsAfter = sent.filter((m) => m.type === "ping");
+    expect(pingsAfter.length).toBeGreaterThan(pingsBefore);
+    const freshPing = pingsAfter.at(-1) as { client_time_ms: number };
+    clock.t += 5;
+    const serverTime = serverNow();
+    clock.t += 5;
+    ctl.handleServerMessage({ type: "pong", client_time_ms: freshPing.client_time_ms, server_time_ms: serverTime });
+    expect(ctl.clockOffsetMs()).toBe(offset);
+  });
+
   it("a late joiner waits for data, then starts at the live position", async () => {
     const { ctl, media, clock, serverNow, syncClock } = setup();
     syncClock();
