@@ -68,6 +68,38 @@ All TanStack Query keys and domain hooks live in `apps/web/src/lib/queries.ts`.
   async click/submit handlers). Both guarantee errors are surfaced via `toast(errorText(err), "error")`
   or routed into a dialog's inline `error` state (`onError` / `setError`) — never silently dropped.
 
+## Scrollbars
+
+Default, everywhere: a thin rounded thumb with no visible track, like the overlay scrollbars on
+phones. A scrollbar shows where you are and lets you drag; it isn't part of the layout's visual
+design, so it shouldn't draw a lane down the side of the window. Defined once, app-wide, in
+`packages/ui/src/styles.css`. Don't style scrollbars per component.
+
+| Setting | Value |
+| --- | --- |
+| Gutter (`--scrollbar-size`) | 9px, transparent (WebKit/Chromium reserve it) |
+| Inset (`--scrollbar-inset`) | 2px transparent border, so the visible thumb is 5px |
+| Thumb | white 20%, hover 35%, dragging 50%, fully rounded, at least 32px long |
+| Track, corner, arrow buttons | none |
+| Applies to | `@media (pointer: fine)` only (mouse/trackpad) |
+
+- **Touch devices keep their native indicators.** Phones and tablets already draw thin overlay
+  indicators that take no space and fade when idle, which is the target look. Styling them would
+  only make them worse.
+- **Engines.** Chromium and WebKit (Safari, the macOS desktop app's WKWebView) get the
+  `::-webkit-scrollbar` rules, which allow exact sizes. Firefox only supports `scrollbar-width: thin`
+  plus `scrollbar-color`, applied under `@supports not selector(::-webkit-scrollbar)`. Chromium
+  would let those standard properties override the `::-webkit-scrollbar` rules, so they must not
+  reach it.
+- **`color-scheme: dark`** on `:root`. Without it WebKit drew its light default scrollbar (the grey
+  gutter) on a dark page, and native pickers and autofill render light.
+- **Hiding a scrollbar** (horizontal rails): `[scrollbar-width:none] [&::-webkit-scrollbar]:hidden`
+  on that element, as `Rail` does. Only hide one when the content also scrolls another obvious
+  way (swipe, arrow buttons).
+- **Not overlay on desktop.** CSS can't make a styled desktop scrollbar float over content, so the
+  9px gutter still takes layout space; it's just invisible. That's the trade-off for exact control.
+  Don't fake overlay scrollbars with JavaScript.
+
 ## Motion
 
 `packages/ui/src/styles.css` defines the entrance animations: `prism-fade-in` (backdrops),

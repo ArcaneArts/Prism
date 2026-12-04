@@ -1,4 +1,66 @@
-/* Motion shared by @prism/ui components. Imported once by the app's index.css. */
+/* Base styles shared by @prism/ui: scrollbars and motion. Imported once by the app's index.css. */
+
+/*
+ * The app is dark-only: native controls (scrollbars where not styled below, form pickers,
+ * autofill) render dark instead of light on a dark page.
+ */
+:root {
+  color-scheme: dark;
+}
+
+/*
+ * Scrollbars: thin thumb, no track, like the overlay scrollbars on phones. Mouse/trackpad devices
+ * only; touch devices already have native overlay indicators, which are the look we want.
+ * See docs/UI.md "Scrollbars".
+ *
+ * Chromium and WebKit (Safari, the macOS desktop app) use ::-webkit-scrollbar, which gives exact
+ * sizes. Firefox only has the standard properties; Chromium would let those override the
+ * ::-webkit-scrollbar rules, so they are applied only where ::-webkit-scrollbar doesn't exist.
+ */
+@media (pointer: fine) {
+  :root {
+    --scrollbar-size: 9px; /* gutter; the visible thumb is this minus 2 × inset */
+    --scrollbar-inset: 2px;
+    --scrollbar-thumb: rgb(255 255 255 / 0.2);
+    --scrollbar-thumb-hover: rgb(255 255 255 / 0.35);
+    --scrollbar-thumb-active: rgb(255 255 255 / 0.5);
+  }
+
+  ::-webkit-scrollbar {
+    width: var(--scrollbar-size);
+    height: var(--scrollbar-size);
+    background: transparent;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-button {
+    display: none;
+  }
+  ::-webkit-scrollbar-thumb {
+    min-width: 32px;
+    min-height: 32px;
+    border: var(--scrollbar-inset) solid transparent;
+    border-radius: 9999px;
+    background: var(--scrollbar-thumb) padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--scrollbar-thumb-active);
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--scrollbar-thumb) transparent;
+    }
+  }
+}
+
+/* Motion */
 
 @keyframes prism-fade-in {
   from { opacity: 0; }
