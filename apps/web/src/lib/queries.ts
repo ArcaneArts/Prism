@@ -1,0 +1,359 @@
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+  type UseMutationOptions,
+} from "@tanstack/react-query";
+import { errorText, toast } from "@prism/ui";
+import { prismClient } from "./store";
+
+/**
+ * Single source of truth for TanStack Query keys across the web/desktop/mobile UI.
+ * Screens should import hooks or `queryKeys` from `lib/queries` rather than writing raw
+ * string keys inline.
+ */
+export const queryKeys = {
+  serverInfo: (serverUrl: string) => ["server-info", serverUrl] as const,
+  libraries: () => ["libraries"] as const,
+
+  watchHomeAll: () => ["watch-home"] as const,
+  watchHome: (libraryId: string | null) => ["watch-home", libraryId] as const,
+
+  listenHomeAll: () => ["listen-home"] as const,
+  listenHome: (libraryId: string | null) => ["listen-home", libraryId] as const,
+
+  readHomeAll: () => ["read-home"] as const,
+  readHome: (libraryId: string | null) => ["read-home", libraryId] as const,
+
+  pending: () => ["pending"] as const,
+  itemDetail: (id: string | null | undefined) => ["item-detail", id] as const,
+  itemChildren: (id: string | null | undefined) => ["item-children", id] as const,
+  collection: (id: string) => ["collection", id] as const,
+
+  playlists: () => ["playlists"] as const,
+  playlist: (id: string) => ["playlist", id] as const,
+  listeningStats: (range: "week" | "month" | "year" | "all") => ["listening-stats", range] as const,
+  playHistory: () => ["play-history"] as const,
+
+  bookshelves: () => ["bookshelves"] as const,
+  bookshelfAll: () => ["bookshelf"] as const,
+  bookshelf: (id: string | null) => ["bookshelf", id] as const,
+  readingGoals: () => ["reading-goals"] as const,
+  seriesProgress: () => ["series-progress"] as const,
+
+  playbackPreferences: () => ["playback-preferences"] as const,
+  identifySuggestions: (sourceObjectId: string | undefined) =>
+    ["identify-suggestions", sourceObjectId] as const,
+
+  profiles: () => ["profiles"] as const,
+  restrictions: () => ["restrictions"] as const,
+  featureSettings: () => ["feature-settings"] as const,
+  desktopStatus: () => ["desktop-status"] as const,
+
+  admin: {
+    connections: () => ["admin-conns"] as const,
+    sources: () => ["admin-sources"] as const,
+    providers: () => ["admin-providers"] as const,
+    relay: () => ["admin-relay"] as const,
+    users: () => ["admin-users"] as const,
+  },
+} as const;
+
+/** Invalidate the primary catalog home queries (optionally including pending). */
+export function invalidateMediaHomes(qc: QueryClient, includePending = false): Promise<void[]> {
+  const keys: QueryKey[] = [
+    queryKeys.watchHomeAll(),
+    queryKeys.listenHomeAll(),
+    queryKeys.readHomeAll(),
+  ];
+  if (includePending) keys.push(queryKeys.pending());
+  return Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })));
+}
+
+/**
+ * Run an async UI action and guarantee errors are never swallowed silently.
+ * Pass `setError` inside a Dialog to show the error inline; omit it to surface a toast.
+ */
+export async function runAction<T>(
+  action: () => Promise<T>,
+  opts?: {
+    setError?: (msg: string | null) => void;
+    successMessage?: string | ((result: T) => string);
+    onSuccess?: (result: T) => void | Promise<void>;
+  }
+): Promise<T | undefined> {
+  opts?.setError?.(null);
+  try {
+    const result = await action();
+    if (opts?.successMessage) {
+      const msg =
+        typeof opts.successMessage === "function"
+          ? opts.successMessage(result)
+          : opts.successMessage;
+      toast(msg);
+    }
+    await opts?.onSuccess?.(result);
+    return result;
+  } catch (err) {
+    const msg = errorText(err);
+    if (opts?.setError) {
+      opts.setError(msg);
+    } else {
+      toast(msg, "error");
+    }
+    return undefined;
+  }
+}
+
+export interface AppMutationOptions<TData, TVariables>
+  extends Omit<UseMutationOptions<TData, Error, TVariables>, "onError" | "onSuccess"> {
+  /** Query keys to invalidate after the mutation succeeds. */
+  invalidate?: QueryKey[] | ((data: TData, variables: TVariables) => QueryKey[]);
+  /** Optional success toast text. */
+  successMessage?: string | ((data: TData, variables: TVariables) => string);
+  /** Runs after invalidation succeeds. */
+  onSuccess?: (data: TData, variables: TVariables) => void | Promise<void>;
+  /**
+   * Custom error handler (e.g. writing into a Dialog's `error` state).
+   * When omitted, errors are automatically surfaced via `toast.error(errorText(err))`.
+   */
+  onError?: (message: string, raw: unknown, variables: TVariables) => void;
+}
+
+/**
+ * Standard mutation hook for Prism screens. Guarantees every failed mutation surfaces its error
+ * (via `onError` for inline dialog errors, or `toast.error` by default) and invalidates caches.
+ */
+export function useAppMutation<TData = unknown, TVariables = void>(
+  options: AppMutationOptions<TData, TVariables>
+) {
+  const qc = useQueryClient();
+  const { invalidate, successMessage, onSuccess, onError, ...rest } = options;
+  return useMutation<TData, Error, TVariables>({
+    ...rest,
+    onSuccess: async (data, variables) => {
+      if (invalidate) {
+        const keys = typeof invalidate === "function" ? invalidate(data, variables) : invalidate;
+        await Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })));
+      }
+      if (successMessage) {
+        const msg =
+          typeof successMessage === "function" ? successMessage(data, variables) : successMessage;
+        toast(msg);
+      }
+      await onSuccess?.(data, variables);
+    },
+    onError: (err, variables) => {
+      const msg = errorText(err);
+      if (onError) {
+        onError(msg, err, variables);
+      } else {
+        toast(msg, "error");
+      }
+    },
+  });
+}
+
+// ---- Domain Query Hooks -----------------------------------------------------------------------
+
+export function useServerInfo(serverUrl: string) {
+  return useQuery({
+    queryKey: queryKeys.serverInfo(serverUrl),
+    queryFn: () => prismClient.getInfo(),
+    retry: false,
+  });
+}
+
+export function useLibraries() {
+  return useQuery({
+    queryKey: queryKeys.libraries(),
+    queryFn: () => prismClient.getLibraries(),
+  });
+}
+
+export function useWatchHome(libraryId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.watchHome(libraryId),
+    queryFn: () => prismClient.getWatchHome(libraryId ?? undefined),
+  });
+}
+
+export function useListenHome(libraryId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.listenHome(libraryId),
+    queryFn: () => prismClient.getListenHome(libraryId ?? undefined),
+  });
+}
+
+export function useReadHome(libraryId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.readHome(libraryId),
+    queryFn: () => prismClient.getReadHome(libraryId ?? undefined),
+  });
+}
+
+export function usePendingItems(refetchInterval?: number) {
+  return useQuery({
+    queryKey: queryKeys.pending(),
+    queryFn: () => prismClient.getPending(),
+    refetchInterval,
+  });
+}
+
+export function useItemDetail(id: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.itemDetail(id),
+    enabled: !!id,
+    queryFn: () => prismClient.getItemDetail(id!),
+  });
+}
+
+export function useItemChildren(id: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.itemChildren(id),
+    enabled: !!id,
+    queryFn: () => prismClient.getItemChildren(id!),
+  });
+}
+
+export function useCollection(id: string) {
+  return useQuery({
+    queryKey: queryKeys.collection(id),
+    queryFn: () => prismClient.getCollection(id),
+  });
+}
+
+export function usePlaylists(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.playlists(),
+    enabled,
+    queryFn: () => prismClient.listPlaylists(),
+  });
+}
+
+export function usePlaylist(id: string) {
+  return useQuery({
+    queryKey: queryKeys.playlist(id),
+    queryFn: () => prismClient.getPlaylist(id),
+  });
+}
+
+export function useListeningStats(range: "week" | "month" | "year" | "all") {
+  return useQuery({
+    queryKey: queryKeys.listeningStats(range),
+    queryFn: () => prismClient.getListeningStats(range),
+  });
+}
+
+export function usePlayHistory() {
+  return useQuery({
+    queryKey: queryKeys.playHistory(),
+    queryFn: () => prismClient.listHistory("track,audiobook,podcast_episode", 30),
+  });
+}
+
+export function useBookshelves() {
+  return useQuery({
+    queryKey: queryKeys.bookshelves(),
+    queryFn: () => prismClient.listBookshelves(),
+  });
+}
+
+export function useBookshelf(shelfId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.bookshelf(shelfId),
+    enabled: !!shelfId,
+    queryFn: () => prismClient.getBookshelf(shelfId!),
+  });
+}
+
+export function useReadingGoals() {
+  return useQuery({
+    queryKey: queryKeys.readingGoals(),
+    queryFn: () => prismClient.listReadingGoals(),
+  });
+}
+
+export function useSeriesProgress() {
+  return useQuery({
+    queryKey: queryKeys.seriesProgress(),
+    queryFn: () => prismClient.getSeriesProgress(),
+  });
+}
+
+export function usePlaybackPreferences(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.playbackPreferences(),
+    queryFn: () => prismClient.getPlaybackPreferences(),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+export function useIdentifySuggestions(sourceObjectId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.identifySuggestions(sourceObjectId),
+    queryFn: () => prismClient.getIdentifySuggestions(sourceObjectId!),
+    enabled: !!sourceObjectId,
+    refetchInterval: (query) => (query.state.data?.analysis_pending ? 1500 : false),
+  });
+}
+
+export function useProfiles() {
+  return useQuery({
+    queryKey: queryKeys.profiles(),
+    queryFn: () => prismClient.listProfiles(),
+  });
+}
+
+export function useRestrictions() {
+  return useQuery({
+    queryKey: queryKeys.restrictions(),
+    queryFn: () => prismClient.getRestrictions(),
+    staleTime: 30_000,
+  });
+}
+
+export function useStorageConnections() {
+  return useQuery({
+    queryKey: queryKeys.admin.connections(),
+    queryFn: () => prismClient.listStorageConnections(),
+  });
+}
+
+export function useSources() {
+  return useQuery({
+    queryKey: queryKeys.admin.sources(),
+    queryFn: () => prismClient.listSources(),
+  });
+}
+
+export function useProviderSettings() {
+  return useQuery({
+    queryKey: queryKeys.admin.providers(),
+    queryFn: () => prismClient.getProviderSettings(),
+  });
+}
+
+export function useRelaySettings() {
+  return useQuery({
+    queryKey: queryKeys.admin.relay(),
+    queryFn: () => prismClient.getRelaySettings(),
+  });
+}
+
+export function useUsers() {
+  return useQuery({
+    queryKey: queryKeys.admin.users(),
+    queryFn: () => prismClient.listUsers(),
+  });
+}
+
+export function useFeatureSettings() {
+  return useQuery({
+    queryKey: queryKeys.featureSettings(),
+    queryFn: () => prismClient.getFeatureSettings(),
+  });
+}

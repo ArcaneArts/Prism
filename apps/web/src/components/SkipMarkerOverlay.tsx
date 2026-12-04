@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { SkipForward } from "lucide-react";
 import type { MediaMarkerDto, PlaybackPreferencesDto } from "@prism/api-client";
 import { Button, Checkbox } from "@prism/ui";
+import { queryKeys, usePlaybackPreferences as usePlaybackPreferencesQuery } from "../lib/queries";
 import { prismClient } from "../lib/store";
 
 /** Marker types that get a skip button, in priority order when ranges overlap. */
@@ -23,20 +24,16 @@ const DEFAULT_PREFS: PlaybackPreferencesDto = { auto_skip_intro: false, auto_ski
 
 export function usePlaybackPreferences() {
   const qc = useQueryClient();
-  const query = useQuery({
-    queryKey: ["playback-preferences"],
-    queryFn: () => prismClient.getPlaybackPreferences(),
-    staleTime: 60_000,
-  });
+  const query = usePlaybackPreferencesQuery();
   const update = async (patch: Partial<PlaybackPreferencesDto>) => {
     const previous = query.data ?? DEFAULT_PREFS;
     const next = { ...previous, ...patch };
     // Optimistic: the toggle flips immediately; a failed save restores the previous value.
-    qc.setQueryData(["playback-preferences"], next);
+    qc.setQueryData(queryKeys.playbackPreferences(), next);
     try {
-      qc.setQueryData(["playback-preferences"], await prismClient.setPlaybackPreferences(next));
+      qc.setQueryData(queryKeys.playbackPreferences(), await prismClient.setPlaybackPreferences(next));
     } catch (err) {
-      qc.setQueryData(["playback-preferences"], previous);
+      qc.setQueryData(queryKeys.playbackPreferences(), previous);
       throw err;
     }
   };

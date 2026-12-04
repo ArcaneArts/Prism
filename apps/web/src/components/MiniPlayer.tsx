@@ -14,7 +14,7 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { LoudnessDto } from "@prism/api-client";
 import {
   cacheFileDecryptionKey,
@@ -30,6 +30,7 @@ import { Badge, Button, Card, Select } from "@prism/ui";
 import { AudioBookmarks } from "./AudioBookmarks";
 import { useAudioStore } from "../lib/audioStore";
 import { AudioNormalizer } from "../lib/normalizer";
+import { queryKeys, usePlaybackPreferences } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -90,11 +91,7 @@ export function MiniPlayer() {
   const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
   const normalizerRef = useRef<AudioNormalizer | null>(null);
   const qc = useQueryClient();
-  const prefsQuery = useQuery({
-    queryKey: ["playback-preferences"],
-    queryFn: () => prismClient.getPlaybackPreferences(),
-    enabled: Boolean(accessToken),
-  });
+  const prefsQuery = usePlaybackPreferences(Boolean(accessToken));
   const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
   const gainDb = normalizationGainDb(loudness, normalizationMode);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -404,7 +401,7 @@ export function MiniPlayer() {
                       ...prefs,
                       normalization: e.target.value,
                     });
-                    qc.setQueryData(["playback-preferences"], saved);
+                    qc.setQueryData(queryKeys.playbackPreferences(), saved);
                   }}
                   className="w-auto"
                   data-testid="normalization-select"

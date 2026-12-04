@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 import type { IdentifyCandidateDto } from "@prism/api-client";
 import { encryptAllWebCrypto } from "@prism/player";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Checkbox, Select } from "@prism/ui";
+import { invalidateMediaHomes, useLibraries, useSources } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { IdentifyModal, inferIdentifyKindFromFilename } from "./IdentifyModal";
 
@@ -34,14 +35,8 @@ export function ImportAllTab() {
   const [resolvingEntry, setResolvingEntry] = useState<StagedImportFile | null>(null);
   const [uploading, setUploading] = useState(false);
 
-  const libsQuery = useQuery({
-    queryKey: ["libraries"],
-    queryFn: () => prismClient.getLibraries(),
-  });
-  const sourcesQuery = useQuery({
-    queryKey: ["admin-sources"],
-    queryFn: () => prismClient.listSources(),
-  });
+  const libsQuery = useLibraries();
+  const sourcesQuery = useSources();
 
   const writableSources = (sourcesQuery.data ?? []).filter(
     (s) => s.access_mode === "read_write"
@@ -203,10 +198,7 @@ export function ImportAllTab() {
     setUploading(true);
     try {
       await Promise.all(readyToUpload.map((item) => uploadSingle(item)));
-      await qc.invalidateQueries({ queryKey: ["watch-home"] });
-      await qc.invalidateQueries({ queryKey: ["listen-home"] });
-      await qc.invalidateQueries({ queryKey: ["read-home"] });
-      await qc.invalidateQueries({ queryKey: ["pending"] });
+      await invalidateMediaHomes(qc, true);
     } finally {
       setUploading(false);
     }

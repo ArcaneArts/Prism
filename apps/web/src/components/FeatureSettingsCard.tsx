@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Fingerprint } from "lucide-react";
 import type { FeatureSettingsDto } from "@prism/api-client";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Dialog, Field, Input, Switch } from "@prism/ui";
+import { queryKeys, useFeatureSettings } from "../lib/queries";
 import { prismClient } from "../lib/store";
 
 type FlagKey =
@@ -48,7 +49,7 @@ const FLAGS: { key: FlagKey; testid: string; label: string; hint: string }[] = [
 /** Admin: opt-in identification helpers and background analysis flags. */
 export function FeatureSettingsCard() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["feature-settings"], queryFn: () => prismClient.getFeatureSettings() });
+  const q = useFeatureSettings();
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [message, setMessage] = useState<string | null>(null);
@@ -65,8 +66,8 @@ export function FeatureSettingsCard() {
     setMessage(null);
     try {
       const next = await prismClient.updateFeatureSettings(patch);
-      qc.setQueryData<FeatureSettingsDto>(["feature-settings"], next);
-      await qc.invalidateQueries({ queryKey: ["pending"] });
+      qc.setQueryData<FeatureSettingsDto>(queryKeys.featureSettings(), next);
+      await qc.invalidateQueries({ queryKey: queryKeys.pending() });
       setMessage("Saved");
       return true;
     } catch (err) {
@@ -97,7 +98,7 @@ export function FeatureSettingsCard() {
                     checked={Boolean(settings[f.key])}
                     onChange={(e) => {
                       // Optimistic, so the toggle reflects the click immediately.
-                      qc.setQueryData<FeatureSettingsDto>(["feature-settings"], { ...settings, [f.key]: e.target.checked });
+                      qc.setQueryData<FeatureSettingsDto>(queryKeys.featureSettings(), { ...settings, [f.key]: e.target.checked });
                       void save({ [f.key]: e.target.checked });
                     }}
                     data-testid={f.testid}

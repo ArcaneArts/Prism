@@ -1,12 +1,11 @@
 import { useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Clapperboard, Film, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions } from "@prism/ui";
+import { useItemChildren, useRestrictions, useWatchHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { CollectionsRow } from "./CollectionsRow";
 import { LibraryFilter } from "./LibraryFilter";
-import { useRestrictions } from "./ProfileSwitcher";
 
 interface WatchTabProps {
   section: string;
@@ -45,25 +44,14 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     }
   }
 
-  const homeQuery = useQuery({
-    queryKey: ["watch-home", selectedLibraryId],
-    queryFn: () => prismClient.getWatchHome(selectedLibraryId),
-  });
+  const homeQuery = useWatchHome(selectedLibraryId ?? null);
 
-  const seasonsQuery = useQuery({
-    queryKey: ["item-children", selectedSeries?.id],
-    queryFn: () => prismClient.getItemChildren(selectedSeries!.id),
-    enabled: Boolean(selectedSeries),
-  });
+  const seasonsQuery = useItemChildren(selectedSeries?.id);
 
   const [selectedSeasonId, setSelectedSeasonId] = useState<string | null>(null);
   const effectiveSeasonId = selectedSeasonId ?? seasonsQuery.data?.[0]?.id ?? null;
 
-  const episodesQuery = useQuery({
-    queryKey: ["item-children", effectiveSeasonId],
-    queryFn: () => prismClient.getItemChildren(effectiveSeasonId!),
-    enabled: Boolean(effectiveSeasonId),
-  });
+  const episodesQuery = useItemChildren(effectiveSeasonId);
 
   const home = homeQuery.data;
   const restrictions = useRestrictions();

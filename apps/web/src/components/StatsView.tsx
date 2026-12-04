@@ -1,23 +1,16 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Clock, History } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
 import { Card, Select } from "@prism/ui";
-import { prismClient } from "../lib/store";
+import { useListeningStats, usePlayHistory } from "../lib/queries";
 
 type Range = "week" | "month" | "year" | "all";
 
 /** Listening stats (minutes, plays, top artists / tracks) and recent play history. */
 export function StatsView() {
   const [range, setRange] = useState<Range>("month");
-  const statsQuery = useQuery({
-    queryKey: ["listening-stats", range],
-    queryFn: () => prismClient.getListeningStats(range),
-  });
-  const historyQuery = useQuery({
-    queryKey: ["play-history"],
-    queryFn: () => prismClient.listHistory("track,audiobook,podcast_episode", 30),
-  });
+  const statsQuery = useListeningStats(range);
+  const historyQuery = usePlayHistory();
   const stats = statsQuery.data;
 
   return (

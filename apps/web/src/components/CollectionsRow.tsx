@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Layers, Play, Plus, Trash2 } from "lucide-react";
 import type { MediaItemSummaryDto, CollectionDto } from "@prism/api-client";
 import {
@@ -17,8 +17,8 @@ import {
   PageActions,
   PosterCard,
   SectionHeader,
-  errorText,
 } from "@prism/ui";
+import { queryKeys, runAction, useCollection } from "../lib/queries";
 import { prismClient } from "../lib/store";
 
 interface CollectionsRowProps {
@@ -97,7 +97,7 @@ function CollectionDialog({
   onPlay: (item: MediaItemSummaryDto) => void;
 }) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["collection", collectionId], queryFn: () => prismClient.getCollection(collectionId) });
+  const q = useCollection(collectionId);
   const [error, setError] = useState<string | null>(null);
   const detail = q.data;
   return (
@@ -117,15 +117,15 @@ function CollectionDialog({
             label="Delete collection"
             size="sm"
             data-testid="delete-collection-btn"
-            onClick={async () => {
-              try {
-                await prismClient.deleteCollection(collectionId);
-                await qc.invalidateQueries({ queryKey: ["watch-home"] });
-                onClose();
-              } catch (err) {
-                setError(errorText(err));
-              }
-            }}
+            onClick={() =>
+              void runAction(() => prismClient.deleteCollection(collectionId), {
+                setError,
+                onSuccess: async () => {
+                  await qc.invalidateQueries({ queryKey: queryKeys.watchHomeAll() });
+                  onClose();
+                },
+              })
+            }
           />
         )
       }
@@ -167,14 +167,16 @@ function NewCollectionDialog({ movies, onClose }: { movies: MediaItemSummaryDto[
       errorTestId="collection-error"
       data-testid="new-collection-dialog"
       onSubmit={async () => {
-        setError(null);
-        try {
-          await prismClient.createCollection({ name: name.trim(), overview: null, item_ids: picked });
-          await qc.invalidateQueries({ queryKey: ["watch-home"] });
-          onClose();
-        } catch (err) {
-          setError(errorText(err));
-        }
+        await runAction(
+          () => prismClient.createCollection({ name: name.trim(), overview: null, item_ids: picked }),
+          {
+            setError,
+            onSuccess: async () => {
+              await qc.invalidateQueries({ queryKey: queryKeys.watchHomeAll() });
+              onClose();
+            },
+          }
+        );
       }}
       footer={
         <>

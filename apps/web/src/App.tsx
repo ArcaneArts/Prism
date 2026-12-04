@@ -12,12 +12,13 @@ import { MiniPlayer } from "./components/MiniPlayer";
 import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
 import { PdfReaderModal } from "./components/PdfReaderModal";
 import { PendingTab } from "./components/PendingTab";
-import { ProfileSwitcher, useRestrictions } from "./components/ProfileSwitcher";
+import { ProfileSwitcher } from "./components/ProfileSwitcher";
 import { ReadTab } from "./components/ReadTab";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
 import { useAudioStore } from "./lib/audioStore";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
+import { invalidateMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
 
 export function App() {
@@ -26,8 +27,13 @@ export function App() {
   const closeReader = () => {
     setActiveBook(null);
     const refresh = () => {
-      for (const key of ["read-home", "reading-goals", "series-progress", "bookshelf"]) {
-        void qc.invalidateQueries({ queryKey: [key] });
+      for (const queryKey of [
+        queryKeys.readHomeAll(),
+        queryKeys.readingGoals(),
+        queryKeys.seriesProgress(),
+        queryKeys.bookshelfAll(),
+      ]) {
+        void qc.invalidateQueries({ queryKey });
       }
     };
     refresh();
@@ -66,15 +72,10 @@ export function App() {
         evt.type === "source_file_discovered" ||
         evt.type === "scan_progress"
       ) {
-        void qc.invalidateQueries({ queryKey: ["watch-home"] });
-        void qc.invalidateQueries({ queryKey: ["listen-home"] });
-        void qc.invalidateQueries({ queryKey: ["read-home"] });
-        void qc.invalidateQueries({ queryKey: ["pending"] });
+        void invalidateMediaHomes(qc, true);
       }
       if (evt.type === "progress_synced") {
-        void qc.invalidateQueries({ queryKey: ["watch-home"] });
-        void qc.invalidateQueries({ queryKey: ["listen-home"] });
-        void qc.invalidateQueries({ queryKey: ["read-home"] });
+        void invalidateMediaHomes(qc, false);
       }
     });
     return disconnect;

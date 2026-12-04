@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, MonitorCog, RefreshCw, RotateCw } from "lucide-react";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Switch } from "@prism/ui";
 import { desktopWorkerApi, type DesktopStatus } from "../lib/desktopBridge";
+import { queryKeys } from "../lib/queries";
 
 function jobsText(s: DesktopStatus): string {
   const j = s.jobs;
@@ -23,7 +24,7 @@ export function DesktopWorkerCard() {
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const q = useQuery({
-    queryKey: ["desktop-status"],
+    queryKey: queryKeys.desktopStatus(),
     queryFn: () => api!.status(),
     enabled: api !== null,
     refetchInterval: 2000,
@@ -41,7 +42,7 @@ export function DesktopWorkerCard() {
       setMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
-      await qc.invalidateQueries({ queryKey: ["desktop-status"] });
+      await qc.invalidateQueries({ queryKey: queryKeys.desktopStatus() });
     }
   };
 

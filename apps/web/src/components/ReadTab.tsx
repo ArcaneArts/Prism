@@ -1,9 +1,19 @@
 import { useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, BookOpen, Download, FileText, Library, Plus, Target, Trash2, X } from "lucide-react";
 import type { GoalMetric, GoalPeriod, MediaItemSummaryDto } from "@prism/api-client";
 import { ActionButton, Badge, Button, Card, Dialog, EmptyState, Field, IconButton, Input, Menu, MenuItem, PageActions, Select, errorText, toast } from "@prism/ui";
 import { LibraryFilter } from "./LibraryFilter";
+import {
+  queryKeys,
+  runAction,
+  useAppMutation,
+  useBookshelf,
+  useBookshelves,
+  useReadHome,
+  useReadingGoals,
+  useSeriesProgress,
+} from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { downloadText } from "../lib/useAnnotations";
 
@@ -20,10 +30,7 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
   const [filter, setFilter] = useState<ReadFilter>("all");
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
 
-  const homeQuery = useQuery({
-    queryKey: ["read-home", selectedLibraryId],
-    queryFn: () => prismClient.getReadHome(selectedLibraryId),
-  });
+  const homeQuery = useReadHome(selectedLibraryId ?? null);
 
   const home = homeQuery.data;
   const qc = useQueryClient();
@@ -31,26 +38,22 @@ export function ReadTab({ section, onOpenBook, onGoPending }: ReadTabProps) {
   const [newShelf, setNewShelf] = useState("");
   const [shelfError, setShelfError] = useState<string | null>(null);
   const [shelfDialog, setShelfDialog] = useState(false);
-  const shelvesQuery = useQuery({ queryKey: ["bookshelves"], queryFn: () => prismClient.listBookshelves() });
-  const shelfQuery = useQuery({
-    queryKey: ["bookshelf", shelfId],
-    queryFn: () => prismClient.getBookshelf(shelfId!),
-    enabled: Boolean(shelfId),
-  });
+  const shelvesQuery = useBookshelves();
+  const shelfQuery = useBookshelf(shelfId);
   const refreshShelves = () => {
-    void qc.invalidateQueries({ queryKey: ["bookshelves"] });
-    void qc.invalidateQueries({ queryKey: ["bookshelf"] });
+    void qc.invalidateQueries({ queryKey: queryKeys.bookshelves() });
+    void qc.invalidateQueries({ queryKey: queryKeys.bookshelfAll() });
   };
-  const createShelf = useMutation({
+  const createShelf = useAppMutation({
     mutationFn: (name: string) => prismClient.createBookshelf(name),
+    invalidate: [queryKeys.bookshelves(), queryKeys.bookshelfAll()],
     onSuccess: (shelf) => {
       setNewShelf("");
       setShelfError(null);
       setShelfDialog(false);
       setShelfId(shelf.id);
-      refreshShelves();
     },
-    onError: (err) => setShelfError(err instanceof Error ? err.message : "Could not create shelf"),
+    onError: (msg) => setShelfError(msg),
   });
 
   const visibleBooks = (() => {
@@ -348,13 +351,13 @@ const PERIOD_LABEL: Record<GoalPeriod, string> = { day: "today", week: "this wee
 
 function ReadingGoalsCard() {
   const qc = useQueryClient();
-  const goalsQuery = useQuery({ queryKey: ["reading-goals"], queryFn: () => prismClient.listReadingGoals() });
+  const goalsQuery = useReadingGoals();
   const [metric, setMetric] = useState<GoalMetric>("books");
   const [period, setPeriod] = useState<GoalPeriod>("year");
   const [target, setTarget] = useState(12);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const refresh = () => void qc.invalidateQueries({ queryKey: ["reading-goals"] });
+  const refresh = () => void qc.invalidateQueries({ queryKey: queryKeys.readingGoals() });
   return (
     <Card className="p-4 space-y-3" data-testid="reading-goals">
       <div className="flex items-center gap-2 text-sm font-semibold">
@@ -377,10 +380,11 @@ function ReadingGoalsCard() {
               <button
                 type="button"
                 className="text-muted-foreground hover:text-red-300"
-                onClick={async () => {
-                  await prismClient.deleteReadingGoal(g.id);
-                  refresh();
-                }}
+                onClick={() =>
+                  void runAction(() => prismClient.deleteReadingGoal(g.id), {
+                    onSuccess: refresh,
+                  })
+                }
                 data-testid={`goal-delete-${g.metric}-${g.period}`}
               >
                 <Trash2 className="h-3 w-3" />
@@ -455,7 +459,7 @@ function SeriesProgressCard({
   books: MediaItemSummaryDto[];
   onOpenBook: (book: MediaItemSummaryDto) => void;
 }) {
-  const seriesQuery = useQuery({ queryKey: ["series-progress"], queryFn: () => prismClient.getSeriesProgress() });
+  const seriesQuery = useSeriesProgress();
   return (
     <Card className="p-4 space-y-3" data-testid="series-progress">
       <div className="flex items-center gap-2 text-sm font-semibold">

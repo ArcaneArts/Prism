@@ -54,6 +54,18 @@ Use the theme names, never raw colors, for anything that should follow the accen
 Hooks in `@prism/ui`: `useEscape`, `useOutsidePointer`, `useScrollLock` (ref-counted, so stacked
 dialogs are fine), `useReducedMotion`, `useLatest`.
 
+## Data layer
+
+All TanStack Query keys and domain hooks live in `apps/web/src/lib/queries.ts`.
+
+- **Query keys:** Never write raw string-array `queryKey: ["..."]` literals in feature or component
+  files. Import `queryKeys` or a domain hook (`useLibraries`, `useWatchHome`, `useListenHome`,
+  `useReadHome`, `useSources`, `useUsers`, etc.) from `lib/queries`.
+  - Grep invariant: `grep -rn 'queryKey: \[' apps/web/src/components apps/web/src/features` returns no matches.
+- **Mutations & async actions:** Use `useAppMutation` (for TanStack mutations) or `runAction` (for
+  async click/submit handlers). Both guarantee errors are surfaced via `toast(errorText(err), "error")`
+  or routed into a dialog's inline `error` state (`onError` / `setError`) — never silently dropped.
+
 ## Motion
 
 `packages/ui/src/styles.css` defines the entrance animations: `prism-fade-in` (backdrops),

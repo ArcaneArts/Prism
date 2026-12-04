@@ -1,10 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { Button } from "@prism/ui";
-import { prismClient } from "../lib/store";
+import { useLibraries } from "../lib/queries";
 
 /** Library chips; hidden when there is only one library to pick from. */
 export function LibraryFilter({ value, onChange }: { value: string | undefined; onChange: (id: string | undefined) => void }) {
-  const libsQuery = useQuery({ queryKey: ["libraries"], queryFn: () => prismClient.getLibraries() });
+  const libsQuery = useLibraries();
   const libs = libsQuery.data ?? [];
   if (libs.length < 2) return null;
   return (

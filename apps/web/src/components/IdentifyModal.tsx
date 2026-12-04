@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import {
   BookHeadphones,
   BookOpen,
@@ -12,6 +11,7 @@ import {
 } from "lucide-react";
 import type { IdentifyCandidateDto, IdentifySuggestionDto } from "@prism/api-client";
 import { Badge, Button, Dialog, Input } from "@prism/ui";
+import { useIdentifySuggestions } from "../lib/queries";
 import { prismClient } from "../lib/store";
 
 export type IdentifySearchKind =
@@ -242,12 +242,7 @@ function FingerprintSuggestions({
   sourceObjectId: string;
   onApply: (suggestion: IdentifySuggestionDto) => Promise<void> | void;
 }) {
-  const q = useQuery({
-    queryKey: ["identify-suggestions", sourceObjectId],
-    queryFn: () => prismClient.getIdentifySuggestions(sourceObjectId),
-    // Keep polling while a fingerprint / keyframe job is still running for this file.
-    refetchInterval: (query) => (query.state.data?.analysis_pending ? 1500 : false),
-  });
+  const q = useIdentifySuggestions(sourceObjectId);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const data = q.data;

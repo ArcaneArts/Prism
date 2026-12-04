@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { BookHeadphones, Disc3, Headphones, ListOrdered, Mic, Play, Plus } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
 import { Badge, Button, Card, Dialog, EmptyState } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
+import { useItemChildren, useItemDetail, useListenHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { LibraryFilter } from "./LibraryFilter";
 import { AddToPlaylistButton, PlaylistsView } from "./PlaylistsView";
@@ -36,22 +36,11 @@ export function ListenTab({ section: subView, onGoPending }: ListenTabProps) {
 
   const { queue, currentIndex, playQueue, enqueue, selectIndex } = useAudioStore();
 
-  const homeQuery = useQuery({
-    queryKey: ["listen-home", selectedLibraryId],
-    queryFn: () => prismClient.getListenHome(selectedLibraryId),
-  });
+  const homeQuery = useListenHome(selectedLibraryId ?? null);
 
-  const albumTracksQuery = useQuery({
-    queryKey: ["item-children", selectedAlbum?.id],
-    queryFn: () => prismClient.getItemChildren(selectedAlbum!.id),
-    enabled: Boolean(selectedAlbum),
-  });
+  const albumTracksQuery = useItemChildren(selectedAlbum?.id);
 
-  const audiobookDetailQuery = useQuery({
-    queryKey: ["item-detail", selectedAudiobook?.id],
-    queryFn: () => prismClient.getItemDetail(selectedAudiobook!.id),
-    enabled: Boolean(selectedAudiobook),
-  });
+  const audiobookDetailQuery = useItemDetail(selectedAudiobook?.id);
 
   const home = homeQuery.data;
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ListMusic, Play, Share2, Sparkles, Trash2, X } from "lucide-react";
 import type {
   MediaItemSummaryDto,
@@ -10,6 +10,7 @@ import type {
 import { formatDurationMs, type AudioQueueItem } from "@prism/player";
 import { ActionButton, Badge, Button, Card, Checkbox, Dialog, Field, IconButton, Input, Menu, MenuItem, PageActions, Select, errorText, toast } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
+import { queryKeys, runAction, useAppMutation, usePlaylist, usePlaylists } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { SORTS, SmartRuleBuilder } from "./SmartRuleBuilder";
 
@@ -32,7 +33,7 @@ export function PlaylistsView() {
   const qc = useQueryClient();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const playlistsQuery = useQuery({ queryKey: ["playlists"], queryFn: () => prismClient.listPlaylists() });
+  const playlistsQuery = usePlaylists();
 
   if (selectedId) {
     return <PlaylistDetail id={selectedId} onBack={() => setSelectedId(null)} />;
@@ -48,7 +49,7 @@ export function PlaylistsView() {
           onClose={() => setCreating(false)}
           onCreated={(p) => {
             setCreating(false);
-            void qc.invalidateQueries({ queryKey: ["playlists"] });
+            void qc.invalidateQueries({ queryKey: queryKeys.playlists() });
             setSelectedId(p.playlist.id);
           }}
         />
@@ -218,16 +219,16 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
   const [shareEdit, setShareEdit] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"share" | "delete" | null>(null);
-  const detailQuery = useQuery({ queryKey: ["playlist", id], queryFn: () => prismClient.getPlaylist(id) });
+  const detailQuery = usePlaylist(id);
 
-  const apply = useMutation({
-    mutationFn: (fn: () => Promise<PlaylistDetailResponse | void>) => fn(),
+  const apply = useAppMutation<PlaylistDetailResponse | void, () => Promise<PlaylistDetailResponse | void>>({
+    mutationFn: (fn) => fn(),
+    invalidate: [queryKeys.playlists()],
     onSuccess: (data) => {
       setError(null);
-      if (data) qc.setQueryData(["playlist", id], data);
-      void qc.invalidateQueries({ queryKey: ["playlists"] });
+      if (data) qc.setQueryData(queryKeys.playlist(id), data);
     },
-    onError: (err) => setError(errorText(err)),
+    onError: (msg) => setError(msg),
   });
 
   const detail = detailQuery.data;
@@ -398,15 +399,15 @@ function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
               type="button"
               size="sm"
               variant="destructive"
-              onClick={async () => {
-                try {
-                  await prismClient.deletePlaylist(id);
-                  void qc.invalidateQueries({ queryKey: ["playlists"] });
-                  onBack();
-                } catch (err) {
-                  setError(errorText(err));
-                }
-              }}
+              onClick={() =>
+                void runAction(() => prismClient.deletePlaylist(id), {
+                  setError,
+                  onSuccess: () => {
+                    void qc.invalidateQueries({ queryKey: queryKeys.playlists() });
+                    onBack();
+                  },
+                })
+              }
               data-testid="delete-playlist-confirm"
             >
               Delete
@@ -430,11 +431,7 @@ export function AddToPlaylistButton({ item }: { item: MediaItemSummaryDto }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<string | null>(null);
-  const playlistsQuery = useQuery({
-    queryKey: ["playlists"],
-    queryFn: () => prismClient.listPlaylists(),
-    enabled: open,
-  });
+  const playlistsQuery = usePlaylists(open);
   const editable = (playlistsQuery.data ?? []).filter((p) => p.can_edit && p.kind === "manual");
   return (
     <>
@@ -449,15 +446,14 @@ export function AddToPlaylistButton({ item }: { item: MediaItemSummaryDto }) {
             key={p.id}
             icon={ListMusic}
             onSelect={async () => {
-              try {
-                await prismClient.addPlaylistItems(p.id, [item.id]);
-                void qc.invalidateQueries({ queryKey: ["playlists"] });
-                void qc.invalidateQueries({ queryKey: ["playlist", p.id] });
-                setDone(p.name);
-                toast(`Added to ${p.name}`);
-              } catch (err) {
-                toast(errorText(err), "error");
-              }
+              await runAction(() => prismClient.addPlaylistItems(p.id, [item.id]), {
+                onSuccess: () => {
+                  void qc.invalidateQueries({ queryKey: queryKeys.playlists() });
+                  void qc.invalidateQueries({ queryKey: queryKeys.playlist(p.id) });
+                  setDone(p.name);
+                  toast(`Added to ${p.name}`);
+                },
+              });
             }}
             data-testid={`add-to-playlist-option-${p.name}`}
           >

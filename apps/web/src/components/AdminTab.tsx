@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Cloud, Folder, FolderOpen, HardDrive, Library, Plus, RefreshCw, UserPlus, Users } from "lucide-react";
 import type { LibraryDto, SourceDto, StorageConnectionDto } from "@prism/api-client";
 import {
@@ -20,6 +20,15 @@ import {
   errorText,
   toast,
 } from "@prism/ui";
+import {
+  queryKeys,
+  useLibraries,
+  useProviderSettings,
+  useRelaySettings,
+  useSources,
+  useStorageConnections,
+  useUsers,
+} from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { DesktopWorkerCard } from "./DesktopWorkerCard";
 import { FeatureSettingsCard } from "./FeatureSettingsCard";
@@ -42,9 +51,9 @@ export function AdminTab({ section, onSection }: { section: string; onSection: (
   const [dialog, setDialog] = useState<DialogKind>(null);
   const close = () => setDialog(null);
 
-  const connsQ = useQuery({ queryKey: ["admin-conns"], queryFn: () => prismClient.listStorageConnections() });
-  const sourcesQ = useQuery({ queryKey: ["admin-sources"], queryFn: () => prismClient.listSources() });
-  const libsQ = useQuery({ queryKey: ["libraries"], queryFn: () => prismClient.getLibraries() });
+  const connsQ = useStorageConnections();
+  const sourcesQ = useSources();
+  const libsQ = useLibraries();
 
   return (
     <div className="space-y-6" data-testid="admin-tab">
@@ -163,8 +172,8 @@ function ScanButton({ run }: { run: () => Promise<string> }) {
 // ---------- settings ----------
 
 function IntegrationsCard({ onEdit }: { onEdit: (d: DialogKind) => void }) {
-  const provQ = useQuery({ queryKey: ["admin-providers"], queryFn: () => prismClient.getProviderSettings() });
-  const relayQ = useQuery({ queryKey: ["admin-relay"], queryFn: () => prismClient.getRelaySettings() });
+  const provQ = useProviderSettings();
+  const relayQ = useRelaySettings();
   return (
     <List title="Integrations">
       <ListRow
@@ -200,7 +209,7 @@ function TmdbDialog({ onClose }: { onClose: () => void }) {
   const [key, setKey] = useState("");
   const { busy, error, submit } = useSubmit(async () => {
     await prismClient.updateProviderSettings({ tmdb_configured: true, tmdb_api_key: key.trim() });
-    await qc.invalidateQueries({ queryKey: ["admin-providers"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.admin.providers() });
     toast("TMDB key saved");
     onClose();
   });
@@ -222,7 +231,7 @@ function TmdbDialog({ onClose }: { onClose: () => void }) {
 
 function RelayDialog({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
-  const current = qc.getQueryData<{ enabled: boolean; relay_url?: string | null }>(["admin-relay"]);
+  const current = qc.getQueryData<{ enabled: boolean; relay_url?: string | null }>(queryKeys.admin.relay());
   const [url, setUrl] = useState(current?.relay_url ?? "");
   const [secret, setSecret] = useState("");
   const [enabled, setEnabled] = useState(current?.enabled ?? true);
@@ -233,7 +242,7 @@ function RelayDialog({ onClose }: { onClose: () => void }) {
       worker_secret: secret || null,
       connected: false,
     });
-    await qc.invalidateQueries({ queryKey: ["admin-relay"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.admin.relay() });
     toast("Relay saved");
     onClose();
   });
@@ -285,7 +294,7 @@ function SourcesList({ sources, conns, onAdd }: { sources?: SourceDto[]; conns?:
               <ScanButton
                 run={async () => {
                   const r = await prismClient.scanSource(s.id);
-                  await qc.invalidateQueries({ queryKey: ["pending"] });
+                  await qc.invalidateQueries({ queryKey: queryKeys.pending() });
                   return `${s.name}: ${r.total_objects} file${r.total_objects === 1 ? "" : "s"}`;
                 }}
               />
@@ -375,7 +384,7 @@ function SourceDialog({ conns, onClose, onAddConnection }: { conns: StorageConne
       access_mode: "read_write",
       watch_enabled: kind === "local_fs",
     });
-    await qc.invalidateQueries({ queryKey: ["admin-sources"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.admin.sources() });
     toast(`Added ${created.name}`);
     onClose();
   });
@@ -473,7 +482,7 @@ function ConnectionDialog({ onClose }: { onClose: () => void }) {
       path_style: true,
       presign_public_endpoint_url: null,
     });
-    await qc.invalidateQueries({ queryKey: ["admin-conns"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.admin.connections() });
     toast("Connection added");
     onClose();
   });
@@ -549,7 +558,7 @@ function LibrariesList({ libs, sources, onAdd }: { libs?: LibraryDto[]; sources?
               <ScanButton
                 run={async () => {
                   await prismClient.scanLibrary(l.id);
-                  await qc.invalidateQueries({ queryKey: ["pending"] });
+                  await qc.invalidateQueries({ queryKey: queryKeys.pending() });
                   return `Scanning ${l.name}`;
                 }}
               />
@@ -581,7 +590,7 @@ function LibraryDialog({ sources, onClose, onAddSource }: { sources: SourceDto[]
         allow_uploads: true,
       })),
     });
-    await Promise.all([["libraries"], ["pending"], ["watch-home"]].map((queryKey) => qc.invalidateQueries({ queryKey })));
+    await Promise.all([queryKeys.libraries(), queryKeys.pending(), queryKeys.watchHomeAll()].map((queryKey) => qc.invalidateQueries({ queryKey })));
     toast(picked.length ? `Created ${name.trim()}; scanning` : `Created ${name.trim()}`);
     onClose();
   });
@@ -638,7 +647,7 @@ function LibraryDialog({ sources, onClose, onAddSource }: { sources: SourceDto[]
 // ---------- users ----------
 
 function UsersList({ libs }: { libs?: LibraryDto[] }) {
-  const usersQ = useQuery({ queryKey: ["admin-users"], queryFn: () => prismClient.listUsers() });
+  const usersQ = useUsers();
   if (!usersQ.data) return null;
   if (usersQ.data.length === 0) return <EmptyState icon={Users} title="No users" />;
   return (
@@ -697,7 +706,7 @@ function UserDialog({ onClose }: { onClose: () => void }) {
       max_bitrate_bps: null,
       content_rating_limit: null,
     });
-    await qc.invalidateQueries({ queryKey: ["admin-users"] });
+    await qc.invalidateQueries({ queryKey: queryKeys.admin.users() });
     toast(`Added ${username.trim()}`);
     onClose();
   });

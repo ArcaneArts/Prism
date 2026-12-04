@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@prism/ui";
+import { useServerInfo } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
 
 export function AuthScreen() {
@@ -13,11 +13,7 @@ export function AuthScreen() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const infoQuery = useQuery({
-    queryKey: ["server-info", serverUrl],
-    queryFn: () => prismClient.getInfo(),
-    retry: false,
-  });
+  const infoQuery = useServerInfo(serverUrl);
 
   const isBootstrap = infoQuery.data ? !infoQuery.data.initialized : false;
 

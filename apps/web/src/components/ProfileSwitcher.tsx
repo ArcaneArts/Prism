@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Baby, ChevronDown, Lock, Plus, Settings2, Trash2, UserRound } from "lucide-react";
 import type { ProfileDto } from "@prism/api-client";
 import {
@@ -19,7 +19,10 @@ import {
   errorText,
 } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
+import { queryKeys, useProfiles, useRestrictions } from "../lib/queries";
 import { prismClient } from "../lib/store";
+
+export { useRestrictions };
 
 const RATINGS = ["TV-Y", "G", "TV-G", "PG", "TV-PG", "PG-13", "TV-14", "R", "TV-MA"];
 const BITRATES: { label: string; value: number | null }[] = [
@@ -29,10 +32,6 @@ const BITRATES: { label: string; value: number | null }[] = [
   { label: "4 Mbps", value: 4_000_000 },
   { label: "8 Mbps", value: 8_000_000 },
 ];
-
-export function useRestrictions() {
-  return useQuery({ queryKey: ["restrictions"], queryFn: () => prismClient.getRestrictions(), staleTime: 30_000 });
-}
 
 const isRestricted = (p: ProfileDto | null | undefined) =>
   Boolean(p && (p.is_kids || p.max_content_rating || p.max_bitrate_bps));
@@ -48,7 +47,7 @@ interface ProfileSwitcherProps {
 /** Header profile switcher: main profile + kids/parental sub-profiles, PIN / password gates. */
 export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProps) {
   const qc = useQueryClient();
-  const profilesQuery = useQuery({ queryKey: ["profiles"], queryFn: () => prismClient.listProfiles() });
+  const profilesQuery = useProfiles();
   const [manage, setManage] = useState(false);
   const [target, setTarget] = useState<Target | null>(null);
   const [secret, setSecret] = useState("");
@@ -64,7 +63,7 @@ export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProp
     setError(null);
     try {
       const res = await prismClient.selectProfile({ profile_id: profile?.id ?? null, pin, password });
-      qc.setQueryData(["profiles"], res);
+      qc.setQueryData(queryKeys.profiles(), res);
       setTarget(null);
       setSecret("");
       // Nothing cached under the previous profile may leak into the new one.
@@ -189,7 +188,7 @@ function ManageProfilesDialog({ profiles, onClose }: { profiles: ProfileDto[]; o
   const [bitrate, setBitrate] = useState<number | null>(null);
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const refresh = () => qc.invalidateQueries({ queryKey: ["profiles"] });
+  const refresh = () => qc.invalidateQueries({ queryKey: queryKeys.profiles() });
 
   if (adding) {
     return (

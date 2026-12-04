@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
 import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
@@ -9,6 +8,7 @@ import {
 } from "@prism/player";
 import { Badge, Button, Select, Sheet } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
+import { useItemDetail } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
@@ -49,7 +49,7 @@ export function VideoPlayerModal({
   // Multi-version items (1080p / 4K / editions): switching re-negotiates at the current position.
   const [versionFileId, setVersionFileId] = useState<string | null>(null);
   const resumeMsRef = useRef<number | null>(null);
-  const detailQuery = useQuery({ queryKey: ["item-detail", itemId], queryFn: () => prismClient.getItemDetail(itemId) });
+  const detailQuery = useItemDetail(itemId);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
 
   useEffect(() => {

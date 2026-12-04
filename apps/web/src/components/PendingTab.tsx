@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { FileAudio, FileVideo, Fingerprint, Play, Sparkles } from "lucide-react";
 import type { IdentifyCandidateDto, IdentifySuggestionDto, PendingObjectDto } from "@prism/api-client";
 import { Badge, Button, Card } from "@prism/ui";
+import { invalidateMediaHomes, runAction, usePendingItems } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { IdentifyModal } from "./IdentifyModal";
 
@@ -14,34 +15,38 @@ export function PendingTab({ onPlayItem }: PendingTabProps) {
   const qc = useQueryClient();
   const [matchingObj, setMatchingObj] = useState<PendingObjectDto | null>(null);
 
-  const pendingQuery = useQuery({
-    queryKey: ["pending"],
-    queryFn: () => prismClient.getPending(),
-  });
+  const pendingQuery = usePendingItems();
 
   async function handleManualIdentify(cand: IdentifyCandidateDto) {
     if (!matchingObj?.item_id) return;
-    await prismClient.identifyItem(matchingObj.item_id, {
-      provider: cand.provider,
-      external_id: cand.external_id,
-      item_kind: cand.item_kind,
-      title: cand.title,
-      year: cand.year,
-      season_number: cand.season_number,
-      episode_number: cand.episode_number,
-    });
-    setMatchingObj(null);
-    await qc.invalidateQueries({ queryKey: ["pending"] });
-    await qc.invalidateQueries({ queryKey: ["watch-home"] });
+    await runAction(
+      () =>
+        prismClient.identifyItem(matchingObj.item_id!, {
+          provider: cand.provider,
+          external_id: cand.external_id,
+          item_kind: cand.item_kind,
+          title: cand.title,
+          year: cand.year,
+          season_number: cand.season_number,
+          episode_number: cand.episode_number,
+        }),
+      {
+        onSuccess: async () => {
+          setMatchingObj(null);
+          await invalidateMediaHomes(qc, true);
+        },
+      }
+    );
   }
 
   async function handleApplySuggestion(s: IdentifySuggestionDto) {
     if (!matchingObj) return;
-    await prismClient.applyIdentifySuggestion(matchingObj.source_object_id, s.id);
-    setMatchingObj(null);
-    await qc.invalidateQueries({ queryKey: ["pending"] });
-    await qc.invalidateQueries({ queryKey: ["watch-home"] });
-    await qc.invalidateQueries({ queryKey: ["listen-home"] });
+    await runAction(() => prismClient.applyIdentifySuggestion(matchingObj.source_object_id, s.id), {
+      onSuccess: async () => {
+        setMatchingObj(null);
+        await invalidateMediaHomes(qc, true);
+      },
+    });
   }
 
   return (
