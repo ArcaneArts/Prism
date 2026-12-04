@@ -206,6 +206,17 @@ def seed(api: Api, media: Path, extra: list[Path]) -> dict:
         if home.get("recent_movies") and home.get("recent_shows"):
             break
         time.sleep(1)
+    tracks = []
+    deadline = time.time() + 60
+    while time.time() < deadline and not tracks:
+        tracks = api("GET", "/api/v1/listen/home").get("recent_tracks") or []
+        time.sleep(0 if tracks else 1)
+    api("POST", "/api/v1/playlists", {
+        "name": "Road Trip", "kind": "manual", "description": None, "visibility": "private",
+        "smart_rules": None, "smart_sort": None, "smart_limit": None, "item_ids": [t["id"] for t in tracks[:6]],
+    })
+    if not tracks:
+        print("warning: no tracks indexed in time; the Road Trip playlist is empty", file=sys.stderr)
     api("POST", "/api/v1/bookshelves", {"name": "Favorites", "description": None})
     api("PUT", "/api/v1/me/reading-goals", {"metric": "books", "period": "year", "target": 12})
     return auth
@@ -226,8 +237,23 @@ def go(page, mode: str, section: str):
     page.wait_for_timeout(700)  # accent crossfade + enter animations
 
 
+# Views reached by clicking into a section: (mode, section, click test id, wait test id, label,
+# dialogs opened from that view as (button test id, label)). Back is the browser's own section tab.
+DRILLS = [
+    ("listen", "playlists", "playlist-card-Road Trip", "playlist-detail", "playlist-detail", [("playlist-share-open", "share-playlist")]),
+]
+
 # Sections also captured scrolled down, with content under the header.
 SCROLLED = {("watch", "home")}
+
+
+def open_dialog(page, button: str, path: Path):
+    page.get_by_test_id(button).click()
+    page.locator('[role="dialog"]').wait_for(timeout=5000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(path))
+    page.keyboard.press("Escape")
+    page.locator('[role="dialog"]').wait_for(state="detached", timeout=5000)
 
 
 def shoot(base: str, auth: dict, out: Path, only: str | None):
@@ -260,11 +286,17 @@ def shoot(base: str, auth: dict, out: Path, only: str | None):
                     for d_mode, d_section, button, label in DIALOGS:
                         if (d_mode, d_section) != (mode, section):
                             continue
-                        page.get_by_test_id(button).click()
-                        page.locator('[role="dialog"]').wait_for(timeout=5000)
-                        page.wait_for_timeout(300)
-                        page.screenshot(path=str(out / f"{name}-dialog-{label}.png"))
-                        page.keyboard.press("Escape")
+                        open_dialog(page, button, out / f"{name}-dialog-{label}.png")
+                    for d_mode, d_section, click, wait, label, dialogs in DRILLS:
+                        if (d_mode, d_section) != (mode, section):
+                            continue
+                        page.get_by_test_id(click).click()
+                        page.get_by_test_id(wait).wait_for(timeout=5000)
+                        page.wait_for_timeout(500)
+                        page.screenshot(path=str(out / f"{name}-{mode}-{label}.png"))
+                        for button, d_label in dialogs:
+                            open_dialog(page, button, out / f"{name}-dialog-{d_label}.png")
+                        go(page, mode, section)
             ctx.close()
         # Signed-out screen.
         ctx = browser.new_context(**VIEWPORTS["desktop"])

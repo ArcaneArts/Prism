@@ -1,6 +1,6 @@
 import { Plus, Trash2 } from "lucide-react";
 import type { SmartField, SmartOperator, SmartRule, SmartRuleGroup, SmartSort } from "@prism/api-client";
-import { Button, Input, Select } from "@prism/ui";
+import { Button, IconButton, Input, Select } from "@prism/ui";
 
 const FIELDS: { id: SmartField; label: string; type: "text" | "number" | "bool" }[] = [
   { id: "title", label: "Title", type: "text" },
@@ -164,15 +164,14 @@ export function SmartRuleBuilder({ value, onChange }: SmartRuleBuilderProps) {
                 data-testid={`smart-rule-value-${i}`}
               />
             )}
-            <Button type="button"
-              size="icon"
-              variant="ghost"
-              className="h-8 w-8"
+            <IconButton
+              type="button"
+              icon={Trash2}
+              label="Remove rule"
+              size="sm"
               onClick={() => onChange({ ...value, rules: rules.filter((_, j) => j !== i) })}
               data-testid={`remove-smart-rule-${i}`}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
+            />
           </div>
         );
       })}

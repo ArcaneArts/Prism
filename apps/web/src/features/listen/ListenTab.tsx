@@ -3,7 +3,7 @@ import type { MediaItemSummaryDto } from "@prism/api-client";
 import { Button } from "@prism/ui";
 import { useListenHome } from "../../lib/queries";
 import { LibraryFilter } from "../../components/LibraryFilter";
-import { PlaylistsView } from "../../components/PlaylistsView";
+import { PlaylistsView } from "./playlists";
 import { AlbumDialog } from "./AlbumDialog";
 import { AudiobookDialog } from "./AudiobookDialog";
 import { AudiobooksSection, ContinueListening, PodcastsSection, QueueSection } from "./LibrarySections";

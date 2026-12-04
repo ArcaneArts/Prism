@@ -16,6 +16,11 @@ export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
   };
 }
 
+/** A queue entry that starts from the top (playlists always play from the start). */
+export function toQueueItemFromStart(item: MediaItemSummaryDto): AudioQueueItem {
+  return { ...toQueueItem(item), startPositionMs: 0 };
+}
+
 /** Absolute URL of an item's cover, or null when it has none. */
 export function coverUrl(item: { poster_artifact_id?: string | null }): string | null {
   return item.poster_artifact_id ? prismClient.absoluteUrl(`/api/v1/artifacts/${item.poster_artifact_id}`) : null;

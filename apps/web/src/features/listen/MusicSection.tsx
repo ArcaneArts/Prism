@@ -3,7 +3,7 @@ import type { ListenHomeResponse, MediaItemSummaryDto } from "@prism/api-client"
 import { formatDurationMs } from "@prism/player";
 import { Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, Rail, SectionHeader } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
-import { AddToPlaylistButton } from "../../components/PlaylistsView";
+import { AddToPlaylistButton } from "./playlists";
 import { toQueueItem } from "./audio";
 import { AudioCard } from "./AudioCard";
 
