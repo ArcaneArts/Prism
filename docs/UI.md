@@ -86,6 +86,9 @@ divider lines. Rows are separated by their own padding (at least 56px tall) and 
   page's content edge and the hover layer has room on both sides.
 - Cards stay for things that are cards: artwork (`PosterCard`) and grouped forms or summaries.
 
+When to use tiles versus content cards, full anatomy, and examples:
+[docs/LIST_TILES.md](LIST_TILES.md).
+
 ## Scrollbars
 
 Default, everywhere: a thin rounded thumb with no visible track, like the overlay scrollbars on
