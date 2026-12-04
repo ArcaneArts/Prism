@@ -373,6 +373,18 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
   - Ctrl+C exits 0 with PostgreSQL shut down cleanly, ports freed and no leftover processes.
   - The desktop smoke tests cover job counts, rescan and pause/resume. `cargo check --features tauri/custom-protocol` passes for the bundled build.
 
+### Added between cycles: Capacitor dev loop (`pnpm devios` / `pnpm devandroid`)
+- **What it runs:** the worker and Vite as in `pnpm dev`; Vite binds `127.0.0.1` so simulators and emulators can reach it. Then (`scripts/dev-mobile.mjs`):
+  - `cap sync` with `PRISM_CAP_DEV_SERVER_URL`, so `capacitor.config.ts` sets `server.url` to the Vite dev server: the app loads the live web UI and edits hot-reload. Under an `http:` origin the web app talks to the worker through Vite's `/api` proxy.
+  - **iOS:** builds for the Simulator (`apps/mobile/ios/DerivedData`). The simulator comes from `PRISM_IOS_SIMULATOR` (UDID or name), else a booted iPhone, else the first iPhone on the newest runtime. It boots the simulator, installs the app and launches it with its console streamed as `[ios]`.
+  - **Android:** `gradlew :app:assembleDebug`. The device comes from `PRISM_ANDROID_SERIAL`, else the first one `adb` sees, else an emulator (`PRISM_ANDROID_AVD`, the first existing AVD, or a newly created `Prism_Dev` built from the newest installed system image). It then sets up `adb reverse` for the Vite port, installs and starts `.MainActivity`, and streams `Capacitor/Console` logcat as `[android]`.
+- **Ctrl+C** stops the services as in `pnpm dev`, then undoes what the script did, newest first: it stops the app, shuts down a simulator or emulator only if the script booted it, removes the `adb reverse` port, and restores the bundled config with `cap copy`. Builds are killed by process group and Gradle runs without a daemon, so nothing is left behind.
+- **iOS 27 needs the UIScene lifecycle.** Apps without it are terminated at launch (`_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`). `Info.plist` now declares a scene manifest that loads `Main.storyboard`. `SceneDelegate` (in `AppDelegate.swift`) forwards URL opens and universal links to Capacitor's `ApplicationDelegateProxy`, including those delivered at cold launch.
+- **Verification:**
+  - On an iPhone 18 Pro (iOS 27.0) simulator and a `Prism_Dev` Android 36 emulator, the live-reload build opens First-Run Setup through the Vite proxy. A web edit appeared on the simulator without a rebuild.
+  - Ctrl+C during the build exits 0, and a bad simulator or AVD exits 1. In every case the ports are freed, no processes are left and neither native config has a `server.url`.
+  - `build:ios` and `build:android` still pass.
+
 ### Cycle 9: Phase 3 Part A acceptance suite & cleanup audit
 - `tests/e2e/run_phase3_acceptance.sh` runs `run_phase2_acceptance.sh` (Phases 1 and 2, mobile and desktop builds), then every Phase 3 Rust, Vitest and Playwright check.
 - It finishes with the disk-budget assertion and the full cleanup audit.

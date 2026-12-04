@@ -5,13 +5,17 @@ import type { CapacitorConfig } from "@capacitor/cli";
  * first-party `@prism/mobile-native` plugin on a `127.0.0.1` loopback server, so the WebView
  * must be allowed to load plain-HTTP loopback media from its secure origin.
  */
+// `pnpm devios` / `pnpm devandroid` set this to the Vite dev server: the app then loads the live
+// web UI (hot reload) instead of the bundled copy. Unset for normal builds.
+const devServerUrl = process.env.PRISM_CAP_DEV_SERVER_URL;
+
 const config: CapacitorConfig = {
   appId: "art.arcane.prism",
   appName: "Prism",
   webDir: "../web/dist",
-  server: {
-    androidScheme: "https",
-  },
+  server: devServerUrl
+    ? { url: devServerUrl, cleartext: true, androidScheme: "https" }
+    : { androidScheme: "https" },
   ios: {
     contentInset: "automatic",
     backgroundColor: "#09090b",

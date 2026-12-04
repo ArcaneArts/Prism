@@ -9,6 +9,8 @@
     "test": "pnpm -r run test",
     "dev": "node scripts/dev.mjs",
     "devtop": "node scripts/dev.mjs --desktop",
+    "devios": "node scripts/dev.mjs --mobile=ios",
+    "devandroid": "node scripts/dev.mjs --mobile=android",
     "dev:web": "pnpm --filter @prism/web dev"
   },
   "devDependencies": {

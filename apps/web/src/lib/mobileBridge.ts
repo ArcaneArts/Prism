@@ -31,9 +31,13 @@ export const audioRemoteCommandTarget: RemoteCommandTarget = {
 export function initMobileBridge(): boolean {
   if (typeof window === "undefined" || !Capacitor.isNativePlatform()) return false;
   window.__PRISM_PLATFORM__ = createMobilePlatformAdapter(PrismNative);
-  // The app is served from capacitor://localhost (iOS) / https://localhost (Android), which is never
-  // the worker; fall back to the local default until the user enters their server on the login screen.
-  window.__PRISM_DEFAULT_API_URL__ ??= "http://127.0.0.1:8420";
+  // The bundled app is served from capacitor://localhost (iOS) / https://localhost (Android), which
+  // is never the worker; fall back to the local default until the user enters their server on the
+  // login screen. Under `pnpm devios` / `devandroid` the page comes from the Vite dev server over
+  // plain HTTP, whose /api proxy reaches the dev worker, so the page origin is used instead.
+  if (window.location.protocol !== "http:") {
+    window.__PRISM_DEFAULT_API_URL__ ??= "http://127.0.0.1:8420";
+  }
   void wireRemoteCommands(PrismNative, audioRemoteCommandTarget);
   return true;
 }

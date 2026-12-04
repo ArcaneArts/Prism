@@ -9,9 +9,15 @@
 // Tauri desktop app, which runs the worker inside itself (same .prism-dev/ data) and puts Prism in
 // the system tray. Its window shows the Vite dev server, so web changes still hot-reload.
 //
+// `pnpm devios` / `pnpm devandroid` (`--mobile=ios|android`): the worker and Vite as in `pnpm dev`,
+// plus the Capacitor app built, installed and launched on an iOS Simulator / Android emulator or
+// device, loading the Vite dev server (live reload). See scripts/dev-mobile.mjs.
+//
 // Ctrl+C (or SIGTERM / SIGHUP) stops everything: the worker gets SIGTERM so it shuts down its
 // embedded PostgreSQL cleanly, Vite gets SIGTERM, and whatever is still alive after a grace period
 // is SIGKILLed by process group. If either service exits on its own, the other is stopped too.
+// Cleanup steps registered along the way (mobile: stop the app, shut down a simulator / emulator
+// this script booted, restore the native app config) run after that, newest first.
 //
 // Options: `--release` builds the worker / desktop app in release mode.
 // Environment: PRISM_DATA_DIR, PRISM_BIND_ADDR and any other PRISM_* variable pass through.
@@ -21,10 +27,16 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { runMobile } from "./dev-mobile.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const release = process.argv.includes("--release");
 const desktop = process.argv.includes("--desktop");
+const mobile = process.argv.find((a) => a.startsWith("--mobile="))?.slice("--mobile=".length) ?? null;
+if (mobile && !["ios", "android"].includes(mobile)) {
+  console.error(`--mobile must be ios or android (got ${mobile})`);
+  process.exit(2);
+}
 const desktopManifest = path.join(root, "apps/desktop/src-tauri/Cargo.toml");
 const bind = process.env.PRISM_BIND_ADDR ?? "127.0.0.1:8420";
 const dataDir = path.resolve(root, process.env.PRISM_DATA_DIR ?? ".prism-dev");
@@ -35,10 +47,15 @@ const log = (msg) => console.log(`${color("1;35", "[dev]")} ${msg}`);
 
 /** Running children, each the leader of its own process group. */
 const children = new Map();
+/** Children whose whole process group gets the first SIGTERM (nothing in them needs an orderly stop). */
+const groupKill = new Set(["cargo"]);
+/** Cleanup steps, run newest first once the children have exited. */
+const cleanups = [];
 let shuttingDown = false;
 let exitCode = 0;
 
-function run(name, cmd, args, { cwd = root, env = {}, prefix = null } = {}) {
+function run(name, cmd, args, { cwd = root, env = {}, prefix = null, group = false } = {}) {
+  if (group) groupKill.add(name);
   const child = spawn(cmd, args, {
     cwd,
     env: { ...process.env, FORCE_COLOR: "1", ...env },
@@ -83,9 +100,9 @@ async function shutdown(reason, code = 0) {
   const waits = [...children.entries()].map(([name, child]) => {
     const done = new Promise((resolve) => (child.exitCode !== null || child.signalCode !== null ? resolve() : child.once("exit", resolve)));
     // Signal only the group leader first: the worker stops its embedded PostgreSQL on SIGTERM and
-    // Vite closes its esbuild service, so neither has helpers killed out from under it. cargo
-    // (still building) has nothing to clean up, so its whole group is signalled.
-    if (name === "cargo") {
+    // Vite closes its esbuild service, so neither has helpers killed out from under it. Builds
+    // (cargo, xcodebuild, gradle) have nothing to clean up, so their whole group is signalled.
+    if (groupKill.has(name)) {
       signalGroup(child, "SIGTERM");
     } else {
       try {
@@ -102,6 +119,13 @@ async function shutdown(reason, code = 0) {
   }, GRACE_MS);
   await Promise.all(waits);
   clearTimeout(timer);
+  for (const fn of cleanups.reverse()) {
+    try {
+      await fn();
+    } catch (err) {
+      log(`cleanup failed: ${err.message}`);
+    }
+  }
   process.exit(exitCode);
 }
 
@@ -160,8 +184,21 @@ async function build(label, args) {
   return true;
 }
 
-function startWeb(workerUrl) {
-  const web = run("web", process.execPath, [path.join(root, "apps/web/node_modules/vite/bin/vite.js"), "--strictPort"], {
+/** Runs a build-like command to completion; false if it failed (everything is then stopped) or a stop began. */
+async function step(name, cmd, args, { cwd = root, env = {}, prefix = null } = {}) {
+  const s = run(name, cmd, args, { cwd, env, prefix, group: true });
+  const { code, signal } = await s.exited;
+  if (shuttingDown) return false;
+  if (code !== 0) {
+    void shutdown(`${name} failed (${signal ?? `code ${code}`})`, code || 1);
+    return false;
+  }
+  return true;
+}
+
+function startWeb(workerUrl, extraArgs = []) {
+  const vite = path.join(root, "apps/web/node_modules/vite/bin/vite.js");
+  const web = run("web", process.execPath, [vite, "--strictPort", ...extraArgs], {
     cwd: path.join(root, "apps/web"),
     env: { PRISM_WORKER_URL: workerUrl },
     prefix: color("32", "[web]"),
@@ -210,11 +247,30 @@ async function main() {
 
   if (!(await waitForUrl(`${workerUrl}/api/v1/info`, worker.exited))) return;
   log("worker is up; starting the web dev server…");
-  startWeb(workerUrl);
-  log(`open ${color("1", "http://localhost:5173")} (Ctrl+C stops everything)`);
+  if (!mobile) {
+    startWeb(workerUrl);
+    log(`open ${color("1", "http://localhost:5173")} (Ctrl+C stops everything)`);
+    return;
+  }
+
+  // Simulators and emulators (through `adb reverse`) reach Vite on the host's IPv4 loopback;
+  // Vite's /api proxy forwards to the worker.
+  const devServerUrl = "http://127.0.0.1:5173";
+  const web = startWeb(workerUrl, ["--host", "127.0.0.1"]);
+  if (!(await waitForUrl(`${devServerUrl}/`, web.exited))) return;
+  await runMobile(mobile, {
+    root,
+    log,
+    color,
+    run,
+    step,
+    devServerUrl,
+    onCleanup: (fn) => cleanups.push(fn),
+    isShuttingDown: () => shuttingDown,
+  });
 }
 
 main().catch((err) => {
-  console.error(err);
+  log(color("31", err instanceof Error ? err.message : String(err)));
   void shutdown("error", 1);
 });
