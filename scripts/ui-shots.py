@@ -241,6 +241,7 @@ def go(page, mode: str, section: str):
 # dialogs opened from that view as (button test id, label)). Back is the browser's own section tab.
 DRILLS = [
     ("listen", "playlists", "playlist-card-Road Trip", "playlist-detail", "playlist-detail", [("playlist-share-open", "share-playlist")]),
+    ("read", "library", "shelf-chip-Favorites", "shelf-empty", "shelf", [("delete-shelf-btn", "delete-shelf")]),
 ]
 
 # Sections also captured scrolled down, with content under the header.
