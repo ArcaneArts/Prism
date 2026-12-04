@@ -34,6 +34,8 @@ pub struct SourceRow {
     pub status: String,
     pub last_error: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// Cloud-only files may be downloaded for analysis (tags, probing, fingerprints).
+    pub cloud_download_enabled: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -140,7 +142,8 @@ pub async fn create_source(
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         RETURNING id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode,
                   root_path_or_prefix, canonical_locator, access_mode, watch_enabled,
-                  scan_interval_secs, last_scanned_at, status, last_error, created_at
+                  scan_interval_secs, last_scanned_at, status, last_error, created_at,
+                  cloud_download_enabled
         "#,
     )
     .bind(id)
@@ -163,7 +166,8 @@ pub async fn get_source(pool: &PgPool, id: Uuid) -> Result<Option<SourceRow>> {
         r#"
         SELECT id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode,
                root_path_or_prefix, canonical_locator, access_mode, watch_enabled,
-               scan_interval_secs, last_scanned_at, status, last_error, created_at
+               scan_interval_secs, last_scanned_at, status, last_error, created_at,
+                  cloud_download_enabled
         FROM sources
         WHERE id = $1
         "#,
@@ -174,12 +178,59 @@ pub async fn get_source(pool: &PgPool, id: Uuid) -> Result<Option<SourceRow>> {
     .map_err(|e| PrismError::Database(format!("get_source failed: {e}")))
 }
 
+/// Turns downloading cloud-only files for analysis on or off; `None` when there is no such source.
+pub async fn set_source_cloud_download(
+    pool: &PgPool,
+    id: Uuid,
+    enabled: bool,
+) -> Result<Option<SourceRow>> {
+    sqlx::query("UPDATE sources SET cloud_download_enabled = $2 WHERE id = $1")
+        .bind(id)
+        .bind(enabled)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("set_source_cloud_download failed: {e}")))?;
+    get_source(pool, id).await
+}
+
+/// Whether the source holding `source_object_id` may download its cloud-only files (true when
+/// the object is unknown, so nothing is skipped by mistake).
+pub async fn cloud_download_allowed_for_object(
+    pool: &PgPool,
+    source_object_id: Uuid,
+) -> Result<bool> {
+    let allowed: Option<bool> = sqlx::query_scalar(
+        "SELECT s.cloud_download_enabled FROM source_objects so JOIN sources s ON s.id = so.source_id
+         WHERE so.id = $1",
+    )
+    .bind(source_object_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("cloud_download_allowed_for_object failed: {e}")))?;
+    Ok(allowed.unwrap_or(true))
+}
+
+/// Whether every source holding a file of `item_id` may download its cloud-only files.
+pub async fn cloud_download_allowed_for_item(pool: &PgPool, item_id: Uuid) -> Result<bool> {
+    let allowed: Option<bool> = sqlx::query_scalar(
+        "SELECT bool_and(s.cloud_download_enabled) FROM media_files mf
+         JOIN source_objects so ON so.id = mf.source_object_id JOIN sources s ON s.id = so.source_id
+         WHERE mf.item_id = $1",
+    )
+    .bind(item_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("cloud_download_allowed_for_item failed: {e}")))?;
+    Ok(allowed.unwrap_or(true))
+}
+
 pub async fn list_sources(pool: &PgPool) -> Result<Vec<SourceRow>> {
     sqlx::query_as::<_, SourceRow>(
         r#"
         SELECT id, name, driver_kind, storage_connection_id, encrypt_s3, s3_filename_mode,
                root_path_or_prefix, canonical_locator, access_mode, watch_enabled,
-               scan_interval_secs, last_scanned_at, status, last_error, created_at
+               scan_interval_secs, last_scanned_at, status, last_error, created_at,
+                  cloud_download_enabled
         FROM sources
         ORDER BY created_at ASC
         "#,

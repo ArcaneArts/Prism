@@ -91,6 +91,17 @@ pub async fn claim_next_job_in_lane(pool: &PgPool, lane: JobLane) -> Result<Opti
     .map_err(|e| PrismError::Database(format!("claim_next_job failed: {e}")))
 }
 
+/// Records how far a running job has got, 0–100.
+pub async fn set_job_progress(pool: &PgPool, id: Uuid, pct: f32) -> Result<()> {
+    sqlx::query("UPDATE jobs SET progress_pct = $2 WHERE id = $1")
+        .bind(id)
+        .bind(pct.clamp(0.0, 100.0))
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("set_job_progress failed: {e}")))?;
+    Ok(())
+}
+
 /// Puts a claimed job back in the queue on the cloud download lane (not counted as an attempt).
 pub async fn move_job_to_cloud_lane(pool: &PgPool, id: Uuid) -> Result<()> {
     sqlx::query(

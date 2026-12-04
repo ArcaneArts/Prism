@@ -11,7 +11,7 @@ use zip::ZipArchive;
 
 use crate::audio::parse_opf_metadata;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct EbookScanResult {
     pub format: String,
     pub title: Option<String>,

@@ -481,7 +481,7 @@ export interface components {
         /** @enum {string} */
         JobState: "queued" | "running" | "succeeded" | "failed";
         /** @enum {string} */
-        JobType: "scan_source" | "probe_object" | "identify_item" | "enrich_metadata" | "generate_trickplay" | "cleanup_uploads" | "analyze_loudness" | "detect_intro_credits" | "fingerprint_audio" | "hash_keyframes" | "group_collections";
+        JobType: "scan_source" | "probe_object" | "identify_item" | "enrich_metadata" | "generate_trickplay" | "cleanup_uploads" | "analyze_loudness" | "detect_intro_credits" | "fingerprint_audio" | "hash_keyframes" | "group_collections" | "reidentify_library";
         JoinWatchPartyRequest: {
             invite_code: string;
         };
@@ -871,6 +871,11 @@ export interface components {
         RefreshRequest: {
             refresh_token: string;
         };
+        /** @description A queued re-identification of a library's automatically identified items. */
+        ReidentifyLibraryResponse: {
+            /** Format: uuid */
+            job_id: string;
+        };
         RelayLinkageBundle: {
             key_id: string;
             linkage_key: string;
@@ -1081,6 +1086,11 @@ export interface components {
         SourceDto: {
             access_mode: components["schemas"]["AccessMode"];
             canonical_locator: string;
+            /**
+             * @description Cloud-only files (iCloud Drive and similar) are downloaded for analysis, one at a time.
+             *     Off, they are identified from their names only.
+             */
+            cloud_download_enabled?: boolean;
             driver_kind: components["schemas"]["DriverKind"];
             encrypt_s3: boolean;
             /** Format: uuid */
@@ -1182,6 +1192,9 @@ export interface components {
             selected_audio_stream?: number | null;
             /** Format: int32 */
             selected_subtitle_stream?: number | null;
+        };
+        UpdateSourceRequest: {
+            cloud_download_enabled?: boolean | null;
         };
         UpdateUserRequest: {
             content_rating_limit?: string | null;

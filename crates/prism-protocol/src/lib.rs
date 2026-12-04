@@ -10,3 +10,8 @@ pub use events::*;
 pub use openapi::PrismApiDoc;
 pub use phase3::*;
 pub use watch_party::*;
+
+/// Serde default for flags that are on unless a payload says otherwise.
+pub(crate) fn default_true() -> bool {
+    true
+}

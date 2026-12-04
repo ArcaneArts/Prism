@@ -22,8 +22,9 @@ pub(super) async fn ingest_audiobook_file(
         scan,
         poster_id,
         fallback_title,
+        from_contents,
     } = *ctx;
-    let parent_dir = local_path.parent();
+    let parent_dir = local_path.parent().filter(|_| from_contents);
     let sidecar = parent_dir.and_then(parse_audiobook_sidecar);
     let rel_parent = Path::new(&obj.relative_path)
         .parent()

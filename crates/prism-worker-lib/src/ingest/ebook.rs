@@ -2,7 +2,7 @@ use std::path::Path;
 
 use prism_core::{ArtifactKind, IdentificationState, PrismError, ProcessingState, Result};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
-use prism_media::{is_opaque_name, scan_ebook_file};
+use prism_media::{is_opaque_name, scan_ebook_file, EbookScanResult};
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
@@ -18,7 +18,35 @@ pub async fn ingest_local_ebook_object(
     pending_items: &[(Uuid, Uuid)],
 ) -> Result<bool> {
     let scan = scan_ebook_file(local_path)?;
+    ingest_ebook(state, obj, &scan, fingerprint, pending_items).await
+}
 
+/// Files a cloud-only ebook from its file name alone, without downloading it. Its metadata, cover
+/// and contents are read if and when the cloud lane downloads it.
+pub async fn ingest_named_ebook_object(
+    state: &WorkerState,
+    obj: &catalog_repo::SourceObjectRow,
+    pending_items: &[(Uuid, Uuid)],
+) -> Result<bool> {
+    let format = Path::new(&obj.filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("pdf")
+        .to_ascii_lowercase();
+    let scan = EbookScanResult {
+        format,
+        ..Default::default()
+    };
+    ingest_ebook(state, obj, &scan, "", pending_items).await
+}
+
+async fn ingest_ebook(
+    state: &WorkerState,
+    obj: &catalog_repo::SourceObjectRow,
+    scan: &EbookScanResult,
+    fingerprint: &str,
+    pending_items: &[(Uuid, Uuid)],
+) -> Result<bool> {
     sqlx::query("UPDATE media_files SET container = $2 WHERE source_object_id = $1")
         .bind(obj.id)
         .bind(&scan.format)
@@ -26,7 +54,7 @@ pub async fn ingest_local_ebook_object(
         .await
         .map_err(|e| PrismError::Database(format!("update ebook media_files failed: {e}")))?;
 
-    let poster_id = if let Some((ref mime, ref bytes)) = scan.cover {
+    let poster_id = if let Some((mime, bytes)) = &scan.cover {
         cache_inline_artwork(
             state,
             &format!("ebook-cover:{fingerprint}"),

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use prism_core::PrismError;
 use prism_db::repos::jobs::{self as jobs_repo, JobLane};
+use prism_db::repos::storage as storage_repo;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -105,14 +106,38 @@ async fn finish_job(
         Some(Err(PrismError::NeedsCloudDownload(file)))
             if !crate::cloud_files::in_cloud_lane() && !is_cloud_job(job) =>
         {
-            info!(job_id = %job.id, job_type = %job.job_type, %file, "file is cloud-only; job moved to the cloud download lane");
-            let _ = jobs_repo::move_job_to_cloud_lane(pool, job.id).await;
+            if cloud_download_allowed(state, job).await {
+                info!(job_id = %job.id, job_type = %job.job_type, %file, "file is cloud-only; job moved to the cloud download lane");
+                let _ = jobs_repo::move_job_to_cloud_lane(pool, job.id).await;
+            } else {
+                info!(job_id = %job.id, job_type = %job.job_type, %file, "file is cloud-only and its source keeps cloud files in the cloud; skipped");
+                let _ = jobs_repo::complete_job(pool, job.id).await;
+            }
         }
         Some(Err(err)) => {
             warn!(job_id = %job.id, job_type = %job.job_type, error = %err, "background job failed");
             let _ = jobs_repo::fail_job(pool, job.id, &err.to_string()).await;
         }
     }
+}
+
+/// Whether the job's file may be downloaded: its source's "download cloud-only files" switch.
+async fn cloud_download_allowed(state: &WorkerState, job: &jobs_repo::JobRow) -> bool {
+    let id = |key: &str| {
+        job.payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+    };
+    let pool = state.db.pool();
+    let allowed = if let Some(so_id) = id("source_object_id") {
+        storage_repo::cloud_download_allowed_for_object(pool, so_id).await
+    } else if let Some(item_id) = id("item_id") {
+        storage_repo::cloud_download_allowed_for_item(pool, item_id).await
+    } else {
+        Ok(true)
+    };
+    allowed.unwrap_or(true)
 }
 
 fn is_cloud_job(job: &jobs_repo::JobRow) -> bool {
@@ -185,6 +210,17 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
                 } else {
                     crate::fingerprinting::run_keyframe_job(state, so_id).await?;
                 }
+            }
+            Ok(())
+        }
+        "reidentify_library" => {
+            if let Some(library_id) = job
+                .payload
+                .get("library_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                crate::reidentify::run_job(state, job.id, library_id).await?;
             }
             Ok(())
         }

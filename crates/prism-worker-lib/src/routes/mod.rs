@@ -2,6 +2,7 @@ pub mod admin;
 pub mod catalog;
 pub mod collections;
 pub mod fingerprints;
+pub mod identification;
 pub mod identify;
 pub mod info_auth;
 pub mod markers;

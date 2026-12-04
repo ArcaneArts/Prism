@@ -157,6 +157,16 @@ pub struct SourceDto {
     pub status: String,
     pub last_error: Option<String>,
     pub last_scanned_at: Option<DateTime<Utc>>,
+    /// Cloud-only files (iCloud Drive and similar) are downloaded for analysis, one at a time.
+    /// Off, they are identified from their names only.
+    #[serde(default = "crate::default_true")]
+    pub cloud_download_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateSourceRequest {
+    #[serde(default)]
+    pub cloud_download_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

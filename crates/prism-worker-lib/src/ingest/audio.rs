@@ -21,6 +21,9 @@ pub(super) struct AudioCtx<'a> {
     pub scan: &'a AudioScanResult,
     pub poster_id: Option<Uuid>,
     pub fallback_title: &'a String,
+    /// False when only the name is known (a cloud-only file): nothing beside it may be read
+    /// either, since reading a placeholder downloads it.
+    pub from_contents: bool,
 }
 
 /// Scans a local audio file via pure-Rust `lofty`/`symphonia` and organizes it into
@@ -34,7 +37,39 @@ pub async fn ingest_local_audio_object(
     pending_items: &[(Uuid, Uuid)],
 ) -> Result<bool> {
     let scan = scan_audio_file(local_path)?;
+    ingest_audio(
+        state,
+        obj,
+        local_path,
+        &scan,
+        fingerprint,
+        pending_items,
+        true,
+    )
+    .await
+}
 
+/// Files a cloud-only audio file from its name and folders alone, without downloading it. Its
+/// tags are read if and when the cloud lane downloads it.
+pub async fn ingest_named_audio_object(
+    state: &WorkerState,
+    obj: &catalog_repo::SourceObjectRow,
+    path: &Path,
+    pending_items: &[(Uuid, Uuid)],
+) -> Result<bool> {
+    let scan = AudioScanResult::default();
+    ingest_audio(state, obj, path, &scan, "", pending_items, false).await
+}
+
+async fn ingest_audio(
+    state: &WorkerState,
+    obj: &catalog_repo::SourceObjectRow,
+    local_path: &Path,
+    scan: &AudioScanResult,
+    fingerprint: &str,
+    pending_items: &[(Uuid, Uuid)],
+    from_contents: bool,
+) -> Result<bool> {
     // Update media_files technical metadata without needing ffprobe
     sqlx::query(
         r#"
@@ -100,9 +135,10 @@ pub async fn ingest_local_audio_object(
         state,
         obj,
         local_path,
-        scan: &scan,
+        scan,
         poster_id,
         fallback_title: &fallback_title,
+        from_contents,
     };
 
     // Music with neither a title nor an artist tag: AcoustID candidates (when enabled).
@@ -122,7 +158,7 @@ pub async fn ingest_local_audio_object(
         let cls = classify_owned_media(
             &obj.relative_path,
             DetectedKind::Audio,
-            Some(&scan),
+            Some(scan),
             lib_ct.as_deref(),
         );
 
@@ -154,7 +190,10 @@ pub async fn ingest_local_audio_object(
         None,
     )
     .await?;
-    crate::fingerprinting::on_untagged_tracks(state, obj.id, &untagged_tracks).await?;
+    if from_contents {
+        // Without the contents there are no tags to judge; the cloud lane decides later.
+        crate::fingerprinting::on_untagged_tracks(state, obj.id, &untagged_tracks).await?;
+    }
     crate::online_match::enqueue(state, &guessed_tracks).await?;
     Ok(true)
 }

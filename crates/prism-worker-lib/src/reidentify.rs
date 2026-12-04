@@ -1,0 +1,60 @@
+//! Re-identifying a library (Admin → Libraries): every file whose items were identified
+//! automatically, or not at all, goes through identification again with today's tag, file-name and
+//! provider logic. Items someone identified by hand (manual or locked) are never touched.
+//!
+//! Nothing is downloaded: local files are re-read in place, cloud-only files are identified from
+//! their names. Online lookups queue on their own paced lane as after any ingest.
+
+use prism_core::{PrismError, Result};
+use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::state::WorkerState;
+
+/// Background job: re-identifies the library's eligible files, reporting progress as it goes.
+pub async fn run_job(state: &WorkerState, job_id: Uuid, library_id: Uuid) -> Result<()> {
+    let pool = state.db.pool();
+    let objects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT mf.source_object_id FROM media_files mf
+         JOIN media_items i ON i.id = mf.item_id
+         WHERE i.library_id = $1 AND i.metadata_locked = FALSE
+           AND i.identification_state IN ('matched', 'uncategorized', 'pending')
+         ORDER BY mf.source_object_id",
+    )
+    .bind(library_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list files to re-identify: {e}")))?;
+
+    let total = objects.len().max(1) as f32;
+    let mut failed = 0usize;
+    for (done, source_object_id) in objects.iter().enumerate() {
+        // Suggestions describe the old identification; the new one makes its own.
+        fp_repo::clear_suggestions(pool, *source_object_id).await?;
+        if let Err(e) = crate::identifier::reidentify_object(state, *source_object_id).await {
+            failed += 1;
+            warn!(%source_object_id, error = %e, "re-identifying a file failed");
+        }
+        jobs_repo::set_job_progress(pool, job_id, 100.0 * (done + 1) as f32 / total).await?;
+    }
+    let removed = remove_empty_albums(state, library_id).await?;
+    info!(%library_id, files = objects.len(), failed, empty_albums_removed = removed, "library re-identified");
+    Ok(())
+}
+
+/// Albums that lost every track to a better identification. Albums someone curated stay.
+async fn remove_empty_albums(state: &WorkerState, library_id: Uuid) -> Result<u64> {
+    let done = sqlx::query(
+        "DELETE FROM media_items a
+         WHERE a.library_id = $1 AND a.item_kind = 'album' AND a.metadata_locked = FALSE
+           AND a.identification_state <> 'manual'
+           AND NOT EXISTS (SELECT 1 FROM media_items c WHERE c.parent_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = a.id)",
+    )
+    .bind(library_id)
+    .execute(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("remove empty albums: {e}")))?;
+    Ok(done.rows_affected())
+}

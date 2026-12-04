@@ -1,0 +1,293 @@
+//! Automatic identification of video files: a local `.nfo`, an explicit `{tmdb-…}` id in the
+//! name, or a confident TMDB search on the parsed name.
+
+use std::path::Path;
+
+use prism_core::{ItemKind, PrismError, ProcessingState, Result};
+use prism_db::repos::catalog as catalog_repo;
+use prism_media::{
+    movie_runtime_plausible, parse_nfo_xml, parse_video_filename, select_confident_match,
+    MediaProbeResult,
+};
+use prism_protocol::{IdentifyItemRequest, ServerEvent};
+use tracing::debug;
+use uuid::Uuid;
+
+use super::apply::set_content_rating;
+use super::{apply_identification_to_item, build_tmdb_client};
+use crate::state::WorkerState;
+
+/// Identifies the object's pending items from TMDB and records the outcome. With `hand_off` (a
+/// cloud-only video identified by name only) its content work is then handed to the cloud lane.
+pub(super) async fn identify_video(
+    state: &WorkerState,
+    obj: &catalog_repo::SourceObjectRow,
+    local_full: Option<&Path>,
+    probe_opt: Option<&MediaProbeResult>,
+    pending_items: &[(Uuid, Uuid)],
+    hand_off: bool,
+) -> Result<()> {
+    // Check optional local .nfo sidecar first
+    let nfo_meta = if let Some(lp) = local_full {
+        crate::cloud_files::read_small_text(&lp.with_extension("nfo"))
+            .await
+            .and_then(|xml| parse_nfo_xml(&xml))
+    } else {
+        None
+    };
+
+    let parsed = parse_video_filename(&obj.filename, Some(&obj.relative_path));
+    let tmdb_opt = build_tmdb_client(state).await?;
+
+    let mut matched_any = false;
+    if let Some(nfo) = nfo_meta {
+        if let Some(tmdb_id) = nfo.tmdb_id {
+            let kind = nfo.kind.unwrap_or(parsed.inferred_kind);
+            let nfo_rating = nfo.content_rating.clone();
+            // An episode NFO's `<title>` names the episode; the series comes from `<showtitle>`
+            // or, failing that, the parsed file/folder name.
+            let (req_title, episode_title) = if kind == ItemKind::Episode {
+                let show = nfo.show_title.clone().or_else(|| {
+                    let t = parsed.clean_title.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                });
+                (show, nfo.title.clone())
+            } else {
+                (nfo.title, None)
+            };
+            let req = IdentifyItemRequest {
+                provider: "tmdb".into(),
+                external_id: tmdb_id,
+                item_kind: kind,
+                title: req_title,
+                year: nfo.year.or(parsed.year),
+                season_number: nfo.season_number.or(parsed.season_number),
+                episode_number: nfo.episode_number.or(parsed.episode_number),
+            };
+            for (item_id, _) in pending_items {
+                if let Ok(final_id) =
+                    apply_identification_to_item(state, *item_id, &req, false).await
+                {
+                    matched_any = true;
+                    // Local NFO metadata wins over the provider's (or the "Episode N" fallback).
+                    if let Some(ref ep_title) = episode_title {
+                        sqlx::query(
+                            "UPDATE media_items SET title = $2, updated_at = NOW() WHERE id = $1",
+                        )
+                        .bind(final_id)
+                        .bind(ep_title)
+                        .execute(state.db.pool())
+                        .await
+                        .map_err(|e| {
+                            PrismError::Database(format!("set NFO episode title failed: {e}"))
+                        })?;
+                    }
+                    if let Some(ref cert) = nfo_rating {
+                        set_content_rating(state, final_id, cert).await?;
+                    }
+                }
+            }
+        }
+    } else if let Some(ref explicit_id) = parsed.explicit_tmdb_id {
+        if !parsed.looks_like_extra {
+            let req = IdentifyItemRequest {
+                provider: "tmdb".into(),
+                external_id: explicit_id.clone(),
+                item_kind: parsed.inferred_kind,
+                title: Some(parsed.clean_title.clone()),
+                year: parsed.year,
+                season_number: parsed.season_number,
+                episode_number: parsed.episode_number,
+            };
+            for (item_id, _) in pending_items {
+                if apply_identification_to_item(state, *item_id, &req, false)
+                    .await
+                    .is_ok()
+                {
+                    matched_any = true;
+                }
+            }
+        }
+    } else if !parsed.looks_ambiguous && !parsed.looks_like_extra {
+        if let Some(ref tmdb) = tmdb_opt {
+            // Never auto-match a non-SxxExx clip as a Movie if it lives in a TV library or
+            // alongside SxxExx sibling episodes (e.g. show extras/behind-the-scenes clips).
+            let blocked_as_tv_extra = if parsed.inferred_kind == ItemKind::Movie {
+                is_in_tv_only_library_or_show_folder(
+                    state,
+                    obj.source_id,
+                    &obj.relative_path,
+                    pending_items,
+                )
+                .await
+            } else {
+                false
+            };
+
+            if !blocked_as_tv_extra {
+                let candidates = match parsed.inferred_kind {
+                    ItemKind::Episode => tmdb
+                        .search_tv(
+                            &parsed.clean_title,
+                            parsed.year,
+                            parsed.season_number,
+                            parsed.episode_number,
+                        )
+                        .await
+                        .unwrap_or_default(),
+                    _ => tmdb
+                        .search_movie(&parsed.clean_title, parsed.year)
+                        .await
+                        .unwrap_or_default(),
+                };
+                if let Some(best) = select_confident_match(&parsed, &candidates).cloned() {
+                    // For automatic Movie matches, verify probed runtime against TMDB's runtime
+                    // before committing so short extras/featurettes never pollute Movies.
+                    let runtime_ok = if best.item_kind == ItemKind::Movie {
+                        let probe_ms = probe_opt.as_ref().and_then(|p| p.duration_ms);
+                        if probe_ms.is_some() {
+                            match tmdb.get_movie_details(&best.external_id).await {
+                                Ok(d) => movie_runtime_plausible(
+                                    probe_ms,
+                                    d.runtime_ms,
+                                    parsed.year.is_some(),
+                                ),
+                                Err(_) => true,
+                            }
+                        } else {
+                            true
+                        }
+                    } else {
+                        true
+                    };
+
+                    if runtime_ok {
+                        let req = IdentifyItemRequest {
+                            provider: best.provider,
+                            external_id: best.external_id,
+                            item_kind: best.item_kind,
+                            title: Some(best.title),
+                            year: best.year,
+                            season_number: best.season_number,
+                            episode_number: best.episode_number,
+                        };
+                        for (item_id, _) in pending_items {
+                            if apply_identification_to_item(state, *item_id, &req, false)
+                                .await
+                                .is_ok()
+                            {
+                                matched_any = true;
+                            }
+                        }
+                    } else {
+                        debug!(
+                            source_object_id = %obj.id,
+                            filename = %obj.filename,
+                            candidate = %best.title,
+                            "rejected auto movie match due to runtime mismatch; leaving in Pending"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let final_state = if matched_any {
+        ProcessingState::Ready
+    } else {
+        // Nothing matched. An item an earlier run matched (seen on a re-identify) keeps that match.
+        let ids: Vec<Uuid> = pending_items.iter().map(|(id, _)| *id).collect();
+        let flagged = sqlx::query(
+            "UPDATE media_items SET identification_state = 'uncategorized', updated_at = NOW()
+             WHERE id = ANY($1) AND identification_state <> 'matched'",
+        )
+        .bind(&ids)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("flag unmatched video items failed: {e}")))?;
+        if flagged.rows_affected() > 0 {
+            ProcessingState::Uncategorized
+        } else {
+            ProcessingState::Ready
+        }
+    };
+
+    catalog_repo::update_source_object_processing(
+        state.db.pool(),
+        obj.id,
+        final_state,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    crate::fingerprinting::on_video_ingested(state, obj.id).await?;
+    state.emit(ServerEvent::ItemProcessingUpdated {
+        source_object_id: obj.id,
+        item_id: pending_items.first().map(|(id, _)| *id),
+        state: final_state,
+    });
+
+    if hand_off {
+        // Cataloged by name; probing, hashes and trickplay wait for the cloud lane.
+        return Err(PrismError::NeedsCloudDownload(obj.relative_path.clone()));
+    }
+    Ok(())
+}
+
+/// Returns true when a non-`SxxExx` video should NOT be auto-matched as a Movie because either:
+/// - every library it belongs to is a TV-only library (`content_type = 'tv'`), or
+/// - sibling video files in the same folder tree are TV episodes (`SxxExx` / `NxNN`), as happens
+///   with behind-the-scenes clips and disc extras sitting next to a show's episodes.
+async fn is_in_tv_only_library_or_show_folder(
+    state: &WorkerState,
+    source_id: Uuid,
+    relative_path: &str,
+    pending_items: &[(Uuid, Uuid)],
+) -> bool {
+    let lib_ids: Vec<Uuid> = pending_items.iter().map(|(_, lib_id)| *lib_id).collect();
+    if !lib_ids.is_empty() {
+        if let Ok(types) =
+            sqlx::query_scalar::<_, String>("SELECT content_type FROM libraries WHERE id = ANY($1)")
+                .bind(&lib_ids)
+                .fetch_all(state.db.pool())
+                .await
+        {
+            if !types.is_empty() && types.iter().all(|t| t == "tv") {
+                return true;
+            }
+        }
+    }
+
+    // Check immediate parent directory (if any) for sibling SxxExx video episodes.
+    if let Some((parent, _)) = relative_path.rsplit_once('/') {
+        if !parent.is_empty() {
+            let prefix = format!("{parent}/%");
+            if let Ok(siblings) = sqlx::query_as::<_, (String, String)>(
+                r#"
+                SELECT filename, relative_path
+                FROM source_objects
+                WHERE source_id = $1
+                  AND detected_kind = 'video'
+                  AND relative_path LIKE $2
+                  AND relative_path <> $3
+                LIMIT 50
+                "#,
+            )
+            .bind(source_id)
+            .bind(&prefix)
+            .bind(relative_path)
+            .fetch_all(state.db.pool())
+            .await
+            {
+                if siblings.iter().any(|(fname, rel)| {
+                    parse_video_filename(fname, Some(rel)).inferred_kind == ItemKind::Episode
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}

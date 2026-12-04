@@ -1880,7 +1880,8 @@
           "detect_intro_credits",
           "fingerprint_audio",
           "hash_keyframes",
-          "group_collections"
+          "group_collections",
+          "reidentify_library"
         ]
       },
       "JoinWatchPartyRequest": {
@@ -3335,6 +3336,19 @@
           }
         }
       },
+      "ReidentifyLibraryResponse": {
+        "type": "object",
+        "description": "A queued re-identification of a library's automatically identified items.",
+        "required": [
+          "job_id"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "RelayLinkageBundle": {
         "type": "object",
         "required": [
@@ -4114,6 +4128,10 @@
           "canonical_locator": {
             "type": "string"
           },
+          "cloud_download_enabled": {
+            "type": "boolean",
+            "description": "Cloud-only files (iCloud Drive and similar) are downloaded for analysis, one at a time.\nOff, they are identified from their names only."
+          },
           "driver_kind": {
             "$ref": "#/components/schemas/DriverKind"
           },
@@ -4520,6 +4538,17 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "UpdateSourceRequest": {
+        "type": "object",
+        "properties": {
+          "cloud_download_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },

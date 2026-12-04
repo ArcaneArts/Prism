@@ -399,6 +399,7 @@ pub enum JobType {
     FingerprintAudio,
     HashKeyframes,
     GroupCollections,
+    ReidentifyLibrary,
 }
 
 impl JobType {
@@ -415,10 +416,11 @@ impl JobType {
             Self::FingerprintAudio => "fingerprint_audio",
             Self::HashKeyframes => "hash_keyframes",
             Self::GroupCollections => "group_collections",
+            Self::ReidentifyLibrary => "reidentify_library",
         }
     }
 
-    pub const ALL: [JobType; 11] = [
+    pub const ALL: [JobType; 12] = [
         Self::ScanSource,
         Self::ProbeObject,
         Self::IdentifyItem,
@@ -430,6 +432,7 @@ impl JobType {
         Self::FingerprintAudio,
         Self::HashKeyframes,
         Self::GroupCollections,
+        Self::ReidentifyLibrary,
     ];
 
     pub fn parse(s: &str) -> Option<Self> {

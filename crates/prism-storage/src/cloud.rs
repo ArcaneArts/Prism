@@ -79,7 +79,7 @@ pub async fn download(path: &Path, timeout: std::time::Duration) -> Result<()> {
     }
     let deadline = tokio::time::Instant::now() + timeout;
     let mut delay = std::time::Duration::from_millis(100);
-    while is_cloud_placeholder(path) {
+    while is_cloud_placeholder(path) || provider_still_downloading(path) {
         if tokio::time::Instant::now() >= deadline {
             return Err(PrismError::Storage(format!(
                 "{} did not finish downloading within {} s",
@@ -91,6 +91,31 @@ pub async fn download(path: &Path, timeout: std::time::Duration) -> Result<()> {
         delay = (delay * 2).min(std::time::Duration::from_secs(1));
     }
     Ok(())
+}
+
+/// True while the cloud provider still counts the file as downloading. iCloud makes a file
+/// readable a moment before its download request finishes, and downloads a file removed in that
+/// window all over again.
+fn provider_still_downloading(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSNumber, NSString, NSURLUbiquitousItemIsDownloadingKey, NSURL};
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let mut value = None;
+        // SAFETY: this key's value is an NSNumber, received as an untyped object and checked below.
+        let read = unsafe {
+            url.getResourceValue_forKey_error(&mut value, NSURLUbiquitousItemIsDownloadingKey)
+        };
+        read.is_ok()
+            && value
+                .and_then(|v| v.downcast::<NSNumber>().ok())
+                .is_some_and(|n| n.boolValue())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// Removes the local copy of a synced file, leaving the cloud placeholder (Finder's "Remove

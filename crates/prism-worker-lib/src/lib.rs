@@ -8,6 +8,7 @@ pub mod identifier;
 pub mod ingest;
 pub mod markers;
 pub mod online_match;
+pub mod reidentify;
 pub mod relay_client;
 pub mod routes;
 pub mod scanner;
@@ -325,6 +326,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::admin::list_sources).post(routes::admin::create_source),
         )
         .route(
+            "/api/v1/admin/sources/{source_id}",
+            patch(routes::identification::update_source),
+        )
+        .route(
             "/api/v1/admin/sources/{source_id}/browse",
             post(routes::admin::browse_source),
         )
@@ -335,6 +340,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/admin/libraries",
             post(routes::admin::create_library),
+        )
+        .route(
+            "/api/v1/admin/libraries/{library_id}/reidentify",
+            post(routes::identification::reidentify_library),
         )
         .route(
             "/api/v1/admin/libraries/{library_id}/sources",

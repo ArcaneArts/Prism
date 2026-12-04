@@ -70,6 +70,7 @@ pub fn source_row_to_dto(s: &storage_repo::SourceRow) -> SourceDto {
         status: s.status.clone(),
         last_error: s.last_error.clone(),
         last_scanned_at: s.last_scanned_at,
+        cloud_download_enabled: s.cloud_download_enabled,
     }
 }
 

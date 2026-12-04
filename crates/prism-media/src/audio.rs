@@ -19,7 +19,7 @@ pub struct ScannedChapter {
     pub end_ms: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AudioScanResult {
     pub title: Option<String>,
     pub artist: Option<String>,

@@ -544,12 +544,8 @@ pub struct FeatureSettingsDto {
     pub loudness_analysis_enabled: bool,
     pub tmdb_collection_grouping_enabled: bool,
     /// MusicBrainz / OpenLibrary lookups for music and ebooks whose files say too little.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::default_true")]
     pub online_metadata_enabled: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -565,6 +561,12 @@ pub struct UpdateFeatureSettingsRequest {
     pub tmdb_collection_grouping_enabled: Option<bool>,
     #[serde(default)]
     pub online_metadata_enabled: Option<bool>,
+}
+
+/// A queued re-identification of a library's automatically identified items.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReidentifyLibraryResponse {
+    pub job_id: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

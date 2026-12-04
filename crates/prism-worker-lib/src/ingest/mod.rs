@@ -14,8 +14,8 @@ mod identify;
 mod podcast;
 
 pub use artwork::cache_inline_artwork;
-pub use audio::ingest_local_audio_object;
-pub use ebook::ingest_local_ebook_object;
+pub use audio::{ingest_local_audio_object, ingest_named_audio_object};
+pub use ebook::{ingest_local_ebook_object, ingest_named_ebook_object};
 pub use identify::apply_owned_media_identification;
 pub use podcast::ingest_video_podcast_if_applicable;
 
