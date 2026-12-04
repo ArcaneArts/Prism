@@ -7,7 +7,7 @@ import { AdminTab } from "./components/AdminTab";
 import { AuthScreen } from "./components/AuthScreen";
 import { EpubReaderModal } from "./components/EpubReaderModal";
 import { ImportAllTab } from "./components/ImportAllTab";
-import { ListenTab } from "./components/ListenTab";
+import { ListenTab } from "./features/listen";
 import { MiniPlayer } from "./components/MiniPlayer";
 import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
 import { PdfReaderModal } from "./components/PdfReaderModal";

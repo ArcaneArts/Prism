@@ -5,7 +5,11 @@ Starts a scratch worker (target/debug/prism-worker) on a free port with a throwa
 mock TMDB that identifies whatever it is asked about (with generated poster art), and the
 synthetic fixtures from tests/fixtures/generate_fixtures.sh. Nothing is written to the repo.
 
-    python3 scripts/ui-shots.py OUT_DIR [--only phone|desktop] [--keep]
+    python3 scripts/ui-shots.py OUT_DIR [--only phone|desktop] [--keep] [--extra DIR ...]
+
+--extra adds a folder of real media as a second source in the same library (e.g. an APFS clone of a
+personal media folder: `cp -c`). It is scanned and identified like any source; nothing in it is
+modified. Never point it at iCloud placeholders; reading one downloads it.
 
 Needs: ffmpeg, Playwright for Python (chromium), Pillow (optional; flat posters without it).
 """
@@ -47,6 +51,8 @@ SECTIONS = {
 # (mode, section, button test id, dialog label) opened after the section screenshot.
 DIALOGS = [
     ("watch", "home", "join-watch-party-open", "join-party"),
+    ("listen", "music", "audio-card-Piano Sonatas", "album"),
+    ("listen", "audiobooks", "audio-card-The Time Machine", "audiobook"),
     ("listen", "playlists", "new-playlist-btn", "new-playlist"),
     ("read", "library", "new-shelf-open", "new-shelf"),
     ("read", "progress", "goal-add-btn", "add-goal"),
@@ -175,18 +181,24 @@ class Api:
             return json.loads(raw) if raw else None
 
 
-def seed(api: Api, media: Path) -> dict:
+def add_source(api: Api, name: str, root: Path) -> dict:
+    return api("POST", "/api/v1/admin/sources", {
+        "name": name, "driver_kind": "local_fs", "storage_connection_id": None, "encrypt_s3": False,
+        "s3_filename_mode": "object_id", "root_path_or_prefix": str(root), "access_mode": "read_write", "watch_enabled": False,
+    })
+
+
+def seed(api: Api, media: Path, extra: list[Path]) -> dict:
     auth = api("POST", "/api/v1/auth/bootstrap", {"username": "admin", "password": "prism-shots-123", "display_name": "Admin"})
     api.token = auth["access_token"]
     api("PUT", "/api/v1/admin/settings/providers", {"tmdb_configured": True, "tmdb_api_key": "shots"})
-    src = api("POST", "/api/v1/admin/sources", {
-        "name": "Media", "driver_kind": "local_fs", "storage_connection_id": None, "encrypt_s3": False,
-        "s3_filename_mode": "object_id", "root_path_or_prefix": str(media), "access_mode": "read_write", "watch_enabled": False,
-    })
+    src = add_source(api, "Media", media)
+    extras = [add_source(api, path.name, path) for path in extra]
     api("POST", "/api/v1/admin/libraries", {
         "name": "Everything", "content_type": "mixed", "description": None, "default_upload_source_id": src["id"],
         "default_upload_subpath": None,
-        "sources": [{"source_id": src["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": True}],
+        "sources": [{"source_id": s["id"], "priority": i, "include_globs": [], "exclude_globs": [], "allow_uploads": i == 0}
+                    for i, s in enumerate([src, *extras])],
     })
     deadline = time.time() + 60
     while time.time() < deadline:
@@ -270,6 +282,7 @@ def main() -> int:
     ap.add_argument("out", type=Path)
     ap.add_argument("--only", choices=list(VIEWPORTS))
     ap.add_argument("--keep", action="store_true", help="keep the scratch data dir")
+    ap.add_argument("--extra", type=Path, action="append", default=[], help="extra media folder to add as a source")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -293,7 +306,7 @@ def main() -> int:
                 break
             except Exception:
                 time.sleep(0.25)
-        auth = seed(api, work / "media")
+        auth = seed(api, work / "media", [p.resolve() for p in args.extra])
         started = time.time()
         errors = shoot(base, auth, args.out, args.only)
         shots = sorted(args.out.glob("*.png"))

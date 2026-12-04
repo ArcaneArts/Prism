@@ -1,0 +1,22 @@
+import type { MediaItemSummaryDto } from "@prism/api-client";
+import type { AudioQueueItem } from "@prism/player";
+import { prismClient } from "../../lib/store";
+
+/** A catalog item as an audio queue entry, resuming from the saved position. */
+export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
+  return {
+    id: item.id,
+    title: item.title,
+    subtitle: item.subtitle,
+    authorOrArtist: item.author_or_artist,
+    itemKind: item.item_kind,
+    posterArtifactId: item.poster_artifact_id,
+    durationMs: item.duration_ms,
+    startPositionMs: item.progress?.position_ms ?? 0,
+  };
+}
+
+/** Absolute URL of an item's cover, or null when it has none. */
+export function coverUrl(item: { poster_artifact_id?: string | null }): string | null {
+  return item.poster_artifact_id ? prismClient.absoluteUrl(`/api/v1/artifacts/${item.poster_artifact_id}`) : null;
+}
