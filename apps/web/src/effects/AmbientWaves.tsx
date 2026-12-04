@@ -33,6 +33,8 @@ export interface AmbientWavesProps {
   opacity?: number;
   speed?: number;
   scale?: number;
+  /** Pattern rotation in degrees; a tall phone screen reads better turned 90°. */
+  rotation?: number;
   className?: string;
 }
 
@@ -47,6 +49,7 @@ export function AmbientWaves({
   opacity = 0.35,
   speed = 0.45,
   scale = 1.8,
+  rotation = 0,
   className,
 }: AmbientWavesProps) {
   const { paused, accentHex: ctxAccent } = useEffects();
@@ -69,6 +72,7 @@ export function AmbientWaves({
             colors={colors}
             speed={speed}
             scale={scale}
+            rotation={rotation}
             opacity={opacity}
             brightness={0.9}
             complexity={0.85}

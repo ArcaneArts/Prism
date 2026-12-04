@@ -165,7 +165,7 @@ and exposed through accent-aware, reduced-motion-aware, lazy wrappers in `apps/w
 
 | Component | Wrapper | Where used | Why |
 | --- | --- | --- | --- |
-| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Watch hero ambient layer (lands with the Cycle 5 Watch folder) | Gives a cinema-like moving light field derived from the active section `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
+| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Watch hero ambient layer (lands with the Cycle 5 Watch folder); sign-in and first-run screen (`features/auth`, turned 90° on phones so the light reaches a tall screen) | Gives a cinema-like moving light field derived from the active section `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
 | `depth-card-tw` | `TiltFeatureCard` (0 extra deps) | Not used yet (meant for a featured card) | Subtle 3D perspective tilt on pointer hover; disabled automatically on mobile/touch and reduced motion. |
 | `staggered-text-tw` | `HeroTitleReveal` (lazy `motion` chunk) | Watch hero title (lands with the Cycle 5 Watch folder) | Clean word-stagger headline reveal when featured media changes. |
 | `luminous-type-tw` | `LuminousHeading` (0 extra deps) | Not used yet (meant for a display heading) | Drifting accent-tinted spotlight shimmer without adding any runtime dependency. |

@@ -69,7 +69,7 @@ export function SourceDialog({
         ]}
       />
       {kind === "local_fs" ? (
-        <Field label="Folder on the worker" hint="An absolute path the worker can read, e.g. /Volumes/Media/Movies or ~/Movies">
+        <Field label="Folder on the worker" hint="Absolute path, like ~/Movies or /Volumes/Media">
           <div className="flex gap-2">
             <Input placeholder="/path/to/media" value={root} onChange={(e) => setRoot(e.target.value)} required data-testid="admin-source-root" />
             {pickFolder && (

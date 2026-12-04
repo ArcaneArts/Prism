@@ -237,6 +237,8 @@ def seed(api: Api, media: Path, extra: list[Path]) -> dict:
     while time.time() < deadline and not any(p.get("top_suggestion") for p in api("GET", "/api/v1/pending")):
         time.sleep(1)
     api("POST", "/api/v1/bookshelves", {"name": "Favorites", "description": None})
+    api("POST", "/api/v1/me/profiles", {"name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG",
+                                        "allow_unrated": False, "max_bitrate_bps": None, "pin": "1234"})
     api("PUT", "/api/v1/me/reading-goals", {"metric": "books", "period": "year", "target": 12})
     return auth
 
@@ -421,18 +423,46 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra
                         for button, d_label in dialogs:
                             open_dialog(page, button, out / f"{name}-dialog-{d_label}.png")
                         go(page, mode, section)
+            shoot_profiles(page, name, out)
             shoot_player(page, name, out)
             shoot_readers(page, name, out)
             ctx.close()
-        # Signed-out screen.
-        ctx = browser.new_context(**VIEWPORTS["desktop"])
-        page = ctx.new_page()
-        page.goto(base, wait_until="networkidle")
-        page.wait_for_timeout(700)
-        page.screenshot(path=str(out / "desktop-auth.png"))
-        ctx.close()
+        shoot_auth(browser, base, out, only, "auth")
         browser.close()
     return errors
+
+
+def shoot_auth(browser, base: str, out: Path, only: str | None, label: str):
+    """The signed-out screen (`label` "first-run" before bootstrap, "auth" after), at each viewport."""
+    for name, opts in VIEWPORTS.items():
+        if only and name != only:
+            continue
+        ctx = browser.new_context(**opts)
+        page = ctx.new_page()
+        page.goto(base, wait_until="networkidle")
+        page.get_by_test_id("auth-submit").wait_for(timeout=10000)
+        page.wait_for_timeout(1500)  # the lazy silk background chunk
+        page.screenshot(path=str(out / f"{name}-{label}.png"))
+        ctx.close()
+
+
+def shoot_profiles(page, name: str, out: Path):
+    """The profile menu, the Profiles dialog and the new-profile form."""
+    page.get_by_test_id("profile-switcher-btn").click()
+    page.get_by_test_id("manage-profiles-btn").wait_for(timeout=5000)
+    page.wait_for_timeout(250)
+    page.screenshot(path=str(out / f"{name}-profile-menu.png"))
+    page.get_by_test_id("manage-profiles-btn").click()
+    page.get_by_test_id("profile-row-Kids").wait_for(timeout=5000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / f"{name}-dialog-profiles.png"))
+    page.get_by_test_id("add-profile-open").click()
+    page.get_by_test_id("new-profile-name").wait_for(timeout=5000)
+    page.wait_for_timeout(300)
+    page.screenshot(path=str(out / f"{name}-dialog-new-profile.png"))
+    page.keyboard.press("Escape")
+    page.get_by_test_id("close-profiles-dialog").click()
+    page.locator('[role="dialog"]').wait_for(state="detached", timeout=5000)
 
 
 def main() -> int:
@@ -474,6 +504,10 @@ def main() -> int:
                 break
             except Exception:
                 time.sleep(0.25)
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            shoot_auth(browser, base, args.out, args.only, "first-run")
+            browser.close()
         auth = seed(api, work / "media", [p.resolve() for p in args.extra])
         started = time.time()
         errors = shoot(base, auth, args.out, args.only, work / "media", card_dialogs(args.card))
