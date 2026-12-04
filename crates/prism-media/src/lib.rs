@@ -10,6 +10,7 @@ pub mod musicbrainz;
 pub mod nfo;
 pub mod openlibrary;
 pub mod parser;
+pub mod pdf_title;
 pub mod probe;
 pub mod tmdb;
 pub mod trickplay;
@@ -28,6 +29,7 @@ pub use musicbrainz::MusicBrainzClient;
 pub use nfo::{parse_nfo_xml, NfoMetadata};
 pub use openlibrary::{AudnexusBook, OpenLibraryClient};
 pub use parser::{parse_video_filename, ParsedVideoName};
+pub use pdf_title::is_opaque_name;
 pub use probe::{probe_local_file, MediaProbeResult, SubtitleStreamInfo};
 pub use tmdb::{
     movie_runtime_plausible, normalize_title, select_confident_match, TmdbClient,

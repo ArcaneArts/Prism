@@ -575,14 +575,17 @@ pub async fn list_pending_objects_for_libraries(
         FROM source_objects so
         JOIN library_sources ls ON ls.source_id = so.source_id
         LEFT JOIN (
-            SELECT mf.source_object_id, mi.id AS item_id, mi.library_id, mi.client_tab
+            SELECT mf.source_object_id, mi.id AS item_id, mi.library_id, mi.client_tab,
+                   mi.identification_state
             FROM media_files mf
             JOIN media_items mi ON mi.id = mf.item_id
         ) m ON m.source_object_id = so.id AND m.library_id = ls.library_id
         WHERE ls.library_id = ANY($1)
           AND so.is_missing = FALSE
           AND so.detected_kind IN ('video', 'audio', 'ebook', 'unknown')
-          AND (so.processing_state <> 'ready' OR m.client_tab = 'pending' OR m.item_id IS NULL)
+          -- Not processed, not filed, or filed without an identity (e.g. "Untitled PDF").
+          AND (so.processing_state <> 'ready' OR m.client_tab = 'pending' OR m.item_id IS NULL
+               OR m.identification_state = 'uncategorized')
         ORDER BY so.id, ls.library_id, so.discovered_at DESC
         "#,
     )

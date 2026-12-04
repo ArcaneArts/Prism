@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use prism_core::{ArtifactKind, PrismError, ProcessingState, Result};
+use prism_core::{ArtifactKind, IdentificationState, PrismError, ProcessingState, Result};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
-use prism_media::scan_ebook_file;
+use prism_media::{is_opaque_name, scan_ebook_file};
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
@@ -40,8 +40,13 @@ pub async fn ingest_local_ebook_object(
         None
     };
 
-    let fallback_title = super::file_stem_title(&obj.filename);
-    let title = scan.title.clone().unwrap_or(fallback_title);
+    let (title, needs_review) = ebook_title(scan.title.as_deref(), &obj.filename, &scan.format);
+    // A book with no usable title is still filed in Read, and listed in Pending to be identified.
+    let id_state = if needs_review {
+        IdentificationState::Uncategorized
+    } else {
+        IdentificationState::Matched
+    };
     let toc_json = serde_json::to_value(&scan.toc).unwrap_or_else(|_| serde_json::json!([]));
 
     for &(item_id, library_id) in pending_items {
@@ -50,7 +55,7 @@ pub async fn ingest_local_ebook_object(
             UPDATE media_items
             SET item_kind = 'ebook',
                 client_tab = 'read',
-                identification_state = 'matched',
+                identification_state = $6,
                 title = $2,
                 sort_title = $3,
                 overview = COALESCE($4, overview),
@@ -64,6 +69,7 @@ pub async fn ingest_local_ebook_object(
         .bind(title.to_ascii_lowercase())
         .bind(&scan.description)
         .bind(poster_id)
+        .bind(id_state.as_str())
         .execute(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("update ebook item failed: {e}")))?;
@@ -102,4 +108,54 @@ pub async fn ingest_local_ebook_object(
     )
     .await?;
     Ok(true)
+}
+
+/// The title to file a book under, and whether it still needs identifying. Metadata titles win;
+/// then the file name, unless it is a machine id (`01M7TQ…-export.pdf`), in which case the book
+/// is "Untitled PDF" until someone identifies it.
+fn ebook_title(scanned: Option<&str>, filename: &str, format: &str) -> (String, bool) {
+    if let Some(t) = scanned
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && !is_opaque_name(t))
+    {
+        return (t.to_string(), false);
+    }
+    let stem = super::file_stem_title(filename);
+    if !is_opaque_name(&stem) {
+        let readable = stem.replace('_', " ");
+        return (
+            readable.split_whitespace().collect::<Vec<_>>().join(" "),
+            false,
+        );
+    }
+    (format!("Untitled {}", format.to_ascii_uppercase()), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ebook_title;
+
+    #[test]
+    fn titles_from_metadata_then_name_then_untitled() {
+        assert_eq!(
+            ebook_title(Some("Moby Dick"), "x.epub", "epub"),
+            ("Moby Dick".into(), false)
+        );
+        assert_eq!(
+            ebook_title(None, "Sample_Guide.pdf", "pdf"),
+            ("Sample Guide".into(), false)
+        );
+        assert_eq!(
+            ebook_title(None, "01M7TQ62A898AZ6JAVFW7H45AW-export.pdf", "pdf"),
+            ("Untitled PDF".into(), true)
+        );
+        assert_eq!(
+            ebook_title(
+                Some("3f2504e0-4f89-11d3-9a0c-0305e82c3301"),
+                "scan_0001.epub",
+                "epub"
+            ),
+            ("Untitled EPUB".into(), true)
+        );
+    }
 }

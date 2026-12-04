@@ -130,7 +130,6 @@ pub fn scan_pdf_file(path: &Path) -> Result<EbookScanResult> {
     let pages = doc.get_pages();
     let page_count = Some(pages.len() as i32);
 
-    let mut title = None;
     let mut author = None;
     let mut description = None;
 
@@ -141,13 +140,14 @@ pub fn scan_pdf_file(path: &Path) -> Result<EbookScanResult> {
             _ => None,
         };
         if let Some(dict) = info_dict {
-            title = extract_pdf_text(dict, b"Title");
             author = extract_pdf_text(dict, b"Author");
             description = extract_pdf_text(dict, b"Subject");
         }
     }
 
     let toc = extract_pdf_outlines(&doc);
+    // The Info title only when it is a real one; otherwise XMP, the page-1 heading or the outline.
+    let title = crate::pdf_title::pdf_title(&doc, toc.first().map(|t| t.title.as_str()));
 
     let mut result = EbookScanResult {
         format: "pdf".into(),
@@ -199,18 +199,7 @@ fn merge_calibre_opf_sidecar(ebook_path: &Path, result: &mut EbookScanResult) {
 }
 
 fn extract_pdf_text(dict: &lopdf::Dictionary, key: &[u8]) -> Option<String> {
-    let obj = dict.get(key).ok()?;
-    match obj {
-        lopdf::Object::String(bytes, _) => {
-            let s = String::from_utf8_lossy(bytes).trim().to_string();
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        }
-        _ => None,
-    }
+    crate::pdf_title::text_value(dict.get(key).ok()?)
 }
 
 fn extract_pdf_outlines(doc: &lopdf::Document) -> Vec<TocEntryDto> {
