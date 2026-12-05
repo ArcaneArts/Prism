@@ -292,6 +292,14 @@ export interface components {
         };
         /** @enum {string} */
         ClientTab: "watch" | "listen" | "read" | "pending";
+        /** @description One tile of a collection's 2x2 cover. */
+        CollectionCoverDto: {
+            /** Format: uuid */
+            item_id: string;
+            /** Format: uuid */
+            poster_artifact_id?: string | null;
+            title: string;
+        };
         CollectionDetailResponse: {
             collection: components["schemas"]["CollectionDto"];
             items: components["schemas"]["MediaItemSummaryDto"][];
@@ -299,14 +307,33 @@ export interface components {
         CollectionDto: {
             /** Format: uuid */
             backdrop_artifact_id?: string | null;
+            /** @description The caller may rename, reorder, add to and delete it. */
+            can_edit?: boolean;
+            color?: string | null;
+            /** @description The first four items the caller can see, in order: the 2x2 cover. */
+            cover?: components["schemas"]["CollectionCoverDto"][];
             /** Format: uuid */
             id: string;
-            /** Format: int64 */
+            /**
+             * Format: uuid
+             * @description A picture someone chose; it replaces the 2x2 cover.
+             */
+            image_artifact_id?: string | null;
+            /**
+             * Format: int64
+             * @description Items the caller can see.
+             */
             item_count: number;
             /** @description `manual` or `tmdb`. */
             kind: string;
             name: string;
             overview?: string | null;
+            owner_name?: string | null;
+            /**
+             * Format: uuid
+             * @description Who made it (`None` for collections Prism made).
+             */
+            owner_user_id?: string | null;
             /** Format: uuid */
             poster_artifact_id?: string | null;
             tmdb_collection_id?: string | null;
@@ -1056,6 +1083,10 @@ export interface components {
             relay_url?: string | null;
             worker_secret?: string | null;
         };
+        /** @description `PUT /api/v1/collections/{id}/order`: these items first, in this order. */
+        ReorderCollectionRequest: {
+            item_ids: string[];
+        };
         ReorderPlaylistRequest: {
             entry_ids: string[];
         };
@@ -1335,6 +1366,14 @@ export interface components {
             avatar_artifact_id?: string | null;
             color?: string | null;
             display_name?: string | null;
+        };
+        /** @description `PATCH /api/v1/collections/{id}`: changes what's given; `null` clears a field. */
+        UpdateCollectionRequest: {
+            color?: string | null;
+            /** Format: uuid */
+            image_artifact_id?: string | null;
+            name?: string | null;
+            overview?: string | null;
         };
         UpdateFeatureSettingsRequest: {
             /** @description `""` clears the stored key; omitted keeps it. */

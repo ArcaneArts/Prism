@@ -10,11 +10,13 @@ use prism_protocol::{ActivityDto, ActivityState, AuthResponse, ServerEvent, Wait
 use serde_json::json;
 use uuid::Uuid;
 
-async fn insert_job(h: &Harness, job_type: &str, payload: serde_json::Value, extra: &str) -> Uuid {
+/// A queued job the worker won't pick up (it may run an hour from now), so the test controls it.
+async fn insert_job(h: &Harness, job_type: &str, payload: serde_json::Value, _extra: &str) -> Uuid {
     let id = Uuid::now_v7();
-    sqlx::query(&format!(
-        "INSERT INTO jobs (id, job_type, payload, state) VALUES ($1, $2, $3, 'queued'); {extra}"
-    ))
+    sqlx::query(
+        "INSERT INTO jobs (id, job_type, payload, state, run_after)
+         VALUES ($1, $2, $3, 'queued', NOW() + INTERVAL '1 hour')",
+    )
     .bind(id)
     .bind(job_type)
     .bind(payload)

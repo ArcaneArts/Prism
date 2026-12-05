@@ -389,7 +389,7 @@ pub async fn watch_home(
     }
 
     let collections =
-        crate::routes::collections::visible_collections(&state, &auth, &lib_ids).await?;
+        crate::routes::collections::visible_collections(&state, &auth, &lib_ids, false).await?;
 
     let featured = recent_movies
         .first()

@@ -175,6 +175,9 @@ use crate::watch_party::*;
         RecordReadingSessionRequest,
         // Phase 3: collections, markers & identification helpers
         CollectionDto,
+        CollectionCoverDto,
+        UpdateCollectionRequest,
+        ReorderCollectionRequest,
         CollectionDetailResponse,
         UpsertCollectionRequest,
         CollectionItemRequest,

@@ -454,7 +454,53 @@ pub struct CollectionDto {
     pub tmdb_collection_id: Option<String>,
     pub poster_artifact_id: Option<Uuid>,
     pub backdrop_artifact_id: Option<Uuid>,
+    /// Items the caller can see.
     pub item_count: i64,
+    /// A picture someone chose; it replaces the 2x2 cover.
+    #[serde(default)]
+    pub image_artifact_id: Option<Uuid>,
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Who made it (`None` for collections Prism made).
+    #[serde(default)]
+    pub owner_user_id: Option<Uuid>,
+    #[serde(default)]
+    pub owner_name: Option<String>,
+    /// The first four items the caller can see, in order: the 2x2 cover.
+    #[serde(default)]
+    pub cover: Vec<CollectionCoverDto>,
+    /// The caller may rename, reorder, add to and delete it.
+    #[serde(default)]
+    pub can_edit: bool,
+}
+
+/// One tile of a collection's 2x2 cover.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CollectionCoverDto {
+    pub item_id: Uuid,
+    pub title: String,
+    pub poster_artifact_id: Option<Uuid>,
+}
+
+/// `PATCH /api/v1/collections/{id}`: changes what's given; `null` clears a field.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UpdateCollectionRequest {
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub overview: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<Uuid>, nullable)]
+    pub image_artifact_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub color: Option<Option<String>>,
+}
+
+/// `PUT /api/v1/collections/{id}/order`: these items first, in this order.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReorderCollectionRequest {
+    pub item_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

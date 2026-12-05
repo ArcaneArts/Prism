@@ -24,9 +24,13 @@ pub async fn group_into_tmdb_collection(
         return Ok(());
     }
     let pool = state.db.pool();
-    let row =
+    let Some(row) =
         collections_repo::upsert_tmdb_collection(pool, &collection.tmdb_id, &collection.name, None)
-            .await?;
+            .await?
+    else {
+        // Someone deleted it; it stays deleted.
+        return Ok(());
+    };
     collections_repo::add_collection_item(pool, row.id, item_id, None).await?;
     if row.poster_artifact_id.is_none() || row.backdrop_artifact_id.is_none() {
         let key = format!("tmdb:collection:{}", collection.tmdb_id);

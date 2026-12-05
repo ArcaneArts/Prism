@@ -405,7 +405,7 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         .await;
     assert_eq!(titles(&coll.items), ["Sunny Hills", "Sunny Hills 2"]);
 
-    // Manual collections: admin-created ones are shared, other users' are private.
+    // Manual collections are shared with everyone; only the owner (or an admin) changes one.
     let picks: CollectionDetailResponse = api
         .ok(
             Method::POST,
@@ -430,9 +430,19 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         ["Alice Picks", "Bob Private", "Sunny Hills Collection"]
     );
     let alice_sees: Vec<CollectionDto> = api.ok(Method::GET, &a, "/api/v1/collections", None).await;
+    let bobs = alice_sees
+        .iter()
+        .find(|c| c.name == "Bob Private")
+        .expect("everyone sees everyone's collections");
+    assert_eq!(bobs.owner_name.as_deref(), Some("Bob"));
+    assert!(bobs.can_edit, "an admin can change anyone's collection");
     assert!(
-        !alice_sees.iter().any(|c| c.name == "Bob Private"),
-        "private collection leaked"
+        !bob_sees
+            .iter()
+            .find(|c| c.name == "Alice Picks")
+            .unwrap()
+            .can_edit,
+        "but Bob can't change Alice's"
     );
     assert_eq!(
         api.status(
@@ -442,7 +452,7 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
             None
         )
         .await,
-        404
+        200
     );
     assert_eq!(
         api.status(

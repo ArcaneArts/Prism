@@ -53,7 +53,9 @@ fn normalize_color(color: &str) -> prism_core::Result<String> {
 }
 
 /// Checks a color patch: `None` leaves it, `Some(None)` clears it, `Some(Some(c))` sets it.
-fn color_patch(color: Option<Option<String>>) -> prism_core::Result<Option<Option<String>>> {
+pub(crate) fn color_patch(
+    color: Option<Option<String>>,
+) -> prism_core::Result<Option<Option<String>>> {
     match color {
         Some(Some(c)) if !c.trim().is_empty() => Ok(Some(Some(normalize_color(&c)?))),
         Some(_) => Ok(Some(None)),
@@ -62,7 +64,10 @@ fn color_patch(color: Option<Option<String>>) -> prism_core::Result<Option<Optio
 }
 
 /// A picture patch must name a stored picture.
-async fn check_picture(state: &WorkerState, id: Option<Option<Uuid>>) -> prism_core::Result<()> {
+pub(crate) async fn check_picture(
+    state: &WorkerState,
+    id: Option<Option<Uuid>>,
+) -> prism_core::Result<()> {
     if let Some(Some(id)) = id {
         catalog_repo::get_content_artifact(state.db.pool(), id)
             .await?

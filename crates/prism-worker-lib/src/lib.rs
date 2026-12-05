@@ -267,11 +267,16 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/collections/{collection_id}",
             get(routes::collections::get_collection)
                 .put(routes::collections::update_collection)
+                .patch(routes::collections::patch_collection)
                 .delete(routes::collections::delete_collection),
         )
         .route(
             "/api/v1/collections/{collection_id}/items",
             post(routes::collections::add_collection_item),
+        )
+        .route(
+            "/api/v1/collections/{collection_id}/order",
+            put(routes::collections::reorder_collection),
         )
         .route(
             "/api/v1/collections/{collection_id}/items/{item_id}",

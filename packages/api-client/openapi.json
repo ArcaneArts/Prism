@@ -985,6 +985,30 @@
           "pending"
         ]
       },
+      "CollectionCoverDto": {
+        "type": "object",
+        "description": "One tile of a collection's 2x2 cover.",
+        "required": [
+          "item_id",
+          "title"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "poster_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "CollectionDetailResponse": {
         "type": "object",
         "required": [
@@ -1019,13 +1043,39 @@
             ],
             "format": "uuid"
           },
+          "can_edit": {
+            "type": "boolean",
+            "description": "The caller may rename, reorder, add to and delete it."
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cover": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionCoverDto"
+            },
+            "description": "The first four items the caller can see, in order: the 2x2 cover."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
           },
+          "image_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A picture someone chose; it replaces the 2x2 cover."
+          },
           "item_count": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Items the caller can see."
           },
           "kind": {
             "type": "string",
@@ -1039,6 +1089,20 @@
               "string",
               "null"
             ]
+          },
+          "owner_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Who made it (`None` for collections Prism made)."
           },
           "poster_artifact_id": {
             "type": [
@@ -3908,6 +3972,22 @@
           }
         }
       },
+      "ReorderCollectionRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/collections/{id}/order`: these items first, in this order.",
+        "required": [
+          "item_ids"
+        ],
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
       "ReorderPlaylistRequest": {
         "type": "object",
         "required": [
@@ -4905,6 +4985,37 @@
             ]
           },
           "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateCollectionRequest": {
+        "type": "object",
+        "description": "`PATCH /api/v1/collections/{id}`: changes what's given; `null` clears a field.",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "image_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "overview": {
             "type": [
               "string",
               "null"

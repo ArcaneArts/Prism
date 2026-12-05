@@ -1537,9 +1537,11 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     let t1 =
         collections::upsert_tmdb_collection(pool, "10", "Alien Collection", Some("In space..."))
             .await
+            .unwrap()
             .unwrap();
     let t2 = collections::upsert_tmdb_collection(pool, "10", "Alien Collection", None)
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(
         (t1.id, t2.overview.as_deref(), t2.kind.as_str()),
