@@ -104,7 +104,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - The page is colored by its artwork: `useArtworkAccent` on the backdrop or cover becomes the
   app accent while the page shows (play button, sidebar highlight, tints). The whole window takes
   `--detail-bg` (the accent mixed into the background; `html.prism-detail` in index.css): page,
-  sidebar and scrollbar gutter, with no seam. The hero art runs under the sidebar
+  sidebar and the window edge, with no seam (the page scrollbar floats over it). The hero art runs under the sidebar
   (`--sidebar-w`), and sidebar fills are translucent so they sit on the color.
 - The header, the phone tab bar and the collapsed now-playing bar only blur over a detail page,
   with no tint, at rest and scrolled: the background already matches the artwork and the theme.
@@ -177,7 +177,7 @@ design, so it shouldn't draw a lane down the side of the window. Defined once, a
 
 | Setting | Value |
 | --- | --- |
-| Gutter (`--scrollbar-size`) | 9px, transparent (WebKit/Chromium reserve it) |
+| Gutter (`--scrollbar-size`) | 9px, transparent (WebKit/Chromium reserve it); none for the page (`PageScrollbar`) |
 | Inset (`--scrollbar-inset`) | 2px transparent border, so the visible thumb is 5px |
 | Thumb | white 20%, hover 35%, dragging 50%, fully rounded, at least 32px long |
 | Track, corner, arrow buttons | none |
@@ -196,8 +196,16 @@ design, so it shouldn't draw a lane down the side of the window. Defined once, a
 - **Hiding a scrollbar** (horizontal rails): `[scrollbar-width:none] [&::-webkit-scrollbar]:hidden`
   on that element, as `Rail` does. Only hide one when the content also scrolls another obvious
   way (swipe, arrow buttons).
-- **Not overlay on desktop.** CSS can't make a styled desktop scrollbar float over content, so the
-  9px gutter still takes layout space; it's just invisible. That's the trade-off for exact control.
+- **The page's scrollbar floats** (`PageScrollbar` in `@prism/ui`, mounted once in App). CSS
+  can't make a styled desktop scrollbar float over content, and the canvas color in an empty
+  gutter can't match a page whose art runs to the edge (a detail page's hero). So on
+  mouse/trackpad devices the page's native scrollbar is hidden (`html.prism-page-scrollbar` in
+  styles.css) and `PageScrollbar` draws the same thumb, fixed at the window's right edge over
+  the content: a 12px hit area, the 5px thumb 2px from the edge, dragged or clicked beside to
+  jump. Scrolling itself stays native. It sits over the header (z-30), under the mini player and
+  overlays, ends above the bottom bars, and hides while an overlay locks the page.
+- **Nested scroll areas keep the native gutter.** They sit on flat surfaces, where an empty
+  transparent gutter is invisible.
   Don't fake overlay scrollbars with JavaScript.
 
 ## Motion

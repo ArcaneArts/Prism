@@ -52,6 +52,19 @@
     background-color: var(--scrollbar-thumb-active);
   }
 
+  /*
+   * The page's own scrollbar is drawn by PageScrollbar, floating over the content, so the page
+   * runs to the window edge instead of stopping at a gutter.
+   */
+  html.prism-page-scrollbar {
+    scrollbar-width: none;
+  }
+  html.prism-page-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
   @supports not selector(::-webkit-scrollbar) {
     * {
       scrollbar-width: thin;

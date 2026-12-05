@@ -14,7 +14,7 @@ const CONTENT_COLUMN = "md:ml-[var(--sidebar-w)]";
 
 /**
  * The page around a detail hero: tints the app with the artwork's color (`accentFrom`). While a
- * detail page shows, the whole window (sidebar, bars, scrollbar gutter) sits on that color
+ * detail page shows, the whole window (sidebar, bars, right to the edge) sits on that color
  * (`--detail-bg`, index.css), and the hero melts into it at its foot.
  */
 export function DetailFrame({ accentFrom, children, testid }: { accentFrom: string | null; children: ReactNode; testid: string }) {

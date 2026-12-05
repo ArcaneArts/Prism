@@ -109,7 +109,7 @@
 }
 /*
  * A detail page colors the whole window from its artwork: the page, the sidebar beside it, the
- * bars' blur and the scrollbar gutter (the canvas, which takes the body's background).
+ * bars' blur and any native scrollbar gutter (the canvas, which takes the body's background).
  * `--accent` follows the artwork while the page shows (App.tsx), so this crossfades with it.
  */
 :root {

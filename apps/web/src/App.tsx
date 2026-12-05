@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ChevronLeft } from "lucide-react";
-import { BarBlur, PageActionsSlot, Toaster, cn, useScrolled } from "@prism/ui";
+import { BarBlur, PageActionsSlot, PageScrollbar, Toaster, cn, useScrolled } from "@prism/ui";
 import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
 import { BookReader, ReadTab } from "./features/read";
 import { BottomTabBar, DesktopSidebar, ModeSwitcher } from "./components/Navigation";
@@ -124,7 +124,7 @@ export function App() {
     );
   }, [wide]);
 
-  // A detail page colors the whole window, scrollbar gutter included (index.css `prism-detail`).
+  // A detail page colors the whole window (index.css `prism-detail`).
   useEffect(() => {
     document.documentElement.classList.toggle("prism-detail", Boolean(detail));
   }, [detail]);
@@ -278,6 +278,7 @@ export function App() {
 
       {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
 
+      <PageScrollbar bottom={`calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"})`} />
       <MiniPlayer />
       <Toaster />
     </div>
