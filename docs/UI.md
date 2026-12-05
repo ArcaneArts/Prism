@@ -90,7 +90,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 ### Detail pages (`features/detail/`)
 
 - A card tap pushes a page onto `lib/detailStore.ts` (`openTitle`, `openArtist`, `openGenre`).
-  The page takes the whole content column and slides in forward (`prism-page-forward`). The
+  The page takes the whole content column and blurs in forward (see "Page transitions"). The
   section underneath stays mounted but hidden, so Back finds it as it was, scrolled where it was.
 - Back: the header's back button (`detail-back`, named after where it goes), Escape, or the
   mouse's back button. Any sidebar, tab or mode click clears the stack, including a click on the
@@ -204,8 +204,19 @@ design, so it shouldn't draw a lane down the side of the window. Defined once, a
 
 `packages/ui/src/styles.css` defines the entrance animations: `prism-fade-in` (backdrops),
 `prism-rise-in` (dialogs, toasts), `prism-pop-in` (menus), `prism-stagger` (children of a
-grid fade in one after another), and `prism-page-forward` / `prism-page-back` (detail pages slide
-in from the side they come from; `backwards` fill so no transform lingers). `prefers-reduced-motion` turns all of them off.
+grid fade in one after another), and the page transitions below. `prefers-reduced-motion` turns
+all of them off.
+
+### Page transitions (`lib/pageTransition.ts`)
+
+Opening a detail page, going back, and changing section or mode all run through
+`pageTransition(motion, update)`. The new content blurs and fades in with an exponential ease-out
+(`prism-page-in-*`, 520ms), nudged from the side it comes from: from the right going forward, from
+the left going back, from below for a new section (which opens scrolled to its top). The old
+content blurs and fades away over it (`prism-page-out-*`, 380ms): a static copy of `<main>` laid
+over itself under the header, sidebar and bars, in a closed shadow root so tests and assistive tech
+never see it, then removed. The header, sidebar and bars don't animate. Entrances fill `backwards`
+only, so no filter or transform lingers on the content.
 
 Effects are welcome here; this is a media app. Keep them away from places where they cost
 something: readers keep effects off, and the video player pauses them while playing.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ChevronLeft } from "lucide-react";
@@ -13,7 +13,8 @@ import { EffectsProvider } from "./effects";
 import { AdminTab } from "./features/admin";
 import { AuthScreen } from "./features/auth";
 import { DetailPage } from "./features/detail";
-import { useDetailStore } from "./lib/detailStore";
+import { goBack, useDetailStore } from "./lib/detailStore";
+import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { PendingSection, UploadSection } from "./features/import";
 import { ProfileSwitcher } from "./features/profiles";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
@@ -61,15 +62,26 @@ export function App() {
   const nav = useNavigation(allowedModes);
   const { mode, section } = nav;
   const detailStack = useDetailStore((s) => s.stack);
-  const detailDir = useDetailStore((s) => s.dir);
   const detailAccent = useDetailStore((s) => s.accent);
-  const { pop: popDetail, clear: clearDetail } = useDetailStore.getState();
+  const { clear: clearDetail } = useDetailStore.getState();
   const detail = detailStack[detailStack.length - 1];
   // Any navigation (sidebar, tabs, mode switch, even the section already showing) returns to its root.
   const navGo = nav.go;
+  const where = useRef({ mode, section, detail: false });
+  where.current = { mode, section, detail: detailStack.length > 0 };
+  // A new section blurs in from below (scrolled to its top); leaving a detail page for the section
+  // it covers animates back; going nowhere new does nothing.
   const go = useCallback((m: Mode, s?: string) => {
-    clearDetail();
-    navGo(m, s);
+    const now = where.current;
+    const moving = m !== now.mode || (s !== undefined && s !== now.section);
+    const update = () => {
+      clearDetail(!moving);
+      navGo(m, s);
+      if (moving) window.scrollTo({ top: 0 });
+    };
+    if (moving) pageTransition("tab", update);
+    else if (now.detail) pageTransition("back", update);
+    else update();
   }, [clearDetail, navGo]);
   // Header element (top right) that pages portal their actions into.
   const [actionsEl, setActionsEl] = useState<HTMLDivElement | null>(null);
@@ -122,10 +134,10 @@ export function App() {
     if (!detail || activePlayback || activeBook) return;
     const covered = () => Boolean(document.querySelector('[role="dialog"], [role="menu"]'));
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !covered()) popDetail();
+      if (e.key === "Escape" && !e.defaultPrevented && !covered()) goBack();
     };
     const onMouse = (e: MouseEvent) => {
-      if (e.button === 3 && !covered()) popDetail();
+      if (e.button === 3 && !covered()) goBack();
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("mouseup", onMouse);
@@ -133,7 +145,7 @@ export function App() {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mouseup", onMouse);
     };
-  }, [detail, activePlayback, activeBook, popDetail]);
+  }, [detail, activePlayback, activeBook]);
 
   // Each mode tints the whole app (buttons, progress bars, highlights); a detail page tints it
   // with its artwork instead.
@@ -199,7 +211,7 @@ export function App() {
           {detail ? (
             <button
               type="button"
-              onClick={popDetail}
+              onClick={goBack}
               className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-full py-1.5 pl-1 pr-3 text-sm font-medium transition hover:bg-[color-mix(in_oklab,var(--color-foreground)_12%,transparent)]"
               data-testid="detail-back"
             >
@@ -224,17 +236,18 @@ export function App() {
 
       <PageActionsSlot.Provider value={actionsEl}>
       <main
+        ref={setPageContent}
         className="w-full flex-1"
         style={{ paddingBottom: `calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"} + 1.5rem)` }}
       >
         {detail && (
           // A detail page takes the whole content column; the section under it stays mounted (hidden)
           // so going back finds it as it was.
-          <div key={detailStack.length} className={detailDir === "forward" ? "prism-page-forward" : "prism-page-back"}>
+          <div key={detailStack.length}>
             <DetailPage route={detail} onPlayVideo={setActivePlayback} />
           </div>
         )}
-        <div className={cn("mx-auto w-full max-w-7xl px-3 pt-4 md:px-6 md:pt-6", detail ? "hidden" : detailDir === "back" && "prism-page-back")}>
+        <div className={cn("mx-auto w-full max-w-7xl px-3 pt-4 md:px-6 md:pt-6", detail && "hidden")}>
         {mode === "watch" && (
           <WatchTab section={section} onPlayItem={setActivePlayback} onGoPending={goPending} />
         )}

@@ -104,25 +104,40 @@
 .prism-stagger > :nth-child(12) { animation-delay: 385ms; }
 
 /*
- * Detail pages slide in from the side they come from: forward when a page opens, back when one
- * closes. `backwards` fill only, so no transform lingers to trap fixed-position children.
+ * Page and tab changes (apps/web/src/lib/pageTransition.ts): the new content blurs and fades in
+ * with an exponential ease-out, nudged from the side it comes from; a static copy of the old
+ * content blurs and fades away over it. Entrances fill `backwards` only, so no filter or
+ * transform lingers on the content (they would trap fixed-position children).
  */
-@keyframes prism-page-forward {
-  from { opacity: 0; transform: translateX(32px); }
+@keyframes prism-page-in-forward {
+  from { opacity: 0; filter: blur(14px); transform: translateX(32px); }
 }
-@keyframes prism-page-back {
-  from { opacity: 0; transform: translateX(-32px); }
+@keyframes prism-page-in-back {
+  from { opacity: 0; filter: blur(14px); transform: translateX(-32px); }
 }
-.prism-page-forward {
-  animation: prism-page-forward 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+@keyframes prism-page-in-tab {
+  from { opacity: 0; filter: blur(14px); transform: translateY(12px); }
 }
-.prism-page-back {
-  animation: prism-page-back 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+@keyframes prism-page-out-forward {
+  to { opacity: 0; filter: blur(14px); transform: translateX(-24px) scale(0.985); }
 }
+@keyframes prism-page-out-back {
+  to { opacity: 0; filter: blur(14px); transform: translateX(24px) scale(0.985); }
+}
+@keyframes prism-page-out-tab {
+  to { opacity: 0; filter: blur(14px); transform: scale(0.985); }
+}
+.prism-page-in-forward { animation: prism-page-in-forward 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+.prism-page-in-back { animation: prism-page-in-back 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+.prism-page-in-tab { animation: prism-page-in-tab 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+.prism-page-out-forward { animation: prism-page-out-forward 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.prism-page-out-back { animation: prism-page-out-back 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+.prism-page-out-tab { animation: prism-page-out-tab 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
 
 @media (prefers-reduced-motion: reduce) {
-  .prism-page-forward,
-  .prism-page-back,
+  .prism-page-in-forward,
+  .prism-page-in-back,
+  .prism-page-in-tab,
   .prism-fade-in,
   .prism-rise-in,
   .prism-pop-in,
