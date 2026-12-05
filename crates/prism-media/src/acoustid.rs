@@ -372,7 +372,7 @@ impl AcoustIdClient {
                 .unwrap_or_else(|| DEFAULT_ACOUSTID_BASE.to_string())
                 .trim_end_matches('/')
                 .to_string(),
-            api_key: api_key.into(),
+            api_key: api_key.into().trim().to_string(),
         }
     }
 
@@ -413,6 +413,14 @@ impl AcoustIdClient {
                 .error
                 .map(|e| (e.code.unwrap_or(0), e.message.unwrap_or_default()))
                 .unwrap_or((0, String::new()));
+            if code == 4 {
+                return Err(PrismError::Provider(
+                    "AcoustID rejected the API key (error 4). Lookups need an application key \
+                     from https://acoustid.org/new-application; the user key on your AcoustID \
+                     profile only submits fingerprints"
+                        .into(),
+                ));
+            }
             return Err(PrismError::Internal(format!(
                 "AcoustID error {code}: {message}"
             )));

@@ -319,5 +319,6 @@ async fn acoustid_client_against_mock_service() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(e.contains("invalid API key"), "{e}");
+    assert!(e.contains("rejected the API key"), "{e}");
+    assert!(e.contains("acoustid.org/new-application"), "{e}");
 }

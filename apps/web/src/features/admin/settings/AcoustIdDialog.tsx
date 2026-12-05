@@ -37,7 +37,18 @@ export function AcoustIdDialog({
         </>
       }
     >
-      <Field label="API key">
+      <Field
+        label="API key"
+        hint={
+          <>
+            An application key from{" "}
+            <a className="underline" href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
+              acoustid.org/new-application
+            </a>
+            . The user key on your AcoustID profile only submits fingerprints and is rejected for lookups.
+          </>
+        }
+      >
         <Input
           type="password"
           placeholder={settings.acoustid_key_configured ? "Unchanged" : "Application API key"}
