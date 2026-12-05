@@ -54,6 +54,9 @@ async fn main() -> anyhow::Result<()> {
         coverart_api_base_url: std::env::var("PRISM_COVERART_API_BASE_URL").ok(),
         openlibrary_api_base_url: std::env::var("PRISM_OPENLIBRARY_API_BASE_URL").ok(),
         audnexus_api_base_url: std::env::var("PRISM_AUDNEXUS_API_BASE_URL").ok(),
+        deezer_api_base_url: std::env::var("PRISM_DEEZER_API_BASE_URL").ok(),
+        itunes_api_base_url: std::env::var("PRISM_ITUNES_API_BASE_URL").ok(),
+        tvmaze_api_base_url: std::env::var("PRISM_TVMAZE_API_BASE_URL").ok(),
     };
 
     let handle = PrismWorkerHandle::start(cfg, args.setup_token).await?;

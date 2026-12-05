@@ -175,6 +175,9 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
             coverart_api_base_url: Some("http://127.0.0.1:9".into()),
             openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
             audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
+            deezer_api_base_url: Some("http://127.0.0.1:9".into()),
+            itunes_api_base_url: Some("http://127.0.0.1:9".into()),
+            tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         },
         None,

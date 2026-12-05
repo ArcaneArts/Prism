@@ -288,7 +288,50 @@ pub fn scan_audio_file(path: &Path) -> Result<AudioScanResult> {
         }
     }
 
+    drop_placeholder_tags(&mut out);
     Ok(out)
+}
+
+/// True for a tag value that is a link rather than a name: web rips often store the source URL
+/// (`youtube.com/watch?v=…`) in the album tag.
+pub fn is_link_tag(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    v.contains("://")
+        || v.starts_with("www.")
+        || [
+            "youtube.com",
+            "youtu.be",
+            "soundcloud.com",
+            "bandcamp.com",
+            ".com/",
+            ".net/",
+        ]
+        .iter()
+        .any(|d| v.contains(d))
+}
+
+/// Tag values that say nothing: links, and the zeros rippers write for an unknown year, track or
+/// disc.
+fn drop_placeholder_tags(out: &mut AudioScanResult) {
+    for field in [
+        &mut out.album,
+        &mut out.album_artist,
+        &mut out.artist,
+        &mut out.title,
+    ] {
+        if field.as_deref().is_some_and(is_link_tag) {
+            *field = None;
+        }
+    }
+    if out.year.is_some_and(|y| y <= 0) {
+        out.year = None;
+    }
+    if out.track_number.is_some_and(|n| n <= 0) {
+        out.track_number = None;
+    }
+    if out.disc_number.is_some_and(|n| n <= 0) {
+        out.disc_number = None;
+    }
 }
 
 struct SymphoniaProps {
@@ -676,5 +719,31 @@ pub fn classify_owned_media(
             OwnedMediaClassification::MusicTrack
         }
         _ => OwnedMediaClassification::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod placeholder_tag_tests {
+    use super::*;
+
+    #[test]
+    fn links_and_zeros_are_dropped() {
+        let mut out = AudioScanResult {
+            title: Some("MEDASIN - Territory".into()),
+            album: Some("youtube.com/watch?v=IirEFg5kUa8".into()),
+            year: Some(0),
+            track_number: Some(0),
+            disc_number: Some(0),
+            ..Default::default()
+        };
+        drop_placeholder_tags(&mut out);
+        assert_eq!(out.title.as_deref(), Some("MEDASIN - Territory"));
+        assert_eq!(out.album, None);
+        assert_eq!(
+            (out.year, out.track_number, out.disc_number),
+            (None, None, None)
+        );
+        assert!(is_link_tag("https://soundcloud.com/x"));
+        assert!(!is_link_tag("Monstercat 018 - Frontier"));
     }
 }

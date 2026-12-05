@@ -33,6 +33,9 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         coverart_api_base_url: Some("http://127.0.0.1:9".into()),
         openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
         audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
+        deezer_api_base_url: Some("http://127.0.0.1:9".into()),
+        itunes_api_base_url: Some("http://127.0.0.1:9".into()),
+        tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
         ..Default::default()
     };
     let handle = PrismWorkerHandle::start(cfg, None).await.unwrap();

@@ -491,7 +491,8 @@ def main() -> int:
         dead = f"http://127.0.0.1:{free_port()}"
         env = {**os.environ, "PRISM_TMDB_API_BASE_URL": mock, "PRISM_MUSICBRAINZ_API_BASE_URL": f"{mock}/ws/2",
                "PRISM_OPENLIBRARY_API_BASE_URL": mock, "PRISM_COVERART_API_BASE_URL": dead,
-               "PRISM_AUDNEXUS_API_BASE_URL": dead}
+               "PRISM_AUDNEXUS_API_BASE_URL": dead, "PRISM_DEEZER_API_BASE_URL": dead,
+               "PRISM_ITUNES_API_BASE_URL": dead, "PRISM_TVMAZE_API_BASE_URL": dead}
         log = open(work / "worker.log", "wb")
         worker = subprocess.Popen([str(REPO / "target/debug/prism-worker"), "--bind", f"127.0.0.1:{worker_port}",
                                    "--data-dir", str(work / "data"), "--display-name", "Prism"],

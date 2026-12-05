@@ -492,6 +492,9 @@ def main():
         env["PRISM_COVERART_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
         env["PRISM_OPENLIBRARY_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
         env["PRISM_AUDNEXUS_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
+        # Keyless catalogs point nowhere: tests never call the real services.
+        for _svc in ("DEEZER", "ITUNES", "TVMAZE"):
+            env[f"PRISM_{_svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         log_fh = open(worker_log, "wb")
         worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base_url = f"http://127.0.0.1:{worker_port}"

@@ -106,6 +106,9 @@ with socket.socket() as s:
 env = os.environ.copy()
 env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
 env["PRISM_DATA_DIR"] = worker_data
+# Keyless catalogs point nowhere: tests never call the real services.
+for _svc in ("DEEZER", "ITUNES", "TVMAZE"):
+    env[f"PRISM_{_svc}_API_BASE_URL"] = "http://127.0.0.1:9"
 proc = subprocess.Popen(["./target/debug/prism-worker"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 base = f"http://127.0.0.1:{port}"
 

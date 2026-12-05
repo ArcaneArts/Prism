@@ -142,11 +142,15 @@ async fn ingest_audio(
         from_contents,
     };
 
-    // Music with neither a title nor an artist tag: AcoustID candidates (when enabled).
+    // Music with no title and artist tags, or no artist at all: AcoustID candidates (when
+    // enabled).
     let mut untagged_tracks: Vec<Uuid> = Vec::new();
-    // Music whose artist came from its file name (or nowhere): looked up online.
-    let mut guessed_tracks: Vec<Uuid> = Vec::new();
+    // Music missing an artist tag, an album or a cover: looked up in the online catalogs. A track
+    // whose tags name it keeps its names and only gains what is missing.
+    let mut lookups: Vec<(Uuid, bool)> = Vec::new();
     let artist_tagged = scan.artist.is_some() || scan.album_artist.is_some();
+    let fully_tagged = artist_tagged && scan.title.is_some();
+    let needs_lookup = !fully_tagged || scan.album.is_none() || poster_id.is_none();
     for &(item_id, library_id) in pending_items {
         let lib_ct: Option<String> =
             sqlx::query_scalar("SELECT content_type FROM libraries WHERE id = $1")
@@ -168,8 +172,8 @@ async fn ingest_audio(
                 if ingest_music_track(&ctx, item_id, library_id).await? {
                     untagged_tracks.push(item_id);
                 }
-                if !artist_tagged {
-                    guessed_tracks.push(item_id);
+                if needs_lookup {
+                    lookups.push((item_id, fully_tagged));
                 }
             }
             OwnedMediaClassification::Audiobook => {
@@ -195,36 +199,56 @@ async fn ingest_audio(
         // Without the contents there are no tags to judge; the cloud lane decides later.
         crate::fingerprinting::on_untagged_tracks(state, obj.id, &untagged_tracks).await?;
     }
-    crate::online_match::enqueue(state, &guessed_tracks).await?;
+    crate::online_match::enqueue_tracks(state, &lookups).await?;
     Ok(true)
 }
 
 const UNKNOWN_ARTIST: &str = "Unknown Artist";
 const VARIOUS_ARTISTS: &str = "Various Artists";
 
-/// Album artist for a file with no artist tags. An `Artist/Album/` layout names it; a single
-/// folder named after the track's artist is that artist's; any other folder (a dump of singles
-/// by many artists, some unknown) is a compilation, so its tracks stay together in one album.
-fn untagged_album_artist(
+/// Where a track without an album tag belongs.
+#[derive(Debug, PartialEq)]
+enum UntaggedAlbum {
+    /// An `Artist/Album/` folder layout, or a folder of numbered tracks (`01 Title`): an album.
+    Folder(String),
+    /// Anything else, like a download folder full of songs by different artists: each track is
+    /// its own single by its artist, as streaming services show singles. Online matching may
+    /// later move it onto the album it was released on.
+    Single,
+}
+
+fn untagged_album(
     parsed: &ParsedAudioName,
-    artist: &str,
-    album_tagged: bool,
+    track_number: Option<i32>,
     parent_folder: Option<&str>,
-) -> String {
+) -> UntaggedAlbum {
+    if let Some(album) = &parsed.album {
+        return UntaggedAlbum::Folder(album.clone());
+    }
+    match (track_number, parent_folder) {
+        (Some(_), Some(folder)) => UntaggedAlbum::Folder(folder.to_string()),
+        _ => UntaggedAlbum::Single,
+    }
+}
+
+/// Album artist for a folder album with no artist tags: the `Artist/` folder, else the track's
+/// artist when the folder is named after them, else a compilation.
+fn untagged_album_artist(parsed: &ParsedAudioName, artist: &str, folder: &str) -> String {
     if let Some(folder_artist) = &parsed.album_artist {
         return folder_artist.clone();
     }
-    if album_tagged {
-        return artist.to_string();
-    }
-    match parent_folder {
-        Some(folder) if !folder.eq_ignore_ascii_case(artist) => VARIOUS_ARTISTS.to_string(),
-        _ => artist.to_string(),
+    if folder.eq_ignore_ascii_case(artist)
+        || folder.to_lowercase().starts_with(&artist.to_lowercase())
+    {
+        artist.to_string()
+    } else {
+        VARIOUS_ARTISTS.to_string()
     }
 }
 
 /// Files a track under its album (created on first sight). Returns true when the file has
-/// neither a title nor an artist tag, i.e. it is a candidate for audio fingerprinting.
+/// neither a title nor an artist tag, or no artist could be found at all, i.e. it is a candidate
+/// for audio fingerprinting.
 async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid) -> Result<bool> {
     let AudioCtx {
         state,
@@ -264,23 +288,24 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         .and_then(|p| p.file_name())
         .and_then(|s| s.to_str())
         .map(ToString::to_string);
-    let album_name = scan
-        .album
-        .clone()
-        .or_else(|| parsed.album.clone())
-        .or_else(|| parent_folder.clone())
-        .unwrap_or_else(|| "Singles".into());
-    let album_artist = match (&scan.album_artist, &scan.artist) {
-        (Some(album_artist), _) => album_artist.clone(),
-        (None, Some(_)) => artist.clone(),
-        (None, None) => untagged_album_artist(
-            &parsed,
-            &artist,
-            scan.album.is_some(),
-            parent_folder.as_deref(),
-        ),
-    };
     let track_number = scan.track_number.or(parsed.track_number);
+    let (album_name, album_artist) = match &scan.album {
+        Some(album) => (
+            album.clone(),
+            scan.album_artist.clone().unwrap_or_else(|| artist.clone()),
+        ),
+        None => match untagged_album(&parsed, track_number, parent_folder.as_deref()) {
+            UntaggedAlbum::Folder(folder) => {
+                let album_artist = match (&scan.album_artist, &scan.artist) {
+                    (Some(album_artist), _) => album_artist.clone(),
+                    (None, Some(_)) => artist.clone(),
+                    (None, None) => untagged_album_artist(&parsed, &artist, &folder),
+                };
+                (folder, album_artist)
+            }
+            UntaggedAlbum::Single => (title.clone(), artist.clone()),
+        },
+    };
 
     let album_id = ensure_music_album(
         state,
@@ -289,6 +314,7 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         &album_artist,
         scan.year,
         poster_id,
+        item_id,
     )
     .await?;
 
@@ -343,30 +369,73 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         library_id,
         title,
     });
-    Ok(untagged)
+    // No artist from tags or name: only the audio itself can say what it is.
+    Ok(untagged || artist == UNKNOWN_ARTIST)
 }
 
-/// The album `album_name` by `artist_name` in the library, created on first sight. Tracks of one
-/// album are ingested in parallel, so finding-or-creating it is serialized per album.
-async fn ensure_music_album(
+/// The lock key of an album; held while finding, creating, filling or emptying it.
+pub(crate) fn album_lock_key(library_id: Uuid, album_name: &str, artist_name: &str) -> String {
+    format!(
+        "music-album:{library_id}:{}:{}",
+        album_name.to_lowercase(),
+        artist_name.to_lowercase()
+    )
+}
+
+/// Files `track_id` under the album `album_name` by `artist_name` in the library, creating the
+/// album on first sight. Tracks are ingested in parallel and an album left empty is removed, so
+/// finding the album and attaching the track happen under one per-album lock.
+pub(crate) async fn ensure_music_album(
     state: &WorkerState,
     library_id: Uuid,
     album_name: &str,
     artist_name: &str,
     year: Option<i32>,
     poster_id: Option<Uuid>,
+    track_id: Uuid,
 ) -> Result<Uuid> {
-    let key = format!(
-        "music-album:{library_id}:{}:{}",
-        album_name.to_lowercase(),
-        artist_name.to_lowercase()
-    );
-    let lock = CreateLock::take(state, &key).await?;
+    let lock =
+        CreateLock::take(state, &album_lock_key(library_id, album_name, artist_name)).await?;
     let id =
         find_or_create_music_album(state, library_id, album_name, artist_name, year, poster_id)
             .await?;
+    sqlx::query("UPDATE media_items SET parent_id = $2 WHERE id = $1")
+        .bind(track_id)
+        .bind(id)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("attach track to album failed: {e}")))?;
     lock.release().await?;
     Ok(id)
+}
+
+/// Removes an album nobody curated once its last track has moved elsewhere.
+pub(crate) async fn remove_album_if_empty(state: &WorkerState, album_id: Uuid) -> Result<()> {
+    let album: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
+        "SELECT a.library_id, a.title, d.artist_name FROM media_items a
+         LEFT JOIN music_album_details d ON d.item_id = a.id
+         WHERE a.id = $1 AND a.item_kind = 'album'",
+    )
+    .bind(album_id)
+    .fetch_optional(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("load album for cleanup failed: {e}")))?;
+    let Some((library_id, title, artist)) = album else {
+        return Ok(());
+    };
+    let key = album_lock_key(library_id, &title, artist.as_deref().unwrap_or_default());
+    let lock = CreateLock::take(state, &key).await?;
+    sqlx::query(
+        "DELETE FROM media_items a
+         WHERE a.id = $1 AND a.metadata_locked = FALSE AND a.identification_state <> 'manual'
+           AND NOT EXISTS (SELECT 1 FROM media_items c WHERE c.parent_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = a.id)",
+    )
+    .bind(album_id)
+    .execute(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("remove empty album failed: {e}")))?;
+    lock.release().await
 }
 
 async fn find_or_create_music_album(
@@ -443,45 +512,26 @@ async fn find_or_create_music_album(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_media::parse_audio_filename;
-
-    fn album_artist(path: &str, album_tagged: bool) -> String {
-        let parsed = parse_audio_filename(path);
-        let artist = parsed
-            .artist
-            .clone()
-            .unwrap_or_else(|| UNKNOWN_ARTIST.into());
-        let parent = Path::new(path)
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str());
-        untagged_album_artist(&parsed, &artist, album_tagged, parent)
-    }
 
     #[test]
-    fn untagged_folder_of_singles_is_one_compilation() {
+    fn loose_downloads_are_singles_and_numbered_folders_are_albums() {
+        let loose = parse_audio_filename("Music/PHANTOMAPIMUSIC/- Aero Chord - Surface.mp3");
         assert_eq!(
-            album_artist("Mixtape/- Lookas - Genesis.mp3", false),
-            VARIOUS_ARTISTS
+            untagged_album(&loose, None, Some("PHANTOMAPIMUSIC")),
+            UntaggedAlbum::Single
         );
-        // Names without an artist land in the same album, not an "Unknown Artist" twin.
         assert_eq!(
-            album_artist("Mixtape/TRAP MUSIC MIX.mp3", false),
-            VARIOUS_ARTISTS
+            untagged_album(&loose, Some(3), Some("Discovery")),
+            UntaggedAlbum::Folder("Discovery".into())
         );
-    }
-
-    #[test]
-    fn artist_folders_and_tagged_albums_keep_their_artist() {
+        let layout = parse_audio_filename("Music/Daft Punk/Discovery/01 One More Time.mp3");
         assert_eq!(
-            album_artist("Daft Punk/Discovery/01 One More Time.mp3", false),
+            untagged_album(&layout, layout.track_number, Some("Discovery")),
+            UntaggedAlbum::Folder("Discovery".into())
+        );
+        assert_eq!(
+            untagged_album_artist(&layout, "Daft Punk", "Discovery"),
             "Daft Punk"
         );
-        assert_eq!(album_artist("Lookas/Lookas - Genesis.mp3", false), "Lookas");
-        assert_eq!(
-            album_artist("Mixtape/- Lookas - Genesis.mp3", true),
-            "Lookas"
-        );
-        assert_eq!(album_artist("Lookas - Genesis.mp3", false), "Lookas");
     }
 }

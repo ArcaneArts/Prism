@@ -256,21 +256,9 @@ pub async fn apply_suggestion(
             .await?;
         }
         if req.item_kind == ItemKind::Track {
-            let (artist, album) = (text("artist"), text("album"));
-            // The album artist only follows the artist when the track moves to that album.
-            sqlx::query(
-                "UPDATE music_track_details SET artist_name = COALESCE($2, artist_name),
-                        album_artist = CASE WHEN $3::text IS NULL THEN album_artist
-                                            ELSE COALESCE($2, album_artist) END,
-                        album_name = COALESCE($3, album_name)
-                 WHERE item_id = $1",
-            )
-            .bind(final_id)
-            .bind(artist)
-            .bind(album)
-            .execute(state.db.pool())
-            .await
-            .map_err(|e| PrismError::Database(format!("apply AcoustID artist/album: {e}")))?;
+            // The picked recording brings its artist, album and cover along.
+            let c = crate::online_match::candidate_from_suggestion(&req, &suggestion.payload);
+            crate::online_match::apply_chosen(state, final_id, &c).await?;
         }
         done.push(final_id);
     }

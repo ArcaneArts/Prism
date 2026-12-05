@@ -7,7 +7,7 @@
 //! - [`identify`]: manual and "Import All" identification of those kinds
 
 mod artwork;
-mod audio;
+pub(crate) mod audio;
 mod audiobook;
 mod ebook;
 mod identify;

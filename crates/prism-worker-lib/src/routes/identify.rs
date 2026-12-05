@@ -33,6 +33,18 @@ pub(crate) fn build_openlibrary_client(state: &WorkerState) -> OpenLibraryClient
     )
 }
 
+pub(crate) fn build_deezer_client(state: &WorkerState) -> prism_media::deezer::DeezerClient {
+    prism_media::deezer::DeezerClient::new(state.config.deezer_api_base_url.clone())
+}
+
+pub(crate) fn build_itunes_client(state: &WorkerState) -> prism_media::itunes::ITunesClient {
+    prism_media::itunes::ITunesClient::new(state.config.itunes_api_base_url.clone())
+}
+
+pub(crate) fn build_tvmaze_client(state: &WorkerState) -> prism_media::tvmaze::TvMazeClient {
+    prism_media::tvmaze::TvMazeClient::new(state.config.tvmaze_api_base_url.clone())
+}
+
 fn clean_media_stem(filename: &str) -> String {
     let stem = Path::new(filename)
         .file_stem()

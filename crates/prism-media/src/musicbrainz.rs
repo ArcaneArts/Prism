@@ -154,6 +154,8 @@ impl MusicBrainzClient {
                     .to_string();
                 let release = r.releases.as_ref().and_then(|rels| rels.first());
                 RecordingCandidate {
+                    provider: "musicbrainz".into(),
+                    cover_url: release.map(|rel| self.release_cover_url(&rel.id)),
                     recording_id: r.id,
                     title: r.title,
                     artist_credit,
@@ -166,6 +168,7 @@ impl MusicBrainzClient {
                         .and_then(|d| d.get(0..4))
                         .and_then(|y| y.parse().ok()),
                     score: r.score.unwrap_or(0),
+                    ..Default::default()
                 }
             })
             .collect())

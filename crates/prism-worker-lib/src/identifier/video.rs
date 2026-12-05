@@ -1,5 +1,6 @@
 //! Automatic identification of video files: a local `.nfo`, an explicit `{tmdb-…}` id in the
-//! name, or a confident TMDB search on the parsed name.
+//! name, or a confident TMDB search on the parsed name. Without a TMDB key, episodes are looked up
+//! on TVmaze and movies are filed under their parsed name until a key allows a real match.
 
 use std::path::Path;
 
@@ -14,6 +15,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use super::apply::set_content_rating;
+use super::sources::VideoSource;
 use super::{apply_identification_to_item, build_tmdb_client};
 use crate::state::WorkerState;
 
@@ -189,6 +191,10 @@ pub(super) async fn identify_video(
                     }
                 }
             }
+        } else {
+            let duration_ms = probe_opt.and_then(|p| p.duration_ms);
+            matched_any =
+                identify_without_tmdb(state, obj, &parsed, duration_ms, pending_items).await?;
         }
     }
 
@@ -233,6 +239,129 @@ pub(super) async fn identify_video(
         return Err(PrismError::NeedsCloudDownload(obj.relative_path.clone()));
     }
     Ok(())
+}
+
+/// Identification without a TMDB key. An episode is matched on TVmaze with the same confidence
+/// rules as TMDB. A movie (not a show's extra) is filed as a movie under its parsed title and
+/// year, so it reads like a film rather than a file name; once a TMDB key is set, re-identify
+/// upgrades it to a real match.
+async fn identify_without_tmdb(
+    state: &WorkerState,
+    obj: &catalog_repo::SourceObjectRow,
+    parsed: &prism_media::ParsedVideoName,
+    duration_ms: Option<i64>,
+    pending_items: &[(Uuid, Uuid)],
+) -> Result<bool> {
+    let req = match parsed.inferred_kind {
+        ItemKind::Episode => {
+            let Some(tvmaze) = VideoSource::for_provider(state, "tvmaze").await else {
+                return Ok(false);
+            };
+            let candidates = tvmaze
+                .search_tv(
+                    &parsed.clean_title,
+                    parsed.year,
+                    parsed.season_number,
+                    parsed.episode_number,
+                )
+                .await;
+            let Some(best) = select_confident_match(parsed, &candidates).cloned() else {
+                return Ok(false);
+            };
+            IdentifyItemRequest {
+                provider: best.provider,
+                external_id: best.external_id,
+                item_kind: ItemKind::Episode,
+                title: Some(best.title),
+                year: best.year,
+                season_number: parsed.season_number,
+                episode_number: parsed.episode_number,
+            }
+        }
+        ItemKind::Movie => {
+            let title = display_title(&parsed.clean_title);
+            // A clip with no year that is shorter than a feature, or anything in an extras
+            // folder, is not filed as a film.
+            let short_clip =
+                parsed.year.is_none() && duration_ms.is_some_and(|ms| ms < 40 * 60_000);
+            if title.is_empty()
+                || short_clip
+                || in_extras_folder(&obj.relative_path)
+                || is_in_tv_only_library_or_show_folder(
+                    state,
+                    obj.source_id,
+                    &obj.relative_path,
+                    pending_items,
+                )
+                .await
+            {
+                return Ok(false);
+            }
+            IdentifyItemRequest {
+                provider: "name".into(),
+                external_id: format!(
+                    "{}|{}",
+                    prism_media::normalize_title(&title),
+                    parsed.year.unwrap_or(0)
+                ),
+                item_kind: ItemKind::Movie,
+                title: Some(title),
+                year: parsed.year,
+                season_number: None,
+                episode_number: None,
+            }
+        }
+        _ => return Ok(false),
+    };
+    let mut matched = false;
+    for (item_id, _) in pending_items {
+        if apply_identification_to_item(state, *item_id, &req, false)
+            .await
+            .is_ok()
+        {
+            matched = true;
+        }
+    }
+    Ok(matched)
+}
+
+/// True when a folder on the path holds extras (`Featurettes/`, `Behind the Scenes/`, ...).
+fn in_extras_folder(relative_path: &str) -> bool {
+    const EXTRAS: [&str; 10] = [
+        "featurettes",
+        "featurette",
+        "extras",
+        "behind the scenes",
+        "deleted scenes",
+        "interviews",
+        "trailers",
+        "shorts",
+        "bonus",
+        "specials",
+    ];
+    let mut folders: Vec<&str> = relative_path.split('/').collect();
+    folders.pop();
+    folders
+        .iter()
+        .any(|f| EXTRAS.contains(&f.trim().to_lowercase().as_str()))
+}
+
+/// A parsed title as a person would write it: an all-lowercase name (`avatar`) is capitalized.
+fn display_title(clean: &str) -> String {
+    let t = clean.trim();
+    if t.chars().any(|c| c.is_uppercase()) {
+        return t.to_string();
+    }
+    t.split_whitespace()
+        .map(|w| {
+            let mut cs = w.chars();
+            match cs.next() {
+                Some(f) => f.to_uppercase().chain(cs).collect(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// Returns true when a non-`SxxExx` video should NOT be auto-matched as a Movie because either:
@@ -290,4 +419,24 @@ async fn is_in_tv_only_library_or_show_folder(
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{display_title, in_extras_folder};
+
+    #[test]
+    fn lowercase_names_are_capitalized() {
+        assert_eq!(display_title("avatar"), "Avatar");
+        assert_eq!(display_title("the dark knight"), "The Dark Knight");
+        assert_eq!(display_title("WALL-E"), "WALL-E");
+    }
+
+    #[test]
+    fn extras_folders_are_recognized() {
+        assert!(in_extras_folder(
+            "TV Shows/Trueblood/Featurettes/Making Of.mkv"
+        ));
+        assert!(!in_extras_folder("Movies/avatar.mp4"));
+    }
 }

@@ -5,7 +5,8 @@ use prism_db::repos::catalog as catalog_repo;
 use prism_protocol::{IdentifyItemRequest, ServerEvent};
 use uuid::Uuid;
 
-use super::{build_tmdb_client, cache_remote_artwork};
+use super::cache_remote_artwork;
+use super::sources::VideoSource;
 use crate::job_gate::CreateLock;
 use crate::state::WorkerState;
 
@@ -21,7 +22,7 @@ pub async fn apply_identification_to_item(
         .await?
         .ok_or_else(|| PrismError::NotFound(format!("media item {item_id} not found")))?;
 
-    let tmdb_opt = build_tmdb_client(state).await?;
+    let source = VideoSource::for_provider(state, &req.provider).await;
     let id_state = if is_manual {
         IdentificationState::Manual
     } else {
@@ -30,14 +31,9 @@ pub async fn apply_identification_to_item(
 
     match req.item_kind {
         ItemKind::Movie => {
-            let details = if req.provider == "tmdb" {
-                if let Some(ref tmdb) = tmdb_opt {
-                    tmdb.get_movie_details(&req.external_id).await.ok()
-                } else {
-                    None
-                }
-            } else {
-                None
+            let details = match &source {
+                Some(src) => src.movie_details(&req.external_id).await,
+                None => None,
             };
 
             let title = details
@@ -53,38 +49,32 @@ pub async fn apply_identification_to_item(
             let runtime_ms = details.as_ref().and_then(|d| d.runtime_ms);
             let tagline = details.as_ref().and_then(|d| d.tagline.clone());
 
-            let poster_id = if let (Some(ref tmdb), Some(ref url)) = (
-                &tmdb_opt,
-                details.as_ref().and_then(|d| d.poster_url.clone()),
-            ) {
-                cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &format!("tmdb:movie:{}", req.external_id),
-                    ArtifactKind::Poster,
-                    url,
-                )
-                .await
-                .ok()
-            } else {
-                None
-            };
-            let backdrop_id = if let (Some(ref tmdb), Some(ref url)) = (
-                &tmdb_opt,
-                details.as_ref().and_then(|d| d.backdrop_url.clone()),
-            ) {
-                cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &format!("tmdb:movie:{}", req.external_id),
-                    ArtifactKind::Backdrop,
-                    url,
-                )
-                .await
-                .ok()
-            } else {
-                None
-            };
+            let poster_id =
+                if let Some(ref url) = details.as_ref().and_then(|d| d.poster_url.clone()) {
+                    cache_remote_artwork(
+                        state,
+                        &format!("{}:movie:{}", req.provider, req.external_id),
+                        ArtifactKind::Poster,
+                        url,
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
+            let backdrop_id =
+                if let Some(ref url) = details.as_ref().and_then(|d| d.backdrop_url.clone()) {
+                    cache_remote_artwork(
+                        state,
+                        &format!("{}:movie:{}", req.provider, req.external_id),
+                        ArtifactKind::Backdrop,
+                        url,
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
 
             let ext_ids = serde_json::json!({ &req.provider: &req.external_id });
             sqlx::query(
@@ -165,11 +155,10 @@ pub async fn apply_identification_to_item(
                 .await?
             };
 
-            if let (Some(d), Some(tmdb)) = (&details, &tmdb_opt) {
+            if let (Some(d), Some(_)) = (&details, source.as_ref().and_then(VideoSource::tmdb)) {
                 if let Some(ref c) = d.collection {
                     if let Err(e) =
-                        crate::collections::group_into_tmdb_collection(state, tmdb, item_id, c)
-                            .await
+                        crate::collections::group_into_tmdb_collection(state, item_id, c).await
                     {
                         tracing::warn!(%item_id, error = %e, "TMDB collection grouping failed");
                     }
@@ -188,14 +177,9 @@ pub async fn apply_identification_to_item(
             Ok(item_id)
         }
         ItemKind::Episode | ItemKind::Series => {
-            let tv_details = if req.provider == "tmdb" {
-                if let Some(ref tmdb) = tmdb_opt {
-                    tmdb.get_tv_details(&req.external_id).await.ok()
-                } else {
-                    None
-                }
-            } else {
-                None
+            let tv_details = match &source {
+                Some(src) => src.tv_details(&req.external_id).await,
+                None => None,
             };
 
             let show_title = tv_details
@@ -207,38 +191,32 @@ pub async fn apply_identification_to_item(
             let show_overview = tv_details.as_ref().and_then(|d| d.overview.clone());
             let show_rating = tv_details.as_ref().and_then(|d| d.rating);
 
-            let poster_id = if let (Some(ref tmdb), Some(ref url)) = (
-                &tmdb_opt,
-                tv_details.as_ref().and_then(|d| d.poster_url.clone()),
-            ) {
-                cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &format!("tmdb:tv:{}", req.external_id),
-                    ArtifactKind::Poster,
-                    url,
-                )
-                .await
-                .ok()
-            } else {
-                None
-            };
-            let backdrop_id = if let (Some(ref tmdb), Some(ref url)) = (
-                &tmdb_opt,
-                tv_details.as_ref().and_then(|d| d.backdrop_url.clone()),
-            ) {
-                cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &format!("tmdb:tv:{}", req.external_id),
-                    ArtifactKind::Backdrop,
-                    url,
-                )
-                .await
-                .ok()
-            } else {
-                None
-            };
+            let poster_id =
+                if let Some(ref url) = tv_details.as_ref().and_then(|d| d.poster_url.clone()) {
+                    cache_remote_artwork(
+                        state,
+                        &format!("{}:tv:{}", req.provider, req.external_id),
+                        ArtifactKind::Poster,
+                        url,
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
+            let backdrop_id =
+                if let Some(ref url) = tv_details.as_ref().and_then(|d| d.backdrop_url.clone()) {
+                    cache_remote_artwork(
+                        state,
+                        &format!("{}:tv:{}", req.provider, req.external_id),
+                        ArtifactKind::Backdrop,
+                        url,
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
 
             // Find or create Series in this library (merging episodes across multiple sources!)
             let series_id = ensure_series_item(
@@ -268,16 +246,12 @@ pub async fn apply_identification_to_item(
                 ensure_season_item(state, item.library_id, series_id, season_num, poster_id)
                     .await?;
 
-            let ep_details = if req.provider == "tmdb" {
-                if let Some(ref tmdb) = tmdb_opt {
-                    tmdb.get_tv_episode_details(&req.external_id, season_num, episode_num)
+            let ep_details = match &source {
+                Some(src) => {
+                    src.episode_details(&req.external_id, season_num, episode_num)
                         .await
-                        .ok()
-                } else {
-                    None
                 }
-            } else {
-                None
+                None => None,
             };
 
             let ep_title = ep_details
@@ -287,25 +261,22 @@ pub async fn apply_identification_to_item(
             let ep_overview = ep_details.as_ref().and_then(|e| e.overview.clone());
             let ep_air_date = ep_details.as_ref().and_then(|e| e.air_date.clone());
             let ep_runtime = ep_details.as_ref().and_then(|e| e.runtime_ms);
-            let ep_still = if let (Some(ref tmdb), Some(ref url)) = (
-                &tmdb_opt,
-                ep_details.as_ref().and_then(|e| e.still_url.clone()),
-            ) {
-                cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &format!(
-                        "tmdb:tv:{}:s{}e{}",
-                        req.external_id, season_num, episode_num
-                    ),
-                    ArtifactKind::Thumb,
-                    url,
-                )
-                .await
-                .ok()
-            } else {
-                poster_id
-            };
+            let ep_still =
+                if let Some(ref url) = ep_details.as_ref().and_then(|e| e.still_url.clone()) {
+                    cache_remote_artwork(
+                        state,
+                        &format!(
+                            "{}:tv:{}:s{}e{}",
+                            req.provider, req.external_id, season_num, episode_num
+                        ),
+                        ArtifactKind::Thumb,
+                        url,
+                    )
+                    .await
+                    .ok()
+                } else {
+                    poster_id
+                };
 
             let ext_ids = serde_json::json!({
                 &req.provider: &req.external_id,

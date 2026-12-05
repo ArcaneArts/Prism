@@ -827,6 +827,10 @@ pub async fn get_item_detail(
         summary.author_or_artist = e.author.clone();
         summary.ebook_format = Some(e.format.clone());
         summary.has_drm = Some(e.has_drm);
+    } else if row.item_kind == "album" {
+        if let Some(a) = phase2_repo::get_music_album_details(state.db.pool(), row.id).await? {
+            summary.author_or_artist = Some(a.artist_name);
+        }
     }
 
     Ok(Json(MediaItemDetailDto {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use prism_core::{ArtifactKind, PrismError, Result};
 use prism_db::repos::catalog as catalog_repo;
-use prism_media::{generate_trickplay_for_local_file, TmdbClient};
+use prism_media::generate_trickplay_for_local_file;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -12,7 +12,6 @@ use crate::state::WorkerState;
 
 pub(crate) async fn cache_remote_artwork(
     state: &WorkerState,
-    tmdb: &TmdbClient,
     fingerprint: &str,
     kind: ArtifactKind,
     url: &str,
@@ -29,7 +28,7 @@ pub(crate) async fn cache_remote_artwork(
         return Ok(id);
     }
 
-    let (bytes, mime) = tmdb.download_image(url).await?;
+    let (bytes, mime) = prism_media::web::download_image(&prism_media::web::client(), url).await?;
     let ext = if mime.contains("png") {
         "png"
     } else if mime.contains("webp") {

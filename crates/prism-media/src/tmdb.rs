@@ -510,7 +510,7 @@ fn token_jaccard(a: &str, b: &str) -> f32 {
     inter / union
 }
 
-fn score_candidate(
+pub(crate) fn score_candidate(
     query: &str,
     query_year: Option<i32>,
     candidate_title: &str,

@@ -1,31 +1,52 @@
 //! Automatic online matching for music and ebooks (Admin → Features, on by default).
 //!
-//! Files that say too little about themselves (music with no artist tag, ebooks with no author or
-//! no cover) are looked up on MusicBrainz or OpenLibrary after ingest:
+//! Files that say too little about themselves are looked up after ingest: music missing an artist
+//! tag, an album or a cover in Deezer, iTunes and MusicBrainz ([`music`]); ebooks with no author or
+//! no cover in OpenLibrary.
 //!
-//! * a **confident** match ([`prism_media::metadata_match`]) fills in what is missing and records
-//!   the provider id. It never renames the item or moves it to another album;
+//! * a **confident** match ([`prism_media::metadata_match`]) is applied: a track takes the
+//!   catalog's names, album and cover (a tagged track keeps its names); a book gains its author
+//!   and cover;
 //! * a merely **plausible** one is stored as a suggestion and the item goes to Pending;
 //! * **nothing related** leaves the item as ingest filed it.
 //!
 //! Manual and locked identifications are never touched. Lookups use what is already in the
-//! database, so they never read or download the file. Jobs run on their own lane, paced to one
-//! request per second per service ([`prism_media::polite`]).
+//! database, so they never read or download the file. Jobs run on their own lane, paced per
+//! service ([`prism_media::polite`]).
+
+mod music;
+
+pub(crate) use music::{apply_chosen, candidate_from_suggestion};
 
 use prism_core::{ArtifactKind, ItemKind, JobType, PrismError, Result};
 use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
-use prism_media::metadata_match::{
-    judge_books, judge_recordings, primary_name, search_title, BookCandidate, BookQuery,
-    MatchVerdict, RecordingCandidate, TrackQuery,
-};
+use prism_media::metadata_match::{judge_books, BookCandidate, BookQuery, MatchVerdict};
 use prism_protocol::IdentifyItemRequest;
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::fingerprinting::{feature_settings, flag_for_identification, UNKNOWN_ARTIST};
+use crate::fingerprinting::{feature_settings, flag_for_identification};
 use crate::ingest::cache_inline_artwork;
-use crate::routes::identify::{build_musicbrainz_client, build_openlibrary_client};
+use crate::routes::identify::build_openlibrary_client;
 use crate::state::WorkerState;
+
+/// Queues an online lookup for each track, when the feature is on. `tagged` tracks are named by
+/// their tags, so a match only fills in what they lack.
+pub async fn enqueue_tracks(state: &WorkerState, tracks: &[(Uuid, bool)]) -> Result<()> {
+    if tracks.is_empty() || !feature_settings(state).await?.online_metadata_enabled {
+        return Ok(());
+    }
+    for (id, tagged) in tracks {
+        jobs_repo::enqueue_job_unless_pending(
+            state.db.pool(),
+            JobType::EnrichMetadata,
+            json!({ "item_id": id.to_string(), "tagged": tagged }),
+            "item_id",
+        )
+        .await?;
+    }
+    Ok(())
+}
 
 /// Queues an online lookup for each item, when the feature is on.
 pub async fn enqueue(state: &WorkerState, item_ids: &[Uuid]) -> Result<()> {
@@ -45,7 +66,7 @@ pub async fn enqueue(state: &WorkerState, item_ids: &[Uuid]) -> Result<()> {
 }
 
 #[derive(sqlx::FromRow)]
-struct ItemForMatch {
+pub(crate) struct ItemForMatch {
     item_kind: String,
     identification_state: String,
     metadata_locked: bool,
@@ -59,7 +80,7 @@ struct ItemForMatch {
 }
 
 /// Background job: look the item up and apply, suggest or leave it.
-pub async fn run_job(state: &WorkerState, item_id: Uuid) -> Result<()> {
+pub async fn run_job(state: &WorkerState, item_id: Uuid, tagged: bool) -> Result<()> {
     if !feature_settings(state).await?.online_metadata_enabled {
         return Ok(());
     }
@@ -88,101 +109,10 @@ pub async fn run_job(state: &WorkerState, item_id: Uuid) -> Result<()> {
         return Ok(());
     }
     match item.item_kind.as_str() {
-        "track" => match_track(state, item_id, &item).await,
+        "track" => music::match_track(state, item_id, &item, tagged).await,
         "ebook" => match_ebook(state, item_id, &item).await,
         _ => Ok(()),
     }
-}
-
-async fn match_track(state: &WorkerState, item_id: Uuid, item: &ItemForMatch) -> Result<()> {
-    let artist = item
-        .artist_name
-        .clone()
-        .filter(|a| !a.trim().is_empty() && a != UNKNOWN_ARTIST);
-    let query = TrackQuery {
-        title: item.title.clone(),
-        artist,
-        duration_ms: item.duration_ms,
-    };
-    let search_artist = query.artist.as_deref().and_then(primary_name);
-    let candidates = build_musicbrainz_client(state)
-        .find_recordings(&search_title(&query.title), search_artist.as_deref())
-        .await?;
-    match judge_recordings(&query, &candidates) {
-        MatchVerdict::Confident(c) => apply_recording(state, item_id, &c).await,
-        MatchVerdict::Suggestions(list) => {
-            let Some(so_id) = item.source_object_id else {
-                return Ok(());
-            };
-            for (c, score) in &list {
-                suggest_recording(state, so_id, c, *score).await?;
-            }
-            flag_for_identification(state, so_id, &[item_id]).await
-        }
-        MatchVerdict::NoMatch => Ok(()),
-    }
-}
-
-async fn apply_recording(state: &WorkerState, item_id: Uuid, c: &RecordingCandidate) -> Result<()> {
-    let mut ids = json!({ "musicbrainz": c.recording_id });
-    if let Some(release) = &c.release_id {
-        ids["musicbrainz_release"] = json!(release);
-    }
-    sqlx::query(
-        "UPDATE media_items SET external_ids = external_ids || $2, year = COALESCE(year, $3),
-                updated_at = NOW()
-         WHERE id = $1 AND metadata_locked = FALSE
-           AND identification_state IN ('matched', 'uncategorized')",
-    )
-    .bind(item_id)
-    .bind(&ids)
-    .bind(c.year)
-    .execute(state.db.pool())
-    .await
-    .map_err(|e| PrismError::Database(format!("apply MusicBrainz match: {e}")))?;
-    Ok(())
-}
-
-async fn suggest_recording(
-    state: &WorkerState,
-    source_object_id: Uuid,
-    c: &RecordingCandidate,
-    score: f32,
-) -> Result<()> {
-    let detail = match &c.release_title {
-        Some(album) if !c.artist_credit.is_empty() => {
-            Some(format!("{} · {album}", c.artist_credit))
-        }
-        Some(album) => Some(album.clone()),
-        None => (!c.artist_credit.is_empty()).then(|| c.artist_credit.clone()),
-    };
-    let identify = IdentifyItemRequest {
-        provider: "musicbrainz".into(),
-        external_id: c.recording_id.clone(),
-        item_kind: ItemKind::Track,
-        title: Some(c.title.clone()),
-        year: c.year,
-        season_number: None,
-        episode_number: None,
-    };
-    fp_repo::upsert_suggestion(
-        state.db.pool(),
-        source_object_id,
-        "musicbrainz",
-        &c.recording_id,
-        ItemKind::Track.as_str(),
-        &c.title,
-        c.year,
-        score,
-        &json!({
-            "evidence": format!("MusicBrainz, {}% alike", (score * 100.0).round()),
-            "detail": detail,
-            "artist": (!c.artist_credit.is_empty()).then_some(&c.artist_credit),
-            "identify": identify,
-        }),
-    )
-    .await?;
-    Ok(())
 }
 
 async fn match_ebook(state: &WorkerState, item_id: Uuid, item: &ItemForMatch) -> Result<()> {

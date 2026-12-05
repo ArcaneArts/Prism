@@ -19,6 +19,7 @@ use crate::state::{ResolvedDriver, WorkerState};
 
 mod apply;
 mod artifacts;
+mod sources;
 mod video;
 
 pub use apply::apply_identification_to_item;
@@ -246,9 +247,12 @@ async fn probe_and_identify_inner(
         }
     }
 
-    // Generate trickplay sprite + VTT for local video files (deduplicated by content_fingerprint)
-    if obj.detected_kind == "video" {
-        if let (Some(ref local_path), Some(ref probe), Some(ref fingerprint)) =
+    // Scrub thumbnails read the whole video, so they are made after the file is named.
+    let trickplay = || async {
+        if obj.detected_kind != "video" {
+            return;
+        }
+        if let (Some(local_path), Some(probe), Some(fingerprint)) =
             (&local_path_opt, &probe_opt, &fingerprint)
         {
             if let Some(dur) = probe.duration_ms {
@@ -256,7 +260,7 @@ async fn probe_and_identify_inner(
                     ensure_trickplay_artifacts(state, obj.id, fingerprint, local_path, dur).await;
             }
         }
-    }
+    };
 
     // A cloud-only file identified by name goes to the cloud lane for its contents, unless this is
     // a re-identify (never a download) or its source keeps cloud files in the cloud.
@@ -298,6 +302,7 @@ async fn probe_and_identify_inner(
             None,
         )
         .await?;
+        trickplay().await;
         return Ok(());
     }
 
@@ -340,6 +345,7 @@ async fn probe_and_identify_inner(
         )
         .await
         {
+            trickplay().await;
             return Ok(());
         }
     }
@@ -357,7 +363,7 @@ async fn probe_and_identify_inner(
         return Ok(());
     }
 
-    video::identify_video(
+    let identified = video::identify_video(
         state,
         &obj,
         local_full.as_deref(),
@@ -365,5 +371,7 @@ async fn probe_and_identify_inner(
         &pending_items,
         hand_off,
     )
-    .await
+    .await;
+    trickplay().await;
+    identified
 }

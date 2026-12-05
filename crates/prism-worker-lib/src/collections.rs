@@ -3,7 +3,6 @@
 use prism_core::{ArtifactKind, PrismError, Result};
 use prism_db::repos::{catalog as catalog_repo, collections as collections_repo};
 use prism_media::tmdb::TmdbCollectionRef;
-use prism_media::TmdbClient;
 use uuid::Uuid;
 
 use crate::state::WorkerState;
@@ -18,7 +17,6 @@ pub async fn tmdb_grouping_enabled(state: &WorkerState) -> Result<bool> {
 /// Adds a movie to the auto-grouped collection for its TMDB `belongs_to_collection`.
 pub async fn group_into_tmdb_collection(
     state: &WorkerState,
-    tmdb: &TmdbClient,
     item_id: Uuid,
     collection: &TmdbCollectionRef,
 ) -> Result<()> {
@@ -34,29 +32,17 @@ pub async fn group_into_tmdb_collection(
         let key = format!("tmdb:collection:{}", collection.tmdb_id);
         let poster = match &collection.poster_url {
             Some(url) if row.poster_artifact_id.is_none() => {
-                crate::identifier::cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &key,
-                    ArtifactKind::Poster,
-                    url,
-                )
-                .await
-                .ok()
+                crate::identifier::cache_remote_artwork(state, &key, ArtifactKind::Poster, url)
+                    .await
+                    .ok()
             }
             _ => row.poster_artifact_id,
         };
         let backdrop = match &collection.backdrop_url {
             Some(url) if row.backdrop_artifact_id.is_none() => {
-                crate::identifier::cache_remote_artwork(
-                    state,
-                    tmdb,
-                    &key,
-                    ArtifactKind::Backdrop,
-                    url,
-                )
-                .await
-                .ok()
+                crate::identifier::cache_remote_artwork(state, &key, ArtifactKind::Backdrop, url)
+                    .await
+                    .ok()
             }
             _ => row.backdrop_artifact_id,
         };

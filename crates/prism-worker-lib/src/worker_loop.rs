@@ -269,7 +269,12 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
                 .and_then(|v| v.as_str())
                 .and_then(|s| Uuid::parse_str(s).ok())
             {
-                crate::online_match::run_job(state, item_id).await?;
+                let tagged = job
+                    .payload
+                    .get("tagged")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                crate::online_match::run_job(state, item_id, tagged).await?;
             }
             Ok(())
         }

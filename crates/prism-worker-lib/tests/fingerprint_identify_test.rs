@@ -348,6 +348,9 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
             coverart_api_base_url: Some("http://127.0.0.1:9".into()),
             openlibrary_api_base_url: Some("http://127.0.0.1:9".into()),
             audnexus_api_base_url: Some("http://127.0.0.1:9".into()),
+            deezer_api_base_url: Some("http://127.0.0.1:9".into()),
+            itunes_api_base_url: Some("http://127.0.0.1:9".into()),
+            tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         },
         None,

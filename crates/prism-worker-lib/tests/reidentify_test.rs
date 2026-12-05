@@ -287,8 +287,10 @@ async fn reidentify_redoes_automatic_items_and_leaves_manual_ones() {
             h.library.id
         ))
         .await;
-    assert_eq!(albums.len(), 1, "{albums:?}");
-    assert_eq!(edro.parent_id, Some(albums[0].id));
+    // Each loose download is its own single; re-identify refiles the track onto the same one.
+    assert_eq!(albums.len(), 2, "{albums:?}");
+    let subliminal = albums.iter().find(|a| a.title == "Subliminal").unwrap();
+    assert_eq!(edro.parent_id, Some(subliminal.id));
 
     // The per-source cloud download switch: on by default, admins can turn it off.
     let sources: Vec<SourceDto> = h.get("/api/v1/admin/sources").await;

@@ -1,6 +1,7 @@
 //! Request pacing for public metadata services. MusicBrainz allows one request per second per
-//! client and OpenLibrary asks for the same courtesy, so every request to one of them waits its
-//! turn here, process-wide. A busy service answers 503 (or 429); [`get`] then backs off and tries
+//! client and OpenLibrary asks for the same courtesy; the iTunes Search API allows about 20 a
+//! minute and TVmaze 20 every 10 seconds. Every request to one of them waits its turn here,
+//! process-wide. A busy service answers 503 (or 429); [`get`] then backs off and tries
 //! again a few times instead of failing the lookup.
 
 use std::collections::HashMap;
@@ -19,12 +20,22 @@ fn last_request() -> &'static Mutex<HashMap<&'static str, Instant>> {
     LAST.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Gap between two requests to `service`.
+pub fn gap_for(service: &str) -> Duration {
+    match service {
+        "itunes" => Duration::from_millis(3100),
+        "tvmaze" => Duration::from_millis(550),
+        "deezer" => Duration::from_millis(250),
+        _ => MIN_GAP,
+    }
+}
+
 /// Waits until a request to `service` is allowed, then books the slot. Callers take turns in
 /// arrival order because the lock is held while waiting.
 pub async fn wait_turn(service: &'static str) {
     let mut last = last_request().lock().await;
     if let Some(prev) = last.get(service) {
-        let ready = *prev + MIN_GAP;
+        let ready = *prev + gap_for(service);
         if ready > Instant::now() {
             tokio::time::sleep_until(ready).await;
         }

@@ -1,9 +1,11 @@
 pub mod acoustid;
 pub mod audio;
 pub mod audio_name;
+pub mod deezer;
 pub mod ebook;
 pub mod hashes;
 pub mod intro;
+pub mod itunes;
 pub mod keyframes;
 pub mod loudness;
 pub mod metadata_match;
@@ -16,6 +18,8 @@ pub mod polite;
 pub mod probe;
 pub mod tmdb;
 pub mod trickplay;
+pub mod tvmaze;
+pub mod web;
 
 pub use acoustid::{chromaprint_file, AcoustIdClient, AcoustIdMatch, Chromaprint};
 pub use audio::{

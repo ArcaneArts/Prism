@@ -20,6 +20,10 @@ pub struct WorkerRuntimeConfig {
     pub coverart_api_base_url: Option<String>,
     pub openlibrary_api_base_url: Option<String>,
     pub audnexus_api_base_url: Option<String>,
+    /// Keyless catalogs: Deezer and iTunes for music, TVmaze for TV without a TMDB key.
+    pub deezer_api_base_url: Option<String>,
+    pub itunes_api_base_url: Option<String>,
+    pub tvmaze_api_base_url: Option<String>,
 }
 
 impl Default for WorkerRuntimeConfig {
@@ -37,6 +41,9 @@ impl Default for WorkerRuntimeConfig {
             coverart_api_base_url: None,
             openlibrary_api_base_url: None,
             audnexus_api_base_url: None,
+            deezer_api_base_url: None,
+            itunes_api_base_url: None,
+            tvmaze_api_base_url: None,
         }
     }
 }

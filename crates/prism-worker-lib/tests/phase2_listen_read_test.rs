@@ -111,6 +111,9 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
             coverart_api_base_url: Some(mock_base.clone()),
             openlibrary_api_base_url: Some(mock_base.clone()),
             audnexus_api_base_url: Some(mock_base.clone()),
+            deezer_api_base_url: Some("http://127.0.0.1:9".into()),
+            itunes_api_base_url: Some("http://127.0.0.1:9".into()),
+            tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
             ..Default::default()
         },
         None,

@@ -1,7 +1,8 @@
-//! Automatic online matching against mock MusicBrainz / OpenLibrary servers: a confident match
-//! fills in ids, year and cover without touching titles; a plausible one lands in Pending with
-//! suggestions that apply in one step; unrelated and well-tagged files are left alone, books with
-//! no usable title are never searched, and every request carries a generic User-Agent.
+//! Automatic online matching against mock MusicBrainz / OpenLibrary servers (the keyless music
+//! catalogs point nowhere and are skipped): a confident match fills in ids, year and album; a
+//! plausible one lands in Pending with suggestions that apply in one step and move the track onto
+//! the suggested release; unrelated hits change nothing, a tagged track keeps its names, books
+//! with no usable title are never searched, and every request carries a generic User-Agent.
 
 mod common;
 
@@ -182,10 +183,10 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
     assert!(settings.online_metadata_enabled, "on by default");
     h.scan().await;
 
-    // All lookups done: five searches (three tracks, two books), one retry and the book's cover.
+    // All lookups done: six searches (four tracks, two books), one retry and the book's cover.
     wait_until("online lookups", || async {
         let n = seen.lock().unwrap().len();
-        (n >= 7).then_some(())
+        (n >= 8).then_some(())
     })
     .await;
     let tracks: Vec<MediaItemSummaryDto> = h
@@ -270,7 +271,8 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
     assert_eq!(hobbit_row.guess_title.as_deref(), Some("The Hobbit"));
     assert_eq!(hobbit_row.guess_artist, None, "no author yet");
 
-    // One click: the suggestion applies, the item leaves Pending, the track keeps its album.
+    // One click: the suggestion applies, the item leaves Pending, the track moves onto the
+    // suggested release and its old single goes.
     let track_before: MediaItemDetailDto = h
         .get(&format!(
             "/api/v1/items/{}",
@@ -289,9 +291,41 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
         .get(&format!("/api/v1/items/{}", track_before.summary.id))
         .await;
     assert_eq!(track_after.external_ids["musicbrainz"], "rec-flyaway");
-    assert_eq!(
+    assert_ne!(
         track_after.summary.parent_id,
         track_before.summary.parent_id
+    );
+    let album: MediaItemDetailDto = h
+        .get(&format!(
+            "/api/v1/items/{}",
+            track_after.summary.parent_id.unwrap()
+        ))
+        .await;
+    assert_eq!(album.summary.title, "Fly Away");
+    assert_eq!(album.summary.author_or_artist.as_deref(), Some("TheFatRat"));
+    assert_eq!(
+        track_after.summary.author_or_artist.as_deref(),
+        Some("TheFatRat feat. Anjulie")
+    );
+    let albums: Vec<MediaItemSummaryDto> = h
+        .get(&format!(
+            "/api/v1/libraries/{}/items?kind=album",
+            h.library.id
+        ))
+        .await;
+    assert!(
+        !albums.iter().any(|a| a.title == "Fly Away (feat. Anjulie)"),
+        "the empty single is removed: {albums:?}"
+    );
+
+    // A tagged track was looked up for its missing album, but nothing related was found and it
+    // keeps its tagged names.
+    let tagged: MediaItemDetailDto = h
+        .get(&format!("/api/v1/items/{}", by_title("Tagged Song")))
+        .await;
+    assert_eq!(
+        tagged.summary.author_or_artist.as_deref(),
+        Some("Tagged Artist")
     );
 
     // A book suggestion brings its author and cover along.
@@ -345,17 +379,13 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
         assert!(ua.starts_with("PrismMediaServer/"), "{path}: UA {ua}");
         assert!(!ua.contains('@'), "no contact address in the UA: {ua}");
         assert!(
-            !query.contains("Tagged"),
-            "tagged music is not looked up: {query}"
-        );
-        assert!(
             !query.contains("Untitled"),
             "untitled books are not searched: {query}"
         );
     }
-    // Five searches, the retry of the one that was told to back off, and the manual search.
+    // Six searches, the retry of the one that was told to back off, and the manual search.
     let searches = seen.iter().filter(|(p, _, _)| p != "/b/id/cover").count();
-    assert_eq!(searches, 7, "{seen:?}");
+    assert_eq!(searches, 8, "{seen:?}");
     let recording_queries: Vec<&String> = seen
         .iter()
         .filter(|(p, _, _)| p == "/recording")

@@ -128,6 +128,9 @@ impl Harness {
                 coverart_api_base_url: base_url.clone(),
                 openlibrary_api_base_url: base_url.clone(),
                 audnexus_api_base_url: base_url.clone(),
+                deezer_api_base_url: Some("http://127.0.0.1:9".into()),
+                itunes_api_base_url: Some("http://127.0.0.1:9".into()),
+                tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
                 tmdb_api_base_url: Some("http://127.0.0.1:9".into()),
                 ..Default::default()
             },

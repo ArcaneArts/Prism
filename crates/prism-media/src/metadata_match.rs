@@ -40,9 +40,12 @@ pub struct TrackQuery {
     pub duration_ms: Option<i64>,
 }
 
-/// One MusicBrainz recording, reduced to what matching and applying need.
-#[derive(Debug, Clone, PartialEq)]
+/// One catalog recording (MusicBrainz, Deezer or iTunes), reduced to what matching and applying
+/// need.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RecordingCandidate {
+    /// `musicbrainz`, `deezer` or `itunes`.
+    pub provider: String,
     pub recording_id: String,
     pub title: String,
     /// Full artist credit as MusicBrainz writes it (`A feat. B`).
@@ -52,9 +55,23 @@ pub struct RecordingCandidate {
     pub length_ms: Option<i64>,
     pub release_id: Option<String>,
     pub release_title: Option<String>,
+    /// The album's artist when it differs from the track's (`Various Artists` on a compilation).
+    pub album_artist: Option<String>,
+    /// Album cover, as large as the catalog offers.
+    pub cover_url: Option<String>,
+    pub track_number: Option<i32>,
     pub year: Option<i32>,
-    /// MusicBrainz search score, 0–100.
+    /// Search score, 0–100 (100 for catalogs that rank without scoring).
     pub score: u32,
+}
+
+impl RecordingCandidate {
+    /// On a compilation (`Various Artists`, a label's best-of) rather than the artist's own release.
+    pub fn on_compilation(&self) -> bool {
+        self.album_artist
+            .as_deref()
+            .is_some_and(|a| normalize_for_match(a) == "various artists")
+    }
 }
 
 /// What we know about a local book.
@@ -96,9 +113,19 @@ fn feat_re() -> &'static Regex {
     })
 }
 
-/// Lowercase, accents stripped, featured artists dropped, punctuation folded to spaces.
+fn neutral_version_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)[\(\[]\s*(?:original mix|radio edit|album version|official (?:audio|video))\s*[\)\]]")
+            .expect("regex")
+    })
+}
+
+/// Lowercase, accents stripped, featured artists and neutral version labels (`Original Mix`)
+/// dropped, punctuation folded to spaces.
 pub fn normalize_for_match(s: &str) -> String {
-    let no_feat = feat_re().replace_all(s, " ");
+    let neutral = neutral_version_re().replace_all(s, " ");
+    let no_feat = feat_re().replace_all(&neutral, " ");
     let folded: String = no_feat
         .nfkd()
         .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
@@ -220,7 +247,9 @@ pub fn score_recording(q: &TrackQuery, c: &RecordingCandidate) -> f32 {
         Some(false) => 0.0,
         None => 0.5,
     };
-    0.55 * title + 0.3 * artist + 0.15 * duration
+    // Among equal matches the artist's own release beats a compilation that repeats it.
+    let compilation = if c.on_compilation() { 0.02 } else { 0.0 };
+    0.55 * title + 0.3 * artist + 0.15 * duration - compilation
 }
 
 /// Confident when the best recording has the same title, a shared artist, a matching duration
@@ -318,6 +347,7 @@ mod tests {
             release_title: Some("Album".into()),
             year: Some(2017),
             score,
+            ..Default::default()
         }
     }
 

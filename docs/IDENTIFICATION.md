@@ -6,10 +6,11 @@ name, then an online provider, then a person.
 
 ## 1. Tags and embedded metadata
 
-Ingest reads what the file carries: ID3/Vorbis/MP4 tags for audio, the OPF for EPUB, and for PDF
-the Info `Title`, then the XMP `dc:title`, then the heading of page 1 (the longest line in the
-largest type), then the first outline entry. A tag that is present always wins; nothing later
-overwrites it.
+Ingest reads what the file carries: ID3/Vorbis/MP4 tags and embedded cover art for audio, the OPF
+for EPUB, and for PDF the Info `Title`, then the XMP `dc:title`, then the heading of page 1 (the
+longest line in the largest type), then the first outline entry. A tag that is present wins over
+the file name. Placeholder values count as missing: a link in a tag (web rips put
+`youtube.com/watch?v=…` in the album) and the `0` rippers write for an unknown year, track or disc.
 
 ## 2. The file name
 
@@ -21,8 +22,12 @@ When tags leave gaps, the name fills them.
   title as `(feat. ...)`), track numbers and `Artist/Album/NN Title` folders. It strips download
   damage (`.mp3.mp3`, `_1504125383286` timestamps, ` (1)` copy markers) and upload noise
   (`[Premiere]`, `(Official Video)`) but keeps versions (Remix, Edit, Live). Only when nothing
-  parses does a track land under "Unknown Artist". Untagged singles in one folder form one
-  "Various Artists" album. Parsed tracks stay eligible for AcoustID.
+  parses does a track land under "Unknown Artist".
+- **Music albums:** an album tag names the album. Without one, an `Artist/Album/` layout or a
+  folder of numbered tracks (`01 Title`) is an album. Anything else, like a download folder of
+  songs by different artists, is not: each track is its own single by its artist, as streaming
+  services show singles, until online matching finds the release it came from. Tracks with no
+  title and artist tags, or no artist at all, stay eligible for AcoustID.
 - **Ebooks:** machine names (ULIDs, UUIDs, hex digests, timestamps, `-export`, `scan_0001`) are
   never used as titles. With nothing better, the book is "Untitled PDF" or "Untitled EPUB" and
   waits in Pending.
@@ -30,20 +35,41 @@ When tags leave gaps, the name fills them.
 ## 3. Online match and confidence
 
 With **Online matching for music and books** on (Admin > Settings, on by default), an `enrich_metadata`
-job asks MusicBrainz about music with no artist tag, and Open Library about ebooks with no author or
-cover. Video uses TMDB the same way. The verdict comes from `prism_media::metadata_match`:
+job looks up music missing an artist tag, an album or a cover, and ebooks with no author or cover.
+Music asks three catalogs in turn and stops at the first confident match: **Deezer**, then
+**iTunes**, then **MusicBrainz** (Deezer and iTunes need no key and cover most electronic and
+independent releases; MusicBrainz is the open fallback). Books ask Open Library. The verdict comes
+from `prism_media::metadata_match`:
 
-| Verdict | Music (MusicBrainz) | Books (Open Library) |
+| Verdict | Music | Books (Open Library) |
 | --- | --- | --- |
-| Confident: applied | Title similarity >= 0.95, a shared artist, length within 5 s (when both are known), search score >= 90 | An ISBN hit, or title >= 0.95 by a shared author |
+| Confident: applied | Title similarity >= 0.95 (`(Original Mix)`-style labels ignored, remixes not), a shared artist, length within 5 s (when both are known); MusicBrainz also needs search score >= 90 | An ISBN hit, or title >= 0.95 by a shared author |
 | Suggestion: item goes to Pending | Title >= 0.6 with a shared artist, or >= 0.8 when the artist is unknown; top 3 kept | Same thresholds against the author |
 | No match | Anything else; nothing stored | Anything else |
 
-Without a known artist or author a match is never applied, only suggested. A confident match adds
-ids (`musicbrainz`, `musicbrainz_release`, `openlibrary`), a missing year, and a book's missing
-author and cover. It never renames an item or moves a track to another album.
+Without a known artist or author a match is never applied, only suggested. When one recording is
+on several releases, the artist's own single or album beats a compilation that repeats it.
 
-AcoustID fingerprinting and video keyframe hashing are opt-in and add suggestions the same way.
+A confident music match is applied in full: the track takes the catalog's title and artist, moves
+onto the release's album (created on first sight, credited to the main artists without featured
+ones) and both get the release's cover, which replaces a web rip's embedded video frame. The
+single it leaves is removed once empty. A track whose tags name it keeps its title, artist and
+album and only gains what is missing. Ids are stored per catalog (`deezer`, `itunes`,
+`musicbrainz`, each with a `_release`). When no cover is found, the artist's picture from Deezer
+stands in on the track and its single. A book gains its missing author and cover.
+
+AcoustID fingerprinting (it needs an AcoustID API key) and video keyframe hashing are opt-in and
+add suggestions the same way. Accepting a music suggestion in Pending applies it like a confident
+match, album and cover included.
+
+### Video without a TMDB key
+
+TMDB is used whenever a key is set. Without one, episodes are looked up on **TVmaze** (no key)
+with the same confidence rules, which brings the show's poster and backdrop and each episode's
+title, summary and still. A movie is filed as a movie under its parsed title and year (`avatar.mp4`
+becomes "Avatar") so it never shows as a file name, unless it is in an extras folder
+(`Featurettes/`, `Behind the Scenes/`, ...), next to a show's episodes, or shorter than 40 minutes
+with no year. It has no poster until a TMDB key is set and the library is re-identified.
 
 ## 4. Pending
 
@@ -69,14 +95,19 @@ A synced folder (iCloud Drive and similar) can hold placeholders whose contents 
 - Each source has a **Download cloud files** switch (Admin > Storage, on by default). Off, the
   cloud lane skips that source and its cloud-only files keep their name-based identification.
 - Online lookups and re-identify read only the database and the file name, so they never download.
+- Video scrub thumbnails (trickplay) are made after a file is identified, so a long video gets its
+  name right away.
 
 ## Provider etiquette
 
-- Every MusicBrainz and Open Library request waits for a process-wide slot: at most one per 1.1 s
-  per service (`prism_media::polite`). A 503 or 429 backs off (Retry-After, else 2, 4, 8 s) and
-  retries.
+- Every catalog request waits for a process-wide slot per service (`prism_media::polite`): one per
+  1.1 s for MusicBrainz and Open Library, 3.1 s for iTunes (about 20 a minute), 0.55 s for TVmaze
+  and 0.25 s for Deezer. A 503 or 429 backs off (Retry-After, else 2, 4, 8 s) and retries. A
+  catalog that cannot be reached is skipped for five minutes. TVmaze answers are cached in memory,
+  since every episode of a show asks for the same show.
 - Online jobs run in their own lane, so pacing never holds up scanning.
 - The User-Agent is the generic `PrismMediaServer/<version> (https://github.com/ArcaneArts/Prism)`.
   It never carries the user's name, email, server name or library details.
-- Tests point every provider at local mock servers (`PRISM_*_API_BASE_URL`); worker tests that
-  don't need a provider point it at a dead port.
+- Tests point every provider at local mock servers (`PRISM_*_API_BASE_URL`, including
+  `PRISM_DEEZER_API_BASE_URL`, `PRISM_ITUNES_API_BASE_URL` and `PRISM_TVMAZE_API_BASE_URL`); worker
+  tests that don't need a provider point it at a dead port.

@@ -75,7 +75,7 @@ async fn untagged_music_and_id_named_pdfs_get_real_titles() {
         "3f2504e0-4f89-11d3-9a0c-0305e82c3301.pdf"
     );
 
-    // Untagged tracks: artist and clean title from the file name, one album for the folder.
+    // Untagged tracks: artist and clean title from the file name.
     let mut found = Vec::new();
     for t in &tracks {
         let d: MediaItemDetailDto = h.get(&format!("/api/v1/items/{}", t.id)).await;
@@ -95,8 +95,35 @@ async fn untagged_music_and_id_named_pdfs_get_real_titles() {
             ),
         ]
     );
+    // A download folder of songs by different artists is not an album: each track is its own
+    // single by its artist, the way streaming services show singles.
     let parents: std::collections::HashSet<_> = tracks.iter().map(|t| t.parent_id).collect();
-    assert_eq!(parents.len(), 1, "one album for a folder of singles");
+    assert_eq!(parents.len(), 2, "each loose download is its own single");
+    let albums: Vec<MediaItemSummaryDto> = h
+        .get(&format!(
+            "/api/v1/libraries/{}/items?kind=album",
+            h.library.id
+        ))
+        .await;
+    let mut singles: Vec<(String, String)> = Vec::new();
+    for a in &albums {
+        let d: MediaItemDetailDto = h.get(&format!("/api/v1/items/{}", a.id)).await;
+        singles.push((
+            d.summary.author_or_artist.unwrap_or_default(),
+            d.summary.title,
+        ));
+    }
+    singles.sort();
+    assert_eq!(
+        singles,
+        [
+            ("EDRO".to_string(), "Subliminal".to_string()),
+            (
+                "TheFatRat".to_string(),
+                "Fly Away (feat. Anjulie)".to_string()
+            ),
+        ]
+    );
 
     h.worker.shutdown().await;
 }
