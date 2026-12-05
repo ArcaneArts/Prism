@@ -2,7 +2,7 @@ import { useState } from "react";
 import { BookOpen, Film, Headphones, Pencil, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
 import { Button, EmptyState, List, ListRow } from "@prism/ui";
-import { PendingSection, UploadSection } from "../import";
+import { ActivitySection, PendingSection, UploadSection } from "../import";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { artUrl } from "../detail/parts";
@@ -107,6 +107,7 @@ export function SettingsTab({
   if (section === "import") {
     return (
       <div className="space-y-10" data-testid="settings-import">
+        <ActivitySection />
         <PendingSection onPlayItem={onPlayItem} />
         <UploadSection />
       </div>

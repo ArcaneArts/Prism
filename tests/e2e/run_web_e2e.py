@@ -274,6 +274,16 @@ def main():
             page.get_by_test_id("admin-source-root").fill(str(media_dir))
             page.get_by_test_id("admin-source-submit").click()
             page.get_by_test_id("source-row-Local Mixed").wait_for(timeout=10000)
+            # The library's activity fills in live (no reload) while the new storage is scanned
+            # and its files read: rows that spin, wait in line, or finish with a check.
+            activity = page.get_by_test_id("library-activity")
+            activity.wait_for(timeout=5000)
+            activity.locator('[data-testid^="activity-row-"]').first.wait_for(timeout=15000)
+            page.wait_for_function(
+                """() => [...document.querySelectorAll('[data-testid="library-activity"] [data-testid^="activity-row-"]')]
+                    .some(r => /Scanning|Reading the file|Identifying|Looking up|Measuring|Finding|Fingerprinting/.test(r.textContent))""",
+                timeout=15000,
+            )
             # A chosen color tints the page.
             accent = "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"
             before = page.evaluate(accent)
@@ -307,6 +317,12 @@ def main():
 
             # 5. Open Pending tab -> verify mystery_clip_01.mp4 is listed -> manually identify via cover-art modal!
             go(page, "settings", "import")
+            # Import opens on the activity: what's running or queued, else that all is done.
+            page.get_by_test_id("activity-section").wait_for(timeout=5000)
+            page.wait_for_function(
+                """() => !!document.querySelector('[data-testid="activity-section"] [data-testid^="activity-row-"], [data-testid="activity-idle"]')""",
+                timeout=10000,
+            )
             page.get_by_test_id("pending-row-mystery_clip_01.mp4").wait_for(timeout=10000)
             page.get_by_test_id("pending-identify-mystery_clip_01.mp4").click()
             # The search starts from the parsed title, not the raw file name.

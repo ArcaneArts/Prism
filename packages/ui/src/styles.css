@@ -147,7 +147,15 @@
 .prism-page-out-back { animation: prism-page-out-back 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
 .prism-page-out-tab { animation: prism-page-out-tab 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }
 
+/* An indeterminate progress line: a short bar sweeping across (activity rows with no %). */
+@keyframes prism-activity-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.prism-activity-sweep { animation: prism-activity-sweep 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+
 @media (prefers-reduced-motion: reduce) {
+  .prism-activity-sweep,
   .prism-page-in-forward,
   .prism-page-in-back,
   .prism-page-in-tab,

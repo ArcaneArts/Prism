@@ -4,6 +4,7 @@ import { HardDrive, Inbox, Library, Pencil, Plus, RefreshCw, RotateCcw, Trash2 }
 import type { LibraryDto } from "@prism/api-client";
 import { EmptyState, Field, Select, Skeleton, cn, toast } from "@prism/ui";
 import { AppearanceDialog } from "../../../components/AppearanceDialog";
+import { ActivitySection } from "../../import";
 import { goBack } from "../../../lib/detailStore";
 import { formatBytes } from "../../../lib/format";
 import { navigateTo } from "../../../lib/navigation";
@@ -100,6 +101,8 @@ function LibraryView({ lib, libraries }: { lib: LibraryDto; libraries: LibraryDt
         }
       />
       <DetailBody>
+        <ActivitySection libraryId={lib.id} compact />
+
         <DetailSection title="Storage" testid="library-storage">
           {sources.length === 0 ? (
             <EmptyState icon={HardDrive} title="No storage yet" className="py-8" />

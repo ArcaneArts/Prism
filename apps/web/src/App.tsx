@@ -119,6 +119,9 @@ export function App() {
       if (evt.type === "progress_synced") {
         void invalidateMediaHomes(qc, false);
       }
+      if (evt.type === "jobs_changed") {
+        void qc.invalidateQueries({ queryKey: ["admin-activity"] });
+      }
     });
     return disconnect;
   }, [accessToken, qc]);

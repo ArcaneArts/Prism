@@ -250,6 +250,45 @@ async fn the_feed_names_each_job_and_says_what_it_waits_on() {
     assert_eq!(r.target.as_ref().unwrap().name, "Other");
     assert_eq!(r.label, "Rescanning library");
 
+    // A failed job runs again on request; anything else can't be retried.
+    let failed = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO jobs (id, job_type, payload, state, attempts, error_message, finished_at)
+         VALUES ($1, 'analyze_loudness', $2, 'failed', 4, 'gone', NOW())",
+    )
+    .bind(failed)
+    .bind(json!({ "source_object_id": Uuid::now_v7() }))
+    .execute(state.db.pool())
+    .await
+    .unwrap();
+    let feed: ActivityDto = h.get("/api/v1/admin/activity").await;
+    let f = feed.recent.iter().find(|j| j.id == failed).unwrap();
+    assert_eq!(f.state, ActivityState::Failed);
+    assert_eq!(f.error_message.as_deref(), Some("gone"));
+    let retry_status = |id: Uuid| {
+        let h = &h;
+        async move {
+            h.http
+                .post(format!("{}/api/v1/admin/jobs/{id}/retry", h.base))
+                .bearer_auth(&h.token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(retry_status(failed).await, 204);
+    assert_eq!(retry_status(failed).await, 404, "no longer failed");
+    let (state_now, attempts): (String, i32) =
+        sqlx::query_as("SELECT state, attempts FROM jobs WHERE id = $1")
+            .bind(failed)
+            .fetch_one(state.db.pool())
+            .await
+            .unwrap();
+    assert!(state_now == "queued" || state_now == "running" || state_now == "succeeded");
+    assert!(attempts <= 1);
+
     // Admins only.
     h.post(
         "/api/v1/admin/users",

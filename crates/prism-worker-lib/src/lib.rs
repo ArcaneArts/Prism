@@ -428,6 +428,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::activity::get_activity),
         )
         .route(
+            "/api/v1/admin/jobs/{job_id}/retry",
+            post(routes::activity::retry_job),
+        )
+        .route(
             "/api/v1/admin/system/hwaccel",
             get(routes::playback::get_hwaccel_info),
         )

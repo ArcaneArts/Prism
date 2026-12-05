@@ -69,6 +69,7 @@ export const queryKeys = {
     users: () => ["admin-users"] as const,
     libraryStats: () => ["admin-library-stats"] as const,
     jobs: () => ["admin-jobs"] as const,
+    activity: (libraryId?: string) => ["admin-activity", libraryId ?? "all"] as const,
   },
 } as const;
 
@@ -380,6 +381,21 @@ export function useStorageConnections() {
   return useQuery({
     queryKey: queryKeys.admin.connections(),
     queryFn: () => prismClient.listStorageConnections(),
+  });
+}
+
+/**
+ * The import activity feed. A `jobs_changed` event refetches it (see App); the interval is a
+ * fallback for a dropped event socket, quicker while something is happening.
+ */
+export function useActivity(libraryId?: string) {
+  return useQuery({
+    queryKey: queryKeys.admin.activity(libraryId),
+    queryFn: () => prismClient.activity(libraryId),
+    refetchInterval: (q) => {
+      const s = q.state.data?.summary;
+      return s && s.running + s.queued + s.waiting > 0 ? 5000 : 20000;
+    },
   });
 }
 

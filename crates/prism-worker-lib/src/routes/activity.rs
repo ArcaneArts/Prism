@@ -428,3 +428,25 @@ impl Targets {
         })
     }
 }
+
+/// `POST /api/v1/admin/jobs/{id}/retry`: runs a failed job again, with its attempts reset.
+pub async fn retry_job(
+    State(state): State<WorkerState>,
+    _admin: AdminUser,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> AppResult<axum::http::StatusCode> {
+    let r = sqlx::query(
+        "UPDATE jobs SET state = 'queued', attempts = 0, run_after = NOW(), error_message = NULL,
+                         started_at = NULL, finished_at = NULL, progress_pct = 0
+         WHERE id = $1 AND state = 'failed'",
+    )
+    .bind(id)
+    .execute(state.db.pool())
+    .await
+    .map_err(db("retry job"))?;
+    if r.rows_affected() == 0 {
+        return Err(PrismError::NotFound("no failed job with that id".into()).into());
+    }
+    state.activity.touch();
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}

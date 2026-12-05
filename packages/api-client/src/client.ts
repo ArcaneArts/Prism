@@ -51,6 +51,10 @@ export type RelaySettingsDto = Schemas["RelaySettingsDto"];
 export type UpdateProgressRequest = Schemas["UpdateProgressRequest"];
 export type ProgressDto = Schemas["ProgressDto"];
 export type JobDto = Schemas["JobDto"];
+export type ActivityDto = Schemas["ActivityDto"];
+export type ActivityJobDto = Schemas["ActivityJobDto"];
+export type ActivityState = Schemas["ActivityState"];
+export type WaitReason = Schemas["WaitReason"];
 export type ServerEvent = Schemas["ServerEvent"];
 export type WatchPartyRoomDto = Schemas["WatchPartyRoomDto"];
 export type PlaylistDto = Schemas["PlaylistDto"];
@@ -649,6 +653,14 @@ export class PrismClient {
   }
   listJobs(): Promise<JobDto[]> {
     return this.request("GET", "/api/v1/admin/jobs");
+  }
+  /** The import activity feed: what each job works on and whether it runs, waits or is in line. */
+  activity(libraryId?: string): Promise<ActivityDto> {
+    return this.request("GET", `/api/v1/admin/activity${libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : ""}`);
+  }
+  /** Runs a failed job again. */
+  retryJob(jobId: string): Promise<void> {
+    return this.request("POST", `/api/v1/admin/jobs/${jobId}/retry`);
   }
 
   // Playlists, ratings, history & stats
