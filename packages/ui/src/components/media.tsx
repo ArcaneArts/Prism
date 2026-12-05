@@ -1,5 +1,6 @@
 import * as React from "react";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
+import { Progressive } from "../lib/hooks";
 import { cn } from "../lib/utils";
 import { useArtworkAccent } from "../lib/useArtworkAccent";
 import { CARD_BLUR_LAYERS, CARD_SCRIM, EDGE_BLUR, ProgressiveBlur } from "./progressive-blur";
@@ -261,11 +262,13 @@ export function Rail({
         ref={scroller}
         onScroll={update}
         className={cn(
-          "-mx-3 flex snap-x gap-3 overflow-x-auto scroll-px-3 px-3 pb-3 pt-1 [scrollbar-width:none] md:-mx-1 md:gap-4 md:px-1 [&::-webkit-scrollbar]:hidden",
+          "prism-stagger -mx-3 flex snap-x gap-3 overflow-x-auto scroll-px-3 px-3 pb-3 pt-1 [scrollbar-width:none] md:-mx-1 md:gap-4 md:px-1 [&::-webkit-scrollbar]:hidden",
           "[&>*]:shrink-0 [&>*]:snap-start",
         )}
       >
-        {React.Children.map(children, (child) => (child ? <div className={itemClassName}>{child}</div> : null))}
+        <Progressive first={RAIL_FIRST}>
+          {React.Children.map(children, (child) => (child ? <div className={itemClassName}>{child}</div> : null))}
+        </Progressive>
       </div>
     </section>
   );
@@ -278,6 +281,15 @@ const GRID: Record<Shape, string> = {
   circle: "grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6",
 };
 
-export function MediaGrid({ shape = "poster", className, ...props }: { shape?: Shape } & React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("grid gap-3 md:gap-4", GRID[shape], className)} {...props} />;
+/** Cards a rail renders in its first frame (a wide screen's worth); the rest follow a batch per frame. */
+const RAIL_FIRST = 8;
+/** Cards a grid renders in its first frame (about three rows); the rest follow a batch per frame. */
+const GRID_FIRST = 18;
+
+export function MediaGrid({ shape = "poster", className, children, ...props }: { shape?: Shape } & React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div className={cn("grid gap-3 md:gap-4", GRID[shape], className)} {...props}>
+      <Progressive first={GRID_FIRST} step={12}>{children}</Progressive>
+    </div>
+  );
 }

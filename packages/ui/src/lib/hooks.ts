@@ -108,3 +108,27 @@ export function useContentBelow(threshold = 1): boolean {
   }, [threshold]);
   return below;
 }
+
+/**
+ * How many of `total` items to render: `first` straight away, then `step` more each frame (as a
+ * transition React may interrupt), so a long list never blocks the frame it appears in. Later
+ * batches mount offscreen or below the fold and fade up as they arrive (`.prism-stagger`).
+ */
+export function useProgressiveCount(total: number, first: number, step = first): number {
+  // Counted past `first`, so items that arrive later (data loading in) still show `first` at once.
+  const [extra, setExtra] = React.useState(0);
+  const count = Math.min(total, first + extra);
+  React.useEffect(() => {
+    if (count >= total) return;
+    const frame = requestAnimationFrame(() => React.startTransition(() => setExtra((e) => e + step)));
+    return () => cancelAnimationFrame(frame);
+  }, [count, total, step]);
+  return count;
+}
+
+/** Renders `children` (an array or fragment of siblings) a batch per frame; see {@link useProgressiveCount}. */
+export function Progressive({ children, first, step }: { children: React.ReactNode; first: number; step?: number }) {
+  const items = React.Children.toArray(children);
+  const count = useProgressiveCount(items.length, first, step);
+  return React.createElement(React.Fragment, null, items.slice(0, count));
+}

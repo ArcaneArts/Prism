@@ -1,4 +1,5 @@
 import * as React from "react";
+import { Progressive } from "../lib/hooks";
 import { cn } from "../lib/utils";
 
 /** Section title with an optional trailing action (e.g. "Play all"). */
@@ -36,7 +37,7 @@ export function List({ title, action, className, children, ...props }: React.HTM
         </div>
       )}
       <div className={cn("-mx-3 flex flex-col gap-0.5", className)} {...props}>
-        {children}
+        <Progressive first={24}>{children}</Progressive>
       </div>
     </section>
   );

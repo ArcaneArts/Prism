@@ -18,7 +18,7 @@ import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { PendingSection, UploadSection } from "./features/import";
 import { ProfileSwitcher } from "./features/profiles";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
-import { invalidateMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
+import { invalidateMediaHomes, prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
 
 export function App() {
@@ -89,6 +89,16 @@ export function App() {
   const queueLength = useAudioStore((s) => s.queue.length);
   const audioActive = useAudioStore((s) => s.queue[s.currentIndex] != null);
   const playerExpanded = useAudioStore((s) => s.expanded);
+
+  // The other modes' home pages load into the cache once the app settles, so switching to one
+  // renders its shelves at once instead of loading them in.
+  useEffect(() => {
+    if (!accessToken) return;
+    const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1500));
+    const cancel = window.cancelIdleCallback ?? window.clearTimeout;
+    const handle = idle(() => prefetchMediaHomes(qc), { timeout: 4000 });
+    return () => cancel(handle);
+  }, [accessToken, qc]);
 
   useEffect(() => {
     if (!accessToken) return;

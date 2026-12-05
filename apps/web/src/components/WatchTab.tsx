@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Clapperboard, Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard } from "@prism/ui";
+import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
 import { openTitle } from "../lib/detailStore";
 import { useRestrictions, useWatchHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
@@ -131,8 +131,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
         )}
       </div>
 
+      {/* Shelves mount a frame apart (the first three at once), so a big library never stalls the switch. */}
       {section === "home" && (
-        <>
+        <Progressive first={3} step={1}>
           {home?.featured ? (
             <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 min-h-[240px] md:min-h-[280px] flex items-end">
               {backdropUrl(home.featured) && (
@@ -188,7 +189,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
               {videoPodcasts.map(card)}
             </Row>
           )}
-        </>
+        </Progressive>
       )}
 
       {section === "movies" && (
@@ -223,8 +224,8 @@ function Row({ title, testid, children }: { title: string; testid?: string; chil
   return (
     <section className="space-y-3" data-testid={testid}>
       <h2 className="text-lg font-semibold">{title}</h2>
-      <div className="-mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-2 md:mx-0 md:px-0 [&>*]:w-32 [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-40">
-        {children}
+      <div className="prism-stagger -mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-2 md:mx-0 md:px-0 [&>*]:w-32 [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-40">
+        <Progressive first={8}>{children}</Progressive>
       </div>
     </section>
   );
@@ -233,10 +234,10 @@ function Row({ title, testid, children }: { title: string; testid?: string; chil
 function Grid({ testid, children }: { testid?: string; children: ReactNode }) {
   return (
     <div
-      className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6"
+      className="prism-stagger grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6"
       data-testid={testid}
     >
-      {children}
+      <Progressive first={18} step={12}>{children}</Progressive>
     </div>
   );
 }

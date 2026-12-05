@@ -1,4 +1,5 @@
 import {
+  queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
@@ -182,18 +183,31 @@ export function useLibraries() {
   });
 }
 
+const watchHomeQuery = (libraryId: string | null) =>
+  queryOptions({ queryKey: queryKeys.watchHome(libraryId), queryFn: () => prismClient.getWatchHome(libraryId ?? undefined) });
+const listenHomeQuery = (libraryId: string | null) =>
+  queryOptions({ queryKey: queryKeys.listenHome(libraryId), queryFn: () => prismClient.getListenHome(libraryId ?? undefined) });
+const readHomeQuery = (libraryId: string | null) =>
+  queryOptions({ queryKey: queryKeys.readHome(libraryId), queryFn: () => prismClient.getReadHome(libraryId ?? undefined) });
+
 export function useWatchHome(libraryId: string | null) {
-  return useQuery({
-    queryKey: queryKeys.watchHome(libraryId),
-    queryFn: () => prismClient.getWatchHome(libraryId ?? undefined),
-  });
+  return useQuery(watchHomeQuery(libraryId));
 }
 
 export function useListenHome(libraryId: string | null) {
-  return useQuery({
-    queryKey: queryKeys.listenHome(libraryId),
-    queryFn: () => prismClient.getListenHome(libraryId ?? undefined),
-  });
+  return useQuery(listenHomeQuery(libraryId));
+}
+
+/**
+ * Loads the Watch, Listen and Read home pages (all libraries) into the cache while the app is
+ * idle, so the first visit to a mode renders its shelves at once instead of loading them in.
+ * Already cached ones are left alone.
+ */
+export function prefetchMediaHomes(qc: QueryClient) {
+  const missing = <T>(o: { queryKey: QueryKey }) => qc.getQueryData<T>(o.queryKey) === undefined;
+  if (missing(watchHomeQuery(null))) void qc.prefetchQuery(watchHomeQuery(null));
+  if (missing(listenHomeQuery(null))) void qc.prefetchQuery(listenHomeQuery(null));
+  if (missing(readHomeQuery(null))) void qc.prefetchQuery(readHomeQuery(null));
 }
 
 export function useArtist(name: string, libraryId: string | null) {
@@ -236,10 +250,7 @@ export function usePodcastEpisodes(show: string) {
 }
 
 export function useReadHome(libraryId: string | null) {
-  return useQuery({
-    queryKey: queryKeys.readHome(libraryId),
-    queryFn: () => prismClient.getReadHome(libraryId ?? undefined),
-  });
+  return useQuery(readHomeQuery(libraryId));
 }
 
 export function usePendingItems(refetchInterval?: number) {

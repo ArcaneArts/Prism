@@ -227,6 +227,23 @@ over itself under the header, sidebar and bars, in a closed shadow root so tests
 never see it, then removed. The header, sidebar and bars don't animate. Entrances fill `backwards`
 only, so no filter or transform lingers on the content.
 
+Keeping a switch smooth with a big library:
+
+- **Only the screenful is copied.** The outgoing copy takes what is on screen; anything off screen
+  becomes an empty box of the same size, and nothing inside the copy replays its entrance.
+- **Long lists mount in batches** (`useProgressiveCount` / `Progressive` in `@prism/ui`). `Rail`
+  renders 8 cards in the first frame, `MediaGrid` 18, `List` 24, and the rest follow a batch per
+  frame as transitions, fading up with `.prism-stagger`. Home pages mount their shelves the same
+  way (Watch: three, then one a frame). Nothing renders a whole library in the frame it appears in.
+- **The data is already there.** Once the app is idle it prefetches the Watch, Listen and Read
+  home pages into the query cache (`prefetchMediaHomes`), so a first switch renders shelves at
+  once instead of loading them in.
+- **The accent snaps on a mode switch.** `--accent` is an inherited registered property: animating
+  it on `:root` restyles every element each frame, which stalled switches for half a second. It
+  crossfades only on detail pages (`html.prism-detail`), where the artwork's color arrives late.
+- **Tabs aren't kept mounted.** Revealing a hidden, fully mounted tab (`<Activity>`) measured
+  slower than a fresh batched render from the cache: every card is restyled at once.
+
 Effects are welcome here; this is a media app. Keep them away from places where they cost
 something: readers keep effects off, and the video player pauses them while playing.
 

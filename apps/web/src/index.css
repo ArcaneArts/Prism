@@ -21,7 +21,12 @@
 
 /*
  * Accent: set per mode/section from lib/navigation.ts (applyAccent). Registered as <color> so a
- * change crossfades instead of snapping. `primary`, `ring` and the `tint-*` shades all derive from it.
+ * change can crossfade. `primary`, `ring` and the `tint-*` shades all derive from it.
+ *
+ * It only crossfades on a detail page (`prism-detail`), where the artwork's color arrives after
+ * the page opens. An inherited property animating on :root restyles every element on the page
+ * every frame; on a mode switch, with a whole tab of shelves showing, that stalled the switch for
+ * half a second. There the accent snaps instead, under the page's blur-in.
  */
 @property --accent {
   syntax: "<color>";
@@ -38,12 +43,15 @@
   --titlebar-h: 0px;
   /* Space to keep clear at the top: the notch/status bar on phones, the title bar on desktop. */
   --app-inset-top: max(env(safe-area-inset-top), var(--titlebar-h));
+}
+:root.prism-detail {
   transition:
     --accent 450ms ease,
     --accent-on 450ms ease;
 }
 @media (prefers-reduced-motion: reduce) {
-  :root {
+  :root,
+  :root.prism-detail {
     transition: none;
   }
 }

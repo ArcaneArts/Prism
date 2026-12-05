@@ -1,7 +1,7 @@
 import { Headphones, Play, Plus } from "lucide-react";
 import type { ArtistSummaryDto, ListenHomeResponse, MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
-import { Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, Rail, SectionHeader } from "@prism/ui";
+import { Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, Progressive, Rail, SectionHeader } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { AddToPlaylistButton } from "./playlists";
 import { playChildrenOf, toQueueItem } from "./audio";
@@ -66,6 +66,7 @@ export function MusicSection({
   if (home.recent_albums.length === 0 && home.recent_tracks.length === 0) return <EmptyState icon={Headphones} title="No music yet" />;
   return (
     <div className="space-y-8">
+      <Progressive first={1} step={1}>
       {home.recent_albums.length > 0 && (
         <Rail title="Albums" itemClassName="w-36 sm:w-44">
           {home.recent_albums.map((album) => (
@@ -75,6 +76,7 @@ export function MusicSection({
       )}
       <ArtistsShelf artists={home.artists ?? []} onOpen={onOpenArtist} />
       <TrackList tracks={home.recent_tracks} />
+      </Progressive>
     </div>
   );
 }
