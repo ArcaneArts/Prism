@@ -5,7 +5,8 @@ import { coverUrl } from "./audio";
 
 const PLACEHOLDER = { audiobook: BookHeadphones, podcast_episode: Mic } as const;
 
-export function AudioCard({ item, onClick }: { item: MediaItemSummaryDto; onClick: () => void }) {
+/** `onPlay` makes the play bubble play while a tap on the card opens the item's page. */
+export function AudioCard({ item, onClick, onPlay }: { item: MediaItemSummaryDto; onClick: () => void; onPlay?: () => void }) {
   return (
     <PosterCard
       shape="square"
@@ -17,6 +18,7 @@ export function AudioCard({ item, onClick }: { item: MediaItemSummaryDto; onClic
       // Music has no "where you left off"; books and episodes do.
       progress={item.item_kind === "album" || item.item_kind === "track" ? undefined : item.progress?.percent_complete}
       onClick={onClick}
+      onPlay={onPlay}
       testid={`audio-card-${item.title}`}
     />
   );

@@ -468,17 +468,32 @@ def main():
                     layer => getComputedStyle(layer).backdropFilter.startsWith('blur(')
                         && getComputedStyle(layer).maskImage.startsWith('linear-gradient(')
                 )"""), f"{section}: {title} has no progressive blur behind the title"
-            card.click()
-            series_dialog = page.get_by_test_id("series-dialog")
-            series_dialog.wait_for(timeout=8000)
+            card.click(position={"x": 12, "y": 12})
+            show_page = page.get_by_test_id("show-page")
+            show_page.wait_for(timeout=8000)
+            page.locator('[data-testid^="play-episode-"]').first.wait_for(timeout=8000)
+            # The sidebar stays; Escape goes back to the grid the page was opened from.
+            assert page.get_by_test_id("desktop-sidebar").is_visible()
             page.keyboard.press("Escape")
-            series_dialog.wait_for(state="hidden", timeout=8000)
-            print("[ok] Movie and TV grid titles are inside the blurred poster; TV card opens its series")
+            show_page.wait_for(state="detached", timeout=8000)
+            card.wait_for(timeout=8000)
+            # Clicking the section already showing also returns to its root.
+            card.click(position={"x": 12, "y": 12})
+            show_page.wait_for(timeout=8000)
+            page.get_by_test_id("watch-sub-shows").click()
+            show_page.wait_for(state="detached", timeout=8000)
+            print("[ok] Movie and TV grid titles are inside the blurred poster; TV card opens its show page, Escape and the sidebar go back")
 
             # A. WATCH TAB: Verify Video Podcast row + Minimize-to-Audio handoff into persistent MiniPlayer!
             page.get_by_test_id("nav-watch").click()
             page.get_by_test_id("watch-video-podcasts-section").wait_for(timeout=8000)
-            page.get_by_test_id("watch-video-podcasts-section").locator("button").first.click()
+            # The card's play button plays the episode; the rest of the card opens its show's page.
+            episode_card = page.get_by_test_id("watch-video-podcasts-section").locator('[data-testid^="media-card-"]').first
+            episode_card.click(position={"x": 12, "y": 12})
+            page.get_by_test_id("podcast-page").wait_for(timeout=8000)
+            page.get_by_test_id("podcast-episode-0").wait_for(timeout=8000)
+            page.get_by_test_id("detail-back").click()
+            page.get_by_test_id("watch-video-podcasts-section").locator('[data-testid$="-play"]').first.click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
             page.get_by_test_id("minimize-to-audio-btn").click()
             page.get_by_test_id("mini-player").wait_for(timeout=8000)
@@ -496,14 +511,14 @@ def main():
             page.get_by_test_id("audio-speed-select").select_option("1.5")
             page.get_by_test_id("mini-player-expand").click()
 
-            page.get_by_test_id("listen-sub-audiobooks").click()
-            page.get_by_test_id("audio-card-The Time Machine").click()
+            page.get_by_test_id("browse-tile-audiobooks").click()
+            page.get_by_test_id("audio-card-The Time Machine").click(position={"x": 12, "y": 12})
             page.get_by_test_id("play-audiobook-btn").wait_for(timeout=8000)
             page.get_by_text("Chapters (2)").wait_for(timeout=8000)
             # Record every source the <audio> element loads from here on (one per audiobook part).
             page.evaluate("""() => { const a = document.querySelector('[data-testid="prism-audio-element"]');
                 window.__partSrcs = []; a.addEventListener('loadstart', () => window.__partSrcs.push(a.src)); }""")
-            page.get_by_test_id("play-audiobook-btn").locator("xpath=..").locator("button").last.click()
+            page.get_by_test_id("play-audiobook-btn").click()
             # The two-file book really plays (one session per part) and carries on into part 2.
             page.get_by_test_id("mini-player-title").filter(has_text="The Time Machine").wait_for(timeout=8000)
             playing = """(n) => { const a = document.querySelector('[data-testid="prism-audio-element"]');
@@ -515,8 +530,18 @@ def main():
             page.wait_for_function(playing, arg=2, timeout=10_000)
             print("[ok] Two-part audiobook plays and continues into its second file")
 
-            page.get_by_test_id("listen-sub-podcasts").click()
+            # The book's page stays while it plays; Back returns to Browse as it was left.
+            page.get_by_test_id("detail-back").click()
+            page.get_by_test_id("audiobook-page").wait_for(state="detached", timeout=8000)
+            page.get_by_test_id("browse-tile-podcasts").click()
             page.get_by_text("Ownership Basics").wait_for(timeout=8000)
+            # An episode row opens its podcast's page (episodes gathered by show name).
+            page.get_by_test_id("podcast-row-0").click()
+            page.get_by_test_id("podcast-page").wait_for(timeout=8000)
+            page.get_by_test_id("detail-title").filter(has_text="Rust Unpacked").wait_for(timeout=8000)
+            page.get_by_test_id("podcast-episode-0").wait_for(timeout=8000)
+            page.keyboard.press("Escape")
+            page.get_by_test_id("podcast-page").wait_for(state="detached", timeout=8000)
             print("[ok] Listen Tab verified (Music + synced .lrc lyrics + 1.5x speed + 2-chapter Audiobook + Audio Podcast)")
 
             # C. READ TAB: Verify EPUB 3 Reader (chapters + navigation) & local PDF Reader (3 pages)!
@@ -585,7 +610,8 @@ def main():
             worker_stream_requests.clear()
             go(page, "watch", "home")
             page.get_by_test_id("media-card-Elephants Dream").wait_for(timeout=10_000)
-            page.get_by_test_id("media-card-Elephants Dream").click()
+            page.get_by_test_id("media-card-Elephants Dream").click(position={"x": 12, "y": 12})
+            page.get_by_test_id("detail-play-btn").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
             try:
                 page.wait_for_function(

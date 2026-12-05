@@ -705,7 +705,8 @@ def main():
             def open_movie(pg, title):
                 go(pg, "watch", "home")
                 pg.get_by_test_id(f"media-card-{title}").wait_for(timeout=10_000)
-                pg.get_by_test_id(f"media-card-{title}").click()
+                pg.get_by_test_id(f"media-card-{title}").click(position={"x": 12, "y": 12})
+                pg.get_by_test_id("detail-play-btn").click()
                 pg.get_by_test_id("video-player-modal").wait_for(timeout=8000)
 
             def join(pg, code):
@@ -986,13 +987,16 @@ def main():
             # Let the persistent player report progress (5 s cadence) so history/stats fill in.
             wait_until(lambda: norm_attr()[3], 10, "audio playing")
             time.sleep(11)
-            alice.get_by_test_id("listen-sub-stats").click()
+            go(alice, "listen")
+            alice.get_by_test_id("listen-stats-open").click()
             alice.get_by_test_id("history-entry-Quiet Tone").wait_for(timeout=15_000)
             alice.wait_for_function(
                 "() => Number(document.querySelector('[data-testid=\"stats-tracks-played\"]')?.innerText) >= 1", timeout=15_000
             )
             assert "Quiet Tone" in alice.get_by_test_id("stats-top-track-0").inner_text()
             print("[ok] Listening history + stats recorded from real playback progress")
+            alice.keyboard.press("Escape")
+            alice.get_by_test_id("listen-stats-dialog").wait_for(state="hidden", timeout=5000)
             alice.get_by_test_id("mini-player-toggle").click()  # pause the tone before reading
 
             # ---- D. Highlights / notes / bookmarks synced across two devices, export, shelves, goals, series ----
@@ -1108,8 +1112,8 @@ def main():
 
             # Audiobook timestamp bookmark from the persistent player.
             go(alice, "listen")
-            alice.get_by_test_id("listen-sub-audiobooks").click()
-            alice.get_by_test_id("audio-card-The Long Listen").click()
+            alice.get_by_test_id("browse-tile-audiobooks").click()
+            alice.get_by_test_id("audio-card-The Long Listen").click(position={"x": 12, "y": 12})
             alice.get_by_test_id("play-audiobook-btn").click()
             wait_until(lambda: alice.evaluate(
                 "() => { const a = document.querySelector('[data-testid=\"prism-audio-element\"]'); return a && !a.paused && a.currentTime > 2; }"
@@ -1180,7 +1184,7 @@ def main():
 
             def open_episode(code):
                 go(alice, "watch", "home")
-                alice.get_by_test_id("media-card-Prism Signal").click()
+                alice.get_by_test_id("media-card-Prism Signal").click(position={"x": 12, "y": 12})
                 alice.get_by_test_id(f"season-tab-Season {int(code[1:3])}").click()
                 alice.get_by_test_id(f"play-episode-{code}").click()
                 alice.get_by_test_id("video-player-modal").wait_for(timeout=8000)
@@ -1256,7 +1260,8 @@ def main():
             print("[ok] Collections: TMDB auto-grouped box set (2 films) + manual 'Movie Night' created in the Watch tab")
 
             WIDTH_JS = "() => document.querySelector('[data-testid=\"prism-video-element\"]')?.videoWidth || 0"
-            alice.get_by_test_id("media-card-Sunny Hills").click()
+            alice.get_by_test_id("media-card-Sunny Hills").click(position={"x": 12, "y": 12})
+            alice.get_by_test_id("detail-play-btn").click()
             alice.get_by_test_id("video-player-modal").wait_for(timeout=8000)
             versions = alice.get_by_test_id("version-select")
             versions.wait_for(timeout=10_000)
@@ -1306,7 +1311,8 @@ def main():
             print("[ok] Kids profile: restricted titles, series, admin/pending tabs hidden; search + detail 404 server-side")
 
             hi = next(f for f in sunny_files if f["version_label"] == "1080p")
-            alice.get_by_test_id("media-card-Sunny Hills").click()
+            alice.get_by_test_id("media-card-Sunny Hills").click(position={"x": 12, "y": 12})
+            alice.get_by_test_id("detail-play-btn").click()
             alice.get_by_test_id("version-select").wait_for(timeout=10_000)
             badge = alice.get_by_test_id("playback-delivery-badge")
             if badge.get_attribute("data-file-id") != hi["id"]:

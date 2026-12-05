@@ -1537,6 +1537,36 @@
           }
         }
       },
+      "GenreSummaryDto": {
+        "type": "object",
+        "description": "A genre in Listen > Browse, with up to four covers from it.",
+        "required": [
+          "name",
+          "album_count",
+          "track_count",
+          "cover_artifact_ids"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cover_artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "GoalMetric": {
         "type": "string",
         "enum": [

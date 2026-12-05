@@ -55,6 +55,7 @@ use crate::watch_party::*;
         WatchHomeResponse,
         ListenHomeResponse,
         ArtistSummaryDto,
+        GenreSummaryDto,
         ArtistDetailResponse,
         PlaylistShelfDto,
         ReadHomeResponse,

@@ -4,7 +4,7 @@
 use prism_core::Result;
 use serde::Deserialize;
 
-use crate::metadata_match::{normalize_for_match, RecordingCandidate};
+use crate::metadata_match::{normalize_for_match, split_genres, RecordingCandidate};
 use crate::web;
 
 pub const DEFAULT_DEEZER_BASE: &str = "https://api.deezer.com";
@@ -56,6 +56,13 @@ struct DzAlbumDetail {
     record_type: Option<String>,
     #[serde(default)]
     artist: Option<DzArtist>,
+    #[serde(default)]
+    genres: Option<Page<DzGenre>>,
+}
+
+#[derive(Deserialize)]
+struct DzGenre {
+    name: String,
 }
 
 impl DeezerClient {
@@ -115,6 +122,13 @@ impl DeezerClient {
             .map_err(|e| prism_core::PrismError::Internal(format!("invalid Deezer URL: {e}")))?;
         let album: DzAlbumDetail = web::get_json(SERVICE, &self.http, url).await?;
         c.year = c.year.or(web::year_of(album.release_date.as_deref()));
+        for g in album.genres.map(|p| p.data).unwrap_or_default() {
+            for name in split_genres(&g.name) {
+                if !c.genres.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
+                    c.genres.push(name);
+                }
+            }
+        }
         let album_artist = album.artist.map(|a| a.name);
         if album.record_type.as_deref() == Some("compile")
             || album_artist

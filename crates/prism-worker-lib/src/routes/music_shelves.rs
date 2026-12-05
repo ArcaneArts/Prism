@@ -5,8 +5,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use prism_core::PrismError;
+use prism_db::repos::profiles::visibility_predicate;
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo};
-use prism_protocol::{ArtistDetailResponse, ArtistSummaryDto, PlaylistShelfDto};
+use prism_protocol::{
+    ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, MediaItemSummaryDto, PlaylistShelfDto,
+};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -18,6 +21,8 @@ use crate::state::WorkerState;
 
 /// Artists the shelf shows at most.
 const ARTIST_LIMIT: i64 = 30;
+/// Entries a Browse list returns at most.
+const BROWSE_LIMIT: i64 = 1000;
 /// Playlists the shelf shows at most.
 const PLAYLIST_LIMIT: usize = 12;
 /// Album artists that are not people.
@@ -53,6 +58,7 @@ async fn artist_rows(
     state: &WorkerState,
     libraries: &[Uuid],
     only: Option<&str>,
+    limit: i64,
 ) -> AppResult<Vec<ArtistRow>> {
     let rows = sqlx::query_as::<_, ArtistRow>(&format!(
         "SELECT MIN(d.artist_name) AS name,
@@ -76,7 +82,7 @@ async fn artist_rows(
     .bind(libraries)
     .bind(NOT_ARTISTS.map(String::from).to_vec())
     .bind(only)
-    .bind(ARTIST_LIMIT)
+    .bind(limit)
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("list artists: {e}")))?;
@@ -88,7 +94,7 @@ pub(crate) async fn artists(
     state: &WorkerState,
     libraries: &[Uuid],
 ) -> AppResult<Vec<ArtistSummaryDto>> {
-    Ok(artist_rows(state, libraries, None)
+    Ok(artist_rows(state, libraries, None, ARTIST_LIMIT)
         .await?
         .into_iter()
         .map(Into::into)
@@ -217,7 +223,7 @@ pub async fn get_artist(
     if let Some(only) = q.library_id {
         libraries.retain(|l| *l == only);
     }
-    let artist = artist_rows(&state, &libraries, Some(&q.name))
+    let artist = artist_rows(&state, &libraries, Some(&q.name), 1)
         .await?
         .into_iter()
         .next()
@@ -255,4 +261,186 @@ pub async fn get_artist(
         albums,
         tracks,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BrowseQuery {
+    pub library_id: Option<Uuid>,
+    /// `album`, `track`, `audiobook` or `podcast_episode` (items only).
+    pub kind: Option<String>,
+    /// Only items tagged with this genre (items only).
+    pub genre: Option<String>,
+}
+
+/// The caller's libraries, or the one they asked for when they may see it.
+async fn browse_libraries(
+    state: &WorkerState,
+    auth: &AuthUser,
+    only: Option<Uuid>,
+) -> AppResult<Vec<Uuid>> {
+    let libraries = state.accessible_library_ids(&auth.user).await?;
+    match only {
+        Some(id) if !libraries.contains(&id) => {
+            Err(PrismError::Forbidden("no access to requested library".into()).into())
+        }
+        Some(id) => Ok(vec![id]),
+        None => Ok(libraries),
+    }
+}
+
+/// `GET /api/v1/listen/artists`: every album artist, those with the most tracks first.
+pub async fn list_artists(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<BrowseQuery>,
+) -> AppResult<Json<Vec<ArtistSummaryDto>>> {
+    let libraries = browse_libraries(&state, &auth, q.library_id).await?;
+    let rows = artist_rows(&state, &libraries, None, BROWSE_LIMIT).await?;
+    Ok(Json(rows.into_iter().map(Into::into).collect()))
+}
+
+#[derive(sqlx::FromRow)]
+struct GenreRow {
+    name: String,
+    album_count: i64,
+    track_count: i64,
+    covers: Vec<Uuid>,
+}
+
+/// `GET /api/v1/listen/genres`: the genres music is tagged with, the biggest first.
+pub async fn list_genres(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<BrowseQuery>,
+) -> AppResult<Json<Vec<GenreSummaryDto>>> {
+    let libraries = browse_libraries(&state, &auth, q.library_id).await?;
+    let rows: Vec<GenreRow> = sqlx::query_as(
+        "SELECT MIN(g.name) AS name,
+                COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'album') AS album_count,
+                COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'track') AS track_count,
+                COALESCE((ARRAY_AGG(DISTINCT i.poster_artifact_id)
+                   FILTER (WHERE i.poster_artifact_id IS NOT NULL AND i.item_kind = 'album'))[1:4],
+                   '{}') AS covers
+         FROM genres g
+         JOIN media_tags t ON t.genre_id = g.id
+         JOIN media_items i ON i.id = t.item_id
+         WHERE i.library_id = ANY($1) AND i.item_kind IN ('album', 'track')
+         GROUP BY lower(g.name)
+         ORDER BY COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'track') DESC, MIN(g.name)
+         LIMIT $2",
+    )
+    .bind(&libraries)
+    .bind(BROWSE_LIMIT)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("list genres: {e}")))?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|r| GenreSummaryDto {
+                name: r.name,
+                album_count: r.album_count,
+                track_count: r.track_count,
+                cover_artifact_ids: r.covers,
+            })
+            .collect(),
+    ))
+}
+
+/// `GET /api/v1/listen/items?kind=…`: every album, song, audiobook or podcast episode, optionally
+/// of one genre. Albums, songs and audiobooks by title; episodes newest first.
+pub async fn list_items(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<BrowseQuery>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let kind = q.kind.as_deref().unwrap_or("track");
+    if !["album", "track", "audiobook", "podcast_episode"].contains(&kind) {
+        return Err(PrismError::BadRequest(format!("unknown kind {kind}")).into());
+    }
+    let libraries = browse_libraries(&state, &auth, q.library_id).await?;
+    let restrictions = auth.restrictions(&state).await?;
+    let (rank, unrated) = restrictions.sql_binds();
+    let order = if kind == "podcast_episode" {
+        "mi.added_at DESC"
+    } else {
+        "lower(COALESCE(mi.sort_title, mi.title)), mi.added_at DESC"
+    };
+    let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
+        "SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+                mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+                mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+                mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+                mi.metadata_locked, mi.added_at, mi.updated_at
+         FROM media_items mi
+         WHERE mi.library_id = ANY($1) AND mi.client_tab = 'listen' AND mi.item_kind = $2
+           AND ($3::text IS NULL OR EXISTS (
+                SELECT 1 FROM media_tags t JOIN genres g ON g.id = t.genre_id
+                WHERE t.item_id = mi.id AND lower(g.name) = lower($3)))
+           AND {vis}
+         ORDER BY {order}
+         LIMIT $4",
+        vis = visibility_predicate("mi.id", 5)
+    ))
+    .bind(&libraries)
+    .bind(kind)
+    .bind(q.genre.as_deref())
+    .bind(BROWSE_LIMIT)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("browse items: {e}")))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        out.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PodcastShowQuery {
+    /// The show's name, as its episodes carry it (`podcast_episode_details.show_name`).
+    pub show: String,
+    pub library_id: Option<Uuid>,
+}
+
+/// `GET /api/v1/podcasts/episodes?show=…`: one podcast's episodes, audio and video alike, newest
+/// first. Episodes aren't filed under a show item, so their show name groups them.
+pub async fn podcast_show_episodes(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Query(q): Query<PodcastShowQuery>,
+) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let libraries = browse_libraries(&state, &auth, q.library_id).await?;
+    let restrictions = auth.restrictions(&state).await?;
+    let (rank, unrated) = restrictions.sql_binds();
+    let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
+        "SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
+                mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
+                mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
+                mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
+                mi.metadata_locked, mi.added_at, mi.updated_at
+         FROM media_items mi
+         JOIN podcast_episode_details p ON p.item_id = mi.id
+         WHERE mi.library_id = ANY($1) AND mi.item_kind = 'podcast_episode'
+           AND lower(btrim(p.show_name)) = lower(btrim($2))
+           AND {vis}
+         ORDER BY p.published_at DESC NULLS LAST, p.season_number DESC NULLS LAST,
+                  p.episode_number DESC NULLS LAST, mi.added_at DESC
+         LIMIT $3",
+        vis = visibility_predicate("mi.id", 4)
+    ))
+    .bind(&libraries)
+    .bind(&q.show)
+    .bind(BROWSE_LIMIT)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_all(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("podcast episodes: {e}")))?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        out.push(enrich_summary(&state, auth.user.id, r).await?);
+    }
+    Ok(Json(out))
 }

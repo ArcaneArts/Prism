@@ -53,6 +53,9 @@ export type PlaylistDto = Schemas["PlaylistDto"];
 export type PlaylistShelfDto = Schemas["PlaylistShelfDto"];
 export type ArtistSummaryDto = Schemas["ArtistSummaryDto"];
 export type ArtistDetailResponse = Schemas["ArtistDetailResponse"];
+export type GenreSummaryDto = Schemas["GenreSummaryDto"];
+/** What Listen > Browse lists in full. */
+export type ListenItemKind = "album" | "track" | "audiobook" | "podcast_episode";
 export type PlaylistDetailResponse = Schemas["PlaylistDetailResponse"];
 export type PlaylistEntryDto = Schemas["PlaylistEntryDto"];
 export type CreatePlaylistRequest = Schemas["CreatePlaylistRequest"];
@@ -373,6 +376,29 @@ export class PrismClient {
     const qs = new URLSearchParams({ name });
     if (libraryId) qs.set("library_id", libraryId);
     return this.request("GET", `/api/v1/listen/artist?${qs}`);
+  }
+  /** Every album artist, those with the most tracks first. */
+  listArtists(libraryId?: string): Promise<ArtistSummaryDto[]> {
+    const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
+    return this.request("GET", `/api/v1/listen/artists${qs}`);
+  }
+  /** The genres music is tagged with, the biggest first. */
+  listGenres(libraryId?: string): Promise<GenreSummaryDto[]> {
+    const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
+    return this.request("GET", `/api/v1/listen/genres${qs}`);
+  }
+  /** Every album, song, audiobook or podcast episode, optionally of one genre. */
+  listListenItems(kind: ListenItemKind, opts: { libraryId?: string; genre?: string } = {}): Promise<MediaItemSummaryDto[]> {
+    const qs = new URLSearchParams({ kind });
+    if (opts.libraryId) qs.set("library_id", opts.libraryId);
+    if (opts.genre) qs.set("genre", opts.genre);
+    return this.request("GET", `/api/v1/listen/items?${qs}`);
+  }
+  /** One podcast's episodes (audio and video), newest first, grouped by show name. */
+  listPodcastEpisodes(show: string, libraryId?: string): Promise<MediaItemSummaryDto[]> {
+    const qs = new URLSearchParams({ show });
+    if (libraryId) qs.set("library_id", libraryId);
+    return this.request("GET", `/api/v1/podcasts/episodes?${qs}`);
   }
   getReadHome(libraryId?: string): Promise<ReadHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";

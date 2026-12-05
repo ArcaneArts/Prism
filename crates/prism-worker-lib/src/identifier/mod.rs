@@ -23,6 +23,7 @@ mod sources;
 mod video;
 
 pub use apply::apply_identification_to_item;
+pub(crate) use apply::attach_genres;
 pub(crate) use artifacts::cache_remote_artwork;
 use artifacts::ensure_trickplay_artifacts;
 

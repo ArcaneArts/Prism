@@ -404,6 +404,15 @@ export interface components {
             online_metadata_enabled?: boolean;
             tmdb_collection_grouping_enabled: boolean;
         };
+        /** @description A genre in Listen > Browse, with up to four covers from it. */
+        GenreSummaryDto: {
+            /** Format: int64 */
+            album_count: number;
+            cover_artifact_ids: string[];
+            name: string;
+            /** Format: int64 */
+            track_count: number;
+        };
         /** @enum {string} */
         GoalMetric: "books" | "pages" | "minutes";
         /** @enum {string} */

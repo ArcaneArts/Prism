@@ -43,7 +43,7 @@ VIEWPORTS = {
 }
 SECTIONS = {
     "watch": ["home", "movies", "shows", "podcasts"],
-    "listen": ["music", "audiobooks", "podcasts", "playlists", "queue", "stats"],
+    "listen": ["music", "playlists", "queue"],
     "read": ["library", "progress"],
     "import": ["pending", "upload"],
     "admin": ["settings", "storage", "libraries", "users"],
@@ -51,8 +51,7 @@ SECTIONS = {
 # (mode, section, button test id, dialog label) opened after the section screenshot.
 DIALOGS = [
     ("watch", "home", "join-watch-party-open", "join-party"),
-    ("listen", "music", "audio-card-Piano Sonatas", "album"),
-    ("listen", "audiobooks", "audio-card-The Time Machine", "audiobook"),
+    ("listen", "music", "listen-stats-open", "stats"),
     ("listen", "playlists", "new-playlist-btn", "new-playlist"),
     ("read", "library", "new-shelf-open", "new-shelf"),
     ("read", "progress", "goal-add-btn", "add-goal"),
@@ -250,6 +249,10 @@ def session_script(base: str, auth: dict) -> str:
 
 
 def go(page, mode: str, section: str):
+    # On phones a detail page's back button stands where the mode menu is; leave the page first.
+    while page.get_by_test_id("detail-back").is_visible():
+        page.get_by_test_id("detail-back").click()
+        page.wait_for_timeout(100)
     mobile = page.get_by_test_id("mode-switch").is_visible()
     if mobile:
         page.get_by_test_id("mode-switch").click()
@@ -265,6 +268,15 @@ def go(page, mode: str, section: str):
 DRILLS = [
     ("listen", "playlists", "playlist-card-Road Trip", "playlist-detail", "playlist-detail", [("playlist-share-open", "share-playlist")]),
     ("read", "library", "shelf-chip-Favorites", "shelf-empty", "shelf", [("delete-shelf-btn", "delete-shelf")]),
+]
+
+# Detail pages opened from a card: (mode, section, card test id, page test id, label). Each is shot
+# at rest and scrolled, then left with the header's back button.
+DETAILS = [
+    ("watch", "movies", "media-card-Big Buck Bunny", "movie-page", "movie"),
+    ("watch", "shows", "media-card-Sherlock Holmes", "show-page", "show"),
+    ("listen", "music", "audio-card-Piano Sonatas", "album-page", "album"),
+    ("listen", "music", "artist-card-Ludwig van Beethoven", "artist-page", "artist"),
 ]
 
 # Sections also captured scrolled down (content under the header, and on phones under the bottom
@@ -290,8 +302,8 @@ def shoot_player(page, name: str, out: Path):
     """The mini player and the now-playing sheet: a track with synced lyrics, an audiobook with chapters."""
     go(page, "listen", "music")
     # Recent tracks are capped, so reach the track through its album (works with --extra music too).
-    page.get_by_test_id("audio-card-Piano Sonatas").click()
-    page.get_by_test_id("album-dialog").get_by_text("Moonlight Sonata").click()
+    page.get_by_test_id("audio-card-Piano Sonatas").click(position={"x": 12, "y": 12})
+    page.get_by_test_id("album-track-Moonlight Sonata").click()
     page.get_by_test_id("mini-player").wait_for(timeout=8000)
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / f"{name}-listen-mini-player.png"))
@@ -306,10 +318,10 @@ def shoot_player(page, name: str, out: Path):
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / f"{name}-listen-now-playing-track.png"))
     page.get_by_test_id("mini-player-expand").click()
-    go(page, "listen", "audiobooks")
-    page.get_by_test_id("audio-card-The Time Machine").click()
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-audiobooks").click()
+    page.get_by_test_id("audio-card-The Time Machine").click(position={"x": 12, "y": 12})
     page.get_by_test_id("play-audiobook-btn").click()
-    page.locator('[role="dialog"]').wait_for(state="detached", timeout=5000)
     page.get_by_test_id("mini-player-expand").click()
     page.get_by_test_id("now-playing-chapters").wait_for(timeout=8000)
     page.wait_for_timeout(500)
@@ -347,13 +359,13 @@ def shoot_readers(page, name: str, out: Path):
     page.get_by_test_id("close-pdf-btn").click()
 
 
-def card_dialogs(cards: list[str]) -> list[tuple[str, str, str, str]]:
-    """`mode/section/Title` → a DIALOGS entry that opens that card (label from the title)."""
+def card_details(cards: list[str]) -> list[tuple[str, str, str, str, str]]:
+    """`mode/section/Title` → a DETAILS entry that opens that card's page (label from the title)."""
     out = []
     for spec in cards:
         mode, section, title = spec.split("/", 2)
         slug = "".join(c if c.isalnum() else "-" for c in title.lower()).strip("-")
-        out.append((mode, section, f"audio-card-{title}", f"card-{slug}"))
+        out.append((mode, section, f"audio-card-{title}", "detail-title", f"card-{slug}"))
     return out
 
 
@@ -375,8 +387,8 @@ def shoot_upload_queue(page, media: Path, path: Path):
     page.screenshot(path=str(path))
 
 
-def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra_dialogs: list | None = None):
-    extra_dialogs = extra_dialogs or []
+def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra_details: list | None = None):
+    extra_details = extra_details or []
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -407,7 +419,7 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra
                         page.screenshot(path=str(out / f"{name}-{mode}-{section}-end.png"))
                         page.evaluate("window.scrollTo(0, 0)")
                         page.wait_for_timeout(350)
-                    for d_mode, d_section, button, label in [*DIALOGS, *extra_dialogs]:
+                    for d_mode, d_section, button, label in DIALOGS:
                         if (d_mode, d_section) != (mode, section):
                             continue
                         open_dialog(page, button, out / f"{name}-dialog-{label}.png")
@@ -416,6 +428,20 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra
                             shoot_identify(page, button, out / f"{name}-dialog-{label}.png")
                     if (mode, section) == ("import", "upload"):
                         shoot_upload_queue(page, media, out / f"{name}-import-upload-queue.png")
+                    for d_mode, d_section, card, wait, label in [*DETAILS, *extra_details]:
+                        if (d_mode, d_section) != (mode, section):
+                            continue
+                        page.get_by_test_id(card).click(position={"x": 12, "y": 12})
+                        page.get_by_test_id(wait).wait_for(timeout=5000)
+                        page.wait_for_load_state("networkidle")
+                        page.wait_for_timeout(900)  # artwork accent crossfade + page slide
+                        page.screenshot(path=str(out / f"{name}-detail-{label}.png"))
+                        page.mouse.wheel(0, 520)
+                        page.wait_for_timeout(500)
+                        page.screenshot(path=str(out / f"{name}-detail-{label}-scrolled.png"))
+                        page.get_by_test_id("detail-back").click()
+                        page.get_by_test_id(wait).wait_for(state="detached", timeout=5000)
+                        page.wait_for_timeout(400)
                     for d_mode, d_section, click, wait, label, dialogs in DRILLS:
                         if (d_mode, d_section) != (mode, section):
                             continue
@@ -475,7 +501,7 @@ def main() -> int:
     ap.add_argument("--keep", action="store_true", help="keep the scratch data dir")
     ap.add_argument("--extra", type=Path, action="append", default=[], help="extra media folder to add as a source")
     ap.add_argument("--card", action="append", default=[], metavar="MODE/SECTION/TITLE",
-                    help="also open this card's dialog, e.g. listen/music/My Album (for --extra media)")
+                    help="also open this card's page, e.g. listen/music/My Album (for --extra media)")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -514,7 +540,7 @@ def main() -> int:
             browser.close()
         auth = seed(api, work / "media", [p.resolve() for p in args.extra])
         started = time.time()
-        errors = shoot(base, auth, args.out, args.only, work / "media", card_dialogs(args.card))
+        errors = shoot(base, auth, args.out, args.only, work / "media", card_details(args.card))
         shots = sorted(args.out.glob("*.png"))
         print(f"{len(shots)} screenshots in {args.out} ({time.time() - started:.0f}s)")
         for e in errors:

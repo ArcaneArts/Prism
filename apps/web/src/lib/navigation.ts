@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  BarChart3,
-  BookHeadphones,
   BookOpen,
   Clapperboard,
-  Disc3,
+  Compass,
   Film,
   HardDrive,
   Headphones,
@@ -71,12 +69,10 @@ export const MODES: ModeDef[] = [
     icon: Headphones,
     accent: LISTEN,
     sections: [
-      { id: "music", label: "Music", icon: Disc3 },
-      { id: "audiobooks", label: "Audiobooks", icon: BookHeadphones },
-      { id: "podcasts", label: "Podcasts", icon: Mic },
+      // Browse covers music, podcasts and audiobooks through its category tiles.
+      { id: "music", label: "Browse", icon: Compass },
       { id: "playlists", label: "Playlists", icon: ListMusic },
       { id: "queue", label: "Queue", icon: ListOrdered },
-      { id: "stats", label: "Stats", icon: BarChart3 },
     ],
   },
   {

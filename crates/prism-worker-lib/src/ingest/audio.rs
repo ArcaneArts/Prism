@@ -363,6 +363,12 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
     )
     .await?;
     crate::analysis::enqueue_loudness_for_item(state, item_id).await?;
+    // The genre tag files the track and its album under Listen > Genres.
+    if let Some(field) = &scan.genre {
+        let genres = prism_media::metadata_match::split_genres(field);
+        crate::identifier::attach_genres(state, item_id, &genres).await?;
+        crate::identifier::attach_genres(state, album_id, &genres).await?;
+    }
 
     state.emit(ServerEvent::ItemIdentified {
         item_id,

@@ -208,10 +208,11 @@ def main():
 
             page.get_by_test_id("watch-tab").wait_for(timeout=10000)
             footer = page.get_by_role("complementary").filter(has=page.get_by_test_id("desktop-sidebar"))
+            # One user icon in the sidebar footer: its menu switches profiles and signs out.
             footer.get_by_test_id("profile-switcher-btn").click()
             page.get_by_test_id("profile-option-main").wait_for()
+            assert page.get_by_test_id("sign-out-btn").is_visible()
             page.keyboard.press("Escape")
-            assert footer.get_by_role("button", name="Sign out").is_visible()
             # Sample the real transitions at fixed times rather than racing the frame clock.
             motion = page.get_by_test_id("desktop-sidebar").evaluate('''async sidebar => {
                 const button = sidebar.querySelector('[data-testid="nav-listen"]');
@@ -276,7 +277,11 @@ def main():
             page.get_by_test_id("media-card-Sherlock Holmes").wait_for(timeout=15000)
 
             # 4. Play Big Buck Bunny in Cinema Player
-            page.get_by_test_id("media-card-Big Buck Bunny").click()
+            # A card opens the title's page; its play button starts the player.
+            page.get_by_test_id("media-card-Big Buck Bunny").click(position={"x": 12, "y": 12})
+            page.get_by_test_id("movie-page").wait_for(timeout=10000)
+            page.get_by_test_id("detail-title").filter(has_text="Big Buck Bunny").wait_for(timeout=10000)
+            page.get_by_test_id("detail-play-btn").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=10000)
             page.get_by_test_id("playback-delivery-badge").wait_for(timeout=10000)
             page.get_by_test_id("close-player-btn").click()

@@ -7,6 +7,7 @@ import {
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { errorText, toast } from "@prism/ui";
+import type { ListenItemKind } from "@prism/api-client";
 import { prismClient } from "./store";
 
 /**
@@ -24,6 +25,12 @@ export const queryKeys = {
   listenHomeAll: () => ["listen-home"] as const,
   listenHome: (libraryId: string | null) => ["listen-home", libraryId] as const,
   artist: (name: string, libraryId: string | null) => ["artist", name.trim().toLowerCase(), libraryId] as const,
+  // Under "listen-home" so whatever refreshes the Listen home refreshes Browse too.
+  listenArtists: (libraryId: string | null) => ["listen-home", "artists", libraryId] as const,
+  listenGenres: (libraryId: string | null) => ["listen-home", "genres", libraryId] as const,
+  listenItems: (kind: string, genre: string | null, libraryId: string | null) =>
+    ["listen-home", "items", kind, genre?.toLowerCase() ?? null, libraryId] as const,
+  podcastEpisodes: (show: string) => ["listen-home", "podcast-episodes", show.toLowerCase()] as const,
 
   readHomeAll: () => ["read-home"] as const,
   readHome: (libraryId: string | null) => ["read-home", libraryId] as const,
@@ -192,7 +199,39 @@ export function useListenHome(libraryId: string | null) {
 export function useArtist(name: string, libraryId: string | null) {
   return useQuery({
     queryKey: queryKeys.artist(name, libraryId),
+    enabled: name.length > 0,
     queryFn: () => prismClient.getArtist(name, libraryId ?? undefined),
+  });
+}
+
+export function useListenArtists(libraryId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.listenArtists(libraryId),
+    queryFn: () => prismClient.listArtists(libraryId ?? undefined),
+    enabled,
+  });
+}
+
+export function useListenGenres(libraryId: string | null, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.listenGenres(libraryId),
+    queryFn: () => prismClient.listGenres(libraryId ?? undefined),
+    enabled,
+  });
+}
+
+export function useListenItems(kind: ListenItemKind, opts: { libraryId: string | null; genre?: string | null; enabled?: boolean }) {
+  return useQuery({
+    queryKey: queryKeys.listenItems(kind, opts.genre ?? null, opts.libraryId),
+    queryFn: () => prismClient.listListenItems(kind, { libraryId: opts.libraryId ?? undefined, genre: opts.genre ?? undefined }),
+    enabled: opts.enabled ?? true,
+  });
+}
+
+export function usePodcastEpisodes(show: string) {
+  return useQuery({
+    queryKey: queryKeys.podcastEpisodes(show),
+    queryFn: () => prismClient.listPodcastEpisodes(show),
   });
 }
 

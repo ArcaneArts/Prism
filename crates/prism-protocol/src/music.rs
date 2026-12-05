@@ -27,6 +27,15 @@ pub struct ArtistDetailResponse {
     pub tracks: Vec<MediaItemSummaryDto>,
 }
 
+/// A genre in Listen > Browse, with up to four covers from it.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct GenreSummaryDto {
+    pub name: String,
+    pub album_count: i64,
+    pub track_count: i64,
+    pub cover_artifact_ids: Vec<Uuid>,
+}
+
 /// A playlist on the Music shelf, with up to four covers of what it holds for its artwork.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PlaylistShelfDto {

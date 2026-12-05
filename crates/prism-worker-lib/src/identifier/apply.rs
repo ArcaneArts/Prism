@@ -510,7 +510,12 @@ async fn ensure_season_item(
     Ok(id)
 }
 
-async fn attach_genres(state: &WorkerState, item_id: Uuid, genres: &[String]) -> Result<()> {
+/// Tags the item with these genres (created on first sight, matched case-insensitively).
+pub(crate) async fn attach_genres(
+    state: &WorkerState,
+    item_id: Uuid,
+    genres: &[String],
+) -> Result<()> {
     for name in genres {
         let trimmed = name.trim();
         if trimmed.is_empty() {

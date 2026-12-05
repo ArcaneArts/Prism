@@ -103,7 +103,26 @@
 .prism-stagger > :nth-child(11) { animation-delay: 350ms; }
 .prism-stagger > :nth-child(12) { animation-delay: 385ms; }
 
+/*
+ * Detail pages slide in from the side they come from: forward when a page opens, back when one
+ * closes. `backwards` fill only, so no transform lingers to trap fixed-position children.
+ */
+@keyframes prism-page-forward {
+  from { opacity: 0; transform: translateX(32px); }
+}
+@keyframes prism-page-back {
+  from { opacity: 0; transform: translateX(-32px); }
+}
+.prism-page-forward {
+  animation: prism-page-forward 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.prism-page-back {
+  animation: prism-page-back 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .prism-page-forward,
+  .prism-page-back,
   .prism-fade-in,
   .prism-rise-in,
   .prism-pop-in,

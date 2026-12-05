@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { LogOut } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { BarBlur, Button, PageActionsSlot, Toaster, useScrolled } from "@prism/ui";
+import { ChevronLeft } from "lucide-react";
+import { BarBlur, PageActionsSlot, Toaster, cn, useScrolled } from "@prism/ui";
 import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
 import { BookReader, ReadTab } from "./features/read";
 import { BottomTabBar, DesktopSidebar, ModeSwitcher } from "./components/Navigation";
@@ -12,6 +12,8 @@ import { useAudioStore } from "./lib/audioStore";
 import { EffectsProvider } from "./effects";
 import { AdminTab } from "./features/admin";
 import { AuthScreen } from "./features/auth";
+import { DetailPage } from "./features/detail";
+import { useDetailStore } from "./lib/detailStore";
 import { PendingSection, UploadSection } from "./features/import";
 import { ProfileSwitcher } from "./features/profiles";
 import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
@@ -56,7 +58,19 @@ export function App() {
     ...(onSubProfile ? [] : (["import"] as Mode[])),
     ...(!onSubProfile && isAdmin ? (["admin"] as Mode[]) : []),
   ];
-  const { mode, section, go } = useNavigation(allowedModes);
+  const nav = useNavigation(allowedModes);
+  const { mode, section } = nav;
+  const detailStack = useDetailStore((s) => s.stack);
+  const detailDir = useDetailStore((s) => s.dir);
+  const detailAccent = useDetailStore((s) => s.accent);
+  const { pop: popDetail, clear: clearDetail } = useDetailStore.getState();
+  const detail = detailStack[detailStack.length - 1];
+  // Any navigation (sidebar, tabs, mode switch, even the section already showing) returns to its root.
+  const navGo = nav.go;
+  const go = useCallback((m: Mode, s?: string) => {
+    clearDetail();
+    navGo(m, s);
+  }, [clearDetail, navGo]);
   // Header element (top right) that pages portal their actions into.
   const [actionsEl, setActionsEl] = useState<HTMLDivElement | null>(null);
   const wide = useMediaQuery("(min-width: 768px)");
@@ -98,9 +112,28 @@ export function App() {
     );
   }, [wide]);
 
-  // Each mode tints the whole app (buttons, progress bars, highlights).
+  // Escape or the mouse's back button leaves a detail page (not while a player, reader or dialog is open).
+  useEffect(() => {
+    if (!detail || activePlayback || activeBook) return;
+    const covered = () => Boolean(document.querySelector('[role="dialog"], [role="menu"]'));
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !covered()) popDetail();
+    };
+    const onMouse = (e: MouseEvent) => {
+      if (e.button === 3 && !covered()) popDetail();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mouseup", onMouse);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mouseup", onMouse);
+    };
+  }, [detail, activePlayback, activeBook, popDetail]);
+
+  // Each mode tints the whole app (buttons, progress bars, highlights); a detail page tints it
+  // with its artwork instead.
   const signedIn = Boolean(accessToken && user);
-  const activeAccent = signedIn ? accentFor(mode) : null;
+  const activeAccent = signedIn ? (detail && detailAccent ? { ...accentFor(mode), ...detailAccent } : accentFor(mode)) : null;
   useEffect(() => {
     applyAccent(activeAccent);
   }, [activeAccent]);
@@ -114,19 +147,30 @@ export function App() {
   }
 
   const current = modeDef(mode);
-  const accountControls = <>
-    <ProfileSwitcher displayName={user.display_name} onSwitched={() => {
-      setActivePlayback(null);
-      setActiveBook(null);
-      go("watch");
-    }} />
-    <Button variant="ghost" size="icon" title="Sign out" aria-label="Sign out" onClick={async () => {
-      try { await prismClient.logout(); } catch { /* still clear the local session */ }
-      clearAuth();
-    }}><LogOut className="h-4 w-4" /></Button>
-  </>;
+  const accountControls = (
+    <ProfileSwitcher
+      displayName={user.display_name}
+      align={wide ? "start" : "end"}
+      onSwitched={() => {
+        setActivePlayback(null);
+        setActiveBook(null);
+        go("watch");
+      }}
+      onSignOut={async () => {
+        try { await prismClient.logout(); } catch { /* still clear the local session */ }
+        clearAuth();
+      }}
+    />
+  );
   const modes = MODES.filter((entry) => allowedModes.includes(entry.id));
   const goPending = onSubProfile ? undefined : () => go("import", "pending");
+  const sectionLabel = current.sections.find((s) => s.id === section)?.label ?? current.label;
+  const below = detailStack[detailStack.length - 2];
+  const backLabel = !below
+    ? sectionLabel
+    : below.kind === "item"
+      ? (below.seed?.item_kind === "episode" || below.seed?.item_kind === "track" ? "Back" : (below.seed?.title ?? "Back"))
+      : below.name;
   const sectionNav = {
     mode: current,
     active: section,
@@ -139,20 +183,34 @@ export function App() {
     <div className="min-h-screen bg-background text-foreground flex flex-col md:pl-48">
       {wide && <aside className="fixed left-0 top-0 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
         <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />
-        <div className="flex shrink-0 items-center gap-1 px-3 py-2 [&>button:first-child]:min-w-0">{accountControls}</div>
+        <div className="flex shrink-0 items-center px-3 py-2">{accountControls}</div>
       </aside>}
       <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
         {/* Blurred bar material; its edge blur overhangs only once content scrolls under it. */}
-        <BarBlur overhang={scrolled} />
-        <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-3 md:px-4">
-          {!wide && <ModeSwitcher
-            modes={modes}
-            current={current}
-            onSelect={(m) => go(m)}
-          />}
+        {/* Over a detail page's artwork the bar is clear blur at rest, tinted once content scrolls. */}
+        <BarBlur overhang={scrolled} tint={detail && !scrolled ? "transparent" : undefined} />
+        <div className={cn("mx-auto flex h-14 items-center gap-3 px-3 md:px-6", !detail && "max-w-7xl")}>
+          {detail ? (
+            <button
+              type="button"
+              onClick={popDetail}
+              className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-full py-1.5 pl-1 pr-3 text-sm font-medium transition hover:bg-[color-mix(in_oklab,var(--color-foreground)_12%,transparent)]"
+              data-testid="detail-back"
+            >
+              <ChevronLeft className="size-5 shrink-0" />
+              <span className="truncate">{backLabel}</span>
+            </button>
+          ) : wide ? (
+            // The sidebar already says which mode; the header names the page, lined up with it.
+            <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight" data-testid="page-title">
+              {sectionLabel}
+            </h1>
+          ) : (
+            <ModeSwitcher modes={modes} current={current} onSelect={(m) => go(m)} />
+          )}
           <div className="min-w-0 flex-1" />
           <div className="flex items-center gap-1 shrink-0">
-            <div ref={setActionsEl} className="flex items-center gap-1.5 empty:hidden mr-1" data-testid="page-actions" />
+            <div ref={setActionsEl} className={cn("flex items-center gap-1.5 empty:hidden mr-1", detail && "hidden")} data-testid="page-actions" />
             {!wide && accountControls}
           </div>
         </div>
@@ -160,9 +218,17 @@ export function App() {
 
       <PageActionsSlot.Provider value={actionsEl}>
       <main
-        className="mx-auto w-full max-w-7xl flex-1 px-3 py-4 md:p-6"
+        className="w-full flex-1"
         style={{ paddingBottom: `calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"} + 1.5rem)` }}
       >
+        {detail && (
+          // A detail page takes the whole content column; the section under it stays mounted (hidden)
+          // so going back finds it as it was.
+          <div key={detailStack.length} className={detailDir === "forward" ? "prism-page-forward" : "prism-page-back"}>
+            <DetailPage route={detail} onPlayVideo={setActivePlayback} />
+          </div>
+        )}
+        <div className={cn("mx-auto w-full max-w-7xl px-3 pt-4 md:px-6 md:pt-6", detail ? "hidden" : detailDir === "back" && "prism-page-back")}>
         {mode === "watch" && (
           <WatchTab section={section} onPlayItem={setActivePlayback} onGoPending={goPending} />
         )}
@@ -171,6 +237,7 @@ export function App() {
         {mode === "import" && section === "pending" && <PendingSection onPlayItem={setActivePlayback} />}
         {mode === "import" && section === "upload" && <UploadSection />}
         {mode === "admin" && <AdminTab section={section} onSection={(s) => go("admin", s)} />}
+        </div>
       </main>
       </PageActionsSlot.Provider>
 

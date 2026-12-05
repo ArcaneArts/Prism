@@ -56,6 +56,22 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/listen/artist",
             get(routes::music_shelves::get_artist),
         )
+        .route(
+            "/api/v1/listen/artists",
+            get(routes::music_shelves::list_artists),
+        )
+        .route(
+            "/api/v1/listen/genres",
+            get(routes::music_shelves::list_genres),
+        )
+        .route(
+            "/api/v1/listen/items",
+            get(routes::music_shelves::list_items),
+        )
+        .route(
+            "/api/v1/podcasts/episodes",
+            get(routes::music_shelves::podcast_show_episodes),
+        )
         .route("/api/v1/read/home", get(routes::catalog::read_home))
         .route("/api/v1/pending", get(routes::pending::list_pending))
         .route(

@@ -1,5 +1,6 @@
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import type { AudioQueueItem } from "@prism/player";
+import { useAudioStore } from "../../lib/audioStore";
 import { prismClient } from "../../lib/store";
 
 /** A catalog item as an audio queue entry, resuming from the saved position. */
@@ -25,4 +26,17 @@ export function toQueueItemFromStart(item: MediaItemSummaryDto): AudioQueueItem 
 /** Absolute URL of an item's cover, or null when it has none. */
 export function coverUrl(item: { poster_artifact_id?: string | null }): string | null {
   return item.poster_artifact_id ? prismClient.absoluteUrl(`/api/v1/artifacts/${item.poster_artifact_id}`) : null;
+}
+
+/** Plays items from `index`; `shuffle` turns shuffle on and starts on a random one. */
+export function playAll(items: MediaItemSummaryDto[], index = 0, shuffle = false) {
+  if (items.length === 0) return;
+  const store = useAudioStore.getState();
+  if (shuffle && !store.shuffle) store.toggleShuffle();
+  store.playQueue(items.map(toQueueItem), shuffle ? Math.floor(Math.random() * items.length) : index);
+}
+
+/** Plays an album (or any parent) from its first child, fetching the children first. */
+export async function playChildrenOf(id: string) {
+  playAll(await prismClient.getItemChildren(id));
 }

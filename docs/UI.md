@@ -6,8 +6,13 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
 
 ## Layout rules
 
-- The mode menu (Watch, Listen, Read, Import, Admin) sits top-left. Wide screens show the mode's
-  sections as header tabs; phones show them as a bottom tab bar.
+- Wide screens show the modes (Watch, Listen, Read, Import, Admin) in a sidebar with the current
+  mode's sections indented under it, and the header names the current page (`page-title`, lined
+  up with the content). The sidebar footer is one ghost user-icon button whose menu switches
+  profiles and signs out. Phones keep the mode menu top-left (with the same user button
+  top-right) and show sections as a bottom tab bar.
+- Shows, movies, podcasts, albums, artists, genres and audiobooks open as **detail pages**, not
+  dialogs (see "Detail pages" below). The sidebar stays visible beside them.
 - Page actions go in the header, top-right, through `<PageActions>`. An action that needs input
   opens a `Dialog`. Don't put input forms inline in cards.
 - No filler subtext. Labels name the thing; hints only when the field is easy to get wrong.
@@ -61,8 +66,9 @@ features import from there, not from the files inside.
 
 | Folder | What's in it |
 | --- | --- |
-| `features/watch/` | In progress (Cycle 5): Watch still lives in `components/WatchTab.tsx` on main; the folder will hold `WatchTab`, `WatchHero`, `WatchCard`, `CollectionsRow`, `SeriesDialog`, `JoinPartyDialog` |
-| `features/listen/` | `ListenTab` (shell), `MusicSection`, `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `AlbumDialog`, `ArtistDialog`, `AudiobookDialog`, `StatsView`, `audio.ts` (queue item and cover helpers) |
+| `features/watch/` | In progress (Cycle 5): Watch still lives in `components/WatchTab.tsx` on main; the folder will hold `WatchTab`, `WatchHero`, `WatchCard`, `CollectionsRow`, `JoinPartyDialog` (shows open as detail pages) |
+| `features/listen/` | `ListenTab` (shell: Browse, Playlists, Queue; Stats opens from Browse's header), `browse/` (`BrowseView`, `BrowseTiles`), `MusicSection` (Browse's overview and `TrackList`), `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `StatsView`, `audio.ts` (queue item, cover and play-all helpers) |
+| `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
 | `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
 | `features/read/` | `ReadTab` (shell), `LibrarySection` (formats, shelves, grids), `ProgressSection`, `BookCard`, `ShelfDialogs` (new, delete), `ReadingGoals` (card and add-goal dialog), `SeriesProgressCard`, `read.ts` |
@@ -70,7 +76,7 @@ features import from there, not from the files inside.
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
 | `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `storage/` (`SourcesList` with the per-source "Download cloud files" switch and Remove, `SourceDialog`, `ConnectionsList` with the CORS dialog, `ConnectionDialog`); `libraries/` (`LibrariesList` with Scan, Rescan all (with progress) and Remove, `LibraryDialog`, `ReidentifyDialog`); `users/` (`UsersList`, `UserDialog`) |
-| `features/profiles/` | `ProfileSwitcher` (header menu), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
+| `features/profiles/` | `ProfileSwitcher` (the user-icon menu: profiles and sign out), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
 No file in `features/admin`, `import`, `profiles` or `auth` is over 150 lines, so none needs an
@@ -81,7 +87,42 @@ player, skip markers, the watch-party panel) and `lib/` (queries, stores, annota
 sessions).
 Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature import.
 
+### Detail pages (`features/detail/`)
+
+- A card tap pushes a page onto `lib/detailStore.ts` (`openTitle`, `openArtist`, `openGenre`).
+  The page takes the whole content column and slides in forward (`prism-page-forward`). The
+  section underneath stays mounted but hidden, so Back finds it as it was, scrolled where it was.
+- Back: the header's back button (`detail-back`, named after where it goes), Escape, or the
+  mouse's back button. Any sidebar, tab or mode click clears the stack, including a click on the
+  section already showing; that is how you get back to a section's root.
+- An episode, season or track opens its show or album page (`TitlePage` climbs the parents).
+  Podcast episodes aren't filed under a show item, so a podcast episode (a Watch card, a Listen
+  row) opens a page that gathers its show's episodes by show name
+  (`GET /api/v1/podcasts/episodes?show=…`, audio and video, newest first).
+- Cards that open a page keep a play bubble that plays on its own (`PosterCard` `onPlay`):
+  movies, episodes, albums and audiobooks play or resume from the bubble. Shows have no bubble.
+- The page is colored by its artwork: `useArtworkAccent` on the backdrop or cover becomes the
+  app accent while the page shows (play button, sidebar highlight, tints) and washes the page
+  background (`--detail-bg`), fading to the plain background further down.
+- `DetailHero` has two forms. With a wide still (movies, shows): the still is full-bleed behind
+  the header, and a `ProgressiveBlur` with the accent tint tapers in from the text side (left on
+  wide screens, bottom on phones). Without one (albums, artists, podcasts, genres, audiobooks): the
+  cover sits sharp over a wide blur of itself. The header's bar blur has no tint until the page
+  scrolls, so the art runs under it.
+- Hero text: kicker (kind), title (`h1`, `detail-title`), byline, facts joined with dots, the
+  play pill plus round icon buttons (shuffle, start over), the overview (tap to expand) and
+  credits when the catalog had them. Below: episodes as rows (still, words, progress; the words
+  tell episodes apart, so they are rows, not cards), tracklists, album rails and a Details list.
+
 ### Listen behavior
+
+- Listen has three sections: **Browse**, **Playlists** and **Queue**. Browse opens with category
+  tiles (Artists, Genres, Albums, Songs, Podcasts, Audiobooks) inside the page. They act like
+  tabs: the picked tile is tinted and the page lists that category in full
+  (`GET /api/v1/listen/artists`, `/listen/genres`, `/listen/items?kind=…&genre=…`); picking it
+  again returns to the overview (recent playlists, albums, artists, tracks).
+- Genres come from the file's genre tag at ingest and from the catalog on a match (Deezer's album
+  genres, iTunes's primary genre), split on `;`, `/`, `,` and `|`.
 
 - Music has no "continue listening" and no progress on its covers: its way back in is the
   **Recent playlists** shelf at the top of Music (played or changed most recently; playing a
@@ -159,8 +200,9 @@ design, so it shouldn't draw a lane down the side of the window. Defined once, a
 ## Motion
 
 `packages/ui/src/styles.css` defines the entrance animations: `prism-fade-in` (backdrops),
-`prism-rise-in` (dialogs, toasts), `prism-pop-in` (menus), and `prism-stagger` (children of a
-grid fade in one after another). `prefers-reduced-motion` turns all of them off.
+`prism-rise-in` (dialogs, toasts), `prism-pop-in` (menus), `prism-stagger` (children of a
+grid fade in one after another), and `prism-page-forward` / `prism-page-back` (detail pages slide
+in from the side they come from; `backwards` fill so no transform lingers). `prefers-reduced-motion` turns all of them off.
 
 Effects are welcome here; this is a media app. Keep them away from places where they cost
 something: readers keep effects off, and the video player pauses them while playing.

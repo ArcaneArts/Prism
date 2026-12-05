@@ -63,6 +63,28 @@ pub struct RecordingCandidate {
     pub year: Option<i32>,
     /// Search score, 0–100 (100 for catalogs that rank without scoring).
     pub score: u32,
+    /// Genres the catalog files the release under (iTunes per track, Deezer per album).
+    pub genres: Vec<String>,
+}
+
+/// The genres in one tag or catalog field: `Electronic; Dance/House` → `Electronic`, `Dance`,
+/// `House`. Case-folded duplicates are dropped; the first spelling wins.
+pub fn split_genres(field: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for g in field.split([';', '/', ',', '|']).map(str::trim) {
+        // ID3v1 numeric genres (`(17)`) carry no name worth showing.
+        if g.is_empty()
+            || g.trim_matches(|c| c == '(' || c == ')')
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(g)) {
+            out.push(g.to_string());
+        }
+    }
+    out
 }
 
 impl RecordingCandidate {

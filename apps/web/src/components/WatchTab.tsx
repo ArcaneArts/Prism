@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { Clapperboard, Film, Mic, Play, Tv, Users } from "lucide-react";
+import { Clapperboard, Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard } from "@prism/ui";
-import { useItemChildren, useRestrictions, useWatchHome } from "../lib/queries";
+import { openTitle } from "../lib/detailStore";
+import { useRestrictions, useWatchHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { CollectionsRow } from "./CollectionsRow";
 import { LibraryFilter } from "./LibraryFilter";
@@ -21,7 +22,6 @@ interface WatchTabProps {
 
 export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | undefined>(undefined);
-  const [selectedSeries, setSelectedSeries] = useState<MediaItemSummaryDto | null>(null);
   const [inviteCode, setInviteCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
@@ -46,13 +46,6 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
   const homeQuery = useWatchHome(selectedLibraryId ?? null);
 
-  const seasonsQuery = useItemChildren(selectedSeries?.id);
-
-  const [selectedSeasonId, setSelectedSeasonId] = useState<string | null>(null);
-  const effectiveSeasonId = selectedSeasonId ?? seasonsQuery.data?.[0]?.id ?? null;
-
-  const episodesQuery = useItemChildren(effectiveSeasonId);
-
   const home = homeQuery.data;
   const restrictions = useRestrictions();
 
@@ -69,11 +62,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
   const play = (item: MediaItemSummaryDto) =>
     onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms });
-  const openSeries = (series: MediaItemSummaryDto) => {
-    setSelectedSeasonId(null);
-    setSelectedSeries(series);
-  };
-  const card = (item: MediaItemSummaryDto, onClick: () => void) => (
+  const openSeries = openTitle;
+  /** A tap opens the title's page; the play bubble plays (resumes) it. Shows only open. */
+  const card = (item: MediaItemSummaryDto) => (
     <PosterCard
       key={item.id}
       title={item.title}
@@ -82,7 +73,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       art={posterUrl(item)}
       placeholderIcon={item.item_kind === "series" ? Tv : item.item_kind === "podcast_episode" ? Mic : Film}
       progress={item.progress?.percent_complete}
-      onClick={onClick}
+      onClick={() => openTitle(item)}
+      playable={item.item_kind !== "series"}
+      onPlay={item.item_kind === "series" ? undefined : () => play(item)}
       testid={`media-card-${item.title}`}
     />
   );
@@ -157,11 +150,11 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
                     <Badge variant="outline">★ {home.featured.rating_community.toFixed(1)}</Badge>
                   )}
                 </div>
-                <h1 className="text-2xl md:text-4xl font-bold tracking-tight">{home.featured.title}</h1>
+                <h2 className="text-2xl md:text-4xl font-bold tracking-tight">{home.featured.title}</h2>
                 {home.featured.overview && (
                   <p className="text-sm text-zinc-300 line-clamp-2 md:line-clamp-3">{home.featured.overview}</p>
                 )}
-                <div className="pt-1">
+                <div className="flex flex-wrap gap-2 pt-1">
                   <Button
                     size="lg"
                     onClick={() =>
@@ -172,6 +165,11 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
                     <Play className="h-4 w-4 fill-current" />
                     {home.featured.item_kind === "series" ? "Episodes" : "Play"}
                   </Button>
+                  {home.featured.item_kind !== "series" && (
+                    <Button size="lg" variant="secondary" onClick={() => openTitle(home.featured!)} data-testid="hero-info-btn">
+                      <Info className="h-4 w-4" /> Details
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -180,14 +178,14 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
           )}
 
           {home && home.continue_watching.length > 0 && (
-            <Row title="Continue watching">{home.continue_watching.map((item) => card(item, () => play(item)))}</Row>
+            <Row title="Continue watching">{home.continue_watching.map(card)}</Row>
           )}
-          {movies.length > 0 && <Row title="Movies">{movies.map((item) => card(item, () => play(item)))}</Row>}
+          {movies.length > 0 && <Row title="Movies">{movies.map(card)}</Row>}
           {hasCollections && collections}
-          {series.length > 0 && <Row title="Shows">{series.map((item) => card(item, () => openSeries(item)))}</Row>}
+          {series.length > 0 && <Row title="Shows">{series.map(card)}</Row>}
           {videoPodcasts.length > 0 && (
             <Row title="Podcasts" testid="watch-video-podcasts-section">
-              {videoPodcasts.map((item) => card(item, () => play(item)))}
+              {videoPodcasts.map(card)}
             </Row>
           )}
         </>
@@ -195,7 +193,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
       {section === "movies" && (
         <>
-          {home && (movies.length > 0 ? <Grid>{movies.map((item) => card(item, () => play(item)))}</Grid> : <EmptyState icon={Clapperboard} title="No movies" />)}
+          {home && (movies.length > 0 ? <Grid>{movies.map(card)}</Grid> : <EmptyState icon={Clapperboard} title="No movies" />)}
           {(hasCollections || movies.length > 0) && collections}
         </>
       )}
@@ -203,7 +201,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {section === "shows" &&
         home &&
         (series.length > 0 ? (
-          <Grid>{series.map((item) => card(item, () => openSeries(item)))}</Grid>
+          <Grid>{series.map(card)}</Grid>
         ) : (
           <EmptyState icon={Tv} title="No shows" />
         ))}
@@ -211,66 +209,11 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {section === "podcasts" &&
         home &&
         (videoPodcasts.length > 0 ? (
-          <Grid testid="watch-video-podcasts-section">{videoPodcasts.map((item) => card(item, () => play(item)))}</Grid>
+          <Grid testid="watch-video-podcasts-section">{videoPodcasts.map(card)}</Grid>
         ) : (
           <EmptyState icon={Mic} title="No video podcasts" />
         ))}
 
-      {selectedSeries && (
-        <Dialog open size="lg" onClose={() => setSelectedSeries(null)} title={selectedSeries.title} bodyClassName="space-y-3" data-testid="series-dialog">
-            {selectedSeries.overview && <p className="text-sm text-muted-foreground line-clamp-3">{selectedSeries.overview}</p>}
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {seasonsQuery.data?.map((season) => (
-                <Button
-                  key={season.id}
-                  size="sm"
-                  variant={effectiveSeasonId === season.id ? "default" : "outline"}
-                  onClick={() => setSelectedSeasonId(season.id)}
-                  data-testid={`season-tab-${season.title}`}
-                >
-                  {season.title}
-                </Button>
-              ))}
-            </div>
-            <div className="space-y-2">
-              {episodesQuery.data?.map((ep) => (
-                <div
-                  key={ep.id}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card p-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="secondary">
-                        S{String(ep.season_number ?? 1).padStart(2, "0")}E
-                        {String(ep.episode_number ?? 1).padStart(2, "0")}
-                      </Badge>
-                      <span className="font-medium text-sm truncate">{ep.title}</span>
-                    </div>
-                    {ep.overview && (
-                      <p className="text-xs text-muted-foreground line-clamp-2 mt-1">
-                        {ep.overview}
-                      </p>
-                    )}
-                  </div>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setSelectedSeries(null);
-                      onPlayItem({
-                        id: ep.id,
-                        title: `${selectedSeries.title} - ${ep.title}`,
-                        startPositionMs: ep.progress?.position_ms,
-                      });
-                    }}
-                    data-testid={`play-episode-S${String(ep.season_number ?? 1).padStart(2, "0")}E${String(ep.episode_number ?? 1).padStart(2, "0")}`}
-                  >
-                    <Play className="h-3.5 w-3.5 fill-current" /> Play
-                  </Button>
-                </div>
-              ))}
-            </div>
-        </Dialog>
-      )}
     </div>
   );
 }

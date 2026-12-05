@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Baby, ChevronDown, Lock, Settings2, UserRound } from "lucide-react";
+import { Baby, Lock, LogOut, Settings2, UserRound } from "lucide-react";
 import type { ProfileDto } from "@prism/api-client";
 import { Badge, Button, Menu, MenuItem, MenuSeparator, errorText } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
@@ -14,10 +14,16 @@ interface ProfileSwitcherProps {
   displayName: string;
   /** Called after the active profile changed (the app resets its view). */
   onSwitched: () => void;
+  onSignOut: () => void;
+  /** Which edge of the button the menu lines up with. */
+  align?: "start" | "end";
 }
 
-/** Header profile switcher: main profile + kids/parental sub-profiles, PIN / password gates. */
-export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProps) {
+/**
+ * The account button: a plain user icon whose menu switches between the main profile and
+ * kids/parental sub-profiles (PIN / password gates), manages profiles, and signs out.
+ */
+export function ProfileSwitcher({ displayName, onSwitched, onSignOut, align = "end" }: ProfileSwitcherProps) {
   const qc = useQueryClient();
   const profilesQuery = useProfiles();
   const [manage, setManage] = useState(false);
@@ -57,21 +63,21 @@ export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProp
   return (
     <>
       <Menu
-        align="end"
+        align={align}
         width={256}
         data-testid="profile-menu"
         trigger={(props) => (
           <Button
             {...props}
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="icon"
+            className="size-10"
+            title={active?.name ?? displayName}
             data-testid="profile-switcher-btn"
             data-active-profile={active?.name ?? "main"}
             aria-label={`Profile: ${active?.name ?? displayName}`}
           >
-            {active?.is_kids ? <Baby className="h-4 w-4" /> : <UserRound className="h-4 w-4" />}
-            <span className="hidden max-w-[9rem] truncate sm:inline">{active?.name ?? displayName}</span>
-            <ChevronDown className="hidden h-3.5 w-3.5 sm:block" />
+            {active?.is_kids ? <Baby className="size-5" /> : <UserRound className="size-5" />}
           </Button>
         )}
       >
@@ -103,6 +109,10 @@ export function ProfileSwitcher({ displayName, onSwitched }: ProfileSwitcherProp
             </MenuItem>
           </>
         )}
+        <MenuSeparator />
+        <MenuItem icon={LogOut} onSelect={onSignOut} data-testid="sign-out-btn">
+          Sign out
+        </MenuItem>
       </Menu>
 
       <UnlockDialog

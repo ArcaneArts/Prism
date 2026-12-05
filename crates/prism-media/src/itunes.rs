@@ -4,7 +4,7 @@
 use prism_core::Result;
 use serde::Deserialize;
 
-use crate::metadata_match::RecordingCandidate;
+use crate::metadata_match::{split_genres, RecordingCandidate};
 use crate::web;
 
 pub const DEFAULT_ITUNES_BASE: &str = "https://itunes.apple.com";
@@ -45,6 +45,8 @@ struct Song {
     track_time_millis: Option<i64>,
     #[serde(default)]
     track_number: Option<i32>,
+    #[serde(default)]
+    primary_genre_name: Option<String>,
 }
 
 impl ITunesClient {
@@ -115,6 +117,11 @@ fn to_candidate(s: Song) -> Option<RecordingCandidate> {
         track_number: s.track_number,
         year: web::year_of(s.release_date.as_deref()),
         score: 100,
+        genres: s
+            .primary_genre_name
+            .as_deref()
+            .map(split_genres)
+            .unwrap_or_default(),
     })
 }
 

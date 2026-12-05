@@ -31,7 +31,7 @@ export function EmptyState({
   testid?: string;
 }) {
   return (
-    <div className={cn("flex flex-col items-center gap-3 rounded-2xl border border-dashed border-border px-6 py-14 text-center", className)} data-testid={testid}>
+    <div className={cn("flex flex-col items-center gap-3 px-6 py-14 text-center", className)} data-testid={testid}>
       <div className="rounded-2xl bg-tint-500/10 p-4 text-tint-300 ring-1 ring-tint-500/20">
         <Icon className="h-8 w-8" />
       </div>

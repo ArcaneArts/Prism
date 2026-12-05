@@ -47,6 +47,13 @@ export interface PosterCardProps {
   corner?: React.ReactNode;
   /** Shows the play bubble on hover. */
   playable?: boolean;
+  /**
+   * Makes the play bubble its own button: the card opens a page (`onClick`) and the bubble plays.
+   * Without it the bubble only marks a card whose click plays.
+   */
+  onPlay?: () => void;
+  /** Accessible name of the separate play button. */
+  playLabel?: string;
   className?: string;
   testid?: string;
   /** Extra `data-*` attributes on the card's button, e.g. `{ count: 3 }` → `data-count="3"`. */
@@ -54,6 +61,7 @@ export interface PosterCardProps {
 }
 
 const EASE_OUT = "ease-[cubic-bezier(0.2,0.9,0.3,1)]";
+const BUBBLE = "flex h-11 w-11 translate-y-2 items-center justify-center rounded-full bg-[var(--card-accent,var(--accent))] text-[color:var(--card-accent-on,var(--accent-on))] shadow-xl transition duration-300 group-hover:translate-y-0 group-focus-within:translate-y-0";
 const FG_75 = "text-[color-mix(in_oklab,var(--color-foreground)_75%,transparent)]";
 
 function ProgressBar({ pct, className, track }: { pct: number; className?: string; track: string }) {
@@ -117,6 +125,8 @@ export function PosterCard({
   badge,
   corner,
   playable = true,
+  onPlay,
+  playLabel,
   className,
   testid,
   dataset,
@@ -162,11 +172,9 @@ export function PosterCard({
           ) : (
             <ArtPlaceholder seed={title} icon={placeholderIcon} />
           )}
-          {playable && onClick && (
+          {playable && (onClick || onPlay) && (
             <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-within:opacity-100">
-              <span className="flex h-11 w-11 translate-y-2 items-center justify-center rounded-full bg-[var(--card-accent,var(--accent))] text-[color:var(--card-accent-on,var(--accent-on))] shadow-xl transition-transform duration-300 group-hover:translate-y-0 group-focus-within:translate-y-0">
-                <Play className="ml-0.5 h-5 w-5 fill-current" />
-              </span>
+              {!onPlay && <span className={BUBBLE}><Play className="ml-0.5 h-5 w-5 fill-current" /></span>}
             </div>
           )}
             <div className="absolute inset-x-0 bottom-0">
@@ -183,6 +191,15 @@ export function PosterCard({
             </div>
         </div>
       </button>
+      {playable && onPlay && (
+        // Touch screens have no hover to reveal it, so there a tap anywhere opens the page.
+        <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-center transition duration-300 group-hover:-translate-y-1 [@media(hover:none)]:hidden" style={{ aspectRatio: shape === "poster" ? "2 / 3" : shape === "wide" ? "16 / 9" : "1 / 1" }}>
+          <button type="button" aria-label={playLabel ?? `Play ${title}`} onClick={onPlay} data-testid={testid ? `${testid}-play` : undefined}
+            className={cn(BUBBLE, "pointer-events-auto opacity-0 outline-none hover:scale-105 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-white group-hover:opacity-100 group-focus-within:opacity-100")}>
+            <Play className="ml-0.5 h-5 w-5 fill-current" />
+          </button>
+        </div>
+      )}
       {badge && <div className="pointer-events-none absolute left-2 top-2">{badge}</div>}
       {corner && <div className="absolute right-2 top-2">{corner}</div>}
     </div>

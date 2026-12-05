@@ -215,6 +215,10 @@ pub(crate) fn candidate_from_suggestion(
         cover_url: text("cover_url"),
         year: req.year,
         score: 100,
+        genres: payload
+            .get("genres")
+            .and_then(|g| serde_json::from_value(g.clone()).ok())
+            .unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -411,6 +415,20 @@ async fn finish(
     .execute(pool)
     .await
     .map_err(|e| PrismError::Database(format!("mark matched file ready: {e}")))?;
+    // The catalog's genres file the track and its album under Listen > Genres.
+    if !c.genres.is_empty() {
+        crate::identifier::attach_genres(state, item_id, &c.genres).await?;
+        let album: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_id FROM media_items WHERE id = $1")
+                .bind(item_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| PrismError::Database(format!("track album: {e}")))?
+                .flatten();
+        if let Some(album) = album {
+            crate::identifier::attach_genres(state, album, &c.genres).await?;
+        }
+    }
     tracing::info!(%item_id, provider = %c.provider, title = %c.title, artist = %c.artist_credit,
         album = ?c.release_title, "track matched online");
     Ok(())
@@ -556,6 +574,7 @@ async fn suggest_recording(
             "album": c.release_title,
             "release_id": c.release_id,
             "cover_url": c.cover_url,
+            "genres": c.genres,
             "identify": identify,
         }),
     )
