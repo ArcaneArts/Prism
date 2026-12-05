@@ -6,6 +6,7 @@ import { ActivitySection, PendingSection, UploadSection } from "../import";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { artUrl } from "../detail/parts";
+import { openMyProfile } from "../../lib/detailStore";
 import { useProfiles } from "../../lib/queries";
 import { prismClient, useAuthStore } from "../../lib/store";
 
@@ -28,6 +29,7 @@ function GeneralSettings({ user }: { user: UserDto }) {
           leading={<ProfileAvatar name={user.display_name} {...look} size="lg" />}
           title={user.display_name}
           detail={`@${user.username} · ${role(user)}`}
+          onClick={openMyProfile}
           data-testid="settings-account"
           trailing={
             activeId === null && (

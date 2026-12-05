@@ -59,6 +59,8 @@ export const queryKeys = {
     ["identify-suggestions", sourceObjectId] as const,
 
   profiles: () => ["profiles"] as const,
+  mySessions: () => ["me-sessions"] as const,
+  myActivity: () => ["me-activity"] as const,
   restrictions: () => ["restrictions"] as const,
   featureSettings: () => ["feature-settings"] as const,
   desktopStatus: () => ["desktop-status"] as const,
@@ -69,6 +71,9 @@ export const queryKeys = {
     providers: () => ["admin-providers"] as const,
     relay: () => ["admin-relay"] as const,
     users: () => ["admin-users"] as const,
+    /** Under `users()`, so refreshing the list refreshes every user page too. */
+    user: (id: string) => ["admin-users", id] as const,
+    userPart: (id: string, part: "sessions" | "profiles" | "activity" | "permissions") => ["admin-users", id, part] as const,
     libraryStats: () => ["admin-library-stats"] as const,
     jobs: () => ["admin-jobs"] as const,
     activity: (libraryId?: string) => ["admin-activity", libraryId ?? "all"] as const,
@@ -487,11 +492,45 @@ export function useLibraryStats(pollMs: number | false = false) {
   });
 }
 
+/** Everyone, with when they were last seen and what they're playing (refreshed every 30 s). */
 export function useUsers() {
   return useQuery({
     queryKey: queryKeys.admin.users(),
     queryFn: () => prismClient.listUsers(),
+    refetchInterval: 30_000,
   });
+}
+
+export function useUser(id: string) {
+  return useQuery({
+    queryKey: queryKeys.admin.user(id),
+    queryFn: () => prismClient.getUser(id),
+    refetchInterval: 30_000,
+  });
+}
+
+export function useUserSessions(id: string) {
+  return useQuery({ queryKey: queryKeys.admin.userPart(id, "sessions"), queryFn: () => prismClient.listUserSessions(id) });
+}
+
+export function useUserProfiles(id: string) {
+  return useQuery({ queryKey: queryKeys.admin.userPart(id, "profiles"), queryFn: () => prismClient.listUserProfiles(id) });
+}
+
+export function useUserActivity(id: string) {
+  return useQuery({ queryKey: queryKeys.admin.userPart(id, "activity"), queryFn: () => prismClient.getUserActivity(id) });
+}
+
+export function useUserPermissions(id: string) {
+  return useQuery({ queryKey: queryKeys.admin.userPart(id, "permissions"), queryFn: () => prismClient.getUserPermissions(id) });
+}
+
+export function useMySessions() {
+  return useQuery({ queryKey: queryKeys.mySessions(), queryFn: () => prismClient.listMySessions() });
+}
+
+export function useMyActivity() {
+  return useQuery({ queryKey: queryKeys.myActivity(), queryFn: () => prismClient.getMyActivity() });
 }
 
 export function useFeatureSettings() {

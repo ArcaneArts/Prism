@@ -704,8 +704,10 @@ def main():
 
             def open_movie(pg, title):
                 go(pg, "watch", "home")
-                pg.get_by_test_id(f"media-card-{title}").wait_for(timeout=10_000)
-                pg.get_by_test_id(f"media-card-{title}").click(position={"x": 12, "y": 12})
+                # It can sit in Continue watching too; either card opens the same page.
+                card = pg.get_by_test_id(f"media-card-{title}").first
+                card.wait_for(timeout=10_000)
+                card.click(position={"x": 12, "y": 12})
                 pg.get_by_test_id("detail-play-btn").click()
                 pg.get_by_test_id("video-player-modal").wait_for(timeout=8000)
 
@@ -1413,6 +1415,72 @@ def main():
             alice.get_by_test_id("nav-admin").wait_for(timeout=5000)
             alice.keyboard.press("Escape")
             print("[ok] Back to the main profile only with the account password; restricted titles visible again")
+
+            # ---- User management: the users list, a user's page, and your own profile ------------
+            def can_login(username, password):
+                body = json.dumps({"username": username, "password": password, "device_id": "e2e-check",
+                                   "device_name": "E2E check", "platform": "web"}).encode()
+                req = urllib.request.Request(f"{base_url}/api/v1/auth/login", data=body,
+                                             headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    urllib.request.urlopen(req, timeout=15)
+                    return True
+                except urllib.error.HTTPError:
+                    return False
+
+            bob_id = next(u["id"] for u in api("GET", "/api/v1/admin/users") if u["username"] == "bob")
+            bob_api = lambda part="": api("GET", f"/api/v1/admin/users/{bob_id}{part}")
+            go(alice, "admin", "users")
+            bob_row = alice.get_by_test_id("user-row-bob")
+            bob_row.wait_for(timeout=10_000)
+            presence = bob_row.get_by_test_id("presence-bob")
+            assert presence.inner_text().strip(), "no presence on Bob's row"
+            bob_row.click()
+            alice.get_by_test_id("user-page").wait_for(timeout=10_000)
+            access = alice.get_by_test_id("user-library-access-Party Library")
+            access.wait_for(timeout=10_000)
+            assert access.input_value() == "view", access.input_value()
+            access.select_option("download")
+            wait_until(lambda: bob_api("/permissions")[0]["can_download"], 10, "download permission saved")
+            alice.get_by_test_id("user-bitrate").select_option("4000000")
+            wait_until(lambda: bob_api()["max_bitrate_bps"] == 4_000_000, 10, "bitrate cap saved")
+            alice.get_by_test_id("user-bitrate").select_option("")
+            wait_until(lambda: bob_api()["max_bitrate_bps"] is None, 10, "bitrate cap cleared")
+            alice.get_by_test_id("devices").locator('[data-testid^="device-sign-out-"]').first.wait_for(timeout=10_000)
+            assert len(bob_api("/sessions")) >= 1
+            # Disabling signs Bob out everywhere; enabling lets him back in.
+            alice.get_by_test_id("user-enabled-switch").uncheck()
+            wait_until(lambda: bob_api()["is_disabled"], 10, "Bob disabled")
+            assert bob_api("/sessions") == [] and not can_login("bob", "prism-p3-pass-123")
+            alice.get_by_test_id("devices").get_by_text("Not signed in anywhere").wait_for(timeout=10_000)
+            alice.get_by_test_id("user-enabled-switch").check()
+            wait_until(lambda: not bob_api()["is_disabled"], 10, "Bob enabled")
+            assert alice.get_by_test_id("user-delete").count() == 1, "a member can be deleted"
+            alice.get_by_test_id("user-password").click()
+            alice.get_by_test_id("password-new").fill("bob-reset-pass-1")
+            alice.get_by_test_id("password-save").click()
+            alice.get_by_test_id("password-dialog").wait_for(state="detached", timeout=10_000)
+            assert can_login("bob", "bob-reset-pass-1") and not can_login("bob", "prism-p3-pass-123")
+            print("[ok] User page: library access, bitrate cap set and cleared, disable signs out, password reset")
+
+            alice.get_by_test_id("profile-switcher-btn").click()
+            alice.get_by_test_id("open-profile-btn").click()
+            alice.get_by_test_id("my-profile-page").wait_for(timeout=10_000)
+            mine = api("GET", "/api/v1/me/activity")
+            shown = alice.get_by_test_id("stat-plays").locator("div").first
+            wait_until(lambda: shown.inner_text().replace(",", "") == str(mine["stats"]["plays"]), 10, "my plays shown")
+            assert mine["stats"]["plays"] > 0 and mine["history"], mine["stats"]
+            first = mine["history"][0]["item"]["title"]
+            alice.get_by_test_id(f"activity-{first}").first.wait_for(timeout=10_000)
+            alice.get_by_test_id("devices").get_by_text("This device").wait_for(timeout=10_000)
+            alice.get_by_test_id("my-profile-password").click()
+            alice.get_by_test_id("password-current").fill("not-my-password")
+            alice.get_by_test_id("password-new").fill("another-pass-123")
+            alice.get_by_test_id("password-save").click()
+            alice.get_by_test_id("password-error").wait_for(timeout=10_000)
+            alice.get_by_test_id("password-dialog").get_by_role("button", name="Cancel").click()
+            print(f"[ok] My profile: {mine['stats']['plays']} plays in 30 days, latest '{first}', this device listed, "
+                  "wrong current password refused")
 
             # ---- G. Opt-in fingerprint identification (AcoustID + keyframe hashes) ---------------
             fp_files, wav = make_fingerprint_fixtures(media_dir, tmp_dir)

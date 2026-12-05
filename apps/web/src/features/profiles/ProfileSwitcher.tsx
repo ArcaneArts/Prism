@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronsUpDown, Lock, LogOut, Settings, Users } from "lucide-react";
+import { ChevronsUpDown, Lock, LogOut, Settings, UserRound, Users } from "lucide-react";
 import type { ProfileDto, UserDto } from "@prism/api-client";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
+import { openMyProfile } from "../../lib/detailStore";
 import { queryKeys, useProfiles } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { artUrl } from "../detail/parts";
@@ -154,6 +155,9 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, v
         )}
 
         <MenuSeparator />
+        <MenuItem icon={UserRound} onSelect={openMyProfile} data-testid="open-profile-btn">
+          Profile
+        </MenuItem>
         <MenuItem icon={Settings} onSelect={onOpenSettings} data-testid="open-settings-btn">
           Settings
         </MenuItem>

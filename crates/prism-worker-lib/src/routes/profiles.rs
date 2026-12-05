@@ -67,10 +67,7 @@ async fn owned_profile(
     auth: &AuthUser,
     id: Uuid,
 ) -> AppResult<UserProfileRow> {
-    profiles_repo::get_profile(state.db.pool(), id)
-        .await?
-        .filter(|p| p.user_id == auth.user.id)
-        .ok_or_else(|| PrismError::NotFound("profile not found".into()).into())
+    profile_of(state, auth.user.id, id).await
 }
 
 fn validate(req: &UpsertProfileRequest) -> AppResult<()> {
@@ -145,10 +142,9 @@ pub async fn list_profiles(
     auth: AuthUser,
 ) -> AppResult<Json<ProfileListResponse>> {
     let active = auth.active_profile_id(&state).await?;
-    let rows = profiles_repo::list_profiles(state.db.pool(), auth.user.id).await?;
     Ok(Json(ProfileListResponse {
         active_profile_id: active,
-        profiles: rows.iter().map(to_dto).collect(),
+        profiles: list_for(&state, auth.user.id).await?,
     }))
 }
 
@@ -158,20 +154,10 @@ pub async fn create_profile(
     Json(req): Json<UpsertProfileRequest>,
 ) -> AppResult<(StatusCode, Json<ProfileDto>)> {
     require_main_profile(&state, &auth).await?;
-    validate(&req)?;
-    let pin_hash = match req.pin.as_deref().filter(|p| !p.is_empty()) {
-        Some(pin) => Some(hash_pin(pin)?),
-        None => None,
-    };
-    let row = profiles_repo::create_profile(
-        state.db.pool(),
-        auth.user.id,
-        &input(&req),
-        pin_hash.as_deref(),
-    )
-    .await
-    .map_err(map_conflict)?;
-    Ok((StatusCode::CREATED, Json(to_dto(&row))))
+    Ok((
+        StatusCode::CREATED,
+        Json(create_for(&state, auth.user.id, &req).await?),
+    ))
 }
 
 pub async fn update_profile(
@@ -181,10 +167,62 @@ pub async fn update_profile(
     Json(req): Json<UpsertProfileRequest>,
 ) -> AppResult<Json<ProfileDto>> {
     require_main_profile(&state, &auth).await?;
-    owned_profile(&state, &auth, profile_id).await?;
-    validate(&req)?;
+    Ok(Json(
+        update_for(&state, auth.user.id, profile_id, &req).await?,
+    ))
+}
+
+pub async fn delete_profile(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(profile_id): Path<Uuid>,
+) -> AppResult<StatusCode> {
+    require_main_profile(&state, &auth).await?;
+    delete_for(&state, auth.user.id, profile_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A profile of `user_id`'s, or 404 (never another account's).
+async fn profile_of(state: &WorkerState, user_id: Uuid, id: Uuid) -> AppResult<UserProfileRow> {
+    profiles_repo::get_profile(state.db.pool(), id)
+        .await?
+        .filter(|p| p.user_id == user_id)
+        .ok_or_else(|| PrismError::NotFound("profile not found".into()).into())
+}
+
+/// `user_id`'s sub-profiles (for the account itself, or an admin managing it).
+pub(crate) async fn list_for(state: &WorkerState, user_id: Uuid) -> AppResult<Vec<ProfileDto>> {
+    let rows = profiles_repo::list_profiles(state.db.pool(), user_id).await?;
+    Ok(rows.iter().map(to_dto).collect())
+}
+
+pub(crate) async fn create_for(
+    state: &WorkerState,
+    user_id: Uuid,
+    req: &UpsertProfileRequest,
+) -> AppResult<ProfileDto> {
+    validate(req)?;
+    let pin_hash = match req.pin.as_deref().filter(|p| !p.is_empty()) {
+        Some(pin) => Some(hash_pin(pin)?),
+        None => None,
+    };
+    let row =
+        profiles_repo::create_profile(state.db.pool(), user_id, &input(req), pin_hash.as_deref())
+            .await
+            .map_err(map_conflict)?;
+    Ok(to_dto(&row))
+}
+
+pub(crate) async fn update_for(
+    state: &WorkerState,
+    user_id: Uuid,
+    profile_id: Uuid,
+    req: &UpsertProfileRequest,
+) -> AppResult<ProfileDto> {
+    profile_of(state, user_id, profile_id).await?;
+    validate(req)?;
     let pool = state.db.pool();
-    profiles_repo::update_profile(pool, profile_id, &input(&req))
+    profiles_repo::update_profile(pool, profile_id, &input(req))
         .await
         .map_err(map_conflict)?;
     match req.pin.as_deref() {
@@ -194,20 +232,17 @@ pub async fn update_profile(
         }
         None => {}
     }
-    Ok(Json(to_dto(
-        &owned_profile(&state, &auth, profile_id).await?,
-    )))
+    Ok(to_dto(&profile_of(state, user_id, profile_id).await?))
 }
 
-pub async fn delete_profile(
-    State(state): State<WorkerState>,
-    auth: AuthUser,
-    Path(profile_id): Path<Uuid>,
-) -> AppResult<StatusCode> {
-    require_main_profile(&state, &auth).await?;
-    owned_profile(&state, &auth, profile_id).await?;
+pub(crate) async fn delete_for(
+    state: &WorkerState,
+    user_id: Uuid,
+    profile_id: Uuid,
+) -> AppResult<()> {
+    profile_of(state, user_id, profile_id).await?;
     profiles_repo::delete_profile(state.db.pool(), profile_id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Switches this session family (all its refreshed tokens) to a profile.

@@ -211,6 +211,16 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::playlists::get_item_loudness),
         )
         .route("/api/v1/me/history", get(routes::playlists::list_history))
+        .route("/api/v1/me/sessions", get(routes::users::my_sessions))
+        .route(
+            "/api/v1/me/sessions/{session_id}",
+            delete(routes::users::revoke_my_session),
+        )
+        .route(
+            "/api/v1/me/password",
+            post(routes::users::change_my_password),
+        )
+        .route("/api/v1/me/activity", get(routes::users::my_activity))
         .route(
             "/api/v1/me/stats/listening",
             get(routes::playlists::listening_stats),
@@ -415,7 +425,29 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route(
             "/api/v1/admin/users/{user_id}",
-            patch(routes::admin::update_user).delete(routes::admin::delete_user),
+            get(routes::users::get_user)
+                .patch(routes::admin::update_user)
+                .delete(routes::admin::delete_user),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/sessions",
+            get(routes::users::user_sessions).delete(routes::users::revoke_all_user_sessions),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/sessions/{session_id}",
+            delete(routes::users::revoke_user_session),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/profiles",
+            get(routes::users::user_profiles).post(routes::users::create_user_profile),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/profiles/{profile_id}",
+            put(routes::users::update_user_profile).delete(routes::users::delete_user_profile),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/activity",
+            get(routes::users::user_activity),
         )
         .route(
             "/api/v1/admin/users/{user_id}/appearance",

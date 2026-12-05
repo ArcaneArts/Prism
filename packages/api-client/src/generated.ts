@@ -265,6 +265,11 @@ export interface components {
             entries: components["schemas"]["BrowseEntryDto"][];
             prefix: string;
         };
+        /** @description `POST /api/v1/me/password`. Signs out every other device. */
+        ChangePasswordRequest: {
+            current_password: string;
+            new_password: string;
+        };
         ChapterDto: {
             /** Format: int32 */
             chapter_index: number;
@@ -1242,6 +1247,26 @@ export interface components {
             version: string;
             worker_id: string;
         };
+        /** @description One signed-in device: a refresh-token family, however often it has refreshed. */
+        SessionDto: {
+            /** @description The device making this request. */
+            current: boolean;
+            device_id: string;
+            device_name: string;
+            /**
+             * Format: uuid
+             * @description The session family; revoking it signs that device out.
+             */
+            id: string;
+            ip_addr?: string | null;
+            /** Format: date-time */
+            last_seen_at: string;
+            platform: string;
+            /** @description The sub-profile the device is using, if not the main one. */
+            profile_name?: string | null;
+            /** Format: date-time */
+            signed_in_at: string;
+        };
         SetCollaboratorRequest: {
             can_edit: boolean;
             /** @description Username (case-insensitive) of another user on this worker. */
@@ -1439,12 +1464,18 @@ export interface components {
             cloud_download_enabled?: boolean | null;
         };
         UpdateUserRequest: {
+            /** @description Absent stays; `null` removes the limit. */
             content_rating_limit?: string | null;
             display_name?: string | null;
             is_admin?: boolean | null;
+            /** @description Disabling also signs the user out everywhere. */
             is_disabled?: boolean | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Absent stays; `null` removes the cap.
+             */
             max_bitrate_bps?: number | null;
+            /** @description A new password; every device the user is signed in on is signed out. */
             password?: string | null;
         };
         UploadSessionResponse: {
@@ -1491,6 +1522,11 @@ export interface components {
             /** Format: int32 */
             target: number;
         };
+        /** @description A user's recent plays and their totals. */
+        UserActivityResponse: {
+            history: components["schemas"]["PlayHistoryEntryDto"][];
+            stats: components["schemas"]["UserStatsDto"];
+        };
         UserDto: {
             /**
              * Format: uuid
@@ -1508,9 +1544,15 @@ export interface components {
             is_admin: boolean;
             is_disabled: boolean;
             is_owner: boolean;
+            /**
+             * Format: date-time
+             * @description When any of the user's devices last talked to the server (admin user lists only).
+             */
+            last_seen_at?: string | null;
             /** Format: int64 */
             max_bitrate_bps?: number | null;
             username: string;
+            watching?: null | components["schemas"]["UserWatchingDto"];
         };
         UserLibraryPermissionDto: {
             access_level: components["schemas"]["LibraryAccessLevel"];
@@ -1518,6 +1560,44 @@ export interface components {
             can_download: boolean;
             /** Format: uuid */
             library_id: string;
+        };
+        /** @description Totals over the last 30 days. */
+        UserStatsDto: {
+            /**
+             * Format: int64
+             * @description Titles played to the end.
+             */
+            finished: number;
+            /** Format: date-time */
+            last_played_at?: string | null;
+            /**
+             * Format: int64
+             * @description Music, audiobooks and podcasts.
+             */
+            listen_ms: number;
+            /** Format: int64 */
+            pages_read: number;
+            /** Format: int64 */
+            plays: number;
+            /** Format: date-time */
+            since: string;
+            /**
+             * Format: int64
+             * @description Movies, episodes and other video.
+             */
+            watch_ms: number;
+        };
+        /** @description The title a user is playing right now. */
+        UserWatchingDto: {
+            /**
+             * Format: date-time
+             * @description The last progress heartbeat.
+             */
+            at: string;
+            /** Format: uuid */
+            item_id: string;
+            item_kind: string;
+            title: string;
         };
         /**
          * @description What a waiting job is waiting on.

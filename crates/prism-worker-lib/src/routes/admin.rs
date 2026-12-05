@@ -402,7 +402,8 @@ pub async fn list_users(
     _admin: AdminUser,
 ) -> AppResult<Json<Vec<UserDto>>> {
     let rows = users_repo::list_users(state.db.pool()).await?;
-    Ok(Json(rows.iter().map(user_row_to_dto).collect()))
+    let presence = crate::routes::users::Presence::load(&state).await?;
+    Ok(Json(rows.iter().map(|u| presence.dto(u)).collect()))
 }
 
 pub async fn create_user(
@@ -410,6 +411,7 @@ pub async fn create_user(
     _admin: AdminUser,
     Json(req): Json<CreateUserRequest>,
 ) -> AppResult<(StatusCode, Json<UserDto>)> {
+    check_limits(req.max_bitrate_bps, req.content_rating_limit.as_deref())?;
     let pw_hash = hash_password(&req.password)?;
     let user = users_repo::create_user(
         state.db.pool(),
@@ -425,35 +427,87 @@ pub async fn create_user(
     Ok((StatusCode::CREATED, Json(user_row_to_dto(&user))))
 }
 
+/// A bitrate cap of at least 64 kbps and a content rating the server knows.
+fn check_limits(bitrate: Option<i64>, rating: Option<&str>) -> AppResult<()> {
+    if bitrate.is_some_and(|b| b < 64_000) {
+        return Err(PrismError::BadRequest("bitrate cap must be at least 64 kbps".into()).into());
+    }
+    if let Some(r) = rating.map(str::trim).filter(|r| !r.is_empty()) {
+        if prism_core::rating::rating_rank(Some(r)) >= 1000 {
+            return Err(PrismError::BadRequest(format!("unknown content rating `{r}`")).into());
+        }
+    }
+    Ok(())
+}
+
+/// Changes a user's role, status, password or limits. The owner can't be demoted or disabled,
+/// and neither can the admin making the change. Disabling the user or setting a new password
+/// signs them out everywhere.
 pub async fn update_user(
     State(state): State<WorkerState>,
-    _admin: AdminUser,
+    admin: AdminUser,
     Path(user_id): Path<Uuid>,
     Json(req): Json<UpdateUserRequest>,
 ) -> AppResult<Json<UserDto>> {
+    let pool = state.db.pool();
+    let target = users_repo::get_user_by_id(pool, user_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("user not found".into()))?;
+    let demote = req.is_admin == Some(false);
+    let disable = req.is_disabled == Some(true);
+    if target.is_owner && (demote || disable) {
+        return Err(PrismError::Forbidden("the owner can't be demoted or disabled".into()).into());
+    }
+    if user_id == admin.0.user.id && (demote || disable) {
+        return Err(PrismError::Forbidden("you can't demote or disable yourself".into()).into());
+    }
+    check_limits(
+        req.max_bitrate_bps.flatten(),
+        req.content_rating_limit.as_ref().and_then(|r| r.as_deref()),
+    )?;
     let pw_hash = match req.password.as_deref() {
-        Some(p) if !p.is_empty() => Some(hash_password(p)?),
+        Some(p) if !p.is_empty() => {
+            crate::routes::users::check_new_password(p)?;
+            Some(hash_password(p)?)
+        }
         _ => None,
     };
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let rating = req
+        .content_rating_limit
+        .as_ref()
+        .map(|r| r.as_deref().map(str::trim).filter(|r| !r.is_empty()));
     let updated = users_repo::update_user(
-        state.db.pool(),
+        pool,
         user_id,
-        req.display_name.as_deref(),
+        display_name,
         pw_hash.as_deref(),
         req.is_admin,
         req.is_disabled,
         req.max_bitrate_bps,
-        req.content_rating_limit.as_deref(),
+        rating,
     )
     .await?;
-    Ok(Json(user_row_to_dto(&updated)))
+    if disable || pw_hash.is_some() {
+        crate::routes::users::sign_out_everywhere(&state, user_id, &admin.0).await?;
+    }
+    let presence = crate::routes::users::Presence::load(&state).await?;
+    Ok(Json(presence.dto(&updated)))
 }
 
+/// Deletes a user and everything that is theirs. Never the owner, and never yourself.
 pub async fn delete_user(
     State(state): State<WorkerState>,
-    _admin: AdminUser,
+    admin: AdminUser,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    if user_id == admin.0.user.id {
+        return Err(PrismError::Forbidden("you can't delete yourself".into()).into());
+    }
     users_repo::delete_user(state.db.pool(), user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -129,6 +129,8 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>> {
     .map_err(|e| PrismError::Database(format!("list_users failed: {e}")))
 }
 
+/// Updates a user. `None` leaves a field as is; for the bitrate cap and rating limit,
+/// `Some(None)` removes it.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_user(
     pool: &PgPool,
@@ -137,8 +139,8 @@ pub async fn update_user(
     password_hash: Option<&str>,
     is_admin: Option<bool>,
     is_disabled: Option<bool>,
-    max_bitrate_bps: Option<i64>,
-    content_rating_limit: Option<&str>,
+    max_bitrate_bps: Option<Option<i64>>,
+    content_rating_limit: Option<Option<&str>>,
 ) -> Result<UserRow> {
     sqlx::query_as::<_, UserRow>(
         r#"
@@ -147,8 +149,8 @@ pub async fn update_user(
             password_hash = COALESCE($3, password_hash),
             is_admin = COALESCE($4, is_admin),
             is_disabled = COALESCE($5, is_disabled),
-            max_bitrate_bps = COALESCE($6, max_bitrate_bps),
-            content_rating_limit = COALESCE($7, content_rating_limit),
+            max_bitrate_bps = CASE WHEN $6 THEN $7 ELSE max_bitrate_bps END,
+            content_rating_limit = CASE WHEN $8 THEN $9 ELSE content_rating_limit END,
             updated_at = NOW()
         WHERE id = $1
         RETURNING id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
@@ -160,8 +162,10 @@ pub async fn update_user(
     .bind(password_hash)
     .bind(is_admin)
     .bind(is_disabled)
-    .bind(max_bitrate_bps)
-    .bind(content_rating_limit)
+    .bind(max_bitrate_bps.is_some())
+    .bind(max_bitrate_bps.flatten())
+    .bind(content_rating_limit.is_some())
+    .bind(content_rating_limit.flatten())
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("update_user failed: {e}")))?

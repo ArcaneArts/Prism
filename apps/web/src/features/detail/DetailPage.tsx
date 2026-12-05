@@ -3,6 +3,7 @@ import type { DetailRoute } from "../../lib/detailStore";
 import { useItemDetail } from "../../lib/queries";
 import { LibraryPage } from "../admin/libraries/LibraryPage";
 import { UserPage } from "../admin/users/UserPage";
+import { MyProfilePage } from "../account/MyProfilePage";
 import { CollectionPage } from "../watch/collections/CollectionPage";
 import { HeroSkeleton } from "./DetailHero";
 import { AlbumPage, ArtistPage, AudiobookPage, GenrePage } from "./MusicPages";
@@ -18,6 +19,7 @@ export function DetailPage({ route, onPlayVideo }: { route: DetailRoute; onPlayV
   if (route.kind === "genre") return <GenrePage name={route.name} libraryId={route.libraryId} />;
   if (route.kind === "library") return <LibraryPage id={route.id} />;
   if (route.kind === "user") return <UserPage id={route.id} />;
+  if (route.kind === "me") return <MyProfilePage />;
   if (route.kind === "collection") return <CollectionPage id={route.id} onPlayVideo={onPlayVideo} />;
   return <TitlePage id={route.id} seed={route.seed} onPlayVideo={onPlayVideo} />;
 }

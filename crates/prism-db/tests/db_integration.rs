@@ -1015,7 +1015,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         "Pink Floyd"
     );
     assert_eq!(
-        playlists::list_history(pool, f.admin, &[], 10)
+        playlists::list_history(pool, f.admin, None, &[], 10)
             .await
             .unwrap()
             .len(),

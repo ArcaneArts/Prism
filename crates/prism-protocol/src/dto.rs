@@ -82,6 +82,68 @@ pub struct UserDto {
     #[serde(default)]
     pub color: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// When any of the user's devices last talked to the server (admin user lists only).
+    #[serde(default)]
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// What the user is playing right now, from recent progress heartbeats (admin user lists only).
+    #[serde(default)]
+    pub watching: Option<UserWatchingDto>,
+}
+
+/// The title a user is playing right now.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserWatchingDto {
+    pub item_id: Uuid,
+    pub title: String,
+    pub item_kind: String,
+    /// The last progress heartbeat.
+    pub at: DateTime<Utc>,
+}
+
+/// One signed-in device: a refresh-token family, however often it has refreshed.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionDto {
+    /// The session family; revoking it signs that device out.
+    pub id: Uuid,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub ip_addr: Option<String>,
+    pub signed_in_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    /// The sub-profile the device is using, if not the main one.
+    pub profile_name: Option<String>,
+    /// The device making this request.
+    pub current: bool,
+}
+
+/// `POST /api/v1/me/password`. Signs out every other device.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Totals over the last 30 days.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UserStatsDto {
+    pub since: DateTime<Utc>,
+    pub plays: i64,
+    /// Movies, episodes and other video.
+    pub watch_ms: i64,
+    /// Music, audiobooks and podcasts.
+    pub listen_ms: i64,
+    pub pages_read: i64,
+    /// Titles played to the end.
+    pub finished: i64,
+    pub last_played_at: Option<DateTime<Utc>>,
+}
+
+/// A user's recent plays and their totals.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserActivityResponse {
+    pub stats: UserStatsDto,
+    pub history: Vec<crate::PlayHistoryEntryDto>,
 }
 
 /// A user's own name, profile picture and color (`PATCH /api/v1/me`, or an admin's
@@ -116,12 +178,24 @@ pub struct CreateUserRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateUserRequest {
+    #[serde(default)]
     pub display_name: Option<String>,
+    /// A new password; every device the user is signed in on is signed out.
+    #[serde(default)]
     pub password: Option<String>,
+    #[serde(default)]
     pub is_admin: Option<bool>,
+    /// Disabling also signs the user out everywhere.
+    #[serde(default)]
     pub is_disabled: Option<bool>,
-    pub max_bitrate_bps: Option<i64>,
-    pub content_rating_limit: Option<String>,
+    /// Absent stays; `null` removes the cap.
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<i64>, nullable)]
+    pub max_bitrate_bps: Option<Option<i64>>,
+    /// Absent stays; `null` removes the limit.
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub content_rating_limit: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

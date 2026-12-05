@@ -29,6 +29,8 @@ pub fn user_row_to_dto(u: &users_repo::UserRow) -> UserDto {
         avatar_artifact_id: u.avatar_artifact_id,
         color: u.color.clone(),
         created_at: u.created_at,
+        last_seen_at: None,
+        watching: None,
     }
 }
 

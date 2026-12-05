@@ -45,7 +45,7 @@ export function AdminTab({ section }: { section: string }) {
           <PageActions>
             <ActionButton icon={UserPlus} label="Add user" onClick={() => setDialog("user")} data-testid="admin-add-user" />
           </PageActions>
-          <UsersList libs={libs} />
+          <UsersList />
         </>
       )}
 

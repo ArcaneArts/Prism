@@ -245,3 +245,101 @@ pub async fn list_active_relay_keys(pool: &PgPool) -> Result<Vec<RelayLinkageKey
     .await
     .map_err(|e| PrismError::Database(format!("list_active_relay_keys failed: {e}")))
 }
+
+/// Whether a session can still be used, marking its device as seen (at most once a minute, so
+/// the write stays off the hot path).
+pub async fn check_and_touch_session(pool: &PgPool, session_id: Uuid) -> Result<bool> {
+    let active: Option<bool> = sqlx::query_scalar(
+        "WITH touched AS (
+             UPDATE sessions SET last_seen_at = NOW()
+             WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+               AND last_seen_at < NOW() - INTERVAL '1 minute')
+         SELECT (revoked_at IS NULL AND expires_at > NOW()) FROM sessions WHERE id = $1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("check session failed: {e}")))?;
+    Ok(active.unwrap_or(false))
+}
+
+/// The session family a session belongs to.
+pub async fn family_of(pool: &PgPool, session_id: Uuid) -> Result<Option<Uuid>> {
+    sqlx::query_scalar("SELECT family_id FROM sessions WHERE id = $1")
+        .bind(session_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("session family failed: {e}")))
+}
+
+/// One signed-in device: the newest live row of a session family.
+#[derive(Debug, Clone, FromRow)]
+pub struct DeviceSessionRow {
+    pub family_id: Uuid,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub ip_addr: Option<String>,
+    pub signed_in_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub profile_name: Option<String>,
+}
+
+/// A user's signed-in devices, most recently seen first.
+pub async fn list_devices(pool: &PgPool, user_id: Uuid) -> Result<Vec<DeviceSessionRow>> {
+    sqlx::query_as::<_, DeviceSessionRow>(
+        "SELECT s.family_id, s.device_id, s.device_name, s.platform,
+                (SELECT f.ip_addr FROM sessions f WHERE f.family_id = s.family_id AND f.ip_addr IS NOT NULL
+                 ORDER BY f.created_at DESC LIMIT 1) AS ip_addr,
+                (SELECT MIN(f.created_at) FROM sessions f WHERE f.family_id = s.family_id) AS signed_in_at,
+                s.last_seen_at, p.name AS profile_name
+         FROM sessions s LEFT JOIN user_profiles p ON p.id = s.active_profile_id
+         WHERE s.user_id = $1 AND s.revoked_at IS NULL AND s.rotated_at IS NULL AND s.expires_at > NOW()
+         ORDER BY s.last_seen_at DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list devices failed: {e}")))
+}
+
+/// Signs `user_id` out of one device. Returns false when the family isn't theirs.
+pub async fn revoke_user_family(pool: &PgPool, user_id: Uuid, family_id: Uuid) -> Result<bool> {
+    let theirs: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE family_id = $1 AND user_id = $2)",
+    )
+    .bind(family_id)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("session owner failed: {e}")))?;
+    if theirs {
+        revoke_session_family(pool, family_id).await?;
+    }
+    Ok(theirs)
+}
+
+/// Signs `user_id` out everywhere, except the `keep` family when given.
+pub async fn revoke_user_sessions(pool: &PgPool, user_id: Uuid, keep: Option<Uuid>) -> Result<()> {
+    let families: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT family_id FROM sessions
+         WHERE user_id = $1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR family_id <> $2)",
+    )
+    .bind(user_id)
+    .bind(keep)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list user sessions failed: {e}")))?;
+    for f in families {
+        revoke_session_family(pool, f).await?;
+    }
+    Ok(())
+}
+
+/// When each user's devices last talked to the server.
+pub async fn last_seen_by_user(pool: &PgPool) -> Result<Vec<(Uuid, DateTime<Utc>)>> {
+    sqlx::query_as("SELECT user_id, MAX(last_seen_at) FROM sessions GROUP BY user_id")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("last seen failed: {e}")))
+}

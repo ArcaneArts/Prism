@@ -498,23 +498,53 @@ pub async fn accumulate_play(
     }
 }
 
+/// A user's plays, newest first. With `profile`, only that sub-profile's.
 pub async fn list_history(
     pool: &PgPool,
     user_id: Uuid,
+    profile: Option<Uuid>,
     kinds: &[String],
     limit: i64,
 ) -> Result<Vec<PlayHistoryRow>> {
     sqlx::query_as::<_, PlayHistoryRow>(
         "SELECT id, user_id, profile_id, item_id, item_kind, context, started_at, ended_at, played_ms, pages_read, completed
          FROM play_history WHERE user_id = $1 AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))
+           AND ($4::uuid IS NULL OR profile_id = $4)
          ORDER BY started_at DESC LIMIT $3",
     )
     .bind(user_id)
     .bind(kinds)
     .bind(limit)
+    .bind(profile)
     .fetch_all(pool)
     .await
     .map_err(db_err("list_history"))
+}
+
+/// Plays, video and audio time, pages, finished titles and the last play since `since`;
+/// with `profile`, only that sub-profile's.
+#[allow(clippy::type_complexity)]
+pub async fn usage_since(
+    pool: &PgPool,
+    user_id: Uuid,
+    profile: Option<Uuid>,
+    since: DateTime<Utc>,
+) -> Result<(i64, i64, i64, i64, i64, Option<DateTime<Utc>>)> {
+    sqlx::query_as(
+        "SELECT COUNT(*)::BIGINT,
+                COALESCE(SUM(played_ms) FILTER (WHERE item_kind IN ('movie','episode','unclassified_video')), 0)::BIGINT,
+                COALESCE(SUM(played_ms) FILTER (WHERE item_kind IN ('track','audiobook','podcast_episode','unclassified_audio')), 0)::BIGINT,
+                COALESCE(SUM(pages_read), 0)::BIGINT,
+                COUNT(DISTINCT item_id) FILTER (WHERE completed),
+                MAX(ended_at)
+         FROM play_history WHERE user_id = $1 AND started_at >= $2 AND ($3::uuid IS NULL OR profile_id = $3)",
+    )
+    .bind(user_id)
+    .bind(since)
+    .bind(profile)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err("usage_since"))
 }
 
 /// Total played milliseconds / pages / completions since `since` for item kinds `kinds`.

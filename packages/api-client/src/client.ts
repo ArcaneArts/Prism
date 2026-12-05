@@ -8,6 +8,12 @@ export type BootstrapRequest = Schemas["BootstrapRequest"];
 export type UserDto = Schemas["UserDto"];
 export type CreateUserRequest = Schemas["CreateUserRequest"];
 export type UserLibraryPermissionDto = Schemas["UserLibraryPermissionDto"];
+export type UpdateUserRequest = Schemas["UpdateUserRequest"];
+export type UserWatchingDto = Schemas["UserWatchingDto"];
+export type SessionDto = Schemas["SessionDto"];
+export type ChangePasswordRequest = Schemas["ChangePasswordRequest"];
+export type UserStatsDto = Schemas["UserStatsDto"];
+export type UserActivityResponse = Schemas["UserActivityResponse"];
 export type SetUserPermissionsRequest = Schemas["SetUserPermissionsRequest"];
 export type LibraryDto = Schemas["LibraryDto"];
 export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
@@ -663,6 +669,70 @@ export class PrismClient {
   }
   createUser(req: CreateUserRequest): Promise<UserDto> {
     return this.request("POST", "/api/v1/admin/users", req);
+  }
+  getUser(userId: string): Promise<UserDto> {
+    return this.request("GET", `/api/v1/admin/users/${encodeURIComponent(userId)}`);
+  }
+  /**
+   * Role, status, password and limits. The owner can't be demoted or disabled, nor can you.
+   * Disabling or a new password signs the user out everywhere. `null` clears a limit.
+   */
+  updateUser(userId: string, req: Partial<UpdateUserRequest>): Promise<UserDto> {
+    return this.request("PATCH", `/api/v1/admin/users/${encodeURIComponent(userId)}`, req);
+  }
+  deleteUser(userId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/admin/users/${encodeURIComponent(userId)}`);
+  }
+  getUserPermissions(userId: string): Promise<UserLibraryPermissionDto[]> {
+    return this.request("GET", `/api/v1/admin/users/${encodeURIComponent(userId)}/permissions`);
+  }
+  listUserSessions(userId: string): Promise<SessionDto[]> {
+    return this.request("GET", `/api/v1/admin/users/${encodeURIComponent(userId)}/sessions`);
+  }
+  revokeUserSession(userId: string, sessionId: string): Promise<void> {
+    return this.request(
+      "DELETE",
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}`,
+    );
+  }
+  /** Signs the user out everywhere (your own device stays signed in). */
+  revokeAllUserSessions(userId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/admin/users/${encodeURIComponent(userId)}/sessions`);
+  }
+  listUserProfiles(userId: string): Promise<ProfileDto[]> {
+    return this.request("GET", `/api/v1/admin/users/${encodeURIComponent(userId)}/profiles`);
+  }
+  createUserProfile(userId: string, req: UpsertProfileRequest): Promise<ProfileDto> {
+    return this.request("POST", `/api/v1/admin/users/${encodeURIComponent(userId)}/profiles`, req);
+  }
+  updateUserProfile(userId: string, profileId: string, req: UpsertProfileRequest): Promise<ProfileDto> {
+    return this.request(
+      "PUT",
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/profiles/${encodeURIComponent(profileId)}`,
+      req,
+    );
+  }
+  deleteUserProfile(userId: string, profileId: string): Promise<void> {
+    return this.request(
+      "DELETE",
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/profiles/${encodeURIComponent(profileId)}`,
+    );
+  }
+  getUserActivity(userId: string): Promise<UserActivityResponse> {
+    return this.request("GET", `/api/v1/admin/users/${encodeURIComponent(userId)}/activity`);
+  }
+  listMySessions(): Promise<SessionDto[]> {
+    return this.request("GET", "/api/v1/me/sessions");
+  }
+  revokeMySession(sessionId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/me/sessions/${encodeURIComponent(sessionId)}`);
+  }
+  /** Needs the current password; signs out your other devices. */
+  changePassword(req: ChangePasswordRequest): Promise<void> {
+    return this.request("POST", "/api/v1/me/password", req);
+  }
+  getMyActivity(): Promise<UserActivityResponse> {
+    return this.request("GET", "/api/v1/me/activity");
   }
   setUserPermissions(
     userId: string,

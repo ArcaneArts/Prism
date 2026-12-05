@@ -12,18 +12,22 @@ const limits = (p: ProfileDto) =>
     .filter(Boolean)
     .join(" · ");
 
-/** Sub-profiles of the signed-in account; "Add profile" swaps in the new-profile form. */
-export function ManageProfilesDialog({ profiles, onClose }: { profiles: ProfileDto[]; onClose: () => void }) {
+/**
+ * Sub-profiles of the signed-in account, or with `userId`, of that user's (an admin managing
+ * them). "Add profile" swaps in the new-profile form.
+ */
+export function ManageProfilesDialog({ profiles, onClose, userId }: { profiles: ProfileDto[]; onClose: () => void; userId?: string }) {
   const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const refresh = () => qc.invalidateQueries({ queryKey: queryKeys.profiles() });
+  const refresh = () =>
+    qc.invalidateQueries({ queryKey: userId ? queryKeys.admin.userPart(userId, "profiles") : queryKeys.profiles() });
 
-  if (adding) return <NewProfileDialog onCreated={refresh} onBack={() => setAdding(false)} />;
+  if (adding) return <NewProfileDialog userId={userId} onCreated={refresh} onBack={() => setAdding(false)} />;
 
   const remove = async (p: ProfileDto) => {
     try {
-      await prismClient.deleteProfile(p.id);
+      await (userId ? prismClient.deleteUserProfile(userId, p.id) : prismClient.deleteProfile(p.id));
       await refresh();
     } catch (err) {
       setError(errorText(err));

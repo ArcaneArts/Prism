@@ -888,6 +888,22 @@
           }
         }
       },
+      "ChangePasswordRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/me/password`. Signs out every other device.",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
+          }
+        }
+      },
       "ChapterDto": {
         "type": "object",
         "required": [
@@ -4521,6 +4537,60 @@
           }
         }
       },
+      "SessionDto": {
+        "type": "object",
+        "description": "One signed-in device: a refresh-token family, however often it has refreshed.",
+        "required": [
+          "id",
+          "device_id",
+          "device_name",
+          "platform",
+          "signed_in_at",
+          "last_seen_at",
+          "current"
+        ],
+        "properties": {
+          "current": {
+            "type": "boolean",
+            "description": "The device making this request."
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The session family; revoking it signs that device out."
+          },
+          "ip_addr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "profile_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sub-profile the device is using, if not the main one."
+          },
+          "signed_in_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "SetCollaboratorRequest": {
         "type": "object",
         "required": [
@@ -5298,7 +5368,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Absent stays; `null` removes the limit."
           },
           "display_name": {
             "type": [
@@ -5316,20 +5387,23 @@
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "description": "Disabling also signs the user out everywhere."
           },
           "max_bitrate_bps": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int64"
+            "format": "int64",
+            "description": "Absent stays; `null` removes the cap."
           },
           "password": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "A new password; every device the user is signed in on is signed out."
           }
         }
       },
@@ -5507,6 +5581,25 @@
           }
         }
       },
+      "UserActivityResponse": {
+        "type": "object",
+        "description": "A user's recent plays and their totals.",
+        "required": [
+          "stats",
+          "history"
+        ],
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlayHistoryEntryDto"
+            }
+          },
+          "stats": {
+            "$ref": "#/components/schemas/UserStatsDto"
+          }
+        }
+      },
       "UserDto": {
         "type": "object",
         "required": [
@@ -5560,6 +5653,14 @@
           "is_owner": {
             "type": "boolean"
           },
+          "last_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When any of the user's devices last talked to the server (admin user lists only)."
+          },
           "max_bitrate_bps": {
             "type": [
               "integer",
@@ -5569,6 +5670,17 @@
           },
           "username": {
             "type": "string"
+          },
+          "watching": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserWatchingDto",
+                "description": "What the user is playing right now, from recent progress heartbeats (admin user lists only)."
+              }
+            ]
           }
         }
       },
@@ -5593,6 +5705,81 @@
           "library_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "UserStatsDto": {
+        "type": "object",
+        "description": "Totals over the last 30 days.",
+        "required": [
+          "since",
+          "plays",
+          "watch_ms",
+          "listen_ms",
+          "pages_read",
+          "finished"
+        ],
+        "properties": {
+          "finished": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Titles played to the end."
+          },
+          "last_played_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "listen_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Music, audiobooks and podcasts."
+          },
+          "pages_read": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "watch_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Movies, episodes and other video."
+          }
+        }
+      },
+      "UserWatchingDto": {
+        "type": "object",
+        "description": "The title a user is playing right now.",
+        "required": [
+          "item_id",
+          "title",
+          "item_kind",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The last progress heartbeat."
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_kind": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },

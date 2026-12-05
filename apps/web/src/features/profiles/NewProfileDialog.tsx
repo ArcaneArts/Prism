@@ -3,8 +3,11 @@ import { Button, Dialog, Field, Input, Select, Switch, errorText } from "@prism/
 import { prismClient } from "../../lib/store";
 import { BITRATES, RATINGS } from "./shared";
 
-/** New sub-profile: kids flag, rating cap, streaming cap and an optional PIN. */
-export function NewProfileDialog({ onCreated, onBack }: { onCreated: () => Promise<unknown>; onBack: () => void }) {
+/**
+ * New sub-profile: kids flag, rating cap, streaming cap and an optional PIN. With `userId`, it's
+ * added to that user's account (an admin managing them).
+ */
+export function NewProfileDialog({ onCreated, onBack, userId }: { onCreated: () => Promise<unknown>; onBack: () => void; userId?: string }) {
   const [name, setName] = useState("");
   const [kids, setKids] = useState(true);
   const [rating, setRating] = useState("PG");
@@ -23,7 +26,7 @@ export function NewProfileDialog({ onCreated, onBack }: { onCreated: () => Promi
       onSubmit={async () => {
         setError(null);
         try {
-          await prismClient.createProfile({
+          const req = {
             name: name.trim(),
             avatar: null,
             is_kids: kids,
@@ -31,7 +34,8 @@ export function NewProfileDialog({ onCreated, onBack }: { onCreated: () => Promi
             allow_unrated: !kids,
             max_bitrate_bps: bitrate,
             pin: pin || null,
-          });
+          };
+          await (userId ? prismClient.createUserProfile(userId, req) : prismClient.createProfile(req));
           await onCreated();
           onBack();
         } catch (err) {

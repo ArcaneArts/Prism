@@ -14,7 +14,9 @@ export type DetailRoute =
   | { kind: "library"; id: string }
   | { kind: "user"; id: string }
   /** A collection: its cover, its titles, and (for its owner or an admin) editing. */
-  | { kind: "collection"; id: string };
+  | { kind: "collection"; id: string }
+  /** Your own profile: picture, password, devices and activity. */
+  | { kind: "me" };
 
 type Entry = DetailRoute & { scrollY?: number };
 
@@ -79,6 +81,7 @@ export const openGenre = (name: string, libraryId: string | null) => open({ kind
 export const openLibrary = (id: string) => open({ kind: "library", id });
 export const openUser = (id: string) => open({ kind: "user", id });
 export const openCollection = (id: string) => open({ kind: "collection", id });
+export const openMyProfile = () => open({ kind: "me" });
 
 /** Leaves the top detail page, animating back. */
 export const goBack = () => {

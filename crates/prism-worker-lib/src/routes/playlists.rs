@@ -606,25 +606,43 @@ pub async fn list_history(
                 .collect()
         })
         .unwrap_or_default();
+    // A sub-profile sees only its own plays; the main profile sees the whole account's.
+    let profile = auth.active_profile_id(&state).await?;
     let rows = pl_repo::list_history(
         state.db.pool(),
         auth.user.id,
+        profile,
         &kinds,
         q.limit.unwrap_or(50).clamp(1, 500),
     )
     .await?;
     let viewer = Viewer::load(&state, &auth).await?;
+    Ok(Json(
+        history_entries(&state, auth.user.id, rows, Some(&viewer)).await?,
+    ))
+}
+
+/// History rows as entries with their titles, for `user_id` (whose progress the titles carry).
+/// With a viewer, rows for titles they can't see are left out.
+pub(crate) async fn history_entries(
+    state: &WorkerState,
+    user_id: Uuid,
+    rows: Vec<pl_repo::PlayHistoryRow>,
+    viewer: Option<&Viewer>,
+) -> AppResult<Vec<PlayHistoryEntryDto>> {
     let mut out = Vec::with_capacity(rows.len());
     for h in rows {
         let Some(item) = catalog_repo::get_media_item(state.db.pool(), h.item_id).await? else {
             continue;
         };
-        if !viewer.can_see(&state, &item).await? {
-            continue;
+        if let Some(v) = viewer {
+            if !v.can_see(state, &item).await? {
+                continue;
+            }
         }
         out.push(PlayHistoryEntryDto {
             id: h.id,
-            item: enrich_summary(&state, auth.user.id, &item).await?,
+            item: enrich_summary(state, user_id, &item).await?,
             context: h.context,
             started_at: h.started_at,
             ended_at: h.ended_at,
@@ -633,7 +651,7 @@ pub async fn list_history(
             completed: h.completed,
         });
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]

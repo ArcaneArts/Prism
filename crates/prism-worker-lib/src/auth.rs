@@ -56,7 +56,7 @@ impl FromRequestParts<WorkerState> for AuthUser {
             ))
         })?;
         let claims = verify_access_jwt(&state.identity, &token)?;
-        let active = sessions_repo::is_session_active(state.db.pool(), claims.sid).await?;
+        let active = sessions_repo::check_and_touch_session(state.db.pool(), claims.sid).await?;
         if !active {
             return Err(AppError(PrismError::Unauthorized(
                 "session has expired or been revoked".into(),

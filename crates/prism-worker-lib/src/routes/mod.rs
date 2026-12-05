@@ -17,5 +17,6 @@ pub mod profiles;
 pub mod reading;
 pub mod static_web;
 pub mod uploads;
+pub mod users;
 pub mod watch_party;
 pub mod ws;
