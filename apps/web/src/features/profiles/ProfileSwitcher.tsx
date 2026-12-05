@@ -1,29 +1,38 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Baby, Lock, LogOut, Settings2, UserRound } from "lucide-react";
+import { ChevronsUpDown, Lock, LogOut, Settings, Users } from "lucide-react";
 import type { ProfileDto } from "@prism/api-client";
-import { Badge, Button, Menu, MenuItem, MenuSeparator, errorText } from "@prism/ui";
+import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { queryKeys, useProfiles } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { ManageProfilesDialog } from "./ManageProfilesDialog";
+import { ProfileAvatar, profileKind } from "./ProfileAvatar";
 import { UnlockDialog } from "./UnlockDialog";
 import { isRestricted, type UnlockTarget } from "./shared";
 
 interface ProfileSwitcherProps {
   displayName: string;
+  username: string;
   /** Called after the active profile changed (the app resets its view). */
   onSwitched: () => void;
+  onOpenSettings: () => void;
   onSignOut: () => void;
-  /** Which edge of the button the menu lines up with. */
-  align?: "start" | "end";
+  /**
+   * `row`: avatar, name and profile kind across the sidebar footer (the menu opens from its left
+   * edge). `avatar`: just the avatar, for the phone header (the menu lines up with its right edge).
+   */
+  variant?: "row" | "avatar";
 }
 
+const HOVER = "hover:bg-[color-mix(in_oklab,var(--color-foreground)_8%,transparent)]";
+const OPEN = "aria-expanded:bg-[color-mix(in_oklab,var(--color-foreground)_10%,transparent)]";
+
 /**
- * The account button: a plain user icon whose menu switches between the main profile and
- * kids/parental sub-profiles (PIN / password gates), manages profiles, and signs out.
+ * The account button. Its menu names who is browsing, switches to the main profile or a kids /
+ * parental sub-profile (PIN / password gates), opens Settings, manages profiles, and signs out.
  */
-export function ProfileSwitcher({ displayName, onSwitched, onSignOut, align = "end" }: ProfileSwitcherProps) {
+export function ProfileSwitcher({ displayName, username, onSwitched, onOpenSettings, onSignOut, variant = "row" }: ProfileSwitcherProps) {
   const qc = useQueryClient();
   const profilesQuery = useProfiles();
   const [manage, setManage] = useState(false);
@@ -34,6 +43,8 @@ export function ProfileSwitcher({ displayName, onSwitched, onSignOut, align = "e
   const profiles = profilesQuery.data?.profiles ?? [];
   const activeId = profilesQuery.data?.active_profile_id ?? null;
   const active = profiles.find((p) => p.id === activeId) ?? null;
+  const name = active?.name ?? displayName;
+  const kind = profileKind(active, `@${username}`);
 
   const doSwitch = async (profile: ProfileDto | null, pin: string | null, password: string | null) => {
     setBusy(true);
@@ -60,57 +71,95 @@ export function ProfileSwitcher({ displayName, onSwitched, onSignOut, align = "e
     else void doSwitch(profile, null, null);
   };
 
+  // The profiles one could switch to: everyone but whoever is browsing now.
+  const others = profiles.filter((p) => p.id !== activeId);
+  const canSwitchToMain = activeId !== null;
+
   return (
     <>
       <Menu
-        align={align}
-        width={256}
+        align={variant === "row" ? "start" : "end"}
+        width={264}
         data-testid="profile-menu"
         trigger={(props) => (
-          <Button
+          <button
+            type="button"
             {...props}
-            variant="ghost"
-            size="icon"
-            className="size-10"
-            title={active?.name ?? displayName}
+            title={name}
             data-testid="profile-switcher-btn"
             data-active-profile={active?.name ?? "main"}
-            aria-label={`Profile: ${active?.name ?? displayName}`}
+            aria-label={`Account: ${name}`}
+            className={cn(
+              "flex items-center rounded-lg text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-tint-400/60",
+              HOVER,
+              OPEN,
+              variant === "row" ? "w-full gap-2.5 px-2 py-1.5" : "size-10 justify-center rounded-full",
+            )}
           >
-            {active?.is_kids ? <Baby className="size-5" /> : <UserRound className="size-5" />}
-          </Button>
+            <ProfileAvatar name={name} kids={active?.is_kids} />
+            {variant === "row" && (
+              <>
+                <span className="min-w-0 flex-1 leading-tight">
+                  <span className="block truncate text-sm font-medium">{name}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{kind}</span>
+                </span>
+                <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+              </>
+            )}
+          </button>
         )}
       >
-        <MenuItem icon={UserRound} selected={activeId === null} onSelect={() => choose(null)} data-testid="profile-option-main">
-          {displayName}
-        </MenuItem>
-        {profiles.map((p) => (
-          <MenuItem
-            key={p.id}
-            icon={p.is_kids ? Baby : UserRound}
-            selected={p.id === activeId}
-            onSelect={() => choose(p)}
-            data-testid={`profile-option-${p.name}`}
-            trailing={
-              <>
-                {p.has_pin && <Lock className="h-3 w-3 text-muted-foreground" />}
-                {p.max_content_rating && <Badge variant="outline">≤ {p.max_content_rating}</Badge>}
-              </>
-            }
-          >
-            {p.name}
-          </MenuItem>
-        ))}
-        {activeId === null && (
+        <div className="flex items-center gap-3 px-3 pb-2 pt-2.5" data-testid="profile-menu-header">
+          <ProfileAvatar name={name} kids={active?.is_kids} size="lg" />
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-sm font-semibold">{name}</div>
+            <div className="truncate text-xs text-muted-foreground">{active ? `${kind} · ${displayName}` : kind}</div>
+          </div>
+        </div>
+
+        {(canSwitchToMain || others.length > 0) && (
           <>
             <MenuSeparator />
-            <MenuItem icon={Settings2} onSelect={() => setManage(true)} data-testid="manage-profiles-btn">
-              Manage profiles
-            </MenuItem>
+            <MenuLabel>Switch to</MenuLabel>
+            {canSwitchToMain && (
+              <MenuItem
+                leading={<ProfileAvatar name={displayName} size="sm" />}
+                onSelect={() => choose(null)}
+                data-testid="profile-option-main"
+              >
+                {displayName}
+              </MenuItem>
+            )}
+            {others.map((p) => (
+              <MenuItem
+                key={p.id}
+                leading={<ProfileAvatar name={p.name} kids={p.is_kids} size="sm" />}
+                onSelect={() => choose(p)}
+                data-testid={`profile-option-${p.name}`}
+                trailing={
+                  <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    {p.max_content_rating && <span>≤ {p.max_content_rating}</span>}
+                    {p.has_pin && <Lock className="size-3" aria-label="PIN" />}
+                  </span>
+                }
+              >
+                {p.name}
+              </MenuItem>
+            ))}
           </>
         )}
+
         <MenuSeparator />
-        <MenuItem icon={LogOut} onSelect={onSignOut} data-testid="sign-out-btn">
+        <MenuItem icon={Settings} onSelect={onOpenSettings} data-testid="open-settings-btn">
+          Settings
+        </MenuItem>
+        {activeId === null && (
+          <MenuItem icon={Users} onSelect={() => setManage(true)} data-testid="manage-profiles-btn">
+            Manage profiles
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem icon={LogOut} tone="danger" onSelect={onSignOut} data-testid="sign-out-btn">
           Sign out
         </MenuItem>
       </Menu>

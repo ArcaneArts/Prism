@@ -7,22 +7,23 @@ import {
   HardDrive,
   Headphones,
   Home,
-  Inbox,
+  Import,
   Library,
   ListMusic,
   ListOrdered,
   Mic,
+  Server,
   Settings,
+  Shield,
   SlidersHorizontal,
   Target,
   Tv,
-  Upload,
   Users,
   type LucideIcon,
 } from "lucide-react";
 
 /** Top-level areas, picked from the mode menu (top left). Each has its own sections. */
-export type Mode = "watch" | "listen" | "read" | "import" | "admin";
+export type Mode = "watch" | "listen" | "read" | "settings" | "admin";
 
 /** App-wide accent color; `on` is the text color used on top of it (buttons, badges). */
 export interface Accent {
@@ -86,22 +87,26 @@ export const MODES: ModeDef[] = [
     ],
   },
   {
-    id: "import",
-    label: "Import",
-    icon: Upload,
+    id: "settings",
+    label: "Settings",
+    icon: Settings,
     accent: PRISM,
     sections: [
-      { id: "pending", label: "Pending", icon: Inbox },
-      { id: "upload", label: "Upload", icon: Upload },
+      { id: "general", label: "General", icon: SlidersHorizontal },
+      { id: "watch", label: "Watch", icon: Film },
+      { id: "listen", label: "Listen", icon: Headphones },
+      { id: "read", label: "Read", icon: BookOpen },
+      // Main profile only (App drops it for kids / parental profiles).
+      { id: "import", label: "Import", icon: Import },
     ],
   },
   {
     id: "admin",
     label: "Admin",
-    icon: Settings,
+    icon: Shield,
     accent: PRISM,
     sections: [
-      { id: "settings", label: "Settings", icon: SlidersHorizontal },
+      { id: "settings", label: "Server", icon: Server },
       { id: "storage", label: "Storage", icon: HardDrive },
       { id: "libraries", label: "Libraries", icon: Library },
       { id: "users", label: "Users", icon: Users },
@@ -132,8 +137,9 @@ const LEGACY_TARGETS: Record<string, [Mode, string?]> = {
   watch: ["watch"],
   listen: ["listen"],
   read: ["read"],
-  pending: ["import", "pending"],
-  import: ["import", "upload"],
+  settings: ["settings", "general"],
+  pending: ["settings", "import"],
+  import: ["settings", "import"],
   admin: ["admin", "settings"],
 };
 

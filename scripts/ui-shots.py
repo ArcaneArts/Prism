@@ -45,7 +45,7 @@ SECTIONS = {
     "watch": ["home", "movies", "shows", "podcasts"],
     "listen": ["music", "playlists", "queue"],
     "read": ["library", "progress"],
-    "import": ["pending", "upload"],
+    "settings": ["general", "watch", "import"],
     "admin": ["settings", "storage", "libraries", "users"],
 }
 # (mode, section, button test id, dialog label) opened after the section screenshot.
@@ -284,7 +284,7 @@ DETAILS = [
 SCROLLED = {("watch", "home"), ("listen", "music")}
 
 # Pending: open Identify on an unidentified file and run its prefilled search.
-IDENTIFY = [("import", "pending", "pending-identify-mystery_clip_01.mp4", "identify")]
+IDENTIFY = [("settings", "import", "pending-identify-mystery_clip_01.mp4", "identify")]
 # Upload: stage these files (relative to the seeded media) to show the queue.
 UPLOAD_FILES = ["Unsorted/mystery_clip_01.mp4", "Music/Public Domain/01 - Test Tone.mp3"]
 
@@ -426,7 +426,7 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra
                     for d_mode, d_section, button, label in IDENTIFY:
                         if (d_mode, d_section) == (mode, section):
                             shoot_identify(page, button, out / f"{name}-dialog-{label}.png")
-                    if (mode, section) == ("import", "upload"):
+                    if (mode, section) == ("settings", "import"):
                         shoot_upload_queue(page, media, out / f"{name}-import-upload-queue.png")
                     for d_mode, d_section, card, wait, label in [*DETAILS, *extra_details]:
                         if (d_mode, d_section) != (mode, section):

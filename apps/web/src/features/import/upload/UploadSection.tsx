@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { AlertTriangle, FolderUp, Upload } from "lucide-react";
-import { ActionButton, Card, CardContent, EmptyState, Field, List, PageActions, Select } from "@prism/ui";
+import { ActionButton, Card, CardContent, EmptyState, Field, List, SectionHeader, Select } from "@prism/ui";
 import { useLibraries, useSources } from "../../../lib/queries";
 import { IdentifyDialog } from "../identify/IdentifyDialog";
 import { inferIdentifyKind, queryFromFilename } from "../identify/kinds";
@@ -20,17 +20,22 @@ export function UploadSection() {
   const count = q.ready.length;
 
   return (
-    <div className="space-y-6" data-testid="import-all-tab">
-      <PageActions>
-        <ActionButton icon={FolderUp} label="Add files" variant="outline" onClick={() => fileInput.current?.click()} />
-        <ActionButton
-          icon={Upload}
-          label={q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
-          disabled={q.uploading || count === 0 || !target.sourceId}
-          onClick={() => void q.uploadAll(target)}
-          data-testid="start-import-upload-btn"
-        />
-      </PageActions>
+    <section className="space-y-4" data-testid="import-all-tab">
+      <SectionHeader
+        title="Upload"
+        action={
+          <div className="flex items-center gap-1.5">
+            <ActionButton icon={FolderUp} label="Add files" variant="outline" onClick={() => fileInput.current?.click()} />
+            <ActionButton
+              icon={Upload}
+              label={q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
+              disabled={q.uploading || count === 0 || !target.sourceId}
+              onClick={() => void q.uploadAll(target)}
+              data-testid="start-import-upload-btn"
+            />
+          </div>
+        }
+      />
       <input
         ref={fileInput}
         type="file"
@@ -82,7 +87,7 @@ export function UploadSection() {
       )}
 
       {q.queue.length === 0 ? (
-        <EmptyState icon={FolderUp} title="No files added" />
+        <EmptyState icon={FolderUp} title="No files added" className="py-8" />
       ) : (
         <List>
           {q.queue.map((item) => (
@@ -109,6 +114,6 @@ export function UploadSection() {
           onClose={() => setResolving(null)}
         />
       )}
-    </div>
+    </section>
   );
 }

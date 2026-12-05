@@ -208,11 +208,15 @@ def main():
 
             page.get_by_test_id("watch-tab").wait_for(timeout=10000)
             footer = page.get_by_role("complementary").filter(has=page.get_by_test_id("desktop-sidebar"))
-            # One user icon in the sidebar footer: its menu switches profiles and signs out.
+            # One account button in the sidebar footer: its menu names who's browsing, opens
+            # Settings, and signs out.
             footer.get_by_test_id("profile-switcher-btn").click()
-            page.get_by_test_id("profile-option-main").wait_for()
+            page.get_by_test_id("profile-menu-header").wait_for()
             assert page.get_by_test_id("sign-out-btn").is_visible()
-            page.keyboard.press("Escape")
+            page.get_by_test_id("open-settings-btn").click()
+            page.get_by_test_id("settings-general").wait_for(timeout=5000)
+            assert page.get_by_test_id("page-title").inner_text() == "General"
+            page.get_by_test_id("settings-sub-import").wait_for(timeout=5000)
             # Sample the real transitions at fixed times rather than racing the frame clock.
             motion = page.get_by_test_id("desktop-sidebar").evaluate('''async sidebar => {
                 const button = sidebar.querySelector('[data-testid="nav-listen"]');
@@ -287,7 +291,7 @@ def main():
             page.get_by_test_id("close-player-btn").click()
 
             # 5. Open Pending tab -> verify mystery_clip_01.mp4 is listed -> manually identify via cover-art modal!
-            go(page, "import", "pending")
+            go(page, "settings", "import")
             page.get_by_test_id("pending-row-mystery_clip_01.mp4").wait_for(timeout=10000)
             page.get_by_test_id("pending-identify-mystery_clip_01.mp4").click()
             # The search starts from the parsed title, not the raw file name.
@@ -302,7 +306,7 @@ def main():
             page.get_by_test_id("media-card-Night of the Living Dead").wait_for(timeout=10000)
 
             # 6. Open Import All -> select mystery_clip_01.mp4 -> verify warning banner -> resolve -> upload!
-            go(page, "import", "upload")
+            go(page, "settings", "import")
             page.get_by_test_id("import-file-input").set_input_files(
                 str(media_dir / "Unsorted/mystery_clip_01.mp4")
             )

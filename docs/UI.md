@@ -6,11 +6,20 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
 
 ## Layout rules
 
-- Wide screens show the modes (Watch, Listen, Read, Import, Admin) in a sidebar with the current
+- Wide screens show the modes (Watch, Listen, Read, Settings, Admin) in a sidebar with the current
   mode's sections indented under it, and the header names the current page (`page-title`, lined
-  up with the content). The sidebar footer is one ghost user-icon button whose menu switches
-  profiles and signs out. Phones keep the mode menu top-left (with the same user button
-  top-right) and show sections as a bottom tab bar.
+  up with the content). A mode's first section is its root: the mode's own row opens it, so it
+  isn't listed under it. Phones keep the mode menu top-left and show every section, the root
+  included, as a bottom tab bar.
+- The account button is the sidebar footer: the active profile's avatar (initials on a color
+  fixed per name, a baby for a kids profile), name and `@username` or profile kind. On phones
+  it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
+  other profiles; hidden when there are none), Settings, Manage profiles (main profile only) and
+  Sign out.
+- Settings: General (account and profiles), one page each for Watch, Listen and Read (empty
+  until they have options), and Import (Pending above Upload; main profile only, so a kids or
+  parental profile never sees it). Content comes in through sources and libraries; there's no
+  separate Import mode.
 - Shows, movies, podcasts, albums, artists, genres and audiobooks open as **detail pages**, not
   dialogs (see "Detail pages" below). The sidebar stays visible beside them.
 - Page actions go in the header, top-right, through `<PageActions>`. An action that needs input
@@ -30,7 +39,7 @@ keep its color. Both variables are registered with `@property` so a mode change 
 | Watch | red `#e3242b` |
 | Listen | Spotify green `#1ed760` |
 | Read | blue `#3b82f6` |
-| Import, Admin | Prism violet `#8b5cf6` |
+| Settings, Admin | Prism violet `#8b5cf6` |
 
 Use the theme names, never raw colors, for anything that should follow the accent:
 `bg-primary`, `text-primary-foreground`, `ring-ring`, and the `tint-200` … `tint-950` scale
@@ -76,7 +85,8 @@ features import from there, not from the files inside.
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
 | `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `storage/` (`SourcesList` with the per-source "Download cloud files" switch and Remove, `SourceDialog`, `ConnectionsList` with the CORS dialog, `ConnectionDialog`); `libraries/` (`LibrariesList` with Scan, Rescan all (with progress) and Remove, `LibraryDialog`, `ReidentifyDialog`); `users/` (`UsersList`, `UserDialog`) |
-| `features/profiles/` | `ProfileSwitcher` (the user-icon menu: profiles and sign out), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
+| `features/settings/` | `SettingsTab` (General, the per-mode pages, and Import: `PendingSection` and `UploadSection` on one page) |
+| `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
 No file in `features/admin`, `import`, `profiles` or `auth` is over 150 lines, so none needs an

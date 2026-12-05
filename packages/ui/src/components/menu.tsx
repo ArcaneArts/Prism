@@ -129,6 +129,8 @@ export function Menu({ trigger, children, align = "start", width = 224, classNam
 export interface MenuItemProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "onSelect"> {
   icon?: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
   iconColor?: string;
+  /** Drawn in place of `icon` (an avatar, say). */
+  leading?: React.ReactNode;
   /** Shows a check mark (current choice). */
   selected?: boolean;
   /** Keep the menu open after choosing (toggles). */
@@ -138,7 +140,7 @@ export interface MenuItemProps extends Omit<React.ButtonHTMLAttributes<HTMLButto
   tone?: "default" | "danger";
 }
 
-export function MenuItem({ icon: Icon, iconColor, selected, keepOpen, onSelect, trailing, tone, className, children, ...props }: MenuItemProps) {
+export function MenuItem({ icon: Icon, iconColor, leading, selected, keepOpen, onSelect, trailing, tone, className, children, ...props }: MenuItemProps) {
   const ctx = React.useContext(MenuContext);
   return (
     <button
@@ -159,7 +161,7 @@ export function MenuItem({ icon: Icon, iconColor, selected, keepOpen, onSelect, 
       }}
       {...props}
     >
-      {Icon && <Icon className="h-4 w-4 shrink-0" style={iconColor ? { color: iconColor } : undefined} />}
+      {leading ?? (Icon && <Icon className="h-4 w-4 shrink-0" style={iconColor ? { color: iconColor } : undefined} />)}
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {trailing}
       {selected && <Check className="h-4 w-4 shrink-0" />}

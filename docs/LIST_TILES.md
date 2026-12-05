@@ -285,7 +285,7 @@ use `Card` with `divide-y` as a list container. That is the pattern this doc rep
   - `icon` renders a round avatar and wins over `leading`
   - data attributes pass through
   - `ListAvatarButton` is labelled
-- `scripts/ui-shots.py` captures every section at phone and desktop sizes. Check `import-pending`,
+- `scripts/ui-shots.py` captures every section at phone and desktop sizes. Check `settings-import`,
   `listen-music` and `admin-storage` when touching tiles; on the phone shots, actions should wrap
   under the text rather than squeeze it.
 - Row `data-testid`s used by the E2E suites (`pending-row-*`, `track-row-*`, `playlist-card-*`,

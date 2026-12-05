@@ -562,7 +562,7 @@ def main():
             print("[ok] Read Tab EPUB 3 reader verified (multi-chapter navigation & CFI sync)")
 
             # D. UNIFIED 6-TYPE IMPORT ALL: Stage FLAC + misnamed mystery_book.pdf -> manual OpenLibrary match -> Encrypted S3 Upload!
-            go(page, "import", "upload")
+            go(page, "settings", "import")
             page.get_by_test_id("import-file-input").set_input_files([
                 str(upload_dir / "02 - Moonlight Sonata.flac"),
                 str(upload_dir / "mystery_book.pdf"),

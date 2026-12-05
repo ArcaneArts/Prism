@@ -93,7 +93,7 @@ with no year. It has no poster until a TMDB key is set and the library is rescan
 
 ## 4. Pending
 
-Import > Pending lists files that need a person: unmatched video, items with suggestions, and books
+Settings > Import (Pending) lists files that need a person: unmatched video, items with suggestions, and books
 with no usable title. Each row shows what ingest made of the file (title and artist or author) and
 its strongest suggestion as a one-click accept. Identify opens the full search, prefilled from the
 parsed title and artist or author, never the raw file name. Accepting marks the item `manual`.

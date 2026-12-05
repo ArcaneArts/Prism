@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Inbox, RefreshCw } from "lucide-react";
 import type { IdentifyCandidateDto, IdentifySuggestionDto, PendingObjectDto } from "@prism/api-client";
-import { ActionButton, EmptyState, List, PageActions } from "@prism/ui";
+import { ActionButton, EmptyState, List, SectionHeader } from "@prism/ui";
 import { invalidateMediaHomes, runAction, usePendingItems } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { IdentifyDialog } from "../identify/IdentifyDialog";
@@ -65,19 +65,22 @@ export function PendingSection({ onPlayItem }: { onPlayItem: (item: { id: string
 
   const items = pendingQuery.data;
   return (
-    <div data-testid="pending-tab">
-      <PageActions>
-        <ActionButton
-          icon={RefreshCw}
-          label="Refresh"
-          variant="outline"
-          onClick={() => void pendingQuery.refetch()}
-          data-testid="pending-refresh-btn"
-        />
-      </PageActions>
+    <section className="space-y-3" data-testid="pending-tab">
+      <SectionHeader
+        title="Pending"
+        action={
+          <ActionButton
+            icon={RefreshCw}
+            label="Refresh"
+            variant="ghost"
+            onClick={() => void pendingQuery.refetch()}
+            data-testid="pending-refresh-btn"
+          />
+        }
+      />
 
       {items && items.length === 0 ? (
-        <EmptyState icon={Inbox} title="Nothing pending" />
+        <EmptyState icon={Inbox} title="Nothing pending" className="py-8" />
       ) : (
         <List>
           {items?.map((obj) => (
@@ -105,6 +108,6 @@ export function PendingSection({ onPlayItem }: { onPlayItem: (item: { id: string
           onClose={() => setIdentifying(null)}
         />
       )}
-    </div>
+    </section>
   );
 }

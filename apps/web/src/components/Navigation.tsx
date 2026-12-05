@@ -2,7 +2,7 @@ import { ChevronDown } from "lucide-react";
 import { BarBlur, CountBadge, Menu, MenuItem, cn, useContentBelow } from "@prism/ui";
 import type { Mode, ModeDef } from "../lib/navigation";
 
-/** Top-left menu that switches between Watch / Listen / Read / Import / Admin. */
+/** Top-left menu that switches between Watch / Listen / Read / Settings / Admin. */
 export function ModeSwitcher({
   modes,
   current,

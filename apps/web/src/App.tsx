@@ -15,9 +15,9 @@ import { AuthScreen } from "./features/auth";
 import { DetailPage } from "./features/detail";
 import { goBack, useDetailStore } from "./lib/detailStore";
 import { pageTransition, setPageContent } from "./lib/pageTransition";
-import { PendingSection, UploadSection } from "./features/import";
 import { ProfileSwitcher } from "./features/profiles";
-import { MODES, accentFor, applyAccent, modeDef, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
+import { SettingsTab } from "./features/settings";
+import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { invalidateMediaHomes, prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
 
@@ -49,18 +49,24 @@ export function App() {
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
   const restrictionsQuery = useRestrictions();
-  // A sub-profile (kids / parental) only browses; Import and Admin belong to the main profile.
+  // A sub-profile (kids / parental) only browses; Settings > Import and Admin belong to the main profile.
   const onSubProfile = Boolean(restrictionsQuery.data?.profile_id);
   const isAdmin = Boolean(user?.is_admin || user?.is_owner);
   const allowedModes: Mode[] = [
     "watch",
     "listen",
     "read",
-    ...(onSubProfile ? [] : (["import"] as Mode[])),
+    "settings",
     ...(!onSubProfile && isAdmin ? (["admin"] as Mode[]) : []),
   ];
+  const modes = MODES.filter((entry) => allowedModes.includes(entry.id)).map((entry) =>
+    entry.id === "settings" && onSubProfile ? { ...entry, sections: entry.sections.filter((s) => s.id !== "import") } : entry,
+  );
   const nav = useNavigation(allowedModes);
-  const { mode, section } = nav;
+  const mode = nav.mode;
+  const current = modes.find((entry) => entry.id === mode)!;
+  // A section this profile can't open (Settings > Import on a kids profile) falls back to the root.
+  const section = current.sections.some((s) => s.id === nav.section) ? nav.section : current.sections[0]!.id;
   const detailStack = useDetailStore((s) => s.stack);
   const detailAccent = useDetailStore((s) => s.accent);
   const { clear: clearDetail } = useDetailStore.getState();
@@ -174,11 +180,12 @@ export function App() {
     );
   }
 
-  const current = modeDef(mode);
   const accountControls = (
     <ProfileSwitcher
       displayName={user.display_name}
-      align={wide ? "start" : "end"}
+      username={user.username}
+      variant={wide ? "row" : "avatar"}
+      onOpenSettings={() => go("settings", "general")}
       onSwitched={() => {
         setActivePlayback(null);
         setActiveBook(null);
@@ -190,8 +197,7 @@ export function App() {
       }}
     />
   );
-  const modes = MODES.filter((entry) => allowedModes.includes(entry.id));
-  const goPending = onSubProfile ? undefined : () => go("import", "pending");
+  const goPending = onSubProfile ? undefined : () => go("settings", "import");
   const sectionLabel = current.sections.find((s) => s.id === section)?.label ?? current.label;
   const below = detailStack[detailStack.length - 2];
   const backLabel = !below
@@ -269,8 +275,7 @@ export function App() {
         )}
         {mode === "listen" && <ListenTab section={section} onGoPending={goPending} />}
         {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
-        {mode === "import" && section === "pending" && <PendingSection onPlayItem={setActivePlayback} />}
-        {mode === "import" && section === "upload" && <UploadSection />}
+        {mode === "settings" && <SettingsTab section={section} user={user} onPlayItem={setActivePlayback} />}
         {mode === "admin" && <AdminTab section={section} onSection={(s) => go("admin", s)} />}
         </div>
       </main>

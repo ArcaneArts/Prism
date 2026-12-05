@@ -597,7 +597,7 @@ def main():
 
             # Encrypted upload of the second copy through the real Import All UI.
             alice.reload(wait_until="networkidle")
-            go(alice, "import", "upload")
+            go(alice, "settings", "import")
             alice.get_by_test_id("import-file-input").set_input_files([str(upload_movie)])
             alice.get_by_test_id("start-import-upload-btn").click()
             alice.get_by_test_id(f"import-done-{upload_movie.name}").wait_for(timeout=30_000)
@@ -1295,10 +1295,11 @@ def main():
             for hidden in ("Night Terror", "Prism Sync Test", "Cipher Party", "Prism Signal"):
                 assert alice.get_by_test_id(f"media-card-{hidden}").count() == 0, f"kids profile sees {hidden}"
             alice.get_by_test_id("nav-watch").wait_for(timeout=5000)
-            for nav in ("nav-admin", "nav-import"):
-                assert alice.get_by_test_id(nav).count() == 0, f"kids profile sees {nav}"
+            assert alice.get_by_test_id("nav-admin").count() == 0, "kids profile sees Admin"
             alice.keyboard.press("Escape")
-            assert alice.get_by_test_id("import-sub-pending").count() == 0, "kids profile sees Pending"
+            # Settings, but not its Import page (Pending and Upload).
+            assert alice.get_by_test_id("nav-settings").count() == 1, "kids profile has no Settings"
+            assert alice.get_by_test_id("settings-sub-import").count() == 0, "kids profile sees Import"
             # The same session token is restricted server-side, whatever client calls the API.
             assert api("GET", "/api/v1/search?q=night") == [], "search leaked a restricted title"
             night_id = movies_by_title["Night Terror"]["id"]
@@ -1385,7 +1386,7 @@ def main():
                 return p if v and t and v["suggestion_count"] > 0 and t["suggestion_count"] > 0 else None
 
             pending = wait_until(suggested, 120, "fingerprint suggestions for VID_0042 and track01")
-            go(alice, "import", "pending")
+            go(alice, "settings", "import")
             alice.get_by_test_id("pending-refresh-btn").click()
             alice.get_by_test_id("pending-suggestions-VID_0042.webm").wait_for(timeout=10_000)
             alice.get_by_test_id("pending-suggestions-track01.mp3").wait_for(timeout=10_000)
