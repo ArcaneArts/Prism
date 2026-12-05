@@ -66,7 +66,7 @@ export function HeroIconButton({ icon: Icon = Shuffle, label, onClick, testid }:
 /** The page body under the hero. */
 export function DetailBody({ children }: { children: ReactNode }) {
   return (
-    <div className="flex-1 space-y-10 bg-[linear-gradient(to_bottom,var(--detail-bg),var(--color-background)_36rem)] px-4 pb-10 md:px-10">
+    <div className="flex-1 space-y-10 px-4 pb-10 md:px-10">
       {children}
     </div>
   );

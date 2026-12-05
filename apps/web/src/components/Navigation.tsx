@@ -64,7 +64,7 @@ export function DesktopSidebar({ modes, mode, active, onMode, onSelect, badges }
         <div key={entry.id} className="mb-1">
           <button type="button" aria-controls={`sidebar-${entry.id}`} aria-expanded={entry.id === mode.id} data-testid={`nav-${entry.id}`}
             data-section={entry.sections[0]!.id} aria-current={entry.id === mode.id && active === entry.sections[0]!.id ? "page" : undefined}
-            onClick={() => onMode(entry)} className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left font-medium hover:bg-muted", entry.id === mode.id && "text-tint-400")}>
+            onClick={() => onMode(entry)} className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left font-medium hover:bg-[color-mix(in_oklab,var(--color-foreground)_8%,transparent)]", entry.id === mode.id && "text-tint-400")}>
             <entry.icon className="size-5" />{entry.label}
           </button>
           <div id={`sidebar-${entry.id}`} className="sidebar-sections" inert={entry.id !== mode.id}>
@@ -72,7 +72,7 @@ export function DesktopSidebar({ modes, mode, active, onMode, onSelect, badges }
             {entry.sections.slice(1).map((section) => (
               <li key={section.id}><button type="button" onClick={() => onSelect(section.id)}
                 data-testid={`${entry.id}-sub-${section.id}`} aria-current={active === section.id ? "page" : undefined}
-                className={cn("flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-muted", active === section.id ? "bg-muted font-medium" : "text-muted-foreground")}>
+                className={cn("flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-[color-mix(in_oklab,var(--color-foreground)_8%,transparent)]", active === section.id ? "bg-[color-mix(in_oklab,var(--color-foreground)_10%,transparent)] font-medium" : "text-muted-foreground")}>
                 {section.label}{badges?.[section.id] ? <CountBadge n={badges[section.id]} /> : null}
               </button></li>
             ))}
@@ -87,8 +87,9 @@ export function DesktopSidebar({ modes, mode, active, onMode, onSelect, badges }
  * Phones: the current mode's sections as a bottom tab bar. Its material is a {@link BarBlur} that
  * tapers above the bar while content is under it. `taper={false}` makes it a full blur with no
  * taper, for when another bar (the mini player) sits directly on top and carries the taper instead.
+ * `tint` overrides the bar's tint: "transparent" over a detail page, whose color is already the window's.
  */
-export function BottomTabBar({ mode, active, onSelect, badges, taper = true }: SectionNavProps & { taper?: boolean }) {
+export function BottomTabBar({ mode, active, onSelect, badges, taper = true, tint }: SectionNavProps & { taper?: boolean; tint?: string }) {
   const contentBelow = useContentBelow();
   return (
     <nav
@@ -96,7 +97,7 @@ export function BottomTabBar({ mode, active, onSelect, badges, taper = true }: S
       aria-label={`${mode.label} sections`}
       data-testid="bottom-tab-bar"
     >
-      <BarBlur edge="top" taper={taper} overhang={contentBelow} />
+      <BarBlur edge="top" taper={taper} overhang={contentBelow} tint={tint} />
       <div className="grid h-14" style={{ gridTemplateColumns: `repeat(${mode.sections.length}, minmax(0, 1fr))` }}>
         {mode.sections.map((s) => {
           const Icon = s.icon;

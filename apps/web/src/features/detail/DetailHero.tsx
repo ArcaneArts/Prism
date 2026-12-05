@@ -1,18 +1,21 @@
-import { useEffect, useState, type ComponentType, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { ArtPlaceholder, ProgressiveBlur, cn, useArtworkAccent } from "@prism/ui";
 import { useDetailStore } from "../../lib/detailStore";
 
-/** Page background while a detail page shows: the artwork color mixed into the app background. */
-const DETAIL_BG = "color-mix(in oklab, var(--accent) 16%, var(--color-background))";
 /** Tint over the blurred side of a backdrop, so the text reads on any still. */
 const HERO_TINT = "color-mix(in oklab, color-mix(in oklab, var(--accent) 26%, var(--color-background)) 80%, transparent)";
 /** The page slides up under the sticky header, so its art runs behind the header's blur. */
 const UNDER_HEADER = "calc(3.5rem + var(--app-inset-top))";
 
+/** Hero art reaches under the desktop sidebar (`--sidebar-w`), so the window has no seam. */
+const UNDER_SIDEBAR = "md:-ml-[var(--sidebar-w)]";
+/** The hero's text and cover stay in the content column. */
+const CONTENT_COLUMN = "md:ml-[var(--sidebar-w)]";
+
 /**
- * The page around a detail hero: tints the app with the artwork's color (`accentFrom`). The hero
- * sits on that color (`--detail-bg`) and melts into it at its foot; {@link DetailBody} carries it
- * on and fades it to the plain background further down.
+ * The page around a detail hero: tints the app with the artwork's color (`accentFrom`). While a
+ * detail page shows, the whole window (sidebar, bars, scrollbar gutter) sits on that color
+ * (`--detail-bg`, index.css), and the hero melts into it at its foot.
  */
 export function DetailFrame({ accentFrom, children, testid }: { accentFrom: string | null; children: ReactNode; testid: string }) {
   const accent = useArtworkAccent(accentFrom);
@@ -24,11 +27,7 @@ export function DetailFrame({ accentFrom, children, testid }: { accentFrom: stri
     <div
       data-testid={testid}
       className="flex min-h-screen flex-col"
-      style={{
-        "--detail-bg": DETAIL_BG,
-        marginTop: `calc(-1 * ${UNDER_HEADER})`,
-        background: "var(--color-background)",
-      } as CSSProperties}
+      style={{ marginTop: `calc(-1 * ${UNDER_HEADER})` }}
     >
       {children}
     </div>
@@ -63,12 +62,12 @@ export function DetailHero(props: DetailHeroProps) {
 /** Full-bleed still; the text side blurs and tints it (the left on wide screens, the bottom on phones). */
 function BackdropHero({ backdrop, ...text }: DetailHeroProps & { backdrop: string }) {
   return (
-    <section className="relative isolate flex min-h-[min(82vh,44rem)] items-end overflow-hidden bg-[var(--detail-bg)]">
+    <section className={cn("relative isolate flex min-h-[min(82vh,44rem)] items-end overflow-hidden bg-[var(--detail-bg)]", UNDER_SIDEBAR)}>
       <img src={backdrop} alt="" className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_25%]" />
       <ProgressiveBlur direction="right" fade="100%" maxBlur={28} tint={HERO_TINT} className="absolute inset-y-0 left-0 -z-10 hidden w-[70%] md:block" />
       <ProgressiveBlur direction="up" fade="100%" maxBlur={28} tint={HERO_TINT} className="absolute inset-x-0 bottom-0 -z-10 h-[75%] md:hidden" />
       <div className="absolute inset-x-0 bottom-0 -z-10 h-40 bg-gradient-to-b from-transparent to-[var(--detail-bg)]" />
-      <div className="w-full px-4 pb-10 md:px-10 md:pb-14" style={{ paddingTop: `calc(${UNDER_HEADER} + 6rem)` }}>
+      <div className={cn("w-full px-4 pb-10 md:px-10 md:pb-14", CONTENT_COLUMN)} style={{ paddingTop: `calc(${UNDER_HEADER} + 6rem)` }}>
         <HeroText {...text} />
       </div>
     </section>
@@ -79,13 +78,13 @@ function BackdropHero({ backdrop, ...text }: DetailHeroProps & { backdrop: strin
 function CoverHero({ cover, covers, coverShape = "square", placeholderIcon, ...text }: DetailHeroProps) {
   const ambient = cover ?? covers?.[0] ?? null;
   return (
-    <section className="relative isolate overflow-hidden bg-[var(--detail-bg)]">
+    <section className={cn("relative isolate overflow-hidden bg-[var(--detail-bg)]", UNDER_SIDEBAR)}>
       {ambient && (
         <img src={ambient} alt="" aria-hidden className="absolute inset-0 -z-20 h-full w-full scale-125 object-cover opacity-55 blur-3xl saturate-150" />
       )}
       <div className="absolute inset-0 -z-10 bg-gradient-to-b from-transparent via-[color-mix(in_oklab,var(--detail-bg)_55%,transparent)] to-[var(--detail-bg)]" />
       <div
-        className="flex flex-col gap-6 px-4 pb-8 md:flex-row md:items-end md:gap-10 md:px-10 md:pb-12"
+        className={cn("flex flex-col gap-6 px-4 pb-8 md:flex-row md:items-end md:gap-10 md:px-10 md:pb-12", CONTENT_COLUMN)}
         style={{ paddingTop: `calc(${UNDER_HEADER} + 1.5rem)` }}
       >
         <Cover title={text.title} cover={cover} covers={covers} shape={coverShape} icon={placeholderIcon} />

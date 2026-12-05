@@ -102,13 +102,16 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Cards that open a page keep a play bubble that plays on its own (`PosterCard` `onPlay`):
   movies, episodes, albums and audiobooks play or resume from the bubble. Shows have no bubble.
 - The page is colored by its artwork: `useArtworkAccent` on the backdrop or cover becomes the
-  app accent while the page shows (play button, sidebar highlight, tints) and washes the page
-  background (`--detail-bg`), fading to the plain background further down.
+  app accent while the page shows (play button, sidebar highlight, tints). The whole window takes
+  `--detail-bg` (the accent mixed into the background; `html.prism-detail` in index.css): page,
+  sidebar and scrollbar gutter, with no seam. The hero art runs under the sidebar
+  (`--sidebar-w`), and sidebar fills are translucent so they sit on the color.
+- The header and the phone tab bar only blur over a detail page, with no tint, at rest and
+  scrolled: the background already matches the artwork and the theme.
 - `DetailHero` has two forms. With a wide still (movies, shows): the still is full-bleed behind
   the header, and a `ProgressiveBlur` with the accent tint tapers in from the text side (left on
   wide screens, bottom on phones). Without one (albums, artists, podcasts, genres, audiobooks): the
-  cover sits sharp over a wide blur of itself. The header's bar blur has no tint until the page
-  scrolls, so the art runs under it.
+  cover sits sharp over a wide blur of itself.
 - Hero text: kicker (kind), title (`h1`, `detail-title`), byline, facts joined with dots, the
   play pill plus round icon buttons (shuffle, start over), the overview (tap to expand) and
   credits when the catalog had them. Below: episodes as rows (still, words, progress; the words

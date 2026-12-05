@@ -112,6 +112,11 @@ export function App() {
     );
   }, [wide]);
 
+  // A detail page colors the whole window, scrollbar gutter included (index.css `prism-detail`).
+  useEffect(() => {
+    document.documentElement.classList.toggle("prism-detail", Boolean(detail));
+  }, [detail]);
+
   // Escape or the mouse's back button leaves a detail page (not while a player, reader or dialog is open).
   useEffect(() => {
     if (!detail || activePlayback || activeBook) return;
@@ -180,15 +185,16 @@ export function App() {
 
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
-    <div className="min-h-screen bg-background text-foreground flex flex-col md:pl-48">
-      {wide && <aside className="fixed left-0 top-0 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
+    <div className={cn("flex min-h-screen flex-col text-foreground md:pl-48 md:[--sidebar-w:12rem]", detail ? "bg-transparent" : "bg-background")}>
+      {/* Above the page so a detail page's hero art can run under it (no seam beside the sidebar). */}
+      {wide && <aside className="fixed left-0 top-0 z-20 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
         <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />
         <div className="flex shrink-0 items-center px-3 py-2">{accountControls}</div>
       </aside>}
       <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
         {/* Blurred bar material; its edge blur overhangs only once content scrolls under it. */}
-        {/* Over a detail page's artwork the bar is clear blur at rest, tinted once content scrolls. */}
-        <BarBlur overhang={scrolled} tint={detail && !scrolled ? "transparent" : undefined} />
+        {/* On a detail page the window is already the artwork's color: the bar only blurs, no tint. */}
+        <BarBlur overhang={scrolled} tint={detail ? "transparent" : undefined} />
         <div className={cn("mx-auto flex h-14 items-center gap-3 px-3 md:px-6", !detail && "max-w-7xl")}>
           {detail ? (
             <button
@@ -241,7 +247,7 @@ export function App() {
       </main>
       </PageActionsSlot.Provider>
 
-      {!wide && <BottomTabBar {...sectionNav} taper={!audioActive} />}
+      {!wide && <BottomTabBar {...sectionNav} taper={!audioActive} tint={detail ? "transparent" : undefined} />}
 
       {activePlayback && (
         <VideoPlayerModal

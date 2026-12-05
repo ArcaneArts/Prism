@@ -107,6 +107,18 @@
 .textLayer br::selection {
   background: transparent;
 }
+/*
+ * A detail page colors the whole window from its artwork: the page, the sidebar beside it, the
+ * bars' blur and the scrollbar gutter (the canvas, which takes the body's background).
+ * `--accent` follows the artwork while the page shows (App.tsx), so this crossfades with it.
+ */
+:root {
+  --detail-bg: color-mix(in oklab, var(--accent) 16%, var(--color-background));
+}
+html.prism-detail body {
+  background-color: var(--detail-bg);
+}
+
 .sidebar-sections {
   display: grid;
   grid-template-rows: 1fr;
