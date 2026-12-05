@@ -255,6 +255,70 @@
           "waveform"
         ]
       },
+      "ArtistDetailResponse": {
+        "type": "object",
+        "description": "One artist: their albums, newest first, and every track on them.",
+        "required": [
+          "artist",
+          "albums",
+          "tracks"
+        ],
+        "properties": {
+          "albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "artist": {
+            "$ref": "#/components/schemas/ArtistSummaryDto"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          }
+        }
+      },
+      "ArtistSummaryDto": {
+        "type": "object",
+        "description": "An album artist with what the library holds by them.",
+        "required": [
+          "name",
+          "album_count",
+          "track_count"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cover_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The cover of their newest album: the stand-in when there is no photo."
+          },
+          "name": {
+            "type": "string"
+          },
+          "picture_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The artist's photo, when a catalog had one."
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AudioTrackMetaDto": {
         "type": "object",
         "properties": {
@@ -2009,6 +2073,13 @@
           "pending_count"
         ],
         "properties": {
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistSummaryDto"
+            },
+            "description": "Album artists, those with the most tracks first."
+          },
           "continue_listening": {
             "type": "array",
             "items": {
@@ -2036,6 +2107,13 @@
             "items": {
               "$ref": "#/components/schemas/MediaItemSummaryDto"
             }
+          },
+          "recent_playlists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaylistShelfDto"
+            },
+            "description": "Playlists the caller played or changed most recently."
           },
           "recent_tracks": {
             "type": "array",
@@ -3016,6 +3094,26 @@
           "manual",
           "smart"
         ]
+      },
+      "PlaylistShelfDto": {
+        "type": "object",
+        "description": "A playlist on the Music shelf, with up to four covers of what it holds for its artwork.",
+        "required": [
+          "playlist",
+          "cover_artifact_ids"
+        ],
+        "properties": {
+          "cover_artifact_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "playlist": {
+            "$ref": "#/components/schemas/PlaylistDto"
+          }
+        }
       },
       "PlaylistVisibility": {
         "type": "string",

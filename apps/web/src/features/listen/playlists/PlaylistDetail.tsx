@@ -1,9 +1,10 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowLeft, ArrowUp, ListMusic, Play, Share2, Trash2 } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
 import { ActionButton, Badge, Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, PageActions, Skeleton } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
-import { usePlaylist } from "../../../lib/queries";
+import { queryKeys, usePlaylist } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { toQueueItemFromStart } from "../audio";
 import { DeletePlaylistDialog } from "./DeletePlaylistDialog";
@@ -12,7 +13,8 @@ import { usePlaylistActions } from "./usePlaylistActions";
 
 /** One playlist: play, reorder and remove entries (when editable), share and delete (owner). */
 export function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void }) {
-  const { playQueue } = useAudioStore();
+  const { playQueue: play } = useAudioStore();
+  const qc = useQueryClient();
   const actions = usePlaylistActions(id);
   const [dialog, setDialog] = useState<"share" | "delete" | null>(null);
   const detail = usePlaylist(id).data;
@@ -22,6 +24,14 @@ export function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void 
   const items = entries.map((e) => toQueueItemFromStart(e.item));
   const entryIds = entries.map((e) => e.entry_id).filter((x): x is string => Boolean(x));
   const editable = playlist.can_edit && playlist.kind === "manual";
+  // Playing counts as using the playlist: it moves to the front of the Music shelf.
+  const playQueue: typeof play = (queue, index) => {
+    play(queue, index);
+    prismClient
+      .markPlaylistPlayed(id)
+      .then(() => qc.invalidateQueries({ queryKey: queryKeys.listenHomeAll() }))
+      .catch(() => undefined);
+  };
 
   function move(index: number, delta: number) {
     const next = [...entryIds];

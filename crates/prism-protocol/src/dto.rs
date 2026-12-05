@@ -454,6 +454,12 @@ pub struct ListenHomeResponse {
     pub recent_audiobooks: Vec<MediaItemSummaryDto>,
     pub recent_audio_podcasts: Vec<MediaItemSummaryDto>,
     pub pending_count: i64,
+    /// Playlists the caller played or changed most recently.
+    #[serde(default)]
+    pub recent_playlists: Vec<crate::music::PlaylistShelfDto>,
+    /// Album artists, those with the most tracks first.
+    #[serde(default)]
+    pub artists: Vec<crate::music::ArtistSummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

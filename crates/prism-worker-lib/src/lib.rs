@@ -52,6 +52,10 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route("/api/v1/watch/home", get(routes::catalog::watch_home))
         .route("/api/v1/listen/home", get(routes::catalog::listen_home))
+        .route(
+            "/api/v1/listen/artist",
+            get(routes::music_shelves::get_artist),
+        )
         .route("/api/v1/read/home", get(routes::catalog::read_home))
         .route("/api/v1/pending", get(routes::pending::list_pending))
         .route(
@@ -142,6 +146,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::playlists::get_playlist)
                 .patch(routes::playlists::update_playlist)
                 .delete(routes::playlists::delete_playlist),
+        )
+        .route(
+            "/api/v1/playlists/{playlist_id}/played",
+            post(routes::music_shelves::mark_playlist_played),
         )
         .route(
             "/api/v1/playlists/{playlist_id}/items",

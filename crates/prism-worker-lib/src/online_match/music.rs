@@ -10,7 +10,7 @@
 //! A catalog that cannot be reached is skipped for a few minutes rather than asked again for
 //! every track.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -128,6 +128,10 @@ pub(super) async fn match_track(
                     }
                 }
                 apply_match(state, item_id, &c, tagged, false).await?;
+                // The album artist's photo, for the Artists shelf.
+                if let Some(album_artist) = album_artist_of(state, item_id).await? {
+                    artist_photo(state, &album_artist).await?;
+                }
                 // Some releases have no cover in the catalog; the artist's picture fills in.
                 if let Some(artist) = c.artists.first().or(search_artist.as_ref()) {
                     artist_picture_fallback(state, item_id, artist).await?;
@@ -149,18 +153,20 @@ pub(super) async fn match_track(
             artist_picture_fallback(state, item_id, artist).await?;
         }
     }
-    if suggestions.is_empty() {
-        return Ok(());
-    }
     let Some(so_id) = item.source_object_id else {
         return Ok(());
     };
+    if suggestions.is_empty() {
+        // A fingerprint may already have suggested something; weigh it on its own.
+        return crate::fingerprinting::reconcile(state, so_id).await;
+    }
     suggestions.sort_by(|a, b| b.1.total_cmp(&a.1));
     suggestions.truncate(MAX_SUGGESTIONS);
     for (c, score) in &suggestions {
         suggest_recording(state, so_id, c, *score).await?;
     }
-    flag_for_identification(state, so_id, &[item_id]).await
+    flag_for_identification(state, so_id, &[item_id]).await?;
+    crate::fingerprinting::reconcile(state, so_id).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -221,6 +227,16 @@ pub(crate) async fn apply_chosen(
     c: &RecordingCandidate,
 ) -> Result<()> {
     apply_match(state, item_id, c, false, true).await
+}
+
+/// Applies a catalog entry the AcoustID fingerprint confirmed ([`crate::fingerprinting::reconcile`]):
+/// an automatic match that may rename the track, since the sound itself backs it.
+pub(crate) async fn apply_agreed(
+    state: &WorkerState,
+    item_id: Uuid,
+    c: &RecordingCandidate,
+) -> Result<()> {
+    apply_match(state, item_id, c, false, false).await
 }
 
 async fn apply_match(
@@ -400,6 +416,18 @@ async fn finish(
     Ok(())
 }
 
+/// The album artist a track is filed under.
+async fn album_artist_of(state: &WorkerState, item_id: Uuid) -> Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT d.artist_name FROM media_items t JOIN music_album_details d ON d.item_id = t.parent_id
+         WHERE t.id = $1",
+    )
+    .bind(item_id)
+    .fetch_optional(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("track album artist: {e}")))
+}
+
 /// A track nothing matched, by an artist the catalog knows: the artist's picture stands in for
 /// the missing cover on the track and its single.
 async fn artist_picture_fallback(state: &WorkerState, item_id: Uuid, artist: &str) -> Result<()> {
@@ -414,24 +442,9 @@ async fn artist_picture_fallback(state: &WorkerState, item_id: Uuid, artist: &st
     let Some((None, parent)) = row else {
         return Ok(());
     };
-    if is_down(Catalog::Deezer) {
-        return Ok(());
-    }
-    let url = match build_deezer_client(state).artist_picture(artist).await {
-        Ok(Some(url)) => url,
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            note_failure(Catalog::Deezer, &e);
-            return Ok(());
-        }
-    };
-    let Ok((bytes, mime)) =
-        prism_media::web::download_image(&prism_media::web::client(), &url).await
-    else {
+    let Some(picture) = artist_photo(state, artist).await? else {
         return Ok(());
     };
-    let key = format!("artist-picture:deezer:{}", artist.to_lowercase());
-    let picture = cache_inline_artwork(state, &key, ArtifactKind::Poster, &mime, &bytes).await?;
     sqlx::query(
         "UPDATE media_items SET poster_artifact_id = COALESCE(poster_artifact_id, $2)
          WHERE id = $1 OR id = $3",
@@ -443,6 +456,58 @@ async fn artist_picture_fallback(state: &WorkerState, item_id: Uuid, artist: &st
     .await
     .map_err(|e| PrismError::Database(format!("set artist picture: {e}")))?;
     Ok(())
+}
+
+/// The artist's photo from Deezer, cached once per artist under the key the Artists shelf reads
+/// (`artist:` + md5 of the lowercased name). `None` when Deezer has no artist by that name.
+pub(crate) async fn artist_photo(state: &WorkerState, artist: &str) -> Result<Option<Uuid>> {
+    let pool = state.db.pool();
+    let key: String = sqlx::query_scalar("SELECT 'artist:' || md5(lower(btrim($1)))")
+        .bind(artist)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("artist photo key: {e}")))?;
+    let cached: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM content_artifacts WHERE content_fingerprint = $1 AND artifact_kind = $2",
+    )
+    .bind(&key)
+    .bind(ArtifactKind::Poster.as_str())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("look up artist photo: {e}")))?;
+    if cached.is_some() || is_down(Catalog::Deezer) || !first_try(&key) {
+        return Ok(cached);
+    }
+    let url = match build_deezer_client(state).artist_picture(artist).await {
+        Ok(Some(url)) => url,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            note_failure(Catalog::Deezer, &e);
+            return Ok(None);
+        }
+    };
+    let Ok((bytes, mime)) =
+        prism_media::web::download_image(&prism_media::web::client(), &url).await
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        cache_inline_artwork(state, &key, ArtifactKind::Poster, &mime, &bytes).await?,
+    ))
+}
+
+/// True the first time this process asks Deezer for an artist's photo, so an artist Deezer does
+/// not know is not asked about again for every one of their tracks.
+fn first_try(key: &str) -> bool {
+    static ASKED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let mut asked = ASKED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if asked.len() > 10_000 {
+        asked.clear();
+    }
+    asked.insert(key.to_string())
 }
 
 async fn suggest_recording(
@@ -484,6 +549,8 @@ async fn suggest_recording(
         score,
         &json!({
             "evidence": format!("{source}, {}% alike", (score * 100.0).round()),
+            "base_score": score,
+            "length_ms": c.length_ms,
             "detail": detail,
             "artist": (!c.artist_credit.is_empty()).then_some(&c.artist_credit),
             "album": c.release_title,

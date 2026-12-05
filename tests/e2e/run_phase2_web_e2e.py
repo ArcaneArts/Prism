@@ -457,8 +457,26 @@ def main():
                 counts = {k: len(v) for h in (lh, rh, wh) for k, v in h.items() if isinstance(v, list)}
                 raise RuntimeError(f"Background scanners did not populate Watch/Listen/Read in time: {counts}")
 
-            # A. WATCH TAB: Verify Video Podcast row + Minimize-to-Audio handoff into persistent MiniPlayer!
             page.reload(wait_until="networkidle")
+            for section, item in [("movies", wh["recent_movies"][0]), ("shows", wh["recent_series"][0])]:
+                page.get_by_test_id(f"watch-sub-{section}").click()
+                title = item["title"]
+                card = page.get_by_test_id(f"media-card-{title}")
+                art = card.locator(":scope > :first-child")
+                art.get_by_text(title, exact=True).wait_for(timeout=8000)
+                assert art.evaluate("""art => Array.from(art.querySelectorAll('[style]')).some(
+                    layer => getComputedStyle(layer).backdropFilter.startsWith('blur(')
+                        && getComputedStyle(layer).maskImage.startsWith('linear-gradient(')
+                )"""), f"{section}: {title} has no progressive blur behind the title"
+            card.click()
+            series_dialog = page.get_by_test_id("series-dialog")
+            series_dialog.wait_for(timeout=8000)
+            page.keyboard.press("Escape")
+            series_dialog.wait_for(state="hidden", timeout=8000)
+            print("[ok] Movie and TV grid titles are inside the blurred poster; TV card opens its series")
+
+            # A. WATCH TAB: Verify Video Podcast row + Minimize-to-Audio handoff into persistent MiniPlayer!
+            page.get_by_test_id("nav-watch").click()
             page.get_by_test_id("watch-video-podcasts-section").wait_for(timeout=8000)
             page.get_by_test_id("watch-video-podcasts-section").locator("button").first.click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)

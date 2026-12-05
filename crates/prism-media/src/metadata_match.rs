@@ -332,6 +332,183 @@ pub fn judge_books(q: &BookQuery, candidates: &[BookCandidate]) -> MatchVerdict<
     MatchVerdict::Suggestions(scored)
 }
 
+// ---- Majority vote across sources ---------------------------------------------------------------
+
+/// Largest length difference (ms) between two answers that name the same recording.
+pub const SAME_RECORDING_MAX_DURATION_DIFF_MS: i64 = 10_000;
+
+/// One source's answer for a local track: an audio fingerprint hit (AcoustID) or a catalog search
+/// result (Deezer, iTunes, MusicBrainz).
+#[derive(Debug, Clone, Default)]
+pub struct Opinion {
+    /// `acoustid`, `deezer`, `itunes` or `musicbrainz`.
+    pub source: String,
+    /// True for an answer that came from the sound itself rather than from the file's words.
+    pub fingerprint: bool,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub length_ms: Option<i64>,
+    /// The source's own 0–1 score.
+    pub score: f32,
+}
+
+/// How the file's own words (tags, or its name) relate to an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileWords {
+    /// Same title, by a related artist.
+    Support,
+    /// A different artist and a different title.
+    Contradict,
+    /// Not enough either way (no artist on the file, or a partial match).
+    Neutral,
+}
+
+/// The vote on one answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tally {
+    /// Sources naming the same recording, this one first; `file` when the file's words back a
+    /// fingerprint answer.
+    pub agree: Vec<String>,
+    pub file: FileWords,
+    /// 0–1 after the vote.
+    pub confidence: f32,
+}
+
+impl Tally {
+    /// A fingerprint and a catalog name the same recording and the file does not say otherwise:
+    /// safe to apply without asking.
+    pub fn settled(&self, opinions: &[Opinion]) -> bool {
+        let sources = |fp: bool| {
+            self.agree.iter().any(|s| {
+                opinions
+                    .iter()
+                    .any(|o| &o.source == s && o.fingerprint == fp)
+            })
+        };
+        self.file != FileWords::Contradict
+            && sources(true)
+            && sources(false)
+            && self.confidence >= 0.9
+    }
+}
+
+/// True when one credit names an artist of the other, or one side's artist is in the other's
+/// title (`Overwatch - Victory Theme` vs `Overwatch (Victory Theme)` by VGR).
+fn artists_related(
+    a_artists: &[String],
+    a_title: &str,
+    b_artists: &[String],
+    b_title: &str,
+) -> bool {
+    let in_title = |names: &[String], title: &str| {
+        let t = format!(" {} ", normalize_for_match(title));
+        names
+            .iter()
+            .flat_map(|n| split_names(n))
+            .any(|n| n.len() >= 3 && t.contains(&format!(" {n} ")))
+    };
+    a_artists.iter().any(|a| names_overlap(a, b_artists))
+        || in_title(a_artists, b_title)
+        || in_title(b_artists, a_title)
+}
+
+fn lengths_clash(a: Option<i64>, b: Option<i64>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if (a - b).abs() > SAME_RECORDING_MAX_DURATION_DIFF_MS)
+}
+
+/// Two answers name the same recording.
+fn same_recording(a: &Opinion, b: &Opinion) -> bool {
+    title_similarity(&a.title, &b.title) >= 0.85
+        && artists_related(&a.artists, &a.title, &b.artists, &b.title)
+        && !lengths_clash(a.length_ms, b.length_ms)
+}
+
+/// How the file's words relate to an answer.
+pub fn file_words(file: &TrackQuery, o: &Opinion) -> FileWords {
+    let title = title_similarity(&file.title, &o.title);
+    if lengths_clash(file.duration_ms, o.length_ms) {
+        return FileWords::Contradict;
+    }
+    let Some(artist) = &file.artist else {
+        return if title >= CONFIDENT_MIN_TITLE {
+            FileWords::Support
+        } else {
+            FileWords::Neutral
+        };
+    };
+    let related = artists_related(
+        std::slice::from_ref(artist),
+        &file.title,
+        &o.artists,
+        &o.title,
+    );
+    if title >= CONFIDENT_MIN_TITLE || (related && title >= SUGGEST_MIN_TITLE) {
+        FileWords::Support
+    } else if !related {
+        FileWords::Contradict
+    } else {
+        FileWords::Neutral
+    }
+}
+
+/// Weighs every answer for one track against the others and against the file's own words, like a
+/// majority vote: each other source naming the same recording halves the remaining doubt, and a
+/// fingerprint hit that only the fingerprint believes, contradicting the file's artist and title,
+/// sinks (fingerprint databases link some prints to the wrong recording).
+///
+/// Catalog answers are found by searching the file's words, so the file never votes for them; it
+/// only votes on fingerprint answers.
+pub fn tally_opinions(file: &TrackQuery, opinions: &[Opinion]) -> Vec<Tally> {
+    opinions
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let mut agree = vec![o.source.clone()];
+            for (j, other) in opinions.iter().enumerate() {
+                if i != j && !agree.contains(&other.source) && same_recording(o, other) {
+                    agree.push(other.source.clone());
+                }
+            }
+            // The file votes on what the sound says; a catalog answer is judged by the
+            // fingerprint answers that back it.
+            let file_vote = if o.fingerprint {
+                file_words(file, o)
+            } else {
+                opinions
+                    .iter()
+                    .filter(|f| f.fingerprint && same_recording(o, f))
+                    .map(|f| file_words(file, f))
+                    .max_by_key(|w| match w {
+                        FileWords::Support => 2,
+                        FileWords::Neutral => 1,
+                        FileWords::Contradict => 0,
+                    })
+                    .unwrap_or(FileWords::Neutral)
+            };
+            if o.fingerprint && file_vote == FileWords::Support {
+                agree.push("file".into());
+            }
+            let others = agree.len() - 1;
+            let base = o.score.clamp(0.0, 1.0);
+            let confidence = if others > 0 {
+                1.0 - (1.0 - base) * 0.5f32.powi(others as i32)
+            } else if o.fingerprint && file_vote == FileWords::Contradict {
+                base * 0.3
+            } else if o.fingerprint && file.artist.is_some() {
+                // The file names an artist and the print found someone else's partial match.
+                base * 0.75
+            } else {
+                base
+            };
+            Tally {
+                agree,
+                file: file_vote,
+                confidence,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +708,85 @@ mod tests {
             ),
             MatchVerdict::NoMatch
         );
+    }
+
+    fn fp(title: &str, artists: &[&str], secs: i64) -> Opinion {
+        Opinion {
+            source: "acoustid".into(),
+            fingerprint: true,
+            title: title.into(),
+            artists: artists.iter().map(|a| a.to_string()).collect(),
+            length_ms: Some(secs * 1000),
+            score: 0.96,
+        }
+    }
+
+    fn file(artist: &str, title: &str, secs: i64) -> TrackQuery {
+        TrackQuery {
+            title: title.into(),
+            artist: Some(artist.into()),
+            duration_ms: Some(secs * 1000),
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_hit_that_contradicts_the_file_name_sinks() {
+        let t = tally_opinions(
+            &file("OmegaMode", "Hey Skrillex", 200),
+            &[fp("Hey", &["Andreas Bourani"], 201)],
+        );
+        assert_eq!(t[0].file, FileWords::Contradict);
+        assert!(t[0].confidence < 0.3, "{t:?}");
+    }
+
+    #[test]
+    fn the_file_name_backs_a_fingerprint_hit() {
+        let t = tally_opinions(
+            &file("Skrillex & Diplo", "To Ü (Feat. AlunaGeorge)", 220),
+            &[fp("To Ü", &["Jack Ü", "AlunaGeorge"], 221)],
+        );
+        assert_eq!(t[0].agree, ["acoustid", "file"]);
+        assert!(t[0].confidence > 0.97);
+        // The artist named in the other side's title counts as related.
+        let t = tally_opinions(
+            &file("Overwatch", "Victory Theme (Remix)", 90),
+            &[fp("Overwatch (Victory Theme)", &["VGR"], 91)],
+        );
+        assert_eq!(t[0].file, FileWords::Support);
+    }
+
+    #[test]
+    fn a_wrong_length_is_a_different_recording() {
+        let t = tally_opinions(
+            &file("Daft Punk", "One More Time", 320),
+            &[fp("One More Time", &["Daft Punk"], 120)],
+        );
+        assert_eq!(t[0].file, FileWords::Contradict);
+    }
+
+    #[test]
+    fn a_fingerprint_and_a_catalog_agreeing_settle_an_unnamed_file() {
+        let deezer = Opinion {
+            source: "deezer".into(),
+            title: "Fly Away (feat. Anjulie)".into(),
+            artists: vec!["TheFatRat".into()],
+            length_ms: Some(186_000),
+            score: 0.7,
+            ..Default::default()
+        };
+        let ops = [fp("Fly Away", &["TheFatRat", "Anjulie"], 187), deezer];
+        let q = TrackQuery {
+            title: "Track 01".into(),
+            artist: None,
+            duration_ms: Some(186_000),
+        };
+        let t = tally_opinions(&q, &ops);
+        assert_eq!(t[0].agree, ["acoustid", "deezer"]);
+        assert_eq!(t[1].agree, ["deezer", "acoustid"]);
+        assert!(t[1].confidence > 0.84);
+        assert!(t[0].settled(&ops));
+        // Alone, neither would be applied.
+        let alone = tally_opinions(&q, &ops[..1]);
+        assert!(!alone[0].settled(&ops[..1]));
     }
 }

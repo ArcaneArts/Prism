@@ -26,7 +26,6 @@ export function BookCard({
   const pct = book.progress ? Math.round(book.progress.percent_complete * 100) : 0;
   return (
     <PosterCard
-      text="below"
       shape="poster"
       title={book.title}
       subtitle={book.author_or_artist ?? fmt}

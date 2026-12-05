@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ListMusic, Sparkles } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
@@ -7,10 +7,18 @@ import { queryKeys, usePlaylists } from "../../../lib/queries";
 import { CreatePlaylistDialog } from "./CreatePlaylistDialog";
 import { PlaylistDetail } from "./PlaylistDetail";
 
-/** The user's playlists (own and shared); opening one shows its detail in place. */
-export function PlaylistsView() {
+/**
+ * The user's playlists (own and shared); opening one shows its detail in place. `openId` opens a
+ * playlist picked elsewhere (the Music shelf); `onOpened` lets the caller forget it.
+ */
+export function PlaylistsView({ openId, onOpened }: { openId?: string | null; onOpened?: () => void } = {}) {
   const qc = useQueryClient();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(openId ?? null);
+  useEffect(() => {
+    if (!openId) return;
+    setSelectedId(openId);
+    onOpened?.();
+  }, [openId, onOpened]);
   const [creating, setCreating] = useState(false);
   const playlists = usePlaylists().data;
 

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Clapperboard, Film, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions } from "@prism/ui";
+import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard } from "@prism/ui";
 import { useItemChildren, useRestrictions, useWatchHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
 import { CollectionsRow } from "./CollectionsRow";
@@ -74,7 +74,17 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     setSelectedSeries(series);
   };
   const card = (item: MediaItemSummaryDto, onClick: () => void) => (
-    <MediaPosterCard key={item.id} item={item} poster={posterUrl(item)} onClick={onClick} />
+    <PosterCard
+      key={item.id}
+      title={item.title}
+      subtitle={item.year ?? item.item_kind}
+      meta={item.rating_community ? `★ ${item.rating_community.toFixed(1)}` : undefined}
+      art={posterUrl(item)}
+      placeholderIcon={item.item_kind === "series" ? Tv : item.item_kind === "podcast_episode" ? Mic : Film}
+      progress={item.progress?.percent_complete}
+      onClick={onClick}
+      testid={`media-card-${item.title}`}
+    />
   );
 
   const movies = home?.recent_movies ?? [];
@@ -285,52 +295,5 @@ function Grid({ testid, children }: { testid?: string; children: ReactNode }) {
     >
       {children}
     </div>
-  );
-}
-
-function MediaPosterCard({
-  item,
-  poster,
-  onClick,
-}: {
-  item: MediaItemSummaryDto;
-  poster: string | null;
-  onClick: () => void;
-}) {
-  const pct = item.progress ? Math.round(item.progress.percent_complete * 100) : 0;
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      data-testid={`media-card-${item.title}`}
-      className="group text-left rounded-xl overflow-hidden border border-zinc-800 bg-zinc-900/70 hover:border-primary/70 hover:scale-[1.02] transition-all"
-    >
-      <div className="aspect-[2/3] w-full bg-zinc-900 relative overflow-hidden flex items-center justify-center">
-        {poster ? (
-          <img src={poster} alt={item.title} className="h-full w-full object-cover" />
-        ) : item.item_kind === "series" ? (
-          <Tv className="h-10 w-10 text-zinc-700" />
-        ) : (
-          <Film className="h-10 w-10 text-zinc-700" />
-        )}
-        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-          <div className="h-11 w-11 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-lg">
-            <Play className="h-5 w-5 fill-current ml-0.5" />
-          </div>
-        </div>
-        {pct > 0 && pct < 95 && (
-          <div className="absolute bottom-0 inset-x-0 h-1 bg-zinc-800">
-            <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
-          </div>
-        )}
-      </div>
-      <div className="p-2.5">
-        <div className="text-sm font-medium truncate">{item.title}</div>
-        <div className="text-xs text-muted-foreground flex items-center justify-between mt-0.5">
-          <span>{item.year ?? item.item_kind}</span>
-          {item.rating_community && <span>★ {item.rating_community.toFixed(1)}</span>}
-        </div>
-      </div>
-    </button>
   );
 }

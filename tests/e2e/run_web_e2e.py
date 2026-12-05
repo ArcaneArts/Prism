@@ -207,6 +207,11 @@ def main():
             page.get_by_test_id("auth-submit").click()
 
             page.get_by_test_id("watch-tab").wait_for(timeout=10000)
+            footer = page.get_by_role("complementary").filter(has=page.get_by_test_id("desktop-sidebar"))
+            footer.get_by_test_id("profile-switcher-btn").click()
+            page.get_by_test_id("profile-option-main").wait_for()
+            page.keyboard.press("Escape")
+            assert footer.get_by_role("button", name="Sign out").is_visible()
             # Sample the real transitions at fixed times rather than racing the frame clock.
             motion = page.get_by_test_id("desktop-sidebar").evaluate('''async sidebar => {
                 const button = sidebar.querySelector('[data-testid="nav-listen"]');
@@ -235,6 +240,7 @@ def main():
             assert page.get_by_test_id("watch-sub-movies").evaluate("el => !!el.closest('[inert]')")
             page.set_viewport_size({"width": 320, "height": 720})
             page.get_by_test_id("bottom-tab-bar").wait_for()
+            assert page.locator("header").get_by_test_id("profile-switcher-btn").is_visible()
             page.get_by_test_id("mode-switch").click()
             page.get_by_test_id("nav-watch").click()
             assert page.get_by_test_id("watch-sub-movies").get_attribute("aria-current") == "page"

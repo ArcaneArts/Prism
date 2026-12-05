@@ -7,7 +7,7 @@ import {
   fetchAndDecryptDirectS3ToBlobUrl,
 } from "@prism/player";
 import { Badge, Button, Select, Sheet } from "@prism/ui";
-import { useAudioStore } from "../lib/audioStore";
+import { forgetAudioResume, useAudioStore } from "../lib/audioStore";
 import { useItemDetail } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
@@ -50,6 +50,8 @@ export function VideoPlayerModal({
   const [versionFileId, setVersionFileId] = useState<string | null>(null);
   const resumeMsRef = useRef<number | null>(null);
   const detailQuery = useItemDetail(itemId);
+  // A video is now the last thing played: the next launch opens without the audio bar.
+  useEffect(() => forgetAudioResume(), []);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
 
   useEffect(() => {

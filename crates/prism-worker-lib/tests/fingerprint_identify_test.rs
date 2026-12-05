@@ -619,7 +619,12 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     );
     assert_eq!(rec.detail.as_deref(), Some("The Tidelines — Low Water"));
     assert_eq!(rec.year, Some(2017));
-    assert!(rec.evidence.starts_with("AcoustID score"));
+    // An unnamed file: only the fingerprint speaks for this recording.
+    assert!(
+        rec.evidence.starts_with("Only the AcoustID fingerprint"),
+        "{}",
+        rec.evidence
+    );
     assert!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
     // Read-only users see suggestions but cannot apply them; restricted callers get 404.
     let bob_view: IdentifySuggestionsResponse = api

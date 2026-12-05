@@ -124,6 +124,8 @@ pub async fn run_audio_job(
             m.score,
             &json!({
                 "evidence": format!("AcoustID score {:.2}", m.score),
+                "base_score": m.score,
+                "length_ms": m.duration_secs.map(|s| (s * 1000.0).round() as i64),
                 "detail": detail,
                 "acoustid": m.acoustid,
                 "artist": artist,
@@ -133,5 +135,5 @@ pub async fn run_audio_job(
         )
         .await?;
     }
-    Ok(())
+    super::reconcile(state, source_object_id).await
 }

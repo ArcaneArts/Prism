@@ -7,7 +7,7 @@ import {
   normalizationGainDb,
   type NormalizationMode,
 } from "@prism/player";
-import { useAudioStore } from "../../../lib/audioStore";
+import { startOf, useAudioStore } from "../../../lib/audioStore";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
@@ -89,14 +89,18 @@ export function usePlayerEngine() {
         const lrc = detail.track_meta?.lyrics_lrc ?? null;
         setItemMetadata(chs, lrc);
 
+        // Where this entry starts: the spot saved before a relaunch, else its own start.
+        const resumeAt = useAudioStore.getState().resumeAtMs;
+        if (resumeAt !== null) useAudioStore.setState({ resumeAtMs: null });
+        const startMs = resumeAt ?? startOf(currentItem);
         // Multi-file folder audiobooks play one file per chapter.
-        const initialChapter = findActiveChapter(chs, currentItem.startPositionMs ?? 0);
+        const initialChapter = findActiveChapter(chs, startMs);
         const mediaFileId = activeChapterFileId ?? initialChapter?.media_file_id ?? detail.files[0]?.id ?? null;
 
         const sess = await prismClient.createPlaybackSession({
           item_id: currentItem.id,
           media_file_id: mediaFileId,
-          start_position_ms: currentItem.startPositionMs ?? null,
+          start_position_ms: startMs || null,
           audio_stream_index: null,
           subtitle_stream_index: null,
           capabilities: {
@@ -139,8 +143,8 @@ export function usePlayerEngine() {
         audio.playbackRate = useAudioStore.getState().playbackRate;
         const startOffsetMs =
           initialChapter && initialChapter.media_file_id
-            ? Math.max(0, (currentItem.startPositionMs ?? 0) - initialChapter.start_ms)
-            : currentItem.startPositionMs ?? 0;
+            ? Math.max(0, startMs - initialChapter.start_ms)
+            : startMs;
         if (startOffsetMs > 0) {
           audio.currentTime = startOffsetMs / 1000;
         }

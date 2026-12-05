@@ -62,6 +62,26 @@ AcoustID fingerprinting (it needs an AcoustID API key) and video keyframe hashin
 add suggestions the same way. Accepting a music suggestion in Pending applies it like a confident
 match, album and cover included.
 
+### Music: the vote across sources
+
+AcoustID links some prints to the wrong recording, so a fingerprint hit is never taken on its own
+word. Whenever either job adds music suggestions, `fingerprinting::vote` weighs every answer for
+the file (`prism_media::metadata_match::tally_opinions`):
+
+- Two answers name the same recording when their titles are >= 0.85 alike, their artists are
+  related (shared, or one side's artist in the other's title) and their lengths are within 10 s.
+- Each other source naming the same recording halves the remaining doubt in an answer. The file's
+  own words (tags or name) vote on fingerprint answers only, since catalog answers were found by
+  searching those words.
+- A fingerprint answer whose artist and title both differ from the file's, or whose length is
+  more than 10 s off, keeps 30 % of its score when no catalog backs it. One the file neither
+  backs nor contradicts keeps 75 %.
+- When the fingerprint and a catalog agree (>= 0.9 after the vote) and the file does not say
+  otherwise, the catalog entry is applied automatically and the file leaves Pending.
+
+Each suggestion's evidence names the sources that agree ("The AcoustID fingerprint + Deezer + the
+file name agree") or says the fingerprint stands alone and what the file says instead.
+
 ### Video without a TMDB key
 
 TMDB is used whenever a key is set. Without one, episodes are looked up on **TVmaze** (no key)

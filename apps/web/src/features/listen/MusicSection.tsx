@@ -1,14 +1,23 @@
 import { Headphones, Play, Plus } from "lucide-react";
-import type { ListenHomeResponse, MediaItemSummaryDto } from "@prism/api-client";
+import type { ArtistSummaryDto, ListenHomeResponse, MediaItemSummaryDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
 import { Button, EmptyState, IconButton, List, ListAvatarButton, ListRow, Rail, SectionHeader } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { AddToPlaylistButton } from "./playlists";
 import { toQueueItem } from "./audio";
 import { AudioCard } from "./AudioCard";
+import { ArtistsShelf } from "./MusicShelves";
 
-/** Albums as a cover rail, then recent tracks as rows. */
-export function MusicSection({ home, onOpenAlbum }: { home: ListenHomeResponse; onOpenAlbum: (album: MediaItemSummaryDto) => void }) {
+/** Albums and artists as rails, then recent tracks as rows. */
+export function MusicSection({
+  home,
+  onOpenAlbum,
+  onOpenArtist,
+}: {
+  home: ListenHomeResponse;
+  onOpenAlbum: (album: MediaItemSummaryDto) => void;
+  onOpenArtist: (artist: ArtistSummaryDto) => void;
+}) {
   const { playQueue, enqueue } = useAudioStore();
   const tracks = home.recent_tracks;
   if (home.recent_albums.length === 0 && tracks.length === 0) return <EmptyState icon={Headphones} title="No music yet" />;
@@ -22,6 +31,7 @@ export function MusicSection({ home, onOpenAlbum }: { home: ListenHomeResponse; 
           ))}
         </Rail>
       )}
+      <ArtistsShelf artists={home.artists ?? []} onOpen={onOpenArtist} />
       {tracks.length > 0 && (
         <section className="space-y-2">
           <SectionHeader

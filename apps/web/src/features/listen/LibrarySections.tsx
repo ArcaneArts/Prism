@@ -6,9 +6,13 @@ import { useAudioStore } from "../../lib/audioStore";
 import { toQueueItem } from "./audio";
 import { AudioCard } from "./AudioCard";
 
-/** In-progress items across music, audiobooks and podcasts; a tap resumes playback. */
-export function ContinueListening({ items }: { items: MediaItemSummaryDto[] }) {
+/**
+ * In-progress audiobooks or podcast episodes (`kind`); a tap resumes playback. Music has none:
+ * its "pick up where you left off" is the recent playlists shelf.
+ */
+export function ContinueListening({ items, kind }: { items: MediaItemSummaryDto[]; kind: "audiobook" | "podcast_episode" }) {
   const { playQueue } = useAudioStore();
+  items = items.filter((i) => i.item_kind === kind);
   if (items.length === 0) return null;
   return (
     <Rail title="Continue listening" itemClassName="w-36 sm:w-44">
@@ -22,7 +26,7 @@ export function ContinueListening({ items }: { items: MediaItemSummaryDto[] }) {
 export function AudiobooksSection({ home, onOpen }: { home: ListenHomeResponse; onOpen: (book: MediaItemSummaryDto) => void }) {
   if (home.recent_audiobooks.length === 0) return <EmptyState icon={BookHeadphones} title="No audiobooks yet" />;
   return (
-    <MediaGrid shape="square" text="below" className="prism-stagger">
+    <MediaGrid shape="square" className="prism-stagger">
       {home.recent_audiobooks.map((book) => (
         <AudioCard key={book.id} item={book} onClick={() => onOpen(book)} />
       ))}

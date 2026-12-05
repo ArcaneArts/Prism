@@ -141,8 +141,19 @@ const LEGACY_TARGETS: Record<string, [Mode, string?]> = {
   admin: ["admin", "settings"],
 };
 
+/** A `prism:navigate` target: a legacy name, or `mode/section` (e.g. `listen/playlists`). */
 export function resolveTarget(name: string): [Mode, string?] | null {
-  return LEGACY_TARGETS[name] ?? null;
+  const legacy = LEGACY_TARGETS[name];
+  if (legacy) return legacy;
+  const [mode, section] = name.split("/");
+  const def = MODES.find((m) => m.id === mode);
+  if (!def || !section || !def.sections.some((s) => s.id === section)) return null;
+  return [def.id, section];
+}
+
+/** Opens a mode's section from anywhere (App listens for `prism:navigate`). */
+export function navigateTo(mode: Mode, section: string) {
+  window.dispatchEvent(new CustomEvent("prism:navigate", { detail: `${mode}/${section}` }));
 }
 
 interface NavState {

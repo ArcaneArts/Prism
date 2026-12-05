@@ -71,7 +71,7 @@ fn row_sort(row: &PlaylistRow) -> SmartSort {
         .unwrap_or_default()
 }
 
-async fn smart_item_ids(
+pub(crate) async fn smart_item_ids(
     state: &WorkerState,
     viewer: &Viewer,
     row: &PlaylistRow,
@@ -91,7 +91,7 @@ async fn smart_item_ids(
     .await?)
 }
 
-async fn playlist_dto(
+pub(crate) async fn playlist_dto(
     state: &WorkerState,
     viewer: &Viewer,
     row: &PlaylistRow,

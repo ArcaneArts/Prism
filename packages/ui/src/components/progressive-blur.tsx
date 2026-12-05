@@ -42,7 +42,7 @@ export const BAR_TINT = "color-mix(in oklab, var(--color-background) 85%, transp
  * Scrim behind text on artwork (content cards): the app background at 45%, so it dims the art in
  * the dark theme and lightens it in a light one, fading out with the blur.
  */
-export const CARD_SCRIM = "color-mix(in oklab, var(--color-background) 45%, transparent)";
+export const CARD_SCRIM = "color-mix(in oklab, color-mix(in oklab, var(--color-background) 73%, var(--card-accent, var(--color-background))) 75%, transparent)";
 
 /**
  * Blur layers for in-card scrims. Grids show dozens of cards, each paying one backdrop blur per

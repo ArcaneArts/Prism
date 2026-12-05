@@ -50,6 +50,9 @@ export type JobDto = Schemas["JobDto"];
 export type ServerEvent = Schemas["ServerEvent"];
 export type WatchPartyRoomDto = Schemas["WatchPartyRoomDto"];
 export type PlaylistDto = Schemas["PlaylistDto"];
+export type PlaylistShelfDto = Schemas["PlaylistShelfDto"];
+export type ArtistSummaryDto = Schemas["ArtistSummaryDto"];
+export type ArtistDetailResponse = Schemas["ArtistDetailResponse"];
 export type PlaylistDetailResponse = Schemas["PlaylistDetailResponse"];
 export type PlaylistEntryDto = Schemas["PlaylistEntryDto"];
 export type CreatePlaylistRequest = Schemas["CreatePlaylistRequest"];
@@ -365,6 +368,12 @@ export class PrismClient {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
     return this.request("GET", `/api/v1/listen/home${qs}`);
   }
+  /** One album artist's albums (newest first) and their tracks. */
+  getArtist(name: string, libraryId?: string): Promise<ArtistDetailResponse> {
+    const qs = new URLSearchParams({ name });
+    if (libraryId) qs.set("library_id", libraryId);
+    return this.request("GET", `/api/v1/listen/artist?${qs}`);
+  }
   getReadHome(libraryId?: string): Promise<ReadHomeResponse> {
     const qs = libraryId ? `?library_id=${encodeURIComponent(libraryId)}` : "";
     return this.request("GET", `/api/v1/read/home${qs}`);
@@ -583,6 +592,10 @@ export class PrismClient {
   }
   getPlaylist(id: string): Promise<PlaylistDetailResponse> {
     return this.request("GET", `/api/v1/playlists/${encodeURIComponent(id)}`);
+  }
+  /** Records that the caller started playing this playlist (for the recently used shelf). */
+  markPlaylistPlayed(id: string): Promise<void> {
+    return this.request("POST", `/api/v1/playlists/${encodeURIComponent(id)}/played`);
   }
   updatePlaylist(id: string, req: UpdatePlaylistRequest): Promise<PlaylistDetailResponse> {
     return this.request("PATCH", `/api/v1/playlists/${encodeURIComponent(id)}`, req);

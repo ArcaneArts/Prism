@@ -66,7 +66,7 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
       {reading.length > 0 && (
         <section className="space-y-3" data-testid="currently-reading-section">
           <h2 className="text-lg font-semibold">Currently reading</h2>
-          <MediaGrid text="below">
+          <MediaGrid>
             {reading.map((book) => (
               <BookCard key={book.id} book={book} onOpen={() => onOpenBook(book)} />
             ))}
@@ -77,7 +77,7 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
       <section className="space-y-3">
         {reading.length > 0 && books.length > 0 && <h2 className="text-lg font-semibold">All books</h2>}
         {books.length > 0 ? (
-          <MediaGrid text="below" className="prism-stagger">
+          <MediaGrid className="prism-stagger">
             {books.map((book) => (
               <BookCard key={book.id} book={book} onOpen={() => onOpenBook(book)} shelves={shelves} activeShelfId={shelfId} />
             ))}

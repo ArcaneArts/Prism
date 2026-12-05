@@ -23,6 +23,7 @@ export const queryKeys = {
 
   listenHomeAll: () => ["listen-home"] as const,
   listenHome: (libraryId: string | null) => ["listen-home", libraryId] as const,
+  artist: (name: string, libraryId: string | null) => ["artist", name.trim().toLowerCase(), libraryId] as const,
 
   readHomeAll: () => ["read-home"] as const,
   readHome: (libraryId: string | null) => ["read-home", libraryId] as const,
@@ -185,6 +186,13 @@ export function useListenHome(libraryId: string | null) {
   return useQuery({
     queryKey: queryKeys.listenHome(libraryId),
     queryFn: () => prismClient.getListenHome(libraryId ?? undefined),
+  });
+}
+
+export function useArtist(name: string, libraryId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.artist(name, libraryId),
+    queryFn: () => prismClient.getArtist(name, libraryId ?? undefined),
   });
 }
 

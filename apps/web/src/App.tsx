@@ -114,6 +114,17 @@ export function App() {
   }
 
   const current = modeDef(mode);
+  const accountControls = <>
+    <ProfileSwitcher displayName={user.display_name} onSwitched={() => {
+      setActivePlayback(null);
+      setActiveBook(null);
+      go("watch");
+    }} />
+    <Button variant="ghost" size="icon" title="Sign out" aria-label="Sign out" onClick={async () => {
+      try { await prismClient.logout(); } catch { /* still clear the local session */ }
+      clearAuth();
+    }}><LogOut className="h-4 w-4" /></Button>
+  </>;
   const modes = MODES.filter((entry) => allowedModes.includes(entry.id));
   const goPending = onSubProfile ? undefined : () => go("import", "pending");
   const sectionNav = {
@@ -126,7 +137,10 @@ export function App() {
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
     <div className="min-h-screen bg-background text-foreground flex flex-col md:pl-48">
-      {wide && <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />}
+      {wide && <aside className="fixed left-0 top-0 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
+        <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />
+        <div className="flex shrink-0 items-center gap-1 px-3 py-2 [&>button:first-child]:min-w-0">{accountControls}</div>
+      </aside>}
       <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
         {/* Blurred bar material; its edge blur overhangs only once content scrolls under it. */}
         <BarBlur overhang={scrolled} />
@@ -139,29 +153,7 @@ export function App() {
           <div className="min-w-0 flex-1" />
           <div className="flex items-center gap-1 shrink-0">
             <div ref={setActionsEl} className="flex items-center gap-1.5 empty:hidden mr-1" data-testid="page-actions" />
-            <ProfileSwitcher
-              displayName={user.display_name}
-              onSwitched={() => {
-                setActivePlayback(null);
-                setActiveBook(null);
-                go("watch");
-              }}
-            />
-            <Button
-              variant="ghost"
-              size="icon"
-              title="Sign out"
-              onClick={async () => {
-                try {
-                  await prismClient.logout();
-                } catch {
-                  // ignore
-                }
-                clearAuth();
-              }}
-            >
-              <LogOut className="h-4 w-4" />
-            </Button>
+            {!wide && accountControls}
           </div>
         </div>
       </header>

@@ -25,6 +25,8 @@ interface AudioPlayerState {
   lyricsLrc: string | null;
   activeChapterFileId: string | null;
   seekRequestMs: number | null;
+  /** One-shot start of the current entry after a relaunch (see `restoreResume`). */
+  resumeAtMs: number | null;
 
   playQueue: (items: AudioQueueItem[], startIndex?: number) => void;
   enqueue: (item: AudioQueueItem) => void;
@@ -49,6 +51,18 @@ interface AudioPlayerState {
   stop: () => void;
 }
 
+/**
+ * Where a queue entry starts when it becomes current. Music always starts from the top (a song is
+ * not a movie); audiobooks and podcast episodes resume.
+ */
+export function startOf(item: AudioQueueItem | undefined): number {
+  if (!item || item.itemKind === "track") return 0;
+  return item.startPositionMs ?? 0;
+}
+
+const fromTop = (items: AudioQueueItem[]) =>
+  items.map((i) => (i.itemKind === "track" && i.startPositionMs ? { ...i, startPositionMs: 0 } : i));
+
 export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   queue: [],
   currentIndex: -1,
@@ -65,21 +79,24 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   lyricsLrc: null,
   activeChapterFileId: null,
   seekRequestMs: null,
+  resumeAtMs: null,
 
   playQueue(items, startIndex = 0) {
     if (items.length === 0) return;
-    const idx = Math.max(0, Math.min(startIndex, items.length - 1));
-    const item = items[idx];
+    const queue = fromTop(items);
+    const idx = Math.max(0, Math.min(startIndex, queue.length - 1));
+    const item = queue[idx];
     set({
-      queue: items,
+      queue,
       currentIndex: idx,
       isPlaying: true,
-      positionMs: item?.startPositionMs ?? 0,
+      positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
-      seekRequestMs: item?.startPositionMs ?? null,
+      resumeAtMs: null,
+      seekRequestMs: startOf(item) || null,
     });
   },
 
@@ -89,7 +106,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       state.playQueue([item], 0);
       return;
     }
-    set({ queue: [...state.queue, item] });
+    set({ queue: [...state.queue, ...fromTop([item])] });
   },
 
   playFromVideoHandoff(itemId, title, positionMs) {
@@ -131,11 +148,12 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
     set({
       currentIndex: nextIdx,
       isPlaying: true,
-      positionMs: item?.startPositionMs ?? 0,
+      positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
+      resumeAtMs: null,
     });
   },
 
@@ -156,11 +174,12 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
     set({
       currentIndex: prevIdx,
       isPlaying: true,
-      positionMs: item?.startPositionMs ?? 0,
+      positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
+      resumeAtMs: null,
     });
   },
 
@@ -171,11 +190,12 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
     set({
       currentIndex: index,
       isPlaying: true,
-      positionMs: item?.startPositionMs ?? 0,
+      positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
+      resumeAtMs: null,
     });
   },
 
@@ -234,6 +254,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   },
 
   stop() {
+    forgetAudioResume();
     set({
       queue: [],
       currentIndex: -1,
@@ -244,8 +265,92 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
+      resumeAtMs: null,
       sleepTimerEndAt: null,
       sleepEndOfChapter: false,
     });
   },
 }));
+
+// ---- Resume on launch ---------------------------------------------------------------------------
+
+const RESUME_KEY = "prism_audio_resume_v1";
+
+interface ResumeSnapshot {
+  queue: AudioQueueItem[];
+  currentIndex: number;
+  positionMs: number;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  playbackRate: number;
+}
+
+/** Drops the saved spot: the bar was closed, or a video became the last thing played. */
+export function forgetAudioResume() {
+  try {
+    localStorage.removeItem(RESUME_KEY);
+  } catch {
+    // storage unavailable; nothing was saved either
+  }
+}
+
+function saveResume(s: AudioPlayerState) {
+  if (!s.queue[s.currentIndex]) return;
+  const snapshot: ResumeSnapshot = {
+    queue: s.queue,
+    currentIndex: s.currentIndex,
+    positionMs: Math.floor(s.positionMs),
+    shuffle: s.shuffle,
+    repeat: s.repeat,
+    playbackRate: s.playbackRate,
+  };
+  try {
+    localStorage.setItem(RESUME_KEY, JSON.stringify(snapshot));
+  } catch {
+    // storage full or unavailable: the app just opens without the bar
+  }
+}
+
+/**
+ * Opening the app after listening brings the bar back paused where it stopped, so play carries on
+ * from there. The spot is saved while audio is current (every few seconds and on each change of
+ * track or play state) and forgotten when the bar is closed or a video plays.
+ */
+function restoreResume() {
+  let snapshot: ResumeSnapshot | null = null;
+  try {
+    const raw = localStorage.getItem(RESUME_KEY);
+    snapshot = raw ? (JSON.parse(raw) as ResumeSnapshot) : null;
+  } catch {
+    snapshot = null;
+  }
+  const current = snapshot?.queue?.[snapshot.currentIndex];
+  if (!snapshot || !current) return;
+  useAudioStore.setState({
+    queue: snapshot.queue,
+    // The current entry picks up at the saved spot, music included.
+    resumeAtMs: snapshot.positionMs,
+    currentIndex: snapshot.currentIndex,
+    isPlaying: false,
+    positionMs: snapshot.positionMs,
+    durationMs: current.durationMs ?? 0,
+    shuffle: Boolean(snapshot.shuffle),
+    repeat: snapshot.repeat ?? "off",
+    playbackRate: clampPlaybackRate(snapshot.playbackRate ?? 1),
+  });
+}
+
+if (typeof window !== "undefined") {
+  restoreResume();
+  let lastSaved = 0;
+  useAudioStore.subscribe((s, prev) => {
+    const changed =
+      s.currentIndex !== prev.currentIndex || s.queue !== prev.queue || s.isPlaying !== prev.isPlaying;
+    const now = Date.now();
+    if (!changed && now - lastSaved < 3000) return;
+    if (!s.queue[s.currentIndex]) return;
+    lastSaved = now;
+    saveResume(s);
+  });
+  window.addEventListener("pagehide", () => saveResume(useAudioStore.getState()));
+}

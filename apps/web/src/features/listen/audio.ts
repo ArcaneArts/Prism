@@ -12,7 +12,8 @@ export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
     itemKind: item.item_kind,
     posterArtifactId: item.poster_artifact_id,
     durationMs: item.duration_ms,
-    startPositionMs: item.progress?.position_ms ?? 0,
+    // Songs start from the top; books and episodes resume.
+    startPositionMs: item.item_kind === "track" ? 0 : (item.progress?.position_ms ?? 0),
   };
 }
 

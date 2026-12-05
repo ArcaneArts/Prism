@@ -1,8 +1,8 @@
-import { BookHeadphones, ChevronDown, Disc3, Mic, ShieldCheck } from "lucide-react";
-import { ArtPlaceholder, Badge, IconButton } from "@prism/ui";
+import { BookHeadphones, Disc3, Mic, ShieldCheck } from "lucide-react";
+import { formatDurationMs } from "@prism/player";
+import { ArtPlaceholder, Badge } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { AudioBookmarks } from "./AudioBookmarks";
-import { MINI_BAR_HEIGHT } from "./MiniBar";
 import { ChapterList } from "./ChapterList";
 import { LyricsPanel } from "./LyricsPanel";
 import { PlaybackSettings } from "./PlaybackSettings";
@@ -13,62 +13,90 @@ const PLACEHOLDER = { audiobook: BookHeadphones, podcast_episode: Mic } as const
 const BOOKMARKABLE = new Set(["audiobook", "podcast_episode"]);
 
 /**
- * The expanded player: cover, title, delivery, playback settings on one side; bookmarks,
- * chapters and synced lyrics on the other. Fills the space between the header and the mini bar.
+ * The expanded upper section of the bottom player bar: larger artwork, track details, delivery
+ * info, phone transport, playback settings, plus bookmarks / chapters / synced lyrics when present.
+ * Lives directly inside the unified {@link MiniPlayer} bar so expanding grows the bar taller and
+ * shifts its top edge blur upward instead of opening a separate full-screen modal.
  */
 export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
-  const { positionMs, chapters, lyricsLrc, requestSeekMs, setExpanded } = useAudioStore();
+  const { positionMs, durationMs, chapters, lyricsLrc, requestSeekMs } = useAudioStore();
   const { currentItem: item, activeChapter, deliveryLabel } = engine;
   if (!item) return null;
 
+  const hasSideDetails =
+    BOOKMARKABLE.has(item.itemKind) || chapters.length > 0 || Boolean(lyricsLrc && lyricsLrc.trim());
+
   return (
     <div
-      className="prism-fade-in fixed inset-x-0 z-30 overflow-y-auto bg-[color-mix(in_oklab,var(--color-background)_96%,transparent)] p-4 backdrop-blur-lg md:p-6"
-      style={{ top: "calc(3.5rem + var(--app-inset-top))", bottom: `calc(${MINI_BAR_HEIGHT} + var(--prism-bottom-bar, 0px))` }}
+      className="prism-rise-in overflow-y-auto px-4 pb-4 pt-5 md:px-6 md:pb-5 md:pt-6"
+      style={{
+        maxHeight: "min(28rem, calc(100dvh - 8.5rem - var(--app-inset-top) - var(--prism-bottom-bar, 0px)))",
+      }}
       data-testid="now-playing-sheet"
     >
-      <div className="mx-auto grid max-w-5xl gap-8 md:grid-cols-2">
-        <div className="space-y-5">
-          <div className="-mb-3 flex justify-end">
-            <IconButton icon={ChevronDown} label="Collapse" onClick={() => setExpanded(false)} />
-          </div>
-          <div className="mx-auto aspect-square w-full max-w-64 overflow-hidden md:max-w-xs rounded-2xl bg-muted shadow-2xl">
+      <div
+        className={
+          hasSideDetails
+            ? "mx-auto grid max-w-6xl items-start gap-6 md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]"
+            : "mx-auto max-w-4xl"
+        }
+      >
+        <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center sm:gap-6">
+          <div className="aspect-square w-36 shrink-0 overflow-hidden rounded-2xl bg-muted shadow-[0_18px_42px_-12px_color-mix(in_oklab,var(--accent)_55%,transparent)] ring-1 ring-white/10 sm:w-44">
             {coverUrl ? (
               <img src={coverUrl} alt={item.title} className="h-full w-full object-cover" />
             ) : (
-              <ArtPlaceholder seed={item.title} icon={PLACEHOLDER[item.itemKind as keyof typeof PLACEHOLDER] ?? Disc3} />
+              <ArtPlaceholder
+                seed={item.title}
+                icon={PLACEHOLDER[item.itemKind as keyof typeof PLACEHOLDER] ?? Disc3}
+              />
             )}
           </div>
-          <div className="space-y-1 text-center">
-            <h2 className="text-xl font-bold">{item.title}</h2>
-            {(item.authorOrArtist ?? item.subtitle) && (
-              <p className="text-sm text-muted-foreground">{item.authorOrArtist ?? item.subtitle}</p>
-            )}
-            {deliveryLabel && (
-              <Badge variant="outline" className="mt-1">
-                <ShieldCheck className="mr-1 h-3 w-3" />
-                {deliveryLabel}
-              </Badge>
-            )}
+          <div className="min-w-0 flex-1 space-y-3 text-center sm:text-left">
+            <div className="space-y-1">
+              <h2 className="truncate text-lg font-bold tracking-tight sm:text-xl">{item.title}</h2>
+              {(item.authorOrArtist ?? item.subtitle) && (
+                <p className="truncate text-sm text-muted-foreground">
+                  {item.authorOrArtist}
+                  {item.authorOrArtist && item.subtitle ? " — " : ""}
+                  {item.subtitle}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5 sm:justify-start">
+                {deliveryLabel && (
+                  <Badge variant="outline">
+                    <ShieldCheck className="mr-1 h-3 w-3" />
+                    {deliveryLabel}
+                  </Badge>
+                )}
+                <span className="text-xs tabular-nums text-muted-foreground md:hidden">
+                  {formatDurationMs(positionMs)} / {formatDurationMs(durationMs)}
+                </span>
+              </div>
+            </div>
+            <Transport variant="sheet" />
+            <div className="sm:[&>div]:justify-start">
+              <PlaybackSettings engine={engine} />
+            </div>
           </div>
-          <Transport variant="sheet" />
-          <PlaybackSettings engine={engine} />
         </div>
 
-        <div className="space-y-6">
-          {BOOKMARKABLE.has(item.itemKind) && (
-            <AudioBookmarks
-              itemId={item.id}
-              title={item.title}
-              author={item.authorOrArtist}
-              positionMs={positionMs}
-              chapterTitle={activeChapter?.title ?? null}
-              onSeek={requestSeekMs}
-            />
-          )}
-          <ChapterList chapters={chapters} activeId={activeChapter?.id ?? null} onSeek={requestSeekMs} />
-          <LyricsPanel lrc={lyricsLrc} positionMs={positionMs} onSeek={requestSeekMs} />
-        </div>
+        {hasSideDetails && (
+          <div className="space-y-5">
+            {BOOKMARKABLE.has(item.itemKind) && (
+              <AudioBookmarks
+                itemId={item.id}
+                title={item.title}
+                author={item.authorOrArtist}
+                positionMs={positionMs}
+                chapterTitle={activeChapter?.title ?? null}
+                onSeek={requestSeekMs}
+              />
+            )}
+            <ChapterList chapters={chapters} activeId={activeChapter?.id ?? null} onSeek={requestSeekMs} />
+            <LyricsPanel lrc={lyricsLrc} positionMs={positionMs} onSeek={requestSeekMs} />
+          </div>
+        )}
       </div>
     </div>
   );

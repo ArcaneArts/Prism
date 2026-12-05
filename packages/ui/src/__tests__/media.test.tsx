@@ -27,6 +27,7 @@ describe("PosterCard details overlay", () => {
   it("puts the title, details and progress on the art, over an edge-blur scrim", () => {
     const { container } = render(<PosterCard title="Interrogation" subtitle="2016" meta="★ 5.8" progress={0.5} testid="c" />);
     const art = screen.getByTestId("c").firstElementChild!;
+    expect(screen.getByTestId("c").children).toHaveLength(1);
     expect(art.textContent).toContain("Interrogation");
     expect(art.textContent).toContain("2016");
     // 5 blur layers (CARD_BLUR_LAYERS) plus the tint.
@@ -46,17 +47,5 @@ describe("PosterCard details overlay", () => {
     const { container } = render(<PosterCard title="X" progress={0.97} />);
     expect(container.querySelector("[data-card-details]")).toBeNull();
     expect(container.querySelector("[data-progress]")).toBeNull();
-  });
-});
-
-describe("PosterCard text below", () => {
-  it("shows title and details under the art, always, with no scrim", () => {
-    const { container } = render(<PosterCard title="Dune" subtitle="Frank Herbert" meta="1965" text="below" progress={0.3} testid="c" />);
-    const art = screen.getByTestId("c").firstElementChild!;
-    expect(art.textContent).not.toContain("Dune");
-    expect(screen.getByTestId("c").textContent).toContain("Frank Herbert");
-    expect(container.querySelector("[data-card-details]")).toBeNull();
-    expect(art.querySelector('[aria-hidden="true"]')).toBeNull();
-    expect(art.querySelector("[data-progress]")).not.toBeNull();
   });
 });

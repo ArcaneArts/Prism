@@ -90,16 +90,11 @@ pub async fn get<T: serde::de::DeserializeOwned>(
     url: String,
     token: &str,
 ) -> T {
-    http.get(url)
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+    let resp = http.get(&url).bearer_auth(token).send().await.unwrap();
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+    assert!(status.is_success(), "GET {url}: {status} {body}");
+    serde_json::from_str(&body).unwrap()
 }
 
 /// A running worker with an admin, a read-only local source over `media` and a Mixed library.

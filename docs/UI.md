@@ -43,7 +43,7 @@ Use the theme names, never raw colors, for anything that should follow the accen
 | `Field`, `Input`, `Select`, `Segmented` | Form fields. `Select` keeps the native picker (better on phones); `compact` matches small toolbar buttons. |
 | `Checkbox`, `Switch` | Booleans. `Switch` for settings that apply right away, `Checkbox` for choices inside a form or list. Both render a real checkbox, and `data-testid` lands on the input. |
 | `List`, `ListRow`, `ListAvatarButton`, `SectionHeader`, `Toolbar` | Any row-based view: pending files, tracks, playlists, settings and admin lists. Flat tiles, see [Lists](#lists). |
-| `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` lifts and glows in the accent on hover; its text goes on the art (`text="overlay"`, details on hover) or below it (`text="below"`), see [CARD_TEXT.md](CARD_TEXT.md). `ArtPlaceholder` gives missing art a stable per-title gradient. |
+| `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` keeps its title on the art over a blur tinted from the artwork, details on hover, and lifts with an artwork-colored outline and play button; `shape="circle"` for artists, an array of `art` for a 2×2 playlist mosaic. See [CARD_TEXT.md](CARD_TEXT.md). `ArtPlaceholder` gives missing art a stable per-title gradient. |
 | `EmptyState`, `Skeleton`, `ProgressBar` | Empty, loading and progress states. |
 | `BarBlur`, `ProgressiveBlur` | Edge blur: a blur whose radius thins out at an edge. `BarBlur` is a blurred bar's material. See [EDGE_BLUR.md](EDGE_BLUR.md). |
 | `Toaster`, `toast`, `errorText` | Transient feedback. Put `errorText(err)` in a dialog's `error` when the user can fix it, and in a toast otherwise. |
@@ -62,7 +62,7 @@ features import from there, not from the files inside.
 | Folder | What's in it |
 | --- | --- |
 | `features/watch/` | In progress (Cycle 5): Watch still lives in `components/WatchTab.tsx` on main; the folder will hold `WatchTab`, `WatchHero`, `WatchCard`, `CollectionsRow`, `SeriesDialog`, `JoinPartyDialog` |
-| `features/listen/` | `ListenTab` (shell), `MusicSection`, `LibrarySections` (continue listening, audiobooks, podcasts, queue), `AudioCard`, `AlbumDialog`, `AudiobookDialog`, `StatsView`, `audio.ts` (queue item and cover helpers) |
+| `features/listen/` | `ListenTab` (shell), `MusicSection`, `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `AlbumDialog`, `ArtistDialog`, `AudiobookDialog`, `StatsView`, `audio.ts` (queue item and cover helpers) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
 | `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
 | `features/read/` | `ReadTab` (shell), `LibrarySection` (formats, shelves, grids), `ProgressSection`, `BookCard`, `ShelfDialogs` (new, delete), `ReadingGoals` (card and add-goal dialog), `SeriesProgressCard`, `read.ts` |
@@ -80,6 +80,16 @@ Shared pieces stay outside the features: `components/` (navigation, `LibraryFilt
 player, skip markers, the watch-party panel) and `lib/` (queries, stores, annotations, reading
 sessions).
 Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature import.
+
+### Listen behavior
+
+- Music has no "continue listening" and no progress on its covers: its way back in is the
+  **Recent playlists** shelf at the top of Music (played or changed most recently; playing a
+  playlist moves it to the front). Audiobooks and podcasts keep their continue-listening rail.
+- A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
+  and episodes resume from their saved position.
+- The audio queue and position are saved in `localStorage` while audio is current. Opening the app
+  again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
 
 ## Data layer
 

@@ -16,7 +16,7 @@
 
 mod music;
 
-pub(crate) use music::{apply_chosen, candidate_from_suggestion};
+pub(crate) use music::{apply_agreed, apply_chosen, candidate_from_suggestion};
 
 use prism_core::{ArtifactKind, ItemKind, JobType, PrismError, Result};
 use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};

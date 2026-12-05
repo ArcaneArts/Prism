@@ -2,6 +2,7 @@ use utoipa::OpenApi;
 
 use crate::dto::*;
 use crate::events::ServerEvent;
+use crate::music::*;
 use crate::phase3::*;
 use crate::watch_party::*;
 
@@ -53,6 +54,9 @@ use crate::watch_party::*;
         CreditDto,
         WatchHomeResponse,
         ListenHomeResponse,
+        ArtistSummaryDto,
+        ArtistDetailResponse,
+        PlaylistShelfDto,
         ReadHomeResponse,
         PendingObjectDto,
         IdentifyProbeRequest,

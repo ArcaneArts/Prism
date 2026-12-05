@@ -483,6 +483,8 @@ pub async fn listen_home(
             recent_audiobooks: vec![],
             recent_audio_podcasts: vec![],
             pending_count,
+            recent_playlists: crate::routes::music_shelves::recent_playlists(&state, &auth).await?,
+            artists: vec![],
         }));
     }
 
@@ -579,6 +581,8 @@ pub async fn listen_home(
         recent_audiobooks,
         recent_audio_podcasts,
         pending_count,
+        recent_playlists: crate::routes::music_shelves::recent_playlists(&state, &auth).await?,
+        artists: crate::routes::music_shelves::artists(&state, &lib_ids).await?,
     }))
 }
 

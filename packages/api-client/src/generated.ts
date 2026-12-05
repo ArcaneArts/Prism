@@ -79,6 +79,30 @@ export interface components {
         };
         /** @enum {string} */
         ArtifactKind: "poster" | "backdrop" | "thumb" | "trickplay" | "trickplay_vtt" | "waveform";
+        /** @description One artist: their albums, newest first, and every track on them. */
+        ArtistDetailResponse: {
+            albums: components["schemas"]["MediaItemSummaryDto"][];
+            artist: components["schemas"]["ArtistSummaryDto"];
+            tracks: components["schemas"]["MediaItemSummaryDto"][];
+        };
+        /** @description An album artist with what the library holds by them. */
+        ArtistSummaryDto: {
+            /** Format: int64 */
+            album_count: number;
+            /**
+             * Format: uuid
+             * @description The cover of their newest album: the stand-in when there is no photo.
+             */
+            cover_artifact_id?: string | null;
+            name: string;
+            /**
+             * Format: uuid
+             * @description The artist's photo, when a catalog had one.
+             */
+            picture_artifact_id?: string | null;
+            /** Format: int64 */
+            track_count: number;
+        };
         AudioTrackMetaDto: {
             album_artist?: string | null;
             album_name?: string | null;
@@ -511,12 +535,16 @@ export interface components {
             source_id: string;
         };
         ListenHomeResponse: {
+            /** @description Album artists, those with the most tracks first. */
+            artists?: components["schemas"]["ArtistSummaryDto"][];
             continue_listening: components["schemas"]["MediaItemSummaryDto"][];
             /** Format: int64 */
             pending_count: number;
             recent_albums: components["schemas"]["MediaItemSummaryDto"][];
             recent_audio_podcasts: components["schemas"]["MediaItemSummaryDto"][];
             recent_audiobooks: components["schemas"]["MediaItemSummaryDto"][];
+            /** @description Playlists the caller played or changed most recently. */
+            recent_playlists?: components["schemas"]["PlaylistShelfDto"][];
             recent_tracks: components["schemas"]["MediaItemSummaryDto"][];
         };
         ListeningStatsResponse: {
@@ -779,6 +807,11 @@ export interface components {
         };
         /** @enum {string} */
         PlaylistKind: "manual" | "smart";
+        /** @description A playlist on the Music shelf, with up to four covers of what it holds for its artwork. */
+        PlaylistShelfDto: {
+            cover_artifact_ids: string[];
+            playlist: components["schemas"]["PlaylistDto"];
+        };
         /** @enum {string} */
         PlaylistVisibility: "private" | "shared" | "public";
         PodcastEpisodeMetaDto: {

@@ -20,9 +20,11 @@ use crate::state::WorkerState;
 
 mod acoustid;
 mod keyframes;
+mod vote;
 
 pub use acoustid::run_audio_job;
 pub use keyframes::run_keyframe_job;
+pub(crate) use vote::reconcile;
 
 /// Minimum fraction of comparable keyframes that must match for a suggestion.
 pub const KEYFRAME_MIN_CONFIDENCE: f32 = 0.6;

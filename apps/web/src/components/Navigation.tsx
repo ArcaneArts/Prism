@@ -59,7 +59,7 @@ export function DesktopSidebar({ modes, mode, active, onMode, onSelect, badges }
 }) {
   return (
     <nav aria-label="Library navigation" data-testid="desktop-sidebar" data-mode={mode.id}
-      className="desktop-sidebar fixed inset-y-0 left-0 w-48 overflow-y-auto px-3 pt-[calc(var(--app-inset-top)+0.75rem)] pb-24">
+      className="desktop-sidebar min-h-0 flex-1 overflow-y-auto px-3 pt-[calc(var(--app-inset-top)+0.75rem)] pb-2">
       {modes.map((entry) => (
         <div key={entry.id} className="mb-1">
           <button type="button" aria-controls={`sidebar-${entry.id}`} aria-expanded={entry.id === mode.id} data-testid={`nav-${entry.id}`}
