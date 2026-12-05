@@ -54,3 +54,6 @@ Thumbs.db
 *.swo
 .idea/
 .vscode/
+
+# Python bytecode (scripts imported by other scripts)
+__pycache__/
