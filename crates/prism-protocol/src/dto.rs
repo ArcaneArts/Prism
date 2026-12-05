@@ -523,6 +523,18 @@ pub struct WatchHomeResponse {
     pub collections: Vec<crate::phase3::CollectionDto>,
 }
 
+/// One page of Watch > Movies, sorted and filtered, with what the filters can offer.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MovieBrowseResponse {
+    pub items: Vec<MediaItemSummaryDto>,
+    /// Movies matching the filters, across all pages.
+    pub total: i64,
+    /// Genres among the movies the caller can see (in the chosen library), by name.
+    pub genres: Vec<String>,
+    /// Decades among them (1990 for the 1990s), newest first.
+    pub decades: Vec<i32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ListenHomeResponse {
     pub continue_listening: Vec<MediaItemSummaryDto>,

@@ -61,6 +61,11 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::catalog::list_library_items),
         )
         .route("/api/v1/watch/home", get(routes::catalog::watch_home))
+        .route("/api/v1/watch/movies", get(routes::movies::browse_movies))
+        .route(
+            "/api/v1/items/{item_id}/collections",
+            get(routes::collections::item_collections),
+        )
         .route("/api/v1/listen/home", get(routes::catalog::listen_home))
         .route(
             "/api/v1/listen/artist",

@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { Clapperboard, Film, Info, Mic, Play, Tv, Users } from "lucide-react";
+import { useState } from "react";
+import { Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
+import { MoviesView } from "../features/watch/movies/MoviesView";
+import { Grid, Row } from "../features/watch/shelves";
 import { openTitle } from "../lib/detailStore";
 import { useWatchHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
@@ -63,7 +65,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms });
   const openSeries = openTitle;
   /** A tap opens the title's page; the play bubble plays (resumes) it. Shows only open. */
-  const card = (item: MediaItemSummaryDto) => (
+  const card = (item: MediaItemSummaryDto, where?: "rail") => (
     <PosterCard
       key={item.id}
       title={item.title}
@@ -75,7 +77,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       onClick={() => openTitle(item)}
       playable={item.item_kind !== "series"}
       onPlay={item.item_kind === "series" ? undefined : () => play(item)}
-      testid={`media-card-${item.title}`}
+      testid={`${where === "rail" ? "rail-card" : "media-card"}-${item.title}`}
       corner={
         item.item_kind === "movie" || item.item_kind === "series" ? (
           // Pointer screens reveal it on hover; touch screens add from the title's page.
@@ -182,30 +184,33 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
           )}
 
           {home && home.continue_watching.length > 0 && (
-            <Row title="Continue watching">{home.continue_watching.map(card)}</Row>
+            <Row title="Continue watching">{home.continue_watching.map((i) => card(i))}</Row>
           )}
-          {movies.length > 0 && <Row title="Movies">{movies.map(card)}</Row>}
+          {movies.length > 0 && <Row title="Movies">{movies.map((i) => card(i))}</Row>}
           {collectionsRail}
-          {series.length > 0 && <Row title="Shows">{series.map(card)}</Row>}
+          {series.length > 0 && <Row title="Shows">{series.map((i) => card(i))}</Row>}
           {videoPodcasts.length > 0 && (
             <Row title="Podcasts" testid="watch-video-podcasts-section">
-              {videoPodcasts.map(card)}
+              {videoPodcasts.map((i) => card(i))}
             </Row>
           )}
         </Progressive>
       )}
 
       {section === "movies" && (
-        <>
-          {collectionsRail}
-          {home && (movies.length > 0 ? <Grid>{movies.map(card)}</Grid> : <EmptyState icon={Clapperboard} title="No movies" />)}
-        </>
+        <MoviesView
+          libraryId={selectedLibraryId}
+          continueWatching={home?.continue_watching ?? []}
+          recent={movies}
+          collections={collectionsRail}
+          card={card}
+        />
       )}
 
       {section === "shows" &&
         home &&
         (series.length > 0 ? (
-          <Grid>{series.map(card)}</Grid>
+          <Grid>{series.map((i) => card(i))}</Grid>
         ) : (
           <EmptyState icon={Tv} title="No shows" />
         ))}
@@ -215,34 +220,11 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {section === "podcasts" &&
         home &&
         (videoPodcasts.length > 0 ? (
-          <Grid testid="watch-video-podcasts-section">{videoPodcasts.map(card)}</Grid>
+          <Grid testid="watch-video-podcasts-section">{videoPodcasts.map((i) => card(i))}</Grid>
         ) : (
           <EmptyState icon={Mic} title="No video podcasts" />
         ))}
 
-    </div>
-  );
-}
-
-/** One horizontally scrolling shelf of posters. */
-function Row({ title, testid, children }: { title: string; testid?: string; children: ReactNode }) {
-  return (
-    <section className="space-y-3" data-testid={testid}>
-      <h2 className="text-lg font-semibold">{title}</h2>
-      <div className="prism-stagger -mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-2 md:mx-0 md:px-0 [&>*]:w-32 [&>*]:shrink-0 [&>*]:snap-start sm:[&>*]:w-40">
-        <Progressive first={8}>{children}</Progressive>
-      </div>
-    </section>
-  );
-}
-
-function Grid({ testid, children }: { testid?: string; children: ReactNode }) {
-  return (
-    <div
-      className="prism-stagger grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 md:gap-4 lg:grid-cols-6"
-      data-testid={testid}
-    >
-      <Progressive first={18} step={12}>{children}</Progressive>
     </div>
   );
 }

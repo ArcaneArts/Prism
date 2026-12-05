@@ -423,3 +423,32 @@ pub async fn remove_collection_item(
     collections_repo::remove_collection_item(state.db.pool(), collection_id, item_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// `GET /api/v1/items/{item_id}/collections`: the collections a title is part of, each with its
+/// titles, for "Part of …" on its page. Only collections whose listing shows this title count.
+pub async fn item_collections(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Vec<CollectionDetailResponse>>> {
+    let caller = Caller::load(&state, &auth).await?;
+    let mut out = Vec::new();
+    for row in collections_repo::collections_for_item(state.db.pool(), item_id).await? {
+        let d = detail(&state, &caller, &row).await?;
+        if d.items.iter().any(|i| i.id == item_id) {
+            out.push(d);
+        }
+    }
+    // Series first (they're what "Part of" usually means), then by name.
+    out.sort_by(|a, b| {
+        (
+            a.collection.kind == "manual",
+            a.collection.name.to_lowercase(),
+        )
+            .cmp(&(
+                b.collection.kind == "manual",
+                b.collection.name.to_lowercase(),
+            ))
+    });
+    Ok(Json(out))
+}

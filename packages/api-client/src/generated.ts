@@ -835,6 +835,19 @@ export interface components {
             /** Format: int64 */
             start_ms: number;
         };
+        /** @description One page of Watch > Movies, sorted and filtered, with what the filters can offer. */
+        MovieBrowseResponse: {
+            /** @description Decades among them (1990 for the 1990s), newest first. */
+            decades: number[];
+            /** @description Genres among the movies the caller can see (in the chosen library), by name. */
+            genres: string[];
+            items: components["schemas"]["MediaItemSummaryDto"][];
+            /**
+             * Format: int64
+             * @description Movies matching the filters, across all pages.
+             */
+            total: number;
+        };
         PdfRectDto: {
             /** Format: float */
             height: number;

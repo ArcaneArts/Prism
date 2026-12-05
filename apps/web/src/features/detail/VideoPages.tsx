@@ -6,6 +6,7 @@ import { useAudioStore } from "../../lib/audioStore";
 import { useItemChildren, usePodcastEpisodes } from "../../lib/queries";
 import { toQueueItem } from "../listen/audio";
 import { AddToCollection } from "../watch/collections/AddToCollection";
+import { CastAndCrew, PartOf, Versions } from "./TitleExtras";
 import { DetailFrame, DetailHero, RatingChip } from "./DetailHero";
 import {
   DetailBody,
@@ -36,16 +37,12 @@ function detailFacts(item: MediaItemSummaryDto, detail?: MediaItemDetailDto): [s
     video.hdr_format?.toUpperCase(),
     video.video_codec?.toUpperCase(),
   ].filter(Boolean).join(" · ");
-  const people = (role: string) => detail?.people.filter((p) => p.role.toLowerCase() === role).map((p) => p.name).join(", ") || null;
   return [
     ["Genres", detail?.genres.join(", ")],
     ["Released", detail?.release_date ?? (item.year ? String(item.year) : null)],
     ["Rated", detail?.content_rating],
     ["Original title", detail?.original_title && detail.original_title !== item.title ? detail.original_title : null],
     ["Runtime", runtime(item.duration_ms)],
-    ["Cast", people("actor") ?? people("cast")],
-    ["Directed by", people("director")],
-    ["Written by", people("writer")],
     ["Picture", picture || null],
     ["Sound", video?.audio_codec?.toUpperCase()],
   ];
@@ -100,6 +97,9 @@ export function MoviePage({ item, detail, onPlayVideo }: { item: MediaItemSummar
         }
       />
       <DetailBody>
+        <PartOf item={item} />
+        {detail && <CastAndCrew people={detail.people} />}
+        <Versions detail={detail} />
         <DetailSection title="Details">
           <FactList facts={detailFacts(item, detail)} />
         </DetailSection>
@@ -185,6 +185,8 @@ export function ShowPage({
             </div>
           )}
         </DetailSection>
+        <PartOf item={item} />
+        {detail && <CastAndCrew people={detail.people} />}
         <DetailSection title="Details">
           <FactList facts={detailFacts(item, detail)} />
         </DetailSection>

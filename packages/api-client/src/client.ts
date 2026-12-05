@@ -23,6 +23,19 @@ export type StorageConnectionDto = Schemas["StorageConnectionDto"];
 export type CreateStorageConnectionRequest = Schemas["CreateStorageConnectionRequest"];
 export type StorageConnectionTestResponse = Schemas["StorageConnectionTestResponse"];
 export type WatchHomeResponse = Schemas["WatchHomeResponse"];
+export type MovieBrowseResponse = Schemas["MovieBrowseResponse"];
+
+/** Watch > Movies query: sort, filters and the page. */
+export interface MovieBrowseParams {
+  sort?: "title" | "year" | "added" | "rating" | "runtime";
+  order?: "asc" | "desc";
+  unwatched?: boolean;
+  genre?: string | null;
+  decade?: number | null;
+  libraryId?: string | null;
+  offset?: number;
+  limit?: number;
+}
 export type ListenHomeResponse = Schemas["ListenHomeResponse"];
 export type ReadHomeResponse = Schemas["ReadHomeResponse"];
 export type ChapterDto = Schemas["ChapterDto"];
@@ -34,6 +47,8 @@ export type PodcastEpisodeMetaDto = Schemas["PodcastEpisodeMetaDto"];
 export type EbookMetaDto = Schemas["EbookMetaDto"];
 export type MediaItemSummaryDto = Schemas["MediaItemSummaryDto"];
 export type MediaItemDetailDto = Schemas["MediaItemDetailDto"];
+export type CreditDto = Schemas["CreditDto"];
+export type MediaFileDto = Schemas["MediaFileDto"];
 export type PendingObjectDto = Schemas["PendingObjectDto"];
 export type IdentifyProbeRequest = Schemas["IdentifyProbeRequest"];
 export type IdentifyProbeResponse = Schemas["IdentifyProbeResponse"];
@@ -422,6 +437,24 @@ export class PrismClient {
   }
   getItemDetail(itemId: string): Promise<MediaItemDetailDto> {
     return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}`);
+  }
+  /** Movies, a page at a time, sorted and filtered on the server. */
+  browseMovies(p: MovieBrowseParams = {}): Promise<MovieBrowseResponse> {
+    const q = new URLSearchParams();
+    if (p.sort) q.set("sort", p.sort);
+    if (p.order) q.set("order", p.order);
+    if (p.unwatched) q.set("unwatched", "true");
+    if (p.genre) q.set("genre", p.genre);
+    if (p.decade != null) q.set("decade", String(p.decade));
+    if (p.libraryId) q.set("library_id", p.libraryId);
+    if (p.offset) q.set("offset", String(p.offset));
+    if (p.limit) q.set("limit", String(p.limit));
+    const qs = q.toString();
+    return this.request("GET", `/api/v1/watch/movies${qs ? `?${qs}` : ""}`);
+  }
+  /** The collections a title is part of, with their titles. */
+  getItemCollections(itemId: string): Promise<CollectionDetailResponse[]> {
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/collections`);
   }
   getItemChildren(itemId: string): Promise<MediaItemSummaryDto[]> {
     return this.request(

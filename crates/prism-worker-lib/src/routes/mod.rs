@@ -8,6 +8,7 @@ pub mod identification;
 pub mod identify;
 pub mod info_auth;
 pub mod markers;
+pub mod movies;
 pub mod music_shelves;
 pub mod pending;
 pub mod playback;

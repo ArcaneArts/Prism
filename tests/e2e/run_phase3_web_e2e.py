@@ -1282,8 +1282,39 @@ def main():
             alice.get_by_test_id("collection-arrange").click()
             alice.get_by_test_id("detail-back").click()
             go(alice, "watch", "movies")
+            # Movies: sort, filters (remembered across a reload), then "Part of" on a movie page.
+            first_card = lambda: alice.locator('[data-testid="movies-grid"] [data-testid^="media-card-"]').first.get_attribute("data-testid")
+            browse = lambda q: api("GET", f"/api/v1/watch/movies?{q}")
+            alice.get_by_test_id("movies-grid").wait_for(timeout=10_000)
+            alice.get_by_test_id("movies-sort").select_option("title")
+            if alice.get_by_test_id("movies-order").get_attribute("data-order") == "asc":
+                alice.get_by_test_id("movies-order").click()
+            want = browse("sort=title&order=desc")["items"][0]["title"]
+            wait_until(lambda: first_card() == f"media-card-{want}", 10, "Z-A sort")
+            alice.get_by_test_id("movies-sort").select_option("year")
+            want = browse("sort=year")["items"][0]["title"]
+            wait_until(lambda: first_card() == f"media-card-{want}", 10, "newest first")
+            decade = browse("")["decades"][0]
+            alice.get_by_test_id("movies-decade").select_option(str(decade))
+            alice.get_by_test_id("movies-unwatched").click()
+            total = browse(f"decade={decade}&unwatched=true")["total"]
+            wait_until(lambda: alice.get_by_test_id("movies-total").inner_text().strip() == str(total), 10, "filtered total")
+            alice.reload()
+            alice.get_by_test_id("movies-grid").wait_for(timeout=15_000)
+            assert alice.get_by_test_id("movies-sort").input_value() == "year"
+            assert alice.get_by_test_id("movies-decade").input_value() == str(decade)
+            assert alice.get_by_test_id("movies-unwatched").get_attribute("aria-pressed") == "true"
+            alice.get_by_test_id("movies-unwatched").click()
+            alice.get_by_test_id("movies-decade").select_option("")
+            alice.get_by_test_id("movies-sort").select_option("title")
+            wait_until(lambda: alice.get_by_test_id("movies-total").inner_text().strip() == str(browse("")["total"]), 10, "filters cleared")
+            print(f"[ok] Movies: sorted Z-A and by year, filtered to the {decade}s + unwatched ({total}), remembered across a reload")
             alice.get_by_test_id("media-card-Sunny Hills").click(position={"x": 12, "y": 12})
             alice.get_by_test_id("movie-page").wait_for(timeout=10_000)
+            alice.get_by_test_id("part-of-Sunny Hills Collection").wait_for(timeout=10_000)
+            alice.get_by_test_id("part-of-item-Sunny Hills 2").wait_for(timeout=5_000)
+            assert alice.get_by_test_id("part-of-Movie Night").count() == 0, "Sunny Hills was removed from Movie Night"
+            print("[ok] Movie page: Part of Sunny Hills Collection, with Sunny Hills 2")
             alice.get_by_test_id("detail-add-to-collection").click()
             alice.get_by_test_id("add-to-collection-option-Movie Night").click()
             wait_until(lambda: order() == ["Night Terror", "Sunny Hills"], 10, "added from the movie page")

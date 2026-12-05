@@ -2,13 +2,14 @@ import {
   queryOptions,
   useMutation,
   useQuery,
+  useInfiniteQuery,
   useQueryClient,
   type QueryClient,
   type QueryKey,
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { errorText, toast } from "@prism/ui";
-import type { ListenItemKind } from "@prism/api-client";
+import type { ListenItemKind, MovieBrowseParams } from "@prism/api-client";
 import { prismClient } from "./store";
 
 /**
@@ -80,6 +81,7 @@ export function invalidateMediaHomes(qc: QueryClient, includePending = false): P
     queryKeys.watchHomeAll(),
     queryKeys.listenHomeAll(),
     queryKeys.readHomeAll(),
+    ["movies"],
   ];
   if (includePending) keys.push(queryKeys.pending());
   return Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })));
@@ -272,6 +274,32 @@ export function useItemDetail(id: string | null | undefined) {
   });
 }
 
+/** The collections a title is part of ("Part of …" on its page). */
+export function useItemCollections(id: string | null | undefined) {
+  return useQuery({
+    queryKey: ["item-collections", id] as const,
+    enabled: !!id,
+    queryFn: () => prismClient.getItemCollections(id!),
+  });
+}
+
+/** Movies a page fetches. */
+export const MOVIE_PAGE = 120;
+
+/** Watch > Movies, a page at a time; the next page loads as the grid nears its end. */
+export function useMovies(params: Omit<MovieBrowseParams, "offset" | "limit">) {
+  return useInfiniteQuery({
+    queryKey: ["movies", params] as const,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => prismClient.browseMovies({ ...params, offset: pageParam, limit: MOVIE_PAGE }),
+    getNextPageParam: (last, pages) => {
+      const loaded = pages.reduce((n, p) => n + p.items.length, 0);
+      return loaded < last.total && last.items.length > 0 ? loaded : undefined;
+    },
+    placeholderData: (prev) => prev,
+  });
+}
+
 export function useItemChildren(id: string | null | undefined) {
   return useQuery({
     queryKey: queryKeys.itemChildren(id),
@@ -301,6 +329,7 @@ export function invalidateCollections(qc: QueryClient, id?: string): Promise<unk
   return Promise.all([
     qc.invalidateQueries({ queryKey: queryKeys.collections() }),
     qc.invalidateQueries({ queryKey: queryKeys.watchHomeAll() }),
+    qc.invalidateQueries({ queryKey: ["item-collections"] }),
     ...(id ? [qc.invalidateQueries({ queryKey: queryKeys.collection(id) })] : []),
   ]);
 }

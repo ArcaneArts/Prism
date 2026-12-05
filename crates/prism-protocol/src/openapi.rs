@@ -60,6 +60,7 @@ use crate::watch_party::*;
         MediaItemDetailDto,
         CreditDto,
         WatchHomeResponse,
+        MovieBrowseResponse,
         ListenHomeResponse,
         ArtistSummaryDto,
         GenreSummaryDto,
