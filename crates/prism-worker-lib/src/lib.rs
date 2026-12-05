@@ -16,6 +16,7 @@ pub mod relay_client;
 pub mod removal;
 pub mod routes;
 pub mod scanner;
+pub mod series;
 pub mod state;
 pub mod watch_party;
 pub mod worker_loop;
@@ -478,6 +479,10 @@ impl PrismWorkerHandle {
         let relay_shutdown_rx = shutdown_tx.subscribe();
         let watch_party_shutdown_rx = shutdown_tx.subscribe();
 
+        // Movies identified before series grouping (or before a TMDB key) get grouped once.
+        if let Err(e) = series::queue_grouping(&state, 30).await {
+            tracing::warn!(error = %e, "failed to queue series grouping");
+        }
         let job_task = worker_loop::spawn_job_worker(state.clone(), job_shutdown_rx);
         let relay_task = relay_client::spawn_relay_publisher(state.clone(), relay_shutdown_rx);
         let watch_party_task =

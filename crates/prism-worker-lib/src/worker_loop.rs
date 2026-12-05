@@ -313,6 +313,7 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
             }
             Ok(())
         }
+        "group_collections" => crate::series::run_job(state).await,
         "analyze_loudness" => {
             if let Some(so_id) = job
                 .payload

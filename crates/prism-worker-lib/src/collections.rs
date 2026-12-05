@@ -32,6 +32,8 @@ pub async fn group_into_tmdb_collection(
         return Ok(());
     };
     collections_repo::add_collection_item(pool, row.id, item_id, None).await?;
+    collections_repo::order_by_release(pool, row.id).await?;
+    leave_auto_collections(state, item_id).await?;
     if row.poster_artifact_id.is_none() || row.backdrop_artifact_id.is_none() {
         let key = format!("tmdb:collection:{}", collection.tmdb_id);
         let poster = match &collection.poster_url {
@@ -51,6 +53,26 @@ pub async fn group_into_tmdb_collection(
             _ => row.backdrop_artifact_id,
         };
         collections_repo::set_collection_artwork(pool, row.id, poster, backdrop).await?;
+    }
+    Ok(())
+}
+
+/// TMDB's box set wins over a guessed series: the movie leaves automatic collections, and one
+/// left with fewer than two movies goes (not dismissed: it was never someone's choice).
+async fn leave_auto_collections(state: &WorkerState, item_id: Uuid) -> Result<()> {
+    let pool = state.db.pool();
+    for c in collections_repo::collections_for_item(pool, item_id).await? {
+        if c.kind != "auto" {
+            continue;
+        }
+        collections_repo::remove_collection_item(pool, c.id, item_id).await?;
+        if collections_repo::list_collection_item_ids(pool, c.id)
+            .await?
+            .len()
+            < 2
+        {
+            collections_repo::delete_collection(pool, c.id).await?;
+        }
     }
     Ok(())
 }

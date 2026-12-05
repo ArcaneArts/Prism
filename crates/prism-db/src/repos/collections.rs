@@ -218,6 +218,25 @@ pub async fn reorder_collection(pool: &PgPool, id: Uuid, item_ids: &[Uuid]) -> R
     tx.commit().await.map_err(db_err("reorder commit"))
 }
 
+/// Orders a series' movies by release (date, else year), then title.
+pub async fn order_by_release(pool: &PgPool, id: Uuid) -> Result<()> {
+    sqlx::query(
+        "WITH o AS (
+            SELECT ci.item_id,
+                   ROW_NUMBER() OVER (ORDER BY i.release_date NULLS LAST, i.year NULLS LAST, i.sort_title) - 1 AS pos
+            FROM collection_items ci JOIN media_items i ON i.id = ci.item_id
+            WHERE ci.collection_id = $1
+         )
+         UPDATE collection_items ci SET position = o.pos::int FROM o
+         WHERE ci.collection_id = $1 AND ci.item_id = o.item_id",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .map_err(db_err("order_by_release"))?;
+    Ok(())
+}
+
 /// Every collection, by name.
 pub async fn list_all_collections(pool: &PgPool) -> Result<Vec<CollectionRow>> {
     sqlx::query_as::<_, CollectionRow>(&format!("{COLLECTION_SELECT} ORDER BY lower(c.name)"))

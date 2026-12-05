@@ -516,6 +516,7 @@ pub async fn update_provider_settings(
         .load_provider_secrets()
         .await
         .unwrap_or(ProviderSecrets::default());
+    let before = secrets.tmdb_api_key.clone();
     if let Some(key) = req.tmdb_api_key {
         let trimmed = key.trim().to_string();
         secrets.tmdb_api_key = if trimmed.is_empty() {
@@ -525,6 +526,10 @@ pub async fn update_provider_settings(
         };
     }
     state.save_provider_secrets(&secrets).await?;
+    if secrets.tmdb_api_key.is_some() && secrets.tmdb_api_key != before {
+        // A new key: movies already in the library get asked about their box sets.
+        crate::series::queue_grouping(&state, 5).await?;
+    }
     Ok(Json(ProviderSettingsDto {
         tmdb_configured: secrets
             .tmdb_api_key

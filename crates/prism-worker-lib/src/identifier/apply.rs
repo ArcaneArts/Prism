@@ -156,6 +156,8 @@ pub async fn apply_identification_to_item(
             };
 
             if let (Some(d), Some(_)) = (&details, source.as_ref().and_then(VideoSource::tmdb)) {
+                crate::series::record_tmdb_collection(state, item_id, d.collection.as_ref())
+                    .await?;
                 if let Some(ref c) = d.collection {
                     if let Err(e) =
                         crate::collections::group_into_tmdb_collection(state, item_id, c).await
@@ -165,6 +167,10 @@ pub async fn apply_identification_to_item(
                 }
             }
 
+            // Numbered sequels and box sets TMDB didn't answer for, once a scan settles.
+            if let Err(e) = crate::series::queue_grouping(state, 20).await {
+                tracing::warn!(error = %e, "failed to queue series grouping");
+            }
             mark_linked_objects_ready(state, item_id).await?;
             if let Err(e) = crate::markers::enqueue_for_item(state, item_id).await {
                 tracing::warn!(%item_id, error = %e, "failed to queue intro/credits detection");

@@ -48,8 +48,8 @@ const FLAGS: { key: FlagKey; testid: string; label: string; hint: string }[] = [
   {
     key: "tmdb_collection_grouping_enabled",
     testid: "feature-collections-toggle",
-    label: "TMDB collection grouping",
-    hint: "Groups movies into their TMDB box sets.",
+    label: "Movie series",
+    hint: "Groups movie series into collections: TMDB box sets, and numbered sequels like Toy Story 2.",
   },
 ];
 

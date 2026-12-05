@@ -81,6 +81,9 @@ pub async fn update_feature_settings(
     {
         fingerprinting::queue_analysis(&state, None).await?;
     }
+    if after.tmdb_collection_grouping_enabled && !before.tmdb_collection_grouping_enabled {
+        crate::series::queue_grouping(&state, 0).await?;
+    }
     Ok(Json(redact(after)))
 }
 
