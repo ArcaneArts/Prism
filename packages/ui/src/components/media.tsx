@@ -30,6 +30,55 @@ export function ArtPlaceholder({ seed, icon: Icon, className }: { seed: string; 
 }
 
 
+/** One tile of a {@link Collage}: a poster, or a placeholder in a hue of `seed` when it has none. */
+export interface CollageTile {
+  src: string | null;
+  seed: string;
+}
+
+/**
+ * Up to four posters filling one frame: one fills it, two split it, three put the first on the
+ * left half with two stacked on the right, four make a 2x2 grid. With none, `empty` (or a
+ * placeholder in a hue of `seed`) fills it.
+ */
+export function Collage({
+  tiles,
+  seed,
+  empty,
+  icon,
+  className,
+}: {
+  tiles: CollageTile[];
+  seed: string;
+  empty?: React.ReactNode;
+  icon?: React.ComponentType<{ className?: string }>;
+  className?: string;
+}) {
+  const shown = tiles.slice(0, 4);
+  if (shown.length === 0) return <>{empty ?? <ArtPlaceholder seed={seed} icon={icon} className={className} />}</>;
+  const layout = ["grid-cols-1 grid-rows-1", "grid-cols-2 grid-rows-1", "grid-cols-2 grid-rows-2", "grid-cols-2 grid-rows-2"][shown.length - 1];
+  return (
+    <div className={cn("grid h-full w-full gap-px bg-black/40", layout, className)} data-collage={shown.length}>
+      {shown.map((t, i) => (
+        <CollageCell key={`${t.seed}-${i}`} tile={t} icon={icon} className={shown.length === 3 && i === 0 ? "row-span-2" : undefined} />
+      ))}
+    </div>
+  );
+}
+
+function CollageCell({ tile, icon, className }: { tile: CollageTile; icon?: React.ComponentType<{ className?: string }>; className?: string }) {
+  const [failed, setFailed] = React.useState(false);
+  return (
+    <div className={cn("relative min-h-0 min-w-0 overflow-hidden", className)}>
+      {tile.src && !failed ? (
+        <img src={tile.src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+      ) : (
+        <ArtPlaceholder seed={tile.seed} icon={icon} />
+      )}
+    </div>
+  );
+}
+
 export interface PosterCardProps {
   title: string;
   subtitle?: React.ReactNode;
@@ -37,6 +86,10 @@ export interface PosterCardProps {
   meta?: React.ReactNode;
   /** One image, or up to four drawn as a 2×2 mosaic (a playlist of albums). */
   art?: string | null | string[];
+  /** Instead of `art`: 1–4 posters laid out as a {@link Collage} (a collection's first four). */
+  collage?: CollageTile[];
+  /** Fills the frame when there's no art or collage, instead of a placeholder in a hue of the title. */
+  placeholder?: React.ReactNode;
   shape?: Shape;
   placeholderIcon?: React.ComponentType<{ className?: string }>;
   /** 0..1; shown as a bar while between 0 and 0.95. */
@@ -119,6 +172,8 @@ export function PosterCard({
   subtitle,
   meta,
   art,
+  collage,
+  placeholder,
   shape = "poster",
   placeholderIcon,
   progress,
@@ -133,7 +188,7 @@ export function PosterCard({
   dataset,
 }: PosterCardProps) {
   const [failed, setFailed] = React.useState(false);
-  const arts = Array.isArray(art) ? art : art ? [art] : [];
+  const arts = Array.isArray(art) ? art : art ? [art] : (collage?.flatMap((t) => (t.src ? [t.src] : [])).slice(0, 1) ?? []);
   // Four covers make a mosaic; fewer show the first.
   const mosaic = arts.length >= 4 ? arts.slice(0, 4) : null;
   const showArt = arts.length > 0 && !failed;
@@ -162,7 +217,11 @@ export function PosterCard({
             ASPECT[shape],
           )}
         >
-          {showArt && mosaic ? (
+          {collage && collage.length > 0 && !(art && !failed) ? (
+            <div className="h-full w-full transition duration-500 group-hover:scale-105">
+              <Collage tiles={collage} seed={title} icon={placeholderIcon} />
+            </div>
+          ) : showArt && mosaic ? (
             <div className="grid h-full w-full grid-cols-2 grid-rows-2 transition duration-500 group-hover:scale-105">
               {mosaic.map((src) => (
                 <img key={src} src={src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
@@ -171,7 +230,7 @@ export function PosterCard({
           ) : showArt ? (
             <img src={arts[0]} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
           ) : (
-            <ArtPlaceholder seed={title} icon={placeholderIcon} />
+            (placeholder ?? <ArtPlaceholder seed={title} icon={placeholderIcon} />)
           )}
           {playable && (onClick || onPlay) && (
             <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-within:opacity-100">

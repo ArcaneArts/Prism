@@ -40,6 +40,7 @@ export const queryKeys = {
   itemDetail: (id: string | null | undefined) => ["item-detail", id] as const,
   itemChildren: (id: string | null | undefined) => ["item-children", id] as const,
   collection: (id: string) => ["collection", id] as const,
+  collections: () => ["collections"] as const,
 
   playlists: () => ["playlists"] as const,
   playlist: (id: string) => ["playlist", id] as const,
@@ -284,6 +285,24 @@ export function useCollection(id: string) {
     queryKey: queryKeys.collection(id),
     queryFn: () => prismClient.getCollection(id),
   });
+}
+
+/** Every collection the viewer can see (theirs to fill included); `enabled` waits for a menu. */
+export function useCollections(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.collections(),
+    queryFn: () => prismClient.listCollections(),
+    enabled,
+  });
+}
+
+/** After a collection changes: its page, the Collections tab and the Watch home row. */
+export function invalidateCollections(qc: QueryClient, id?: string): Promise<unknown> {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.collections() }),
+    qc.invalidateQueries({ queryKey: queryKeys.watchHomeAll() }),
+    ...(id ? [qc.invalidateQueries({ queryKey: queryKeys.collection(id) })] : []),
+  ]);
 }
 
 export function usePlaylists(enabled = true) {

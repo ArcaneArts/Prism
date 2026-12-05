@@ -88,6 +88,8 @@ export type EffectiveRestrictionsDto = Schemas["EffectiveRestrictionsDto"];
 export type CollectionDto = Schemas["CollectionDto"];
 export type CollectionDetailResponse = Schemas["CollectionDetailResponse"];
 export type UpsertCollectionRequest = Schemas["UpsertCollectionRequest"];
+export type UpdateCollectionRequest = Schemas["UpdateCollectionRequest"];
+export type CollectionCoverDto = Schemas["CollectionCoverDto"];
 export type MarkerType = Schemas["MarkerType"];
 export type FeatureSettingsDto = Schemas["FeatureSettingsDto"];
 export type UpdateFeatureSettingsRequest = Schemas["UpdateFeatureSettingsRequest"];
@@ -789,6 +791,14 @@ export class PrismClient {
   }
   updateCollection(collectionId: string, req: UpsertCollectionRequest): Promise<CollectionDetailResponse> {
     return this.request("PUT", `/api/v1/collections/${collectionId}`, req);
+  }
+  /** Name, description, picture and color; `null` clears one. */
+  patchCollection(collectionId: string, req: UpdateCollectionRequest): Promise<CollectionDetailResponse> {
+    return this.request("PATCH", `/api/v1/collections/${collectionId}`, req);
+  }
+  /** These items first, in this order. */
+  reorderCollection(collectionId: string, itemIds: string[]): Promise<CollectionDetailResponse> {
+    return this.request("PUT", `/api/v1/collections/${collectionId}/order`, { item_ids: itemIds });
   }
   deleteCollection(collectionId: string): Promise<void> {
     return this.request("DELETE", `/api/v1/collections/${collectionId}`);

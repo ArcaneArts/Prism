@@ -3,9 +3,9 @@ import { Clapperboard, Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
 import { openTitle } from "../lib/detailStore";
-import { useRestrictions, useWatchHome } from "../lib/queries";
+import { useWatchHome } from "../lib/queries";
 import { prismClient } from "../lib/store";
-import { CollectionsRow } from "./CollectionsRow";
+import { AddToCollection, CollectionCard, CollectionsView } from "../features/watch/collections";
 import { LibraryFilter } from "./LibraryFilter";
 
 interface WatchTabProps {
@@ -47,7 +47,6 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
   const homeQuery = useWatchHome(selectedLibraryId ?? null);
 
   const home = homeQuery.data;
-  const restrictions = useRestrictions();
 
   function posterUrl(item: MediaItemSummaryDto): string | null {
     return item.poster_artifact_id
@@ -77,21 +76,25 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       playable={item.item_kind !== "series"}
       onPlay={item.item_kind === "series" ? undefined : () => play(item)}
       testid={`media-card-${item.title}`}
+      corner={
+        item.item_kind === "movie" || item.item_kind === "series" ? (
+          // Pointer screens reveal it on hover; touch screens add from the title's page.
+          <span className="block opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:hidden">
+            <AddToCollection item={item} variant="card" />
+          </span>
+        ) : undefined
+      }
     />
   );
 
   const movies = home?.recent_movies ?? [];
   const series = home?.recent_series ?? [];
   const videoPodcasts = home?.recent_video_podcasts ?? [];
-  const hasCollections = (home?.collections?.length ?? 0) > 0;
-  const collections = home && (
-    <CollectionsRow
-      collections={home.collections ?? []}
-      movies={home.recent_movies}
-      canEdit={restrictions.isSuccess && !restrictions.data.profile_id}
-      onPlay={play}
-      onOpenSeries={openSeries}
-    />
+  const collectionCards = (home?.collections ?? []).map((c) => <CollectionCard key={c.id} collection={c} />);
+  const collectionsRail = collectionCards.length > 0 && (
+    <Row title="Collections" testid="collections-row">
+      {collectionCards}
+    </Row>
   );
 
   return (
@@ -182,7 +185,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
             <Row title="Continue watching">{home.continue_watching.map(card)}</Row>
           )}
           {movies.length > 0 && <Row title="Movies">{movies.map(card)}</Row>}
-          {hasCollections && collections}
+          {collectionsRail}
           {series.length > 0 && <Row title="Shows">{series.map(card)}</Row>}
           {videoPodcasts.length > 0 && (
             <Row title="Podcasts" testid="watch-video-podcasts-section">
@@ -194,8 +197,8 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
 
       {section === "movies" && (
         <>
+          {collectionsRail}
           {home && (movies.length > 0 ? <Grid>{movies.map(card)}</Grid> : <EmptyState icon={Clapperboard} title="No movies" />)}
-          {(hasCollections || movies.length > 0) && collections}
         </>
       )}
 
@@ -206,6 +209,8 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
         ) : (
           <EmptyState icon={Tv} title="No shows" />
         ))}
+
+      {section === "collections" && <CollectionsView choices={[...movies, ...series]} />}
 
       {section === "podcasts" &&
         home &&

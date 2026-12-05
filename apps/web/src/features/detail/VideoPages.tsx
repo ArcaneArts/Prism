@@ -5,6 +5,7 @@ import { EmptyState, Skeleton } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { useItemChildren, usePodcastEpisodes } from "../../lib/queries";
 import { toQueueItem } from "../listen/audio";
+import { AddToCollection } from "../watch/collections/AddToCollection";
 import { DetailFrame, DetailHero, RatingChip } from "./DetailHero";
 import {
   DetailBody,
@@ -94,6 +95,7 @@ export function MoviePage({ item, detail, onPlayVideo }: { item: MediaItemSummar
             {resume && (
               <HeroIconButton icon={RotateCcw} label="Play from the beginning" testid="detail-restart-btn" onClick={() => onPlayVideo({ id: item.id, title: item.title, startPositionMs: 0 })} />
             )}
+            <AddToCollection item={item} variant="hero" />
           </>
         }
       />
@@ -148,7 +150,12 @@ export function ShowPage({
         ]}
         overview={item.overview}
         credits={heroCredits(detail)}
-        actions={next && <PlayButton label={`${inProgress(next) ? "Resume" : "Play"} ${shortCode(next)}`} onClick={() => play(next)} />}
+        actions={
+          <>
+            {next && <PlayButton label={`${inProgress(next) ? "Resume" : "Play"} ${shortCode(next)}`} onClick={() => play(next)} />}
+            <AddToCollection item={item} variant="hero" />
+          </>
+        }
       />
       <DetailBody>
         <DetailSection title="Episodes" testid="show-episodes">

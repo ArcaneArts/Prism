@@ -34,7 +34,7 @@ export interface MenuProps {
  */
 export function Menu({ trigger, children, align = "start", width = 224, className, onOpenChange, ...rest }: MenuProps) {
   const [open, setOpenState] = React.useState(false);
-  const [pos, setPos] = React.useState<{ top: number; left: number; up: boolean } | null>(null);
+  const [pos, setPos] = React.useState<{ top: number; left: number; up: boolean; room: number } | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const panelRef = React.useRef<HTMLDivElement>(null);
 
@@ -53,8 +53,12 @@ export function Menu({ trigger, children, align = "start", width = 224, classNam
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const left = Math.max(8, Math.min(vw - width - 8, align === "end" ? r.right - width : r.left));
-    const up = r.bottom + 240 > vh && r.top > vh / 2;
-    setPos({ top: up ? r.top - 4 : r.bottom + 4, left, up });
+    // Opens upward when there's little room below and more above; either way it scrolls inside
+    // the room it has rather than running off the screen.
+    const below = vh - r.bottom - 12;
+    const above = r.top - 12;
+    const up = below < 240 && above > below;
+    setPos({ top: up ? r.top - 4 : r.bottom + 4, left, up, room: Math.max(120, up ? above : below) });
   }, [align, width]);
 
   React.useLayoutEffect(() => {
@@ -109,6 +113,7 @@ export function Menu({ trigger, children, align = "start", width = 224, classNam
                 position: "fixed",
                 left: pos.left,
                 width,
+                maxHeight: `min(60vh, ${pos.room}px)`,
                 ...(pos.up ? { bottom: window.innerHeight - pos.top } : { top: pos.top }),
               }}
               className={cn(

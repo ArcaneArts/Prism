@@ -12,7 +12,9 @@ export type DetailRoute =
   | { kind: "genre"; name: string; libraryId: string | null }
   /** Admin: a library's page (its stats and storage) and a user's page. */
   | { kind: "library"; id: string }
-  | { kind: "user"; id: string };
+  | { kind: "user"; id: string }
+  /** A collection: its cover, its titles, and (for its owner or an admin) editing. */
+  | { kind: "collection"; id: string };
 
 type Entry = DetailRoute & { scrollY?: number };
 
@@ -76,6 +78,7 @@ export const openGenre = (name: string, libraryId: string | null) => open({ kind
 
 export const openLibrary = (id: string) => open({ kind: "library", id });
 export const openUser = (id: string) => open({ kind: "user", id });
+export const openCollection = (id: string) => open({ kind: "collection", id });
 
 /** Leaves the top detail page, animating back. */
 export const goBack = () => {
