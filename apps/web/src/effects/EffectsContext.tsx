@@ -6,7 +6,7 @@ export interface EffectsState {
   paused: boolean;
   /** True when the user prefers reduced motion. */
   reducedMotion: boolean;
-  /** Current section accent color hex (e.g. `#8b5cf6`, `#e3242b`, `#1ed760`). */
+  /** Current mode accent color hex (e.g. `#8b5cf6`, `#e3242b`, `#1ed760`). */
   accentHex: string;
 }
 
@@ -63,7 +63,7 @@ function mixHex(a: [number, number, number], b: [number, number, number], t: num
   return `#${((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1)}`;
 }
 
-/** Builds an 8-stop dark-surface-to-accent palette for SilkWaves from any section accent hex. */
+/** Builds an 8-stop dark-surface-to-accent palette for SilkWaves from any mode accent hex. */
 export function buildAccentPalette(accentHex: string): string[] {
   const base: [number, number, number] = [9, 9, 13];
   const accent = parseHex(accentHex);

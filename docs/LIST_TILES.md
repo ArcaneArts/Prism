@@ -76,7 +76,7 @@ clickable) or when it's the active item.
 | List heading (`title`) | 12px uppercase, muted, tracking-wide |
 | Horizontal alignment | `List` is `-mx-3`, so the row text lines up with the page edge and the hover layer extends 12px past it on both sides |
 
-The avatar and `ListAvatarButton` take the section accent, so the same list is violet in Import,
+The avatar and `ListAvatarButton` take the mode accent, so the same list is violet in Import,
 green in Listen and so on (see the accent table in `docs/UI.md`). Never hard-code a color.
 
 ### Dense tiles
@@ -255,7 +255,7 @@ use `Card` with `divide-y` as a list container. That is the pattern this doc rep
 - Don't put management actions (identify, reorder, delete) on content cards. Put them in a menu
   in `corner`, or in the detail dialog the card opens, which can use tiles.
 - Don't add a hover highlight to rows that do nothing when clicked.
-- Don't hard-code colors in avatars or highlights; they follow the section accent.
+- Don't hard-code colors in avatars or highlights; they follow the mode accent.
 
 ## Where Prism is today
 

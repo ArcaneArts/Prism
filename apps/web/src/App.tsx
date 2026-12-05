@@ -98,9 +98,9 @@ export function App() {
     );
   }, [wide]);
 
-  // Each mode/section tints the whole app (buttons, progress bars, highlights).
+  // Each mode tints the whole app (buttons, progress bars, highlights).
   const signedIn = Boolean(accessToken && user);
-  const activeAccent = signedIn ? accentFor(mode, section) : null;
+  const activeAccent = signedIn ? accentFor(mode) : null;
   useEffect(() => {
     applyAccent(activeAccent);
   }, [activeAccent]);

@@ -28,7 +28,7 @@ function StaticAccentGlow({ className }: { className?: string }) {
 }
 
 export interface AmbientWavesProps {
-  /** Override the current section accent color (e.g. on the signed-out Auth screen). */
+  /** Override the current mode accent color (e.g. on the signed-out Auth screen). */
   accentHex?: string;
   opacity?: number;
   speed?: number;

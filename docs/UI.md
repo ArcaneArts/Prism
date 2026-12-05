@@ -15,20 +15,17 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
 
 ## Accent colors
 
-Each mode and section has an accent, set as `--accent` / `--accent-on` on `:root` by
-`applyAccent(accentFor(mode, section))` in `apps/web/src/lib/navigation.ts`. Both are registered
-with `@property` so a section change crossfades over 450ms.
+Each mode has one accent, set as `--accent` / `--accent-on` on `:root` by
+`applyAccent(accentFor(mode))` in `apps/web/src/lib/navigation.ts`. Sections inside a mode
+keep its color. Both variables are registered with `@property` so a mode change crossfades over
+450ms.
 
-| Where | Accent |
+| Mode | Accent |
 | --- | --- |
-| Watch: Movies | red |
-| Watch: Shows | green |
-| Watch: Podcasts | purple |
-| Listen: Music, Playlists, Queue, Stats | green |
-| Listen: Audiobooks | orange |
-| Listen: Podcasts | purple |
-| Read | blue |
-| Everything else | Prism violet |
+| Watch | red `#e3242b` |
+| Listen | Spotify green `#1ed760` |
+| Read | blue `#3b82f6` |
+| Import, Admin | Prism violet `#8b5cf6` |
 
 Use the theme names, never raw colors, for anything that should follow the accent:
 `bg-primary`, `text-primary-foreground`, `ring-ring`, and the `tint-200` … `tint-950` scale
@@ -102,7 +99,7 @@ Rows are flat list tiles, like Material's: no card per row, no border around the
 divider lines. Rows are separated by their own padding (at least 56px tall) and a 2px gap. Use
 `List` + `ListRow` for every list of rows; don't build rows out of `Card`s or `divide-y`.
 
-- **Leading:** `icon={Cloud}` puts the icon in a 40px round avatar tinted with the section accent.
+- **Leading:** `icon={Cloud}` puts the icon in a 40px round avatar tinted with the mode accent.
   `leading` takes anything else (artwork, or a `ListAvatarButton` for the row's main action, e.g.
   play).
 - **Text:** `title` (14px medium) and `detail` (12px muted, one line, truncates).
@@ -173,7 +170,7 @@ and exposed through accent-aware, reduced-motion-aware, lazy wrappers in `apps/w
 
 | Component | Wrapper | Where used | Why |
 | --- | --- | --- | --- |
-| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Watch hero ambient layer (lands with the Cycle 5 Watch folder); sign-in and first-run screen (`features/auth`, turned 90° on phones so the light reaches a tall screen) | Gives a cinema-like moving light field derived from the active section `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
+| `silk-waves-tw` | `AmbientWaves` (lazy WebGL chunk + CSS glow fallback) | Watch hero ambient layer (lands with the Cycle 5 Watch folder); sign-in and first-run screen (`features/auth`, turned 90° on phones so the light reaches a tall screen) | Gives a cinema-like moving light field derived from the active mode's `--accent`; unmounts automatically while any player/reader is open or under `prefers-reduced-motion`. |
 | `depth-card-tw` | `TiltFeatureCard` (0 extra deps) | Not used yet (meant for a featured card) | Subtle 3D perspective tilt on pointer hover; disabled automatically on mobile/touch and reduced motion. |
 | `staggered-text-tw` | `HeroTitleReveal` (lazy `motion` chunk) | Watch hero title (lands with the Cycle 5 Watch folder) | Clean word-stagger headline reveal when featured media changes. |
 | `luminous-type-tw` | `LuminousHeading` (0 extra deps) | Not used yet (meant for a display heading) | Drifting accent-tinted spotlight shimmer without adding any runtime dependency. |

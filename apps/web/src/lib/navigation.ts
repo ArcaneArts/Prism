@@ -33,25 +33,21 @@ export interface Accent {
 }
 
 const PRISM: Accent = { color: "#8b5cf6", on: "#ffffff" };
-const MOVIES: Accent = { color: "#e3242b", on: "#ffffff" }; // kiosk red
-const SHOWS: Accent = { color: "#1ce783", on: "#04140b" }; // streaming green
-const PODCASTS: Accent = { color: "#b150e2", on: "#ffffff" }; // podcast purple
-const MUSIC: Accent = { color: "#1ed760", on: "#04140b" }; // music green
-const AUDIOBOOKS: Accent = { color: "#f7991c", on: "#1a0e00" }; // audiobook orange
-const BOOKS: Accent = { color: "#3b82f6", on: "#ffffff" };
+const WATCH: Accent = { color: "#e3242b", on: "#ffffff" }; // red
+const LISTEN: Accent = { color: "#1ed760", on: "#04140b" }; // Spotify green
+const READ: Accent = { color: "#3b82f6", on: "#ffffff" }; // blue
 
 export interface SectionDef {
   id: string;
   label: string;
   icon: LucideIcon;
-  /** Overrides the mode's accent while this section is open. */
-  accent?: Accent;
 }
 
 export interface ModeDef {
   id: Mode;
   label: string;
   icon: LucideIcon;
+  /** Tints the whole mode; sections never override it. */
   accent: Accent;
   sections: SectionDef[];
 }
@@ -61,23 +57,23 @@ export const MODES: ModeDef[] = [
     id: "watch",
     label: "Watch",
     icon: Film,
-    accent: PRISM,
+    accent: WATCH,
     sections: [
       { id: "home", label: "Home", icon: Home },
-      { id: "movies", label: "Movies", icon: Clapperboard, accent: MOVIES },
-      { id: "shows", label: "Shows", icon: Tv, accent: SHOWS },
-      { id: "podcasts", label: "Podcasts", icon: Mic, accent: PODCASTS },
+      { id: "movies", label: "Movies", icon: Clapperboard },
+      { id: "shows", label: "Shows", icon: Tv },
+      { id: "podcasts", label: "Podcasts", icon: Mic },
     ],
   },
   {
     id: "listen",
     label: "Listen",
     icon: Headphones,
-    accent: MUSIC,
+    accent: LISTEN,
     sections: [
       { id: "music", label: "Music", icon: Disc3 },
-      { id: "audiobooks", label: "Audiobooks", icon: BookHeadphones, accent: AUDIOBOOKS },
-      { id: "podcasts", label: "Podcasts", icon: Mic, accent: PODCASTS },
+      { id: "audiobooks", label: "Audiobooks", icon: BookHeadphones },
+      { id: "podcasts", label: "Podcasts", icon: Mic },
       { id: "playlists", label: "Playlists", icon: ListMusic },
       { id: "queue", label: "Queue", icon: ListOrdered },
       { id: "stats", label: "Stats", icon: BarChart3 },
@@ -87,7 +83,7 @@ export const MODES: ModeDef[] = [
     id: "read",
     label: "Read",
     icon: BookOpen,
-    accent: BOOKS,
+    accent: READ,
     sections: [
       { id: "library", label: "Library", icon: Library },
       { id: "progress", label: "Progress", icon: Target },
@@ -119,9 +115,8 @@ export const MODES: ModeDef[] = [
 
 export const modeDef = (mode: Mode): ModeDef => MODES.find((m) => m.id === mode)!;
 
-export function accentFor(mode: Mode, section: string): Accent {
-  const m = modeDef(mode);
-  return m.sections.find((s) => s.id === section)?.accent ?? m.accent;
+export function accentFor(mode: Mode): Accent {
+  return modeDef(mode).accent;
 }
 
 /** Sets the app-wide accent; index.css crossfades `--accent` / `--accent-on` between values. */
