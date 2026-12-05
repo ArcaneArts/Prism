@@ -1,7 +1,7 @@
-//! Admin controls for automatic identification: re-identifying a library, and a source's switch
-//! for downloading cloud-only files for analysis.
+//! Admin controls for automatic identification: rescanning a library from scratch, a source's
+//! switch for downloading cloud-only files for analysis, and removing sources and libraries.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use prism_core::{JobType, PrismError};
@@ -31,9 +31,10 @@ pub async fn update_source(
     Ok(Json(source_row_to_dto(&row)))
 }
 
-/// `POST /api/v1/admin/libraries/{library_id}/reidentify`: queues a job that runs identification
-/// again for the library's automatically identified, unidentified and needs-review items. Manual
-/// and locked identifications are left alone, and nothing is downloaded.
+/// `POST /api/v1/admin/libraries/{library_id}/reidentify` (Rescan everything): queues a job that
+/// scans the library's sources and runs identification again for its automatically identified,
+/// failed, unidentified and needs-review items. Manual and locked identifications are left alone,
+/// and nothing is downloaded.
 pub async fn reidentify_library(
     State(state): State<WorkerState>,
     _admin: AdminUser,
@@ -58,4 +59,38 @@ pub async fn reidentify_library(
         StatusCode::ACCEPTED,
         Json(ReidentifyLibraryResponse { job_id: job.id }),
     ))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct DeleteSourceQuery {
+    /// Required for an encrypted source: its files' keys go with it.
+    #[serde(default)]
+    pub forget_encryption_keys: bool,
+}
+
+/// `DELETE /api/v1/admin/sources/{source_id}`: removes the source from Prism with what was filed
+/// from it. The files themselves are never touched.
+pub async fn delete_source(
+    State(state): State<WorkerState>,
+    _admin: AdminUser,
+    Path(source_id): Path<Uuid>,
+    Query(q): Query<DeleteSourceQuery>,
+) -> AppResult<Json<crate::removal::Removed>> {
+    let removed = crate::removal::remove_source(&state, source_id, q.forget_encryption_keys)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    Ok(Json(removed))
+}
+
+/// `DELETE /api/v1/admin/libraries/{library_id}`: removes the library and everything filed in it.
+/// Its sources and their files stay.
+pub async fn delete_library(
+    State(state): State<WorkerState>,
+    _admin: AdminUser,
+    Path(library_id): Path<Uuid>,
+) -> AppResult<Json<crate::removal::Removed>> {
+    let removed = crate::removal::remove_library(&state, library_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("library not found".into()))?;
+    Ok(Json(removed))
 }

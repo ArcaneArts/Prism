@@ -7,6 +7,14 @@ use uuid::Uuid;
 
 use crate::state::{ResolvedDriver, WorkerState};
 
+/// Processing states that mean a file was never fully read and identified.
+fn unfinished(processing_state: &str) -> bool {
+    matches!(
+        processing_state,
+        "discovered" | "probing" | "identifying" | "failed"
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanReport {
     pub source_id: Uuid,
@@ -82,6 +90,8 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
                         .await?;
             }
 
+            // New and changed files are probed; so is a file whose processing never finished
+            // (it failed, or the worker stopped mid-way), unless it is already queued.
             if is_new_or_changed {
                 let _ = jobs_repo::enqueue_job(
                     state.db.pool(),
@@ -89,6 +99,14 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
                     serde_json::json!({ "source_object_id": so_row.id }),
                 )
                 .await;
+            } else if unfinished(&so_row.processing_state) {
+                jobs_repo::enqueue_job_unless_pending(
+                    state.db.pool(),
+                    JobType::ProbeObject,
+                    serde_json::json!({ "source_object_id": so_row.id.to_string() }),
+                    "source_object_id",
+                )
+                .await?;
             }
         }
     }

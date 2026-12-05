@@ -201,13 +201,23 @@ pub(super) async fn identify_video(
     let final_state = if matched_any {
         ProcessingState::Ready
     } else {
-        // Nothing matched. An item an earlier run matched (seen on a re-identify) keeps that match.
         let ids: Vec<Uuid> = pending_items.iter().map(|(id, _)| *id).collect();
+        // A show's extra is never a film, whatever an older run matched it to.
+        if parsed.looks_like_extra || in_extras_folder(&obj.relative_path) {
+            unfile_automatic_movies(state, &ids).await?;
+        }
+        // Nothing matched. An item an earlier run matched (seen on a re-identify) keeps that
+        // match; an unidentified video reads as its file name, without the extension, dots and
+        // underscores.
         let flagged = sqlx::query(
-            "UPDATE media_items SET identification_state = 'uncategorized', updated_at = NOW()
+            "UPDATE media_items SET identification_state = 'uncategorized',
+                    title = CASE WHEN item_kind = 'unclassified_video' THEN $2 ELSE title END,
+                    sort_title = CASE WHEN item_kind = 'unclassified_video' THEN LOWER($2) ELSE sort_title END,
+                    updated_at = NOW()
              WHERE id = ANY($1) AND identification_state <> 'matched'",
         )
         .bind(&ids)
+        .bind(readable_name(&obj.filename))
         .execute(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("flag unmatched video items failed: {e}")))?;
@@ -325,6 +335,57 @@ async fn identify_without_tmdb(
     Ok(matched)
 }
 
+/// Turns automatic movie matches back into unidentified videos: details, genres, automatic
+/// collection membership and artwork go, the file stays. A movie holding other files (versions) is left as
+/// it is, and so is anything identified by hand.
+async fn unfile_automatic_movies(state: &WorkerState, item_ids: &[Uuid]) -> Result<()> {
+    let pool = state.db.pool();
+    let movies: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.id FROM media_items i
+         WHERE i.id = ANY($1) AND i.item_kind = 'movie' AND i.identification_state = 'matched'
+           AND i.metadata_locked = FALSE
+           AND (SELECT COUNT(*) FROM media_files mf WHERE mf.item_id = i.id) = 1",
+    )
+    .bind(item_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("find movies to unfile: {e}")))?;
+    if movies.is_empty() {
+        return Ok(());
+    }
+    for sql in [
+        "DELETE FROM movie_details WHERE item_id = ANY($1)",
+        "DELETE FROM media_tags WHERE item_id = ANY($1)",
+        // Only the automatic TMDB collection it was grouped into; people's own collections stay.
+        "DELETE FROM collection_items ci USING collections c
+         WHERE ci.collection_id = c.id AND c.kind = 'tmdb' AND ci.item_id = ANY($1)",
+    ] {
+        sqlx::query(sql)
+            .bind(&movies)
+            .execute(pool)
+            .await
+            .map_err(|e| PrismError::Database(format!("unfile movie: {e}")))?;
+    }
+    sqlx::query(
+        "UPDATE media_items
+         SET item_kind = 'unclassified_video', client_tab = 'pending',
+             identification_state = 'uncategorized', external_ids = '{}'::jsonb,
+             original_title = NULL, overview = NULL, release_date = NULL, year = NULL,
+             rating_community = NULL, poster_artifact_id = NULL, backdrop_artifact_id = NULL,
+             updated_at = NOW()
+         WHERE id = ANY($1)",
+    )
+    .bind(&movies)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("unfile movie: {e}")))?;
+    debug!(
+        count = movies.len(),
+        "show extras filed as movies were unfiled"
+    );
+    Ok(())
+}
+
 /// True when a folder on the path holds extras (`Featurettes/`, `Behind the Scenes/`, ...).
 fn in_extras_folder(relative_path: &str) -> bool {
     const EXTRAS: [&str; 10] = [
@@ -344,6 +405,17 @@ fn in_extras_folder(relative_path: &str) -> bool {
     folders
         .iter()
         .any(|f| EXTRAS.contains(&f.trim().to_lowercase().as_str()))
+}
+
+/// `mystery_clip_01.mp4` → `mystery clip 01`; `Clip #16.mkv` → `Clip #16`.
+fn readable_name(filename: &str) -> String {
+    let stem = crate::ingest::file_stem_title(filename).replace(['_', '.'], " ");
+    let words: Vec<&str> = stem.split_whitespace().collect();
+    if words.is_empty() {
+        filename.to_string()
+    } else {
+        words.join(" ")
+    }
 }
 
 /// A parsed title as a person would write it: an all-lowercase name (`avatar`) is capitalized.
@@ -423,7 +495,17 @@ async fn is_in_tv_only_library_or_show_folder(
 
 #[cfg(test)]
 mod tests {
-    use super::{display_title, in_extras_folder};
+    use super::{display_title, in_extras_folder, readable_name};
+
+    #[test]
+    fn unidentified_videos_read_without_extension_or_separators() {
+        assert_eq!(readable_name("mystery_clip_01.mp4"), "mystery clip 01");
+        assert_eq!(readable_name("Clip #16.mkv"), "Clip #16");
+        assert_eq!(
+            readable_name("The Vampire Report - Special Edition.mkv"),
+            "The Vampire Report - Special Edition"
+        );
+    }
 
     #[test]
     fn lowercase_names_are_capitalized() {

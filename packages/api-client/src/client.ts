@@ -98,6 +98,12 @@ export type UpsertReadingGoalRequest = Schemas["UpsertReadingGoalRequest"];
 export type SeriesProgressDto = Schemas["SeriesProgressDto"];
 export type RecordReadingSessionRequest = Schemas["RecordReadingSessionRequest"];
 
+/** What removing a source or library took with it. */
+export interface RemovedResponse {
+  items: number;
+  files: number;
+}
+
 export interface PrismClientConfig {
   baseUrl: string;
   relayUrl?: string;
@@ -502,6 +508,14 @@ export class PrismClient {
   updateSource(sourceId: string, req: UpdateSourceRequest): Promise<SourceDto> {
     return this.request("PATCH", `/api/v1/admin/sources/${encodeURIComponent(sourceId)}`, req);
   }
+  /**
+   * Removes a source from Prism with what was filed from it; its files are never touched. An
+   * encrypted source needs `forgetEncryptionKeys`: Prism holds the only keys to its files.
+   */
+  deleteSource(sourceId: string, forgetEncryptionKeys = false): Promise<RemovedResponse> {
+    const query = forgetEncryptionKeys ? "?forget_encryption_keys=true" : "";
+    return this.request("DELETE", `/api/v1/admin/sources/${encodeURIComponent(sourceId)}${query}`);
+  }
   scanSource(sourceId: string): Promise<{ source_id: string; total_objects: number }> {
     return this.request(
       "POST",
@@ -517,7 +531,14 @@ export class PrismClient {
       `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/scan`
     );
   }
-  /** Runs identification again for the library's automatic and unidentified items (a job). */
+  /** Removes a library and everything filed in it; its sources and their files stay. */
+  deleteLibrary(libraryId: string): Promise<RemovedResponse> {
+    return this.request("DELETE", `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}`);
+  }
+  /**
+   * Rescans the library from scratch (a job): scans its sources, then identifies again every
+   * item that was identified automatically, failed or never matched. Hand-identified items stay.
+   */
   reidentifyLibrary(libraryId: string): Promise<ReidentifyLibraryResponse> {
     return this.request("POST", `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/reidentify`);
   }

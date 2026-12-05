@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import type { LibraryDto } from "@prism/api-client";
-import { Button, errorText, toast } from "@prism/ui";
+import { Button, Dialog, errorText, toast } from "@prism/ui";
 
 export type ContentType = LibraryDto["content_type"];
 
@@ -84,4 +84,51 @@ export function RowAction({
 export function baseName(path: string): string {
   const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] ?? "";
+}
+
+/** Confirms removing something; only the Remove button removes it. */
+export function RemoveDialog({
+  title,
+  children,
+  remove,
+  onClose,
+  testid,
+}: {
+  title: string;
+  children: ReactNode;
+  remove: () => Promise<void>;
+  onClose: () => void;
+  testid: string;
+}) {
+  const { busy, error, submit } = useSubmit(async () => {
+    await remove();
+    onClose();
+  });
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={title}
+      onSubmit={submit}
+      error={error}
+      data-testid={`${testid}-dialog`}
+      footer={
+        <>
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" variant="destructive" disabled={busy} data-testid={`${testid}-confirm`}>
+            {busy ? "Removing…" : "Remove"}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2 text-sm text-muted-foreground">{children}</div>
+    </Dialog>
+  );
+}
+
+/** "3 items" / "1 item". */
+export function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
 }

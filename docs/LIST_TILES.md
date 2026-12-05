@@ -270,7 +270,7 @@ use `Card` with `divide-y` as a list container. That is the pattern this doc rep
 | Read: library | — | Books (`BookCard`, text below, poster shape) |
 | Read: progress | — | Goals and series are `Card` surfaces |
 | Readers | Contents and search hits (EPUB), notes & highlights (EPUB, PDF, audio bookmarks) | — |
-| Admin | Integrations (TMDB, Relay), sources (with the cloud-download switch), S3 connections, libraries (scan, re-identify with progress), users | Analysis switches and the desktop worker sit in `Card` surfaces; every form is a dialog |
+| Admin | Integrations (TMDB, Relay), sources (with the cloud-download switch and Remove), S3 connections, libraries (Scan, Rescan all with progress, Remove), users | Analysis switches and the desktop worker sit in `Card` surfaces; every form is a dialog |
 | Profiles | The menu's profiles; the Profiles dialog lists sub-profiles with their limits | — |
 
 `grep -rn "divide-y" apps/web/src/features` returns nothing.

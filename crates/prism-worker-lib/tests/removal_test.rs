@@ -1,0 +1,243 @@
+//! Admin housekeeping: a scan retries files whose processing never finished, a source can be
+//! removed with what was filed from it, and a library can be removed with everything in it. Files
+//! on disk are never touched.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{write_mp3, write_pdf, Harness};
+use prism_protocol::{LibraryDto, MediaItemSummaryDto, ReadHomeResponse, SourceDto};
+use reqwest::{Method, StatusCode};
+use serde_json::Value;
+
+async fn call(h: &Harness, method: Method, path: &str, token: Option<&str>) -> (StatusCode, Value) {
+    let mut req = h.http.request(method, format!("{}{path}", h.base));
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
+    let resp = req.send().await.unwrap();
+    let status = resp.status();
+    (status, resp.json().await.unwrap_or(Value::Null))
+}
+
+async fn wait_until<T, F, Fut>(what: &str, mut check: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(v) = check().await {
+            return v;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn items(h: &Harness, kind: &str) -> Vec<MediaItemSummaryDto> {
+    h.get(&format!(
+        "/api/v1/libraries/{}/items?kind={kind}",
+        h.library.id
+    ))
+    .await
+}
+
+fn library_media(root: &std::path::Path) {
+    let music = root.join("Music/Downloads");
+    let books = root.join("Books");
+    std::fs::create_dir_all(&music).unwrap();
+    std::fs::create_dir_all(&books).unwrap();
+    write_mp3(&music.join("EDRO - Subliminal.mp3"), &[]);
+    write_mp3(&music.join("TheFatRat - Fly Away.mp3"), &[]);
+    write_pdf(
+        &books.join("dune.pdf"),
+        &[(20, "Dune")],
+        &[("Title", "Dune"), ("Author", "Frank Herbert")],
+    );
+}
+
+async fn ingest(h: &Harness) {
+    h.scan().await;
+    wait_until("tracks and book filed", || async {
+        let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
+        (items(h, "track").await.len() == 2 && read.all_books.len() == 1).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn scan_retries_files_that_never_finished_processing() {
+    let media = tempfile::tempdir().unwrap();
+    library_media(media.path());
+    let h = Harness::start(media.path(), None).await;
+    ingest(&h).await;
+    let pool = h.worker.state.db.pool().clone();
+
+    // A file whose processing failed (or was cut off) stays unfinished until something retries it.
+    let failed: uuid::Uuid = sqlx::query_scalar(
+        "UPDATE source_objects SET processing_state = 'failed'
+         WHERE filename = 'EDRO - Subliminal.mp3' RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    h.scan().await;
+    wait_until("the failed file processed again", || async {
+        let state: String =
+            sqlx::query_scalar("SELECT processing_state FROM source_objects WHERE id = $1")
+                .bind(failed)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        (state == "ready").then_some(())
+    })
+    .await;
+    h.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_a_source_takes_what_was_filed_from_it_and_leaves_the_files() {
+    let media = tempfile::tempdir().unwrap();
+    library_media(media.path());
+    let h = Harness::start(media.path(), None).await;
+    ingest(&h).await;
+    assert_eq!(items(&h, "album").await.len(), 2, "two singles");
+
+    let path = format!("/api/v1/admin/sources/{}", h.source.id);
+    let (status, _) = call(&h, Method::DELETE, &path, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, removed) = call(&h, Method::DELETE, &path, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["files"], 3, "{removed}");
+    assert_eq!(
+        removed["items"], 5,
+        "two tracks, their two singles and the book: {removed}"
+    );
+
+    for kind in ["track", "album", "ebook"] {
+        assert!(items(&h, kind).await.is_empty(), "{kind} left behind");
+    }
+    let sources: Vec<SourceDto> = h.get("/api/v1/admin/sources").await;
+    assert!(sources.is_empty());
+    let libraries: Vec<LibraryDto> = h.get("/api/v1/libraries").await;
+    assert_eq!(libraries.len(), 1, "the library stays");
+    assert!(libraries[0].sources.is_empty());
+    assert!(media
+        .path()
+        .join("Music/Downloads/EDRO - Subliminal.mp3")
+        .exists());
+    assert!(media.path().join("Books/dune.pdf").exists());
+
+    let (status, _) = call(&h, Method::DELETE, &path, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    h.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_a_library_takes_everything_in_it_and_keeps_its_source() {
+    let media = tempfile::tempdir().unwrap();
+    library_media(media.path());
+    let h = Harness::start(media.path(), None).await;
+    ingest(&h).await;
+
+    let path = format!("/api/v1/admin/libraries/{}", h.library.id);
+    let (status, removed) = call(&h, Method::DELETE, &path, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["items"], 5, "{removed}");
+
+    let libraries: Vec<LibraryDto> = h.get("/api/v1/libraries").await;
+    assert!(libraries.is_empty());
+    let read: ReadHomeResponse = h.get("/api/v1/read/home").await;
+    assert!(read.all_books.is_empty());
+    let sources: Vec<SourceDto> = h.get("/api/v1/admin/sources").await;
+    assert_eq!(sources.len(), 1, "the source stays");
+    assert!(media.path().join("Books/dune.pdf").exists());
+
+    let (status, _) = call(&h, Method::DELETE, &path, Some(&h.token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    h.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn rescan_unfiles_show_extras_an_older_run_filed_as_movies() {
+    let media = tempfile::tempdir().unwrap();
+    let extras = media.path().join("TV Shows/Trueblood/Featurettes/Season 3");
+    std::fs::create_dir_all(&extras).unwrap();
+    std::fs::write(extras.join("Fairies.mkv"), vec![7u8; 4096]).unwrap();
+    let h = Harness::start(media.path(), None).await;
+    h.scan().await;
+    let pool = h.worker.state.db.pool().clone();
+
+    // An extra is never matched, and reads as its name without the extension.
+    let item: uuid::Uuid = wait_until("the extra processed", || async {
+        sqlx::query_scalar(
+            "SELECT i.id FROM media_items i JOIN media_files mf ON mf.item_id = i.id
+             JOIN source_objects so ON so.id = mf.source_object_id
+             WHERE so.processing_state = 'uncategorized' AND i.title = 'Fairies'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    })
+    .await;
+
+    // What an older build did to it: an unrelated film.
+    sqlx::query(
+        "UPDATE media_items SET item_kind = 'movie', client_tab = 'watch',
+                identification_state = 'matched', title = 'Bad Fairies', year = 2027,
+                external_ids = '{\"tmdb\": \"1138528\"}'::jsonb
+         WHERE id = $1",
+    )
+    .bind(item)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO movie_details (item_id) VALUES ($1)")
+        .bind(item)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let job: prism_protocol::ReidentifyLibraryResponse = serde_json::from_value(
+        h.post(
+            &format!("/api/v1/admin/libraries/{}/reidentify", h.library.id),
+            serde_json::json!({}),
+        )
+        .await,
+    )
+    .unwrap();
+    wait_until("rescan done", || async {
+        let jobs: Vec<Value> = h.get("/api/v1/admin/jobs").await;
+        jobs.into_iter()
+            .find(|j| j["id"] == serde_json::json!(job.job_id) && j["state"] == "succeeded")
+    })
+    .await;
+
+    let (kind, state, title, ids, year): (String, String, String, Value, Option<i32>) =
+        sqlx::query_as(
+            "SELECT item_kind, identification_state, title, external_ids, year
+             FROM media_items WHERE id = $1",
+        )
+        .bind(item)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (kind.as_str(), state.as_str(), title.as_str()),
+        ("unclassified_video", "uncategorized", "Fairies")
+    );
+    assert_eq!(ids, serde_json::json!({}));
+    assert_eq!(year, None);
+    let details: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM movie_details WHERE item_id = $1)")
+            .bind(item)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!details);
+    h.worker.shutdown().await;
+}

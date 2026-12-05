@@ -1,12 +1,15 @@
-//! Re-identifying a library (Admin → Libraries): every file whose items were identified
-//! automatically, or not at all, goes through identification again with today's tag, file-name and
-//! provider logic. Items someone identified by hand (manual or locked) are never touched.
+//! Rescanning a library from scratch (Admin → Libraries → Rescan everything): its sources are
+//! scanned for new, changed and missing files, then every file whose items were identified
+//! automatically, failed, or were never identified goes through identification again with today's
+//! tag, file-name and provider logic. Their online lookups and fingerprinting are queued again, so
+//! work that failed earlier (a service down, a wrong API key) is retried. Items someone identified
+//! by hand (manual or locked) are never touched.
 //!
 //! Nothing is downloaded: local files are re-read in place, cloud-only files are identified from
 //! their names. Online lookups queue on their own paced lane as after any ingest.
 
 use prism_core::{PrismError, Result};
-use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
+use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo, storage as storage_repo};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -15,6 +18,11 @@ use crate::state::WorkerState;
 /// Background job: re-identifies the library's eligible files, reporting progress as it goes.
 pub async fn run_job(state: &WorkerState, job_id: Uuid, library_id: Uuid) -> Result<()> {
     let pool = state.db.pool();
+    for ls in storage_repo::list_library_sources(pool, library_id).await? {
+        if let Err(e) = crate::scanner::scan_source(state, ls.source_id).await {
+            warn!(source_id = %ls.source_id, error = %e, "scanning a source before re-identify failed");
+        }
+    }
     let objects: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT mf.source_object_id FROM media_files mf
          JOIN media_items i ON i.id = mf.item_id

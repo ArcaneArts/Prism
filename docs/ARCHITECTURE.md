@@ -16,6 +16,9 @@ Jobs live in the `jobs` table and run in three lanes (`worker_loop.rs`):
 - Finding or creating a shared parent (album, series, season, folder audiobook) takes a
   PostgreSQL advisory lock on its key (`CreateLock`), so it is created once.
 
+A job that fails runs again after 30 s, 2 min and 8 min (`run_after`); after its fourth attempt it
+is marked failed. Scan and Rescan all queue unfinished work again (see `docs/IDENTIFICATION.md`).
+
 The connection pool is sized to match: two connections per main loop plus 16 for the API, at most
 80. The embedded PostgreSQL allows 100.
 

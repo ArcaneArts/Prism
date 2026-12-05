@@ -159,6 +159,23 @@ pub async fn fail_job(pool: &PgPool, id: Uuid, error: &str) -> Result<()> {
     Ok(())
 }
 
+/// Puts a failed job back in the queue to run again after `delay_secs`, keeping its error so the
+/// jobs list shows why it is waiting.
+pub async fn retry_job_later(pool: &PgPool, id: Uuid, error: &str, delay_secs: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE jobs SET state = 'queued', error_message = $2, started_at = NULL,
+                run_after = NOW() + make_interval(secs => $3)
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(error)
+    .bind(delay_secs as f64)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("retry_job_later failed: {e}")))?;
+    Ok(())
+}
+
 pub async fn list_recent_jobs(pool: &PgPool, limit: i64) -> Result<Vec<JobRow>> {
     sqlx::query_as::<_, JobRow>(
         r#"

@@ -11,6 +11,7 @@ pub mod markers;
 pub mod online_match;
 pub mod reidentify;
 pub mod relay_client;
+pub mod removal;
 pub mod routes;
 pub mod scanner;
 pub mod state;
@@ -328,7 +329,8 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route(
             "/api/v1/admin/sources/{source_id}",
-            patch(routes::identification::update_source),
+            patch(routes::identification::update_source)
+                .delete(routes::identification::delete_source),
         )
         .route(
             "/api/v1/admin/sources/{source_id}/browse",
@@ -341,6 +343,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/admin/libraries",
             post(routes::admin::create_library),
+        )
+        .route(
+            "/api/v1/admin/libraries/{library_id}",
+            delete(routes::identification::delete_library),
         )
         .route(
             "/api/v1/admin/libraries/{library_id}/reidentify",

@@ -69,7 +69,7 @@ with the same confidence rules, which brings the show's poster and backdrop and 
 title, summary and still. A movie is filed as a movie under its parsed title and year (`avatar.mp4`
 becomes "Avatar") so it never shows as a file name, unless it is in an extras folder
 (`Featurettes/`, `Behind the Scenes/`, ...), next to a show's episodes, or shorter than 40 minutes
-with no year. It has no poster until a TMDB key is set and the library is re-identified.
+with no year. It has no poster until a TMDB key is set and the library is rescanned (Rescan all).
 
 ## 4. Pending
 
@@ -78,12 +78,26 @@ with no usable title. Each row shows what ingest made of the file (title and art
 its strongest suggestion as a one-click accept. Identify opens the full search, prefilled from the
 parsed title and artist or author, never the raw file name. Accepting marks the item `manual`.
 
-## 5. Re-identify
+## 5. Scanning, rescanning and removing
 
-Admin > Libraries > Re-identify runs steps 1 to 3 again over a library with today's logic. It
-touches items identified automatically, not at all, or needing review. It never touches `manual`
-or `metadata_locked` items. Old suggestions are cleared and albums left empty are removed (curated
-ones stay). It runs as a `reidentify_library` job with progress.
+Admin > Libraries and Admin > Storage hold the controls:
+
+- **Scan** lists a source's files and probes new and changed ones. It also queues again any file
+  whose processing never finished (it failed, or the worker stopped mid-way).
+- **Rescan all** (a library) scans its sources, then runs steps 1 to 3 again with today's logic
+  for every file whose items were identified automatically, failed, were never identified, or need
+  review. Online lookups and AcoustID fingerprinting are queued again, so work that failed earlier
+  (a service down, a wrong API key) is retried. A show's extra that an older run filed as a movie
+  goes back to an unidentified video. It never touches `manual` or `metadata_locked` items. Old
+  suggestions are cleared and albums left empty are removed (curated ones stay). It runs as a
+  `reidentify_library` job with progress.
+- **Remove** (a source) drops its indexed files and the items that played only those files, with
+  albums, seasons and shows left empty. An encrypted S3 source needs explicit confirmation: Prism
+  holds the only keys to its files. **Remove** (a library) drops everything filed in it; its
+  sources stay. Neither touches the files themselves.
+
+A failed background job runs again after 30 s, 2 min and 8 min before it is marked failed
+(`worker_loop::retry_delay_secs`).
 
 ## Cloud-only files
 
@@ -94,7 +108,7 @@ A synced folder (iCloud Drive and similar) can hold placeholders whose contents 
   downloads one file at a time, does every queued job for it, then removes the download.
 - Each source has a **Download cloud files** switch (Admin > Storage, on by default). Off, the
   cloud lane skips that source and its cloud-only files keep their name-based identification.
-- Online lookups and re-identify read only the database and the file name, so they never download.
+- Online lookups and Rescan all read only the database and the file name, so they never download.
 - Video scrub thumbnails (trickplay) are made after a file is identified, so a long video gets its
   name right away.
 

@@ -150,11 +150,27 @@ async fn finish_job(
                 let _ = jobs_repo::complete_job(pool, job.id).await;
             }
         }
-        Some(Err(err)) => {
-            warn!(job_id = %job.id, job_type = %job.job_type, error = %err, "background job failed");
-            let _ = jobs_repo::fail_job(pool, job.id, &err.to_string()).await;
-        }
+        Some(Err(err)) => match retry_delay_secs(job.attempts) {
+            Some(delay) => {
+                warn!(job_id = %job.id, job_type = %job.job_type, attempt = job.attempts, retry_in_secs = delay, error = %err, "background job failed; will retry");
+                let _ = jobs_repo::retry_job_later(pool, job.id, &err.to_string(), delay).await;
+            }
+            None => {
+                warn!(job_id = %job.id, job_type = %job.job_type, attempts = job.attempts, error = %err, "background job failed");
+                let _ = jobs_repo::fail_job(pool, job.id, &err.to_string()).await;
+            }
+        },
     }
+}
+
+/// How many times a job runs before it is marked failed.
+pub const MAX_JOB_ATTEMPTS: i32 = 4;
+
+/// The wait before a failed job runs again (30 s, 2 min, 8 min), or `None` once it has had
+/// [`MAX_JOB_ATTEMPTS`]. `attempts` counts the run that just failed. A busy or briefly unreachable
+/// service gets time to recover; Rescan in Admin retries everything that still failed.
+pub fn retry_delay_secs(attempts: i32) -> Option<i64> {
+    (attempts < MAX_JOB_ATTEMPTS).then(|| 30 * 4i64.pow(attempts.max(1) as u32 - 1))
 }
 
 fn payload_uuid(job: &jobs_repo::JobRow, key: &str) -> Option<Uuid> {
@@ -335,4 +351,17 @@ pub async fn rescan_all_sources(state: &WorkerState) -> prism_core::Result<usize
         .await?;
     }
     Ok(sources.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_delay_secs;
+
+    #[test]
+    fn failed_jobs_back_off_then_give_up() {
+        assert_eq!(retry_delay_secs(1), Some(30));
+        assert_eq!(retry_delay_secs(2), Some(120));
+        assert_eq!(retry_delay_secs(3), Some(480));
+        assert_eq!(retry_delay_secs(4), None);
+    }
 }

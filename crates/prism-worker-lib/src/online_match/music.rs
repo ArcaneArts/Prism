@@ -365,10 +365,14 @@ async fn finish(
             .await
             .map_err(|e| PrismError::Database(format!("set track artist: {e}")))?;
     }
+    // A track flagged for review (untagged, waiting on AcoustID) is identified now.
     sqlx::query(
         "UPDATE media_items SET title = COALESCE($2, title), sort_title = COALESCE(LOWER($2), sort_title),
                 year = COALESCE(year, $3), poster_artifact_id = $4,
-                external_ids = external_ids || $5, updated_at = NOW()
+                external_ids = external_ids || $5,
+                identification_state = CASE WHEN identification_state = 'uncategorized'
+                                            THEN 'matched' ELSE identification_state END,
+                updated_at = NOW()
          WHERE id = $1",
     )
     .bind(item_id)
@@ -379,6 +383,18 @@ async fn finish(
     .execute(pool)
     .await
     .map_err(|e| PrismError::Database(format!("apply catalog match: {e}")))?;
+    sqlx::query(
+        "UPDATE source_objects so SET processing_state = 'ready', updated_at = NOW()
+         WHERE so.processing_state = 'uncategorized'
+           AND so.id IN (SELECT source_object_id FROM media_files WHERE item_id = $1)
+           AND NOT EXISTS (SELECT 1 FROM media_files mf JOIN media_items i ON i.id = mf.item_id
+                           WHERE mf.source_object_id = so.id
+                             AND i.identification_state IN ('pending', 'uncategorized'))",
+    )
+    .bind(item_id)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("mark matched file ready: {e}")))?;
     tracing::info!(%item_id, provider = %c.provider, title = %c.title, artist = %c.artist_credit,
         album = ?c.release_title, "track matched online");
     Ok(())
