@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use prism_core::PrismError;
-use prism_db::repos::profiles::visibility_predicate;
+use prism_db::repos::profiles::{not_duplicate_track, visibility_predicate};
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo};
 use prism_protocol::{
     ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, MediaItemSummaryDto, PlaylistShelfDto,
@@ -72,12 +72,14 @@ async fn artist_rows(
          FROM media_items a
          JOIN music_album_details d ON d.item_id = a.id
          LEFT JOIN media_items t ON t.parent_id = a.id AND t.item_kind = 'track'
+                AND {unique_track}
          WHERE a.item_kind = 'album' AND a.library_id = ANY($1)
            AND btrim(d.artist_name) <> '' AND NOT (lower(btrim(d.artist_name)) = ANY($2))
            AND ($3::text IS NULL OR lower(btrim(d.artist_name)) = lower(btrim($3)))
          GROUP BY lower(btrim(d.artist_name))
          ORDER BY COUNT(t.id) DESC, MAX(a.added_at) DESC
-         LIMIT $4"
+         LIMIT $4",
+        unique_track = not_duplicate_track("t.id")
     ))
     .bind(libraries)
     .bind(NOT_ARTISTS.map(String::from).to_vec())
@@ -314,21 +316,22 @@ pub async fn list_genres(
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<Vec<GenreSummaryDto>>> {
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
-    let rows: Vec<GenreRow> = sqlx::query_as(
+    let rows: Vec<GenreRow> = sqlx::query_as(&format!(
         "SELECT MIN(g.name) AS name,
                 COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'album') AS album_count,
                 COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'track') AS track_count,
                 COALESCE((ARRAY_AGG(DISTINCT i.poster_artifact_id)
                    FILTER (WHERE i.poster_artifact_id IS NOT NULL AND i.item_kind = 'album'))[1:4],
-                   '{}') AS covers
+                   '{{}}') AS covers
          FROM genres g
          JOIN media_tags t ON t.genre_id = g.id
          JOIN media_items i ON i.id = t.item_id
-         WHERE i.library_id = ANY($1) AND i.item_kind IN ('album', 'track')
+         WHERE i.library_id = ANY($1) AND i.item_kind IN ('album', 'track') AND {unique_track}
          GROUP BY lower(g.name)
          ORDER BY COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'track') DESC, MIN(g.name)
          LIMIT $2",
-    )
+        unique_track = not_duplicate_track("i.id")
+    ))
     .bind(&libraries)
     .bind(BROWSE_LIMIT)
     .fetch_all(state.db.pool())

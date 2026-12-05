@@ -202,11 +202,13 @@ pub fn build_sql(compiled: &CompiledSmart) -> String {
            AND mi.item_kind IN ('track', 'audiobook', 'podcast_episode')
            AND ($3::int IS NULL OR CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN $4::boolean
                                         ELSE prism_rating_rank(er.effective_rating) <= $3::int END)
+           AND {unique_track}
            AND {where_sql}
          ORDER BY {order_sql}
          LIMIT $LIMIT",
         where_sql = compiled.where_sql,
         order_sql = compiled.order_sql,
+        unique_track = super::profiles::not_duplicate_track("mi.id"),
     )
 }
 

@@ -7,7 +7,9 @@ use prism_core::{
     ClientTab, DetectedKind, IdentificationState, ItemKind, LibraryAccessLevel, MediaFileRole,
     PrismError, ProcessingState,
 };
-use prism_db::repos::profiles::{self as profiles_repo, visibility_predicate, ContentRestrictions};
+use prism_db::repos::profiles::{
+    self as profiles_repo, not_duplicate_track, visibility_predicate, ContentRestrictions,
+};
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
 };
@@ -729,12 +731,14 @@ pub async fn get_item_detail(
         .await?
         .map(|p| progress_to_dto(&p));
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item_id).await?;
-    let child_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM media_items WHERE parent_id = $1")
-            .bind(item_id)
-            .fetch_one(state.db.pool())
-            .await
-            .map_err(|e| PrismError::Database(format!("count children failed: {e}")))?;
+    let child_count: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM media_items WHERE parent_id = $1 AND {}",
+        not_duplicate_track("media_items.id")
+    ))
+    .bind(item_id)
+    .fetch_one(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("count children failed: {e}")))?;
 
     let genres: Vec<String> = sqlx::query_scalar(
         "SELECT g.name FROM genres g JOIN media_tags mt ON mt.genre_id = g.id WHERE mt.item_id = $1 ORDER BY g.name ASC",

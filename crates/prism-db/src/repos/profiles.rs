@@ -299,13 +299,38 @@ pub async fn item_allowed(
 
 /// SQL predicate that passes when the item in column `item_col` satisfies the restrictions bound
 /// as `$rank_param` (INT rank ceiling, NULL = unrestricted) and `$rank_param + 1` (BOOL
-/// allow-unrated). Bind them with [`ContentRestrictions::sql_binds`].
+/// allow-unrated), and is not a duplicate copy of a song ([`not_duplicate_track`]). Bind the
+/// restrictions with [`ContentRestrictions::sql_binds`].
 pub fn visibility_predicate(item_col: &str, rank_param: usize) -> String {
     let (r, u) = (rank_param, rank_param + 1);
     format!(
         "(${r}::int IS NULL OR EXISTS (SELECT 1 FROM media_item_effective_ratings er WHERE er.item_id = {item_col} \
          AND CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN ${u}::bool \
-         ELSE prism_rating_rank(er.effective_rating) <= ${r}::int END))"
+         ELSE prism_rating_rank(er.effective_rating) <= ${r}::int END)) AND {}",
+        not_duplicate_track(item_col)
+    )
+}
+
+/// SQL predicate that hides the extra copies of a song stored more than once: a track passes
+/// unless an earlier track (lower id) in the same library has a file with the same content
+/// fingerprint (size plus head, middle and tail bytes), the same length and the same title. The
+/// copies stay in the catalog; lists show one of them. Anything that differs (another encode, an
+/// edited tag) changes the fingerprint, so both show; so do identical untagged files whose names
+/// gave them different titles.
+pub fn not_duplicate_track(item_col: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM media_items dup_self \
+         JOIN media_files dup_f ON dup_f.item_id = dup_self.id \
+         JOIN source_objects dup_o ON dup_o.id = dup_f.source_object_id \
+         JOIN source_objects dup_o2 ON dup_o2.content_fingerprint = dup_o.content_fingerprint AND dup_o2.id <> dup_o.id \
+         JOIN media_files dup_f2 ON dup_f2.source_object_id = dup_o2.id \
+         JOIN media_items dup_other ON dup_other.id = dup_f2.item_id \
+         WHERE dup_self.id = {item_col} AND dup_self.item_kind = 'track' \
+         AND dup_o.content_fingerprint <> '' AND NOT dup_o2.is_missing \
+         AND dup_other.item_kind = 'track' AND dup_other.library_id = dup_self.library_id \
+         AND dup_other.id < dup_self.id \
+         AND dup_other.duration_ms IS NOT DISTINCT FROM dup_self.duration_ms \
+         AND lower(btrim(dup_other.title)) = lower(btrim(dup_self.title)))"
     )
 }
 
