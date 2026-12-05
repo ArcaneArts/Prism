@@ -14,6 +14,15 @@ export type SessionDto = Schemas["SessionDto"];
 export type ChangePasswordRequest = Schemas["ChangePasswordRequest"];
 export type UserStatsDto = Schemas["UserStatsDto"];
 export type UserActivityResponse = Schemas["UserActivityResponse"];
+export type UserBriefDto = Schemas["UserBriefDto"];
+export type NowPlayingDto = Schemas["NowPlayingDto"];
+export type DashboardSummaryDto = Schemas["DashboardSummaryDto"];
+export type TrafficPointDto = Schemas["TrafficPointDto"];
+export type PlaysPointDto = Schemas["PlaysPointDto"];
+export type UsageShareDto = Schemas["UsageShareDto"];
+export type TopTitleDto = Schemas["TopTitleDto"];
+export type DashboardPlayDto = Schemas["DashboardPlayDto"];
+export type DashboardRange = "24h" | "7d" | "30d";
 export type SetUserPermissionsRequest = Schemas["SetUserPermissionsRequest"];
 export type LibraryDto = Schemas["LibraryDto"];
 export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
@@ -720,6 +729,18 @@ export class PrismClient {
   }
   getUserActivity(userId: string): Promise<UserActivityResponse> {
     return this.request("GET", `/api/v1/admin/users/${encodeURIComponent(userId)}/activity`);
+  }
+  /** Admin dashboard: traffic, usage, top titles and recent plays over a range. */
+  dashboardSummary(range: DashboardRange): Promise<DashboardSummaryDto> {
+    return this.request("GET", `/api/v1/admin/dashboard?range=${range}`);
+  }
+  /** Streams playing now, from heartbeats and live transcodes. */
+  nowPlaying(): Promise<NowPlayingDto[]> {
+    return this.request("GET", "/api/v1/admin/dashboard/now-playing");
+  }
+  /** Ends a live transcode. */
+  stopStream(transcodeSessionId: string): Promise<void> {
+    return this.request("POST", `/api/v1/admin/dashboard/streams/${encodeURIComponent(transcodeSessionId)}/stop`);
   }
   listMySessions(): Promise<SessionDto[]> {
     return this.request("GET", "/api/v1/me/sessions");

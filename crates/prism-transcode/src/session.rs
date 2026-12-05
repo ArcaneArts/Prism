@@ -244,6 +244,14 @@ impl TranscodeManager {
         }
     }
 
+    /// Live sessions, with how long ago a player last fetched from each.
+    pub async fn active_sessions(&self) -> Vec<(Uuid, Duration)> {
+        let map = self.sessions.lock().await;
+        map.iter()
+            .map(|(id, s)| (*id, s.last_accessed.elapsed()))
+            .collect()
+    }
+
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
     }

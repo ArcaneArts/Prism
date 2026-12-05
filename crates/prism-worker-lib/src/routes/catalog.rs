@@ -987,6 +987,9 @@ pub async fn update_progress(
     )
     .await?;
 
+    state
+        .live
+        .heartbeat(auth.user.id, item_id, auth.session_id, auth.via_relay);
     state.emit(ServerEvent::ProgressSynced {
         user_id: auth.user.id,
         item_id,
@@ -1047,9 +1050,16 @@ pub async fn stream_file(
         );
     }
 
-    builder
+    let mut res = builder
         .body(Body::from(data))
-        .map_err(|e| PrismError::Internal(format!("response build failed: {e}")).into())
+        .map_err(|e| PrismError::Internal(format!("response build failed: {e}")))?;
+    // A ranged read is playback; a whole-file read is a download (or a reader loading a book).
+    res.extensions_mut().insert(crate::dashboard::TrafficTag {
+        user_id: Some(auth.user.id),
+        library_id: Some(item.library_id),
+        kind: if is_partial { "stream" } else { "download" },
+    });
+    Ok(res)
 }
 
 pub async fn get_artifact(
@@ -1062,12 +1072,18 @@ pub async fn get_artifact(
     let bytes = tokio::fs::read(&row.cache_path)
         .await
         .map_err(|e| PrismError::NotFound(format!("artifact file missing: {e}")))?;
-    Response::builder()
+    let mut res = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, row.mime_type)
         .header(header::CACHE_CONTROL, "public, max-age=86400")
         .body(Body::from(bytes))
-        .map_err(|e| PrismError::Internal(format!("artifact response build failed: {e}")).into())
+        .map_err(|e| PrismError::Internal(format!("artifact response build failed: {e}")))?;
+    res.extensions_mut().insert(crate::dashboard::TrafficTag {
+        user_id: None,
+        library_id: None,
+        kind: "artwork",
+    });
+    Ok(res)
 }
 
 fn parse_range_header(

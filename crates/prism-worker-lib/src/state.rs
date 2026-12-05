@@ -41,6 +41,10 @@ pub struct WorkerState {
     pub jobs_paused: Arc<AtomicBool>,
     /// What claimed jobs are doing right now (see [`crate::activity`]).
     pub activity: Arc<crate::activity::Activity>,
+    /// Bytes served, counted for the admin dashboard (see [`crate::dashboard`]).
+    pub traffic: Arc<crate::dashboard::TrafficMeter>,
+    /// Playback sessions opened and heartbeats received, for "now playing".
+    pub live: Arc<crate::dashboard::LivePlayback>,
 }
 
 impl WorkerState {
@@ -100,6 +104,8 @@ impl WorkerState {
             watch_parties: Arc::new(crate::watch_party::WatchPartyHub::default()),
             jobs_paused: Arc::new(AtomicBool::new(false)),
             activity: crate::activity::Activity::new(),
+            traffic: crate::dashboard::TrafficMeter::new(),
+            live: crate::dashboard::LivePlayback::new(),
         })
     }
 

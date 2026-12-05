@@ -20,6 +20,21 @@
 }
 
 /*
+ * Chart colors (Admin → Dashboard). Categorical slots stepped and validated for the dark surface
+ * (CVD ΔE 27, contrast ≥ 3:1); a light theme would swap in its own steps here.
+ */
+:root {
+  --viz-1: #338ced;
+  --viz-2: #e76624;
+  --viz-grid: color-mix(in oklab, var(--color-foreground) 9%, transparent);
+}
+:root[data-theme="light"] {
+  --viz-1: #257de0;
+  --viz-2: #f47230;
+  --viz-grid: color-mix(in oklab, #191919 10%, transparent);
+}
+
+/*
  * Accent: set per mode/section from lib/navigation.ts (applyAccent). Registered as <color> so a
  * change can crossfade. `primary`, `ring` and the `tint-*` shades all derive from it.
  *

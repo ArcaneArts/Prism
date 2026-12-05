@@ -1,0 +1,342 @@
+//! What the admin dashboard watches: bytes served and streams playing.
+//!
+//! **Traffic.** Media handlers tag their responses with a [`TrafficTag`] (who asked, which
+//! library, what kind). The [`count_traffic`] layer wraps tagged bodies so every byte that
+//! actually goes out is counted, in memory, under the current hour. [`TrafficMeter::flush`] adds
+//! the counts to `traffic_hourly` every half minute (and before the dashboard reads them), and
+//! drops hours older than 90 days. Requests the relay tunnel forwards carry [`ViaRelay`], which
+//! only the tunnel sets, so a client can't claim either way.
+//!
+//! **Live playback.** Opening a playback session records how it's delivered (direct, from S3, or
+//! a transcode with its target bitrate), and each progress heartbeat records which device sent
+//! it. Together with `playback_progress` and the transcoder's live sessions, that's "now playing".
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::middleware::Next;
+use axum::response::Response;
+use chrono::{DateTime, DurationRound, TimeDelta, Utc};
+use futures::StreamExt;
+use prism_core::{PrismError, Result};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::state::WorkerState;
+
+/// Set on requests the relay tunnel forwards.
+#[derive(Debug, Clone, Copy)]
+pub struct ViaRelay;
+
+/// Marks a response whose bytes count as traffic.
+#[derive(Debug, Clone, Copy)]
+pub struct TrafficTag {
+    pub user_id: Option<Uuid>,
+    pub library_id: Option<Uuid>,
+    /// `stream`, `transcode`, `artwork` or `download`.
+    pub kind: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct TrafficKey {
+    bucket: DateTime<Utc>,
+    user_id: Uuid,
+    library_id: Uuid,
+    kind: &'static str,
+    via_relay: bool,
+}
+
+/// Hourly buckets are kept this long.
+const RETENTION_DAYS: i64 = 90;
+/// Bytes a body counts before it reports them, so long streams show up while they play.
+const REPORT_EVERY: u64 = 4 * 1024 * 1024;
+
+/// Bytes served, counted in memory until the next flush.
+#[derive(Default)]
+pub struct TrafficMeter {
+    pending: Mutex<HashMap<TrafficKey, (i64, i64)>>,
+}
+
+fn hour_of(t: DateTime<Utc>) -> DateTime<Utc> {
+    t.duration_trunc(TimeDelta::hours(1)).unwrap_or(t)
+}
+
+impl TrafficMeter {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn add(&self, tag: &TrafficTag, via_relay: bool, bytes: u64, requests: i64) {
+        if bytes == 0 && requests == 0 {
+            return;
+        }
+        let key = TrafficKey {
+            bucket: hour_of(Utc::now()),
+            user_id: tag.user_id.unwrap_or(Uuid::nil()),
+            library_id: tag.library_id.unwrap_or(Uuid::nil()),
+            kind: tag.kind,
+            via_relay,
+        };
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let e = pending.entry(key).or_insert((0, 0));
+        e.0 += bytes as i64;
+        e.1 += requests;
+    }
+
+    /// Adds what's been counted to `traffic_hourly` and drops hours past retention.
+    pub async fn flush(&self, pool: &PgPool) -> Result<()> {
+        let drained: Vec<(TrafficKey, (i64, i64))> = {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            pending.drain().collect()
+        };
+        if !drained.is_empty() {
+            let mut buckets = Vec::with_capacity(drained.len());
+            let (mut users, mut libs, mut kinds, mut relays, mut bytes, mut reqs) =
+                (vec![], vec![], vec![], vec![], vec![], vec![]);
+            for (k, (b, r)) in &drained {
+                buckets.push(k.bucket);
+                users.push(k.user_id);
+                libs.push(k.library_id);
+                kinds.push(k.kind.to_string());
+                relays.push(k.via_relay);
+                bytes.push(*b);
+                reqs.push(*r);
+            }
+            let res = sqlx::query(
+                "INSERT INTO traffic_hourly (bucket, user_id, library_id, kind, via_relay, bytes, requests)
+                 SELECT * FROM UNNEST($1::timestamptz[], $2::uuid[], $3::uuid[], $4::text[], $5::bool[], $6::bigint[], $7::bigint[])
+                 ON CONFLICT (bucket, user_id, library_id, kind, via_relay) DO UPDATE
+                 SET bytes = traffic_hourly.bytes + EXCLUDED.bytes,
+                     requests = traffic_hourly.requests + EXCLUDED.requests",
+            )
+            .bind(&buckets)
+            .bind(&users)
+            .bind(&libs)
+            .bind(&kinds)
+            .bind(&relays)
+            .bind(&bytes)
+            .bind(&reqs)
+            .execute(pool)
+            .await;
+            if let Err(e) = res {
+                // Keep the counts for the next try rather than losing them.
+                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                for (k, (b, r)) in drained {
+                    let e = pending.entry(k).or_insert((0, 0));
+                    e.0 += b;
+                    e.1 += r;
+                }
+                return Err(PrismError::Database(format!("flush traffic: {e}")));
+            }
+        }
+        sqlx::query("DELETE FROM traffic_hourly WHERE bucket < NOW() - make_interval(days => $1)")
+            .bind(RETENTION_DAYS as i32)
+            .execute(pool)
+            .await
+            .map_err(|e| PrismError::Database(format!("trim traffic: {e}")))?;
+        Ok(())
+    }
+
+    /// Flushes every half minute until the worker stops.
+    pub fn spawn_flusher(self: &Arc<Self>, pool: PgPool) -> tokio::task::JoinHandle<()> {
+        let meter = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if let Err(e) = meter.flush(&pool).await {
+                    tracing::warn!("traffic flush failed: {e}");
+                }
+            }
+        })
+    }
+}
+
+/// Counts a body's bytes as it goes out, reporting every few MB and when it ends (or the client
+/// goes away).
+struct BodyCounter {
+    meter: Arc<TrafficMeter>,
+    tag: TrafficTag,
+    via_relay: bool,
+    unreported: AtomicU64,
+}
+
+impl BodyCounter {
+    fn count(&self, n: u64) {
+        let total = self.unreported.fetch_add(n, Ordering::Relaxed) + n;
+        if total >= REPORT_EVERY {
+            let taken = self.unreported.swap(0, Ordering::Relaxed);
+            self.meter.add(&self.tag, self.via_relay, taken, 0);
+        }
+    }
+}
+
+impl Drop for BodyCounter {
+    fn drop(&mut self) {
+        let rest = self.unreported.swap(0, Ordering::Relaxed);
+        self.meter.add(&self.tag, self.via_relay, rest, 1);
+    }
+}
+
+/// Middleware: wraps the body of every response a handler tagged with [`TrafficTag`].
+pub async fn count_traffic(State(state): State<WorkerState>, req: Request, next: Next) -> Response {
+    let via_relay = req.extensions().get::<ViaRelay>().is_some();
+    let res = next.run(req).await;
+    let Some(tag) = res.extensions().get::<TrafficTag>().copied() else {
+        return res;
+    };
+    let counter = Arc::new(BodyCounter {
+        meter: state.traffic.clone(),
+        tag,
+        via_relay,
+        unreported: AtomicU64::new(0),
+    });
+    let (parts, body) = res.into_parts();
+    let stream = body.into_data_stream().map(move |chunk| {
+        if let Ok(bytes) = &chunk {
+            counter.count(bytes.len() as u64);
+        }
+        chunk
+    });
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+// ---- Live playback ---------------------------------------------------------------------------
+
+/// A playback session as opened.
+#[derive(Debug, Clone)]
+pub struct OpenedPlayback {
+    pub session_id: Uuid,
+    pub user_id: Uuid,
+    pub profile_id: Option<Uuid>,
+    /// The sign-in that opened it (for the device).
+    pub auth_session_id: Uuid,
+    pub item_id: Uuid,
+    pub library_id: Uuid,
+    pub delivery: &'static str,
+    pub transcode_mode: Option<&'static str>,
+    pub bitrate_bps: Option<i64>,
+    pub via_relay: bool,
+    pub opened_at: DateTime<Utc>,
+}
+
+/// The latest heartbeat for a user's title.
+#[derive(Debug, Clone, Copy)]
+pub struct Heartbeat {
+    pub auth_session_id: Uuid,
+    pub via_relay: bool,
+    pub at: DateTime<Utc>,
+}
+
+/// Sessions are forgotten this long after they were opened unless they're still transcoding.
+const FORGET_AFTER_HOURS: i64 = 12;
+
+#[derive(Default)]
+pub struct LivePlayback {
+    opened: Mutex<HashMap<Uuid, OpenedPlayback>>,
+    heartbeats: Mutex<HashMap<(Uuid, Uuid), Heartbeat>>,
+}
+
+impl LivePlayback {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn opened(&self, p: OpenedPlayback) {
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        let cutoff = Utc::now() - TimeDelta::hours(FORGET_AFTER_HOURS);
+        opened.retain(|_, o| o.opened_at > cutoff);
+        opened.insert(p.session_id, p);
+    }
+
+    pub fn heartbeat(&self, user_id: Uuid, item_id: Uuid, auth_session_id: Uuid, via_relay: bool) {
+        let mut beats = self.heartbeats.lock().unwrap_or_else(|e| e.into_inner());
+        let cutoff = Utc::now() - TimeDelta::hours(1);
+        if beats.len() > 1024 {
+            beats.retain(|_, b| b.at > cutoff);
+        }
+        beats.insert(
+            (user_id, item_id),
+            Heartbeat {
+                auth_session_id,
+                via_relay,
+                at: Utc::now(),
+            },
+        );
+    }
+
+    pub fn session(&self, session_id: Uuid) -> Option<OpenedPlayback> {
+        let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        opened.get(&session_id).cloned()
+    }
+
+    /// The newest session a user opened for a title.
+    pub fn latest_for(&self, user_id: Uuid, item_id: Uuid) -> Option<OpenedPlayback> {
+        let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        opened
+            .values()
+            .filter(|o| o.user_id == user_id && o.item_id == item_id)
+            .max_by_key(|o| o.opened_at)
+            .cloned()
+    }
+
+    pub fn last_heartbeat(&self, user_id: Uuid, item_id: Uuid) -> Option<Heartbeat> {
+        let beats = self.heartbeats.lock().unwrap_or_else(|e| e.into_inner());
+        beats.get(&(user_id, item_id)).copied()
+    }
+
+    /// Sessions opened as transcodes, newest first.
+    pub fn transcodes(&self) -> Vec<OpenedPlayback> {
+        let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v: Vec<_> = opened
+            .values()
+            .filter(|o| o.delivery == "transcode")
+            .cloned()
+            .collect();
+        v.sort_by_key(|o| std::cmp::Reverse(o.opened_at));
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_land_in_the_current_hour_and_bodies_report_on_drop() {
+        let meter = TrafficMeter::new();
+        let tag = TrafficTag {
+            user_id: Some(Uuid::now_v7()),
+            library_id: None,
+            kind: "stream",
+        };
+        {
+            let c = BodyCounter {
+                meter: meter.clone(),
+                tag,
+                via_relay: true,
+                unreported: AtomicU64::new(0),
+            };
+            c.count(REPORT_EVERY + 10);
+            assert_eq!(
+                meter.pending.lock().unwrap().values().next(),
+                Some(&(REPORT_EVERY as i64 + 10, 0))
+            );
+            c.count(5);
+        }
+        let pending = meter.pending.lock().unwrap();
+        let (key, value) = pending.iter().next().unwrap();
+        assert_eq!(
+            *value,
+            (REPORT_EVERY as i64 + 15, 1),
+            "the rest and one request on drop"
+        );
+        assert!(key.via_relay && key.library_id.is_nil());
+        assert_eq!(key.bucket, hour_of(key.bucket));
+    }
+}

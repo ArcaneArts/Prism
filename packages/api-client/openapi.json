@@ -1640,6 +1640,176 @@
           }
         }
       },
+      "DashboardPlayDto": {
+        "type": "object",
+        "description": "One play in the server-wide activity feed.",
+        "required": [
+          "id",
+          "user",
+          "item",
+          "started_at",
+          "ended_at",
+          "played_ms",
+          "pages_read",
+          "completed"
+        ],
+        "properties": {
+          "completed": {
+            "type": "boolean"
+          },
+          "ended_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item": {
+            "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "pages_read": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserBriefDto"
+          }
+        }
+      },
+      "DashboardSummaryDto": {
+        "type": "object",
+        "description": "`GET /api/v1/admin/dashboard?range=24h|7d|30d`: traffic, usage and recent plays.",
+        "required": [
+          "range",
+          "since",
+          "granularity",
+          "traffic",
+          "traffic_bytes",
+          "relay_bytes",
+          "traffic_by_user",
+          "traffic_by_library",
+          "plays",
+          "total_plays",
+          "total_played_ms",
+          "usage_by_library",
+          "usage_by_user",
+          "top_movies",
+          "top_shows",
+          "top_albums",
+          "top_books",
+          "recent"
+        ],
+        "properties": {
+          "granularity": {
+            "type": "string",
+            "description": "`hour` for 24h, `day` otherwise."
+          },
+          "plays": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlaysPointDto"
+            }
+          },
+          "range": {
+            "type": "string"
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardPlayDto"
+            }
+          },
+          "relay_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "top_albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopTitleDto"
+            }
+          },
+          "top_books": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopTitleDto"
+            }
+          },
+          "top_movies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopTitleDto"
+            }
+          },
+          "top_shows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopTitleDto"
+            }
+          },
+          "total_played_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_plays": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "traffic": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficPointDto"
+            }
+          },
+          "traffic_by_library": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageShareDto"
+            }
+          },
+          "traffic_by_user": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageShareDto"
+            }
+          },
+          "traffic_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "usage_by_library": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageShareDto"
+            }
+          },
+          "usage_by_user": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageShareDto"
+            }
+          }
+        }
+      },
       "DeliveryMode": {
         "type": "string",
         "enum": [
@@ -3142,6 +3312,112 @@
           }
         }
       },
+      "NowPlayingDto": {
+        "type": "object",
+        "description": "One stream playing now, from recent progress heartbeats and live transcode sessions.",
+        "required": [
+          "id",
+          "user",
+          "item",
+          "position_ms",
+          "percent_complete",
+          "state",
+          "delivery",
+          "via_relay",
+          "started_at"
+        ],
+        "properties": {
+          "bitrate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The transcode's target, else the file's own bitrate."
+          },
+          "delivery": {
+            "type": "string",
+            "description": "`direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or\n`unknown` when the client didn't open a playback session."
+          },
+          "device_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "description": "The playback session, or `user:item` when the client never opened one."
+          },
+          "item": {
+            "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "last_heartbeat_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "percent_complete": {
+            "type": "number",
+            "format": "float"
+          },
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "profile_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sub-profile playing, if not the main one."
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "`playing`, or `paused` when heartbeats have gone quiet."
+          },
+          "transcode_mode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a transcode: `remux`, `audio` or `video`."
+          },
+          "transcode_session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Set when an admin can stop the stream (a live transcode)."
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserBriefDto"
+          },
+          "via_relay": {
+            "type": "boolean"
+          }
+        }
+      },
       "PdfRectDto": {
         "type": "object",
         "required": [
@@ -3617,6 +3893,29 @@
           "shared",
           "public"
         ]
+      },
+      "PlaysPointDto": {
+        "type": "object",
+        "description": "Plays and time played in one hour or day.",
+        "required": [
+          "at",
+          "plays",
+          "played_ms"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "PodcastEpisodeMetaDto": {
         "type": "object",
@@ -5048,6 +5347,52 @@
           }
         }
       },
+      "TopTitleDto": {
+        "type": "object",
+        "description": "A title among the most played.",
+        "required": [
+          "item",
+          "plays",
+          "played_ms"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/MediaItemSummaryDto"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "TrafficPointDto": {
+        "type": "object",
+        "description": "Bytes served in one hour or day.",
+        "required": [
+          "at",
+          "bytes",
+          "relay_bytes"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "relay_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Of `bytes`, what went through the relay."
+          }
+        }
+      },
       "UpdateAnnotationRequest": {
         "type": "object",
         "properties": {
@@ -5581,6 +5926,41 @@
           }
         }
       },
+      "UsageShareDto": {
+        "type": "object",
+        "description": "A user's or library's share of traffic and plays.",
+        "required": [
+          "label",
+          "bytes",
+          "plays",
+          "played_ms"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`None` for traffic nobody signed in asked for (artwork)."
+          },
+          "label": {
+            "type": "string"
+          },
+          "played_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "plays": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "UserActivityResponse": {
         "type": "object",
         "description": "A user's recent plays and their totals.",
@@ -5597,6 +5977,40 @@
           },
           "stats": {
             "$ref": "#/components/schemas/UserStatsDto"
+          }
+        }
+      },
+      "UserBriefDto": {
+        "type": "object",
+        "description": "Who a dashboard row is about.",
+        "required": [
+          "id",
+          "username",
+          "display_name"
+        ],
+        "properties": {
+          "avatar_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
           }
         }
       },

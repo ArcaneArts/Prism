@@ -14,7 +14,7 @@ use prism_protocol::{
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
 use prism_transcode::{
-    decide_playback, detect_hwaccel_backends, MediaStreamProfile, PlaybackDecision,
+    decide_playback, detect_hwaccel_backends, MediaStreamProfile, PlaybackDecision, TranscodeMode,
     TranscodeRequest,
 };
 use serde::Deserialize;
@@ -78,6 +78,16 @@ pub async fn create_playback_session(
 
     let decision = decide_playback(&profile, &effective_caps);
     let session_id = prism_core::new_id();
+    record_opened(
+        &state,
+        &auth,
+        session_id,
+        &item,
+        primary_file.bitrate_bps,
+        &decision,
+        effective_caps.max_bitrate_bps,
+    )
+    .await?;
 
     // Collect external sidecar subtitle tracks attached to this item
     let markers = crate::markers::marker_dtos(&state, item.id).await?;
@@ -255,9 +265,49 @@ pub async fn create_playback_session(
     }
 }
 
+/// Notes how this playback is delivered, for the dashboard's "now playing".
+async fn record_opened(
+    state: &WorkerState,
+    auth: &AuthUser,
+    session_id: Uuid,
+    item: &catalog_repo::MediaItemRow,
+    file_bitrate: Option<i64>,
+    decision: &PlaybackDecision,
+    cap: Option<i64>,
+) -> AppResult<()> {
+    let (delivery, transcode_mode, bitrate_bps) = match decision {
+        PlaybackDecision::DirectS3 { .. } => ("s3_direct", None, file_bitrate),
+        PlaybackDecision::WorkerDirectStream { .. } => ("direct", None, file_bitrate),
+        PlaybackDecision::WorkerHls { mode, .. } => match mode {
+            TranscodeMode::Remux => ("transcode", Some("remux"), file_bitrate),
+            TranscodeMode::AudioOnly => ("transcode", Some("audio"), file_bitrate),
+            // The transcoder's own target: the cap within 0.5–12 Mbps (else 4 Mbps), plus audio.
+            TranscodeMode::FullVideo => (
+                "transcode",
+                Some("video"),
+                Some(cap.map_or(4_000, |b| (b / 1000).clamp(500, 12_000)) * 1000 + 160_000),
+            ),
+        },
+    };
+    state.live.opened(crate::dashboard::OpenedPlayback {
+        session_id,
+        user_id: auth.user.id,
+        profile_id: auth.active_profile_id(state).await?,
+        auth_session_id: auth.session_id,
+        item_id: item.id,
+        library_id: item.library_id,
+        delivery,
+        transcode_mode,
+        bitrate_bps,
+        via_relay: auth.via_relay,
+        opened_at: Utc::now(),
+    });
+    Ok(())
+}
+
 pub async fn serve_transcode_asset(
     State(state): State<WorkerState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path((session_id, filename)): Path<(Uuid, String)>,
 ) -> AppResult<Response> {
     let path = state
@@ -276,12 +326,18 @@ pub async fn serve_transcode_asset(
         "video/mp4"
     };
 
-    Response::builder()
+    let mut res = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(bytes))
-        .map_err(|e| PrismError::Internal(format!("build HLS response failed: {e}")).into())
+        .map_err(|e| PrismError::Internal(format!("build HLS response failed: {e}")))?;
+    res.extensions_mut().insert(crate::dashboard::TrafficTag {
+        user_id: Some(auth.user.id),
+        library_id: state.live.session(session_id).map(|p| p.library_id),
+        kind: "transcode",
+    });
+    Ok(res)
 }
 
 pub async fn stop_transcode_session(

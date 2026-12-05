@@ -459,6 +459,50 @@ export interface components {
             name: string;
             role: string;
         };
+        /** @description One play in the server-wide activity feed. */
+        DashboardPlayDto: {
+            completed: boolean;
+            /** Format: date-time */
+            ended_at: string;
+            /** Format: uuid */
+            id: string;
+            item: components["schemas"]["MediaItemSummaryDto"];
+            /** Format: int32 */
+            pages_read: number;
+            /** Format: int64 */
+            played_ms: number;
+            profile_name?: string | null;
+            /** Format: date-time */
+            started_at: string;
+            user: components["schemas"]["UserBriefDto"];
+        };
+        /** @description `GET /api/v1/admin/dashboard?range=24h|7d|30d`: traffic, usage and recent plays. */
+        DashboardSummaryDto: {
+            /** @description `hour` for 24h, `day` otherwise. */
+            granularity: string;
+            plays: components["schemas"]["PlaysPointDto"][];
+            range: string;
+            recent: components["schemas"]["DashboardPlayDto"][];
+            /** Format: int64 */
+            relay_bytes: number;
+            /** Format: date-time */
+            since: string;
+            top_albums: components["schemas"]["TopTitleDto"][];
+            top_books: components["schemas"]["TopTitleDto"][];
+            top_movies: components["schemas"]["TopTitleDto"][];
+            top_shows: components["schemas"]["TopTitleDto"][];
+            /** Format: int64 */
+            total_played_ms: number;
+            /** Format: int64 */
+            total_plays: number;
+            traffic: components["schemas"]["TrafficPointDto"][];
+            traffic_by_library: components["schemas"]["UsageShareDto"][];
+            traffic_by_user: components["schemas"]["UsageShareDto"][];
+            /** Format: int64 */
+            traffic_bytes: number;
+            usage_by_library: components["schemas"]["UsageShareDto"][];
+            usage_by_user: components["schemas"]["UsageShareDto"][];
+        };
         /** @enum {string} */
         DeliveryMode: "s3_direct" | "worker_stream" | "worker_hls";
         /** @enum {string} */
@@ -853,6 +897,47 @@ export interface components {
              */
             total: number;
         };
+        /** @description One stream playing now, from recent progress heartbeats and live transcode sessions. */
+        NowPlayingDto: {
+            /**
+             * Format: int64
+             * @description The transcode's target, else the file's own bitrate.
+             */
+            bitrate_bps?: number | null;
+            /**
+             * @description `direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or
+             *     `unknown` when the client didn't open a playback session.
+             */
+            delivery: string;
+            device_name?: string | null;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            /** @description The playback session, or `user:item` when the client never opened one. */
+            id: string;
+            item: components["schemas"]["MediaItemSummaryDto"];
+            /** Format: date-time */
+            last_heartbeat_at?: string | null;
+            /** Format: float */
+            percent_complete: number;
+            platform?: string | null;
+            /** Format: int64 */
+            position_ms: number;
+            /** @description The sub-profile playing, if not the main one. */
+            profile_name?: string | null;
+            /** Format: date-time */
+            started_at: string;
+            /** @description `playing`, or `paused` when heartbeats have gone quiet. */
+            state: string;
+            /** @description For a transcode: `remux`, `audio` or `video`. */
+            transcode_mode?: string | null;
+            /**
+             * Format: uuid
+             * @description Set when an admin can stop the stream (a live transcode).
+             */
+            transcode_session_id?: string | null;
+            user: components["schemas"]["UserBriefDto"];
+            via_relay: boolean;
+        };
         PdfRectDto: {
             /** Format: float */
             height: number;
@@ -990,6 +1075,15 @@ export interface components {
         };
         /** @enum {string} */
         PlaylistVisibility: "private" | "shared" | "public";
+        /** @description Plays and time played in one hour or day. */
+        PlaysPointDto: {
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            played_ms: number;
+            /** Format: int64 */
+            plays: number;
+        };
         PodcastEpisodeMetaDto: {
             /** Format: int32 */
             episode_number?: number | null;
@@ -1390,6 +1484,26 @@ export interface components {
             /** Format: int64 */
             played_ms: number;
         };
+        /** @description A title among the most played. */
+        TopTitleDto: {
+            item: components["schemas"]["MediaItemSummaryDto"];
+            /** Format: int64 */
+            played_ms: number;
+            /** Format: int64 */
+            plays: number;
+        };
+        /** @description Bytes served in one hour or day. */
+        TrafficPointDto: {
+            /** Format: date-time */
+            at: string;
+            /** Format: int64 */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description Of `bytes`, what went through the relay.
+             */
+            relay_bytes: number;
+        };
         UpdateAnnotationRequest: {
             color?: string | null;
             kind?: null | components["schemas"]["AnnotationKind"];
@@ -1522,10 +1636,35 @@ export interface components {
             /** Format: int32 */
             target: number;
         };
+        /** @description A user's or library's share of traffic and plays. */
+        UsageShareDto: {
+            /** Format: int64 */
+            bytes: number;
+            /**
+             * Format: uuid
+             * @description `None` for traffic nobody signed in asked for (artwork).
+             */
+            id?: string | null;
+            label: string;
+            /** Format: int64 */
+            played_ms: number;
+            /** Format: int64 */
+            plays: number;
+        };
         /** @description A user's recent plays and their totals. */
         UserActivityResponse: {
             history: components["schemas"]["PlayHistoryEntryDto"][];
             stats: components["schemas"]["UserStatsDto"];
+        };
+        /** @description Who a dashboard row is about. */
+        UserBriefDto: {
+            /** Format: uuid */
+            avatar_artifact_id?: string | null;
+            color?: string | null;
+            display_name: string;
+            /** Format: uuid */
+            id: string;
+            username: string;
         };
         UserDto: {
             /**

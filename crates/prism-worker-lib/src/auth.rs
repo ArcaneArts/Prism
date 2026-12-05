@@ -12,6 +12,8 @@ use crate::state::WorkerState;
 pub struct AuthUser {
     pub user: users_repo::UserRow,
     pub session_id: Uuid,
+    /// The request came through the relay tunnel.
+    pub via_relay: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +75,10 @@ impl FromRequestParts<WorkerState> for AuthUser {
         Ok(AuthUser {
             user,
             session_id: claims.sid,
+            via_relay: parts
+                .extensions
+                .get::<crate::dashboard::ViaRelay>()
+                .is_some(),
         })
     }
 }

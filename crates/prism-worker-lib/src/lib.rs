@@ -3,6 +3,7 @@ pub mod analysis;
 pub mod auth;
 pub mod cloud_files;
 pub mod collections;
+pub mod dashboard;
 pub mod env_keys;
 pub mod error;
 pub mod fingerprinting;
@@ -474,6 +475,15 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/admin/jobs/{job_id}/retry",
             post(routes::activity::retry_job),
         )
+        .route("/api/v1/admin/dashboard", get(routes::dashboard::summary))
+        .route(
+            "/api/v1/admin/dashboard/now-playing",
+            get(routes::dashboard::now_playing),
+        )
+        .route(
+            "/api/v1/admin/dashboard/streams/{session_id}/stop",
+            post(routes::dashboard::stop_stream),
+        )
         .route(
             "/api/v1/admin/system/hwaccel",
             get(routes::playback::get_hwaccel_info),
@@ -483,6 +493,10 @@ pub fn build_router(state: WorkerState) -> Router {
             delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }).get(|| async { "ok" }),
         )
         .fallback(routes::static_web::serve_embedded_web)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            dashboard::count_traffic,
+        ))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
@@ -497,6 +511,7 @@ pub struct PrismWorkerHandle {
     relay_task: tokio::task::JoinHandle<()>,
     watch_party_task: tokio::task::JoinHandle<()>,
     activity_task: tokio::task::JoinHandle<()>,
+    traffic_task: tokio::task::JoinHandle<()>,
 }
 
 impl PrismWorkerHandle {
@@ -525,6 +540,7 @@ impl PrismWorkerHandle {
         let watch_party_task =
             watch_party::WatchPartyHub::spawn_ticker(state.clone(), watch_party_shutdown_rx);
         let activity_task = activity::spawn_notifier(state.clone(), shutdown_tx.subscribe());
+        let traffic_task = state.traffic.spawn_flusher(state.db.pool().clone());
         let router = build_router(state.clone());
 
         let server_task = tokio::spawn(async move {
@@ -551,6 +567,7 @@ impl PrismWorkerHandle {
             relay_task,
             watch_party_task,
             activity_task,
+            traffic_task,
         })
     }
 
@@ -561,6 +578,10 @@ impl PrismWorkerHandle {
         let _ = self.relay_task.await;
         let _ = self.watch_party_task.await;
         let _ = self.activity_task.await;
+        self.traffic_task.abort();
+        if let Err(e) = self.state.traffic.flush(self.state.db.pool()).await {
+            tracing::warn!("final traffic flush failed: {e}");
+        }
         self.state.transcoder.shutdown_all().await;
         self.state.db.shutdown().await;
     }

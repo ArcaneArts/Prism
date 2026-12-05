@@ -8,6 +8,7 @@ import {
   Home,
   Import,
   Layers,
+  LayoutDashboard,
   Library,
   ListMusic,
   ListOrdered,
@@ -107,6 +108,7 @@ export const MODES: ModeDef[] = [
     icon: Shield,
     accent: PRISM,
     sections: [
+      { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
       { id: "settings", label: "Server", icon: Server },
       { id: "libraries", label: "Libraries", icon: Library },
       { id: "users", label: "Users", icon: Users },

@@ -1482,6 +1482,34 @@ def main():
             print(f"[ok] My profile: {mine['stats']['plays']} plays in 30 days, latest '{first}', this device listed, "
                   "wrong current password refused")
 
+            # ---- Admin dashboard: Carol's stream shows live; numbers match the server ---------------
+            open_movie(carol, "Prism Sync Test")
+            go(alice, "admin", "dashboard")
+            alice.get_by_test_id("dashboard").wait_for(timeout=10_000)
+            # Alice and Bob watched it together minutes ago, so their rows may still show (paused).
+            live = alice.get_by_test_id("now-playing-Prism Sync Test").filter(has_text="Carol")
+            live.wait_for(timeout=30_000)
+            assert live.get_attribute("data-delivery") == "direct", live.get_attribute("data-delivery")
+            carol.get_by_test_id("close-player-btn").click()
+            alice.get_by_test_id("dashboard-range-30d").click()
+            alice.locator('[data-testid="dashboard-usage"][data-range="30d"]').wait_for(timeout=10_000)
+            month = api("GET", "/api/v1/admin/dashboard?range=30d")
+            assert month["traffic_bytes"] > 0 and month["total_plays"] > 0, (month["traffic_bytes"], month["total_plays"])
+            wait_until(lambda: alice.get_by_test_id("tile-plays-value").inner_text().replace(",", "") == str(month["total_plays"]),
+                       10, "plays tile matches the server")
+            assert alice.get_by_test_id("chart-traffic").locator("svg path").count() > 0, "no traffic bars"
+            top = month["top_movies"][0]["item"]["title"]
+            alice.get_by_test_id(f"top-movies-{top}").wait_for(timeout=10_000)
+            alice.get_by_test_id("recent-plays").locator('[data-testid^="recent-play-"]').first.wait_for(timeout=10_000)
+            alice.get_by_test_id("usage-people-Carol").wait_for(timeout=10_000)
+            # The range is remembered.
+            alice.reload(wait_until="networkidle")
+            go(alice, "admin", "dashboard")
+            alice.locator('[data-testid="dashboard-usage"][data-range="30d"]').wait_for(timeout=10_000)
+            alice.get_by_test_id("dashboard-range-7d").click()
+            print(f"[ok] Dashboard: Carol's direct stream live, {month['total_plays']} plays and "
+                  f"{month['traffic_bytes']:,} bytes in 30 days, top movie '{top}', range remembered")
+
             # ---- G. Opt-in fingerprint identification (AcoustID + keyframe hashes) ---------------
             fp_files, wav = make_fingerprint_fixtures(media_dir, tmp_dir)
             source_snapshot.update({k: v for k, v in snapshot_tree(media_dir).items() if k not in source_snapshot})

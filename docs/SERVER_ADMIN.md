@@ -1,0 +1,142 @@
+# Running a Prism server: activity, collections, users and the dashboard
+
+What a server owner sees and controls beyond the libraries themselves: the live import queue,
+collections shared across libraries, people and their devices, and the admin dashboard. UI rules
+for these screens are in [`UI.md`](./UI.md); this file covers how each one works and why.
+
+Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`.
+
+---
+
+## 1. Import activity
+
+- `GET /api/v1/admin/activity` (`routes/activity.rs`, `?library_id=` for one library) lists the
+  job queue job by job:
+  - what the job is, in plain words ("Scanning", "Reading tags", "Identifying", …);
+  - what it works on: the file or what it was filed as, the storage or library, with artwork;
+  - its state: running, queued, waiting, done or failed, with progress when it's known;
+  - for a waiting job, what it waits on: a cloud download, a rate-limited service, another job on
+    the same file, a library rescan, a retry, or the paused queue.
+  - Running jobs report their step (listing files, reading tags, matching, fetching artwork,
+    downloading from the cloud). Recent finished and failed jobs follow.
+- A throttled `jobs_changed` server event tells clients to refetch, so the list stays live
+  without polling hard. `POST /api/v1/admin/jobs/{id}/retry` retries a failed job.
+- UI: Settings → Import opens on the activity (`features/import/activity/ActivitySection`), and
+  each library page shows a compact copy for its own jobs.
+
+## 2. Collections
+
+- **Who sees what.** Every collection is visible to everyone on the server. Each viewer only sees
+  items from libraries they can open (`user_library_permissions`), and a collection with nothing
+  they can see is hidden. Owners and admins edit a collection; ones Prism made are admin-only.
+- **Kinds.** `manual`, `tmdb` (a TMDB box set) and `auto` (a guessed series with a series key).
+- **Cover.** A 2×2 collage of the first four visible items' posters, in collection order (one,
+  two or three are laid out to fill the frame); an uploaded picture overrides it; an empty one
+  shows the collection's color.
+  - **Decision: the collage is drawn on the client.** The collection DTO carries `cover`, the
+    posters of the first four visible items, computed per request. The client lays them out.
+    That way the cover follows every add, remove and reorder, respects each viewer's library
+    access (two viewers can see different covers), and there is nothing to cache or invalidate.
+    A server-composed image would need one artifact per viewer permission set and a rebuild on
+    every edit.
+- **Routes.** `/api/v1/collections` CRUD, `PATCH /api/v1/collections/{id}` (name, description,
+  picture, color), `PUT /api/v1/collections/{id}/order`, and
+  `GET /api/v1/items/{id}/collections` (the collections a title is in, series first).
+- **Automatic movie series** (`collections.rs`, behind the "Movie series" switch):
+  - A `group_collections` job runs 20 s after movies are identified, on start, when grouping is
+    turned on and when a TMDB key is added. It asks TMDB once about the box set of every matched
+    movie it never asked about, so libraries identified earlier are grouped too.
+  - Without TMDB, or for movies TMDB doesn't put in a box set, a conservative heuristic groups
+    numbered sequels under their base title ("Toy Story 2", "Rocky II", "Dune: Part Two",
+    "John Wick: Chapter 3") and movies that share `collection_name`. The number must end the
+    title and be 1–12, and the series must start at film 1 or 2 with at most one film missing.
+    Alien/Aliens, Se7en, Apollo 13/Apollo 18, Super/Super 8 and 2001 stay apart (unit tested).
+  - Two or more movies make a series. TMDB's box set wins over a guess. Series list movies in
+    release order.
+  - A deleted automatic collection stays deleted: `dismissed_collections` remembers it through
+    rescans and regrouping.
+
+## 3. Movies
+
+- `GET /api/v1/watch/movies` sorts (title, year, date added, rating, runtime) and filters
+  (unwatched, genre, decade, library) on the server, a page at a time, and returns the genres and
+  decades on offer. The web grid loads more as it scrolls; the toolbar's choices are remembered
+  per viewer.
+
+## 4. People
+
+### Admin user page (`/api/v1/admin/users/{id}…`, admins only)
+
+- **Role and status.** `PATCH /api/v1/admin/users/{id}` changes the role, disables or enables,
+  resets the password, and sets the max bitrate and content rating (`null` clears a limit; a
+  missing field keeps it).
+  - The owner (`users.is_owner`) can't be demoted, disabled or deleted. Nobody can demote,
+    disable or delete themselves.
+  - Disabling a user or resetting their password signs them out everywhere.
+  - Bitrate caps start at 64 kbps; ratings must be known ones; passwords are at least 8
+    characters.
+- **Libraries.** `PATCH …/permissions` (exists since phase 1), shown as one choice per library:
+  No access, View, Download, Manage.
+- **Devices.** `GET …/sessions` lists live sign-ins (one row per refresh-token family: device,
+  platform, IP, signed in, last seen, profile). `DELETE …/sessions/{id}` signs one out;
+  `DELETE …/sessions` signs out all.
+  - `last_seen_at` is touched by authenticated requests at most once a minute.
+- **Profiles.** `GET/POST …/profiles`, `PUT/DELETE …/profiles/{profile_id}`: the same rules as
+  managing your own.
+- **Activity.** `GET …/activity`: 30-day stats (plays, watched, listened, pages read, finished)
+  and recent history.
+- `DELETE /api/v1/admin/users/{id}` deletes a user.
+
+### Your own profile
+
+- `PATCH /api/v1/me` (name, picture, color), `POST /api/v1/me/password` (needs the current
+  password; signs out your other devices), `GET /api/v1/me/sessions` and
+  `DELETE /api/v1/me/sessions/{id}`, `GET /api/v1/me/activity`.
+- A sub-profile sees only its own history and stats; devices and password are the main
+  profile's.
+
+### Presence
+
+- The users list shows each person's status: watching now (a progress heartbeat in the last two
+  minutes on an unfinished title), active (seen in the last five minutes), last seen, or
+  disabled.
+
+## 5. Admin dashboard
+
+Admin → Dashboard is the Admin mode's first section. Every endpoint checks for an admin on the
+server.
+
+- **Now playing** (`GET /api/v1/admin/dashboard/now-playing`): built from facts, not guesses.
+  - Progress heartbeats (`PUT /api/v1/progress/{item}`) in the last two minutes, for video, music
+    and audiobooks. A row whose last heartbeat is over 20 s old shows as paused.
+  - Live transcodes from `TranscodeManager`, joined to the playback decision recorded when the
+    session opened (`LivePlayback` in `dashboard.rs`): direct, S3 direct or transcode (remux,
+    audio or video), the bitrate, the device, and whether the request came through the relay.
+  - `POST /api/v1/admin/dashboard/streams/{session_id}/stop` ends a live transcode (404 when it
+    isn't live). Direct plays have no server session to stop.
+- **Traffic accounting.**
+  - `count_traffic` middleware wraps every response tagged with a `TrafficTag` (user, library,
+    kind): stream (ranged reads), download (whole files, book exports), transcode segments and
+    artwork. A `BodyCounter` counts bytes as the body is actually sent, reporting every 4 MiB and
+    when the body is dropped, so a cancelled stream counts what went out.
+  - `ViaRelay` is set on requests that arrive through the relay tunnel, so relay bytes are kept
+    apart.
+  - Counts live in memory and are flushed every 30 s (and on shutdown) as hourly rollups into
+    `traffic_hourly`, upserted in one statement. Rows older than 90 days are dropped on flush.
+    A failed flush puts the counts back for the next try.
+  - Artwork and exports without a library or user use the nil UUID ("Artwork and exports") so
+    the primary key stays plain.
+- **Summary** (`GET /api/v1/admin/dashboard?range=24h|7d|30d`): bytes over time (hourly for 24h,
+  daily otherwise, empty buckets included), bytes by person and library, relay bytes, plays and
+  time played per library and person, the top five movies, shows, albums and books, and the last
+  30 plays from `play_history`.
+- **Health** on the page reuses library storage stats and the import activity feed.
+
+## 6. Tests
+
+- `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
+  `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
+  `dashboard_test.rs` (bytes counted on stream, download and relay; a real transcode in now
+  playing with its bitrate; summary buckets; stop).
+- E2E: `run_web_e2e.py` (import activity) and `run_phase3_web_e2e.py` (collections, movies,
+  the user page, your own profile, the dashboard with a live stream).

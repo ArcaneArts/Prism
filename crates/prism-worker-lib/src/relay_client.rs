@@ -213,7 +213,11 @@ async fn dispatch_local_http(
         }
     }
     let req = match builder.body(Body::from(body_bytes)) {
-        Ok(r) => r,
+        Ok(mut r) => {
+            // Only the tunnel sets this, so traffic and "now playing" can tell relay from local.
+            r.extensions_mut().insert(crate::dashboard::ViaRelay);
+            r
+        }
         Err(_) => {
             return RelayTunnelMessage::HttpResponse {
                 req_id,

@@ -86,7 +86,7 @@ features import from there, not from the files inside.
 
 | Folder | What's in it |
 | --- | --- |
-| `features/watch/` | In progress (Cycle 5): Watch still lives in `components/WatchTab.tsx` on main; the folder will hold `WatchTab`, `WatchHero`, `WatchCard`, `CollectionsRow`, `JoinPartyDialog` (shows open as detail pages) |
+| `features/watch/` | `WatchTab` still lives in `components/WatchTab.tsx`; the folder holds `shelves.tsx` (shared rails), `movies/MoviesView` (Movies: rails, the sort and filter toolbar, a grid that loads more as it scrolls) and `collections/` (`CollectionsView`, `CollectionCard` with the collage, `CollectionPage`, `NewCollectionDialog`, `AddToCollection`, `look.tsx`) |
 | `features/listen/` | `ListenTab` (shell: Browse, Playlists, Queue; Stats opens from Browse's header), `browse/` (`BrowseView`, `BrowseTiles`), `MusicSection` (Browse's overview and `TrackList`), `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `StatsView`, `audio.ts` (queue item, cover and play-all helpers) |
 | `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
@@ -95,9 +95,10 @@ features import from there, not from the files inside.
 | `features/read/readers/` | `BookReader` (picks EPUB or PDF), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
-| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList`, `UserPage`, `UserDialog`) |
+| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
-| `features/settings/` | `SettingsTab` (General, the per-mode pages, and Import: `PendingSection` and `UploadSection` on one page) |
+| `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
+| `features/settings/` | `SettingsTab` (General, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
@@ -157,6 +158,39 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   and episodes resume from their saved position.
 - The audio queue and position are saved in `localStorage` while audio is current. Opening the app
   again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
+
+### Import activity, collections, people and the dashboard
+
+How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
+
+- **Import activity** (Settings → Import, and compact on a library page): a summary line
+  (running, queued, waiting, failed), then flat rows. Running rows spin with their step and a
+  progress line; queued rows say "Queued"; waiting rows say what they wait on; finished rows get
+  a check and fade out; failed rows show the error and Retry. Rows keep their height as they
+  change state. With nothing running, one calm line instead of an empty box.
+- **Collections** (Watch → Collections, and a rail on Home and Movies): artwork-first cards with
+  the name and count below (`CARD_TEXT.md`). The cover is a collage drawn on the client from the
+  first four posters, a chosen picture, or the collection's color. The collection page uses
+  `DetailFrame` and `DetailHero` in the collection's color. Arrange mode drags on desktop and has
+  up and down buttons for touch and the keyboard.
+- **Users list:** avatar with a presence dot, the name, a role badge only for owner and admin,
+  Disabled when it applies, and `@username · status` ("Watching Echo", "Active now", "Seen 3h
+  ago").
+- **User page** (Admin → Users → a person) and **your profile** (account menu → Profile) share
+  sections from `features/account/`: Access (role, enabled, bitrate, rating) and Libraries on the
+  admin page only, then Devices, Profiles and Activity. Switches save at once and roll back on an
+  error. Your own page hides devices and password on a sub-profile.
+- **Dashboard** (Admin → Dashboard, the first Admin section):
+  - Now playing first (refetched every 5 s), then the range picker (24h, 7d, 30d, remembered
+    per viewer), stat tiles, the two charts, usage by library and person, top titles, recent
+    plays and health.
+  - Charts are inline SVG (`ColumnChart`): one axis, stacked columns at most 24 px wide with 4 px
+    rounded tops and a 2 px gap between stacked parts, hairline gridlines, a tooltip on hover or
+    keyboard focus, a legend when there are two series, and a screen-reader table. Colors come
+    from `--viz-1`, `--viz-2` and `--viz-grid` in `index.css`, checked for color-vision
+    deficiency and contrast against the dark background. A light theme sets its own steps under
+    `:root[data-theme="light"]`.
+  - Shares are flat rows with a thin bar under the label (`ShareBar`), not pie charts.
 
 ## Data layer
 

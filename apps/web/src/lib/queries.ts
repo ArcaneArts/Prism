@@ -9,7 +9,7 @@ import {
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { errorText, toast } from "@prism/ui";
-import type { ListenItemKind, MovieBrowseParams } from "@prism/api-client";
+import type { DashboardRange, ListenItemKind, MovieBrowseParams } from "@prism/api-client";
 import { prismClient } from "./store";
 
 /**
@@ -75,6 +75,8 @@ export const queryKeys = {
     user: (id: string) => ["admin-users", id] as const,
     userPart: (id: string, part: "sessions" | "profiles" | "activity" | "permissions") => ["admin-users", id, part] as const,
     libraryStats: () => ["admin-library-stats"] as const,
+    dashboard: (range: string) => ["admin-dashboard", range] as const,
+    nowPlaying: () => ["admin-now-playing"] as const,
     jobs: () => ["admin-jobs"] as const,
     activity: (libraryId?: string) => ["admin-activity", libraryId ?? "all"] as const,
   },
@@ -489,6 +491,25 @@ export function useLibraryStats(pollMs: number | false = false) {
     queryKey: queryKeys.admin.libraryStats(),
     queryFn: () => prismClient.libraryStats(),
     refetchInterval: pollMs,
+  });
+}
+
+/** The dashboard's numbers for a range, refreshed every minute. */
+export function useDashboard(range: DashboardRange) {
+  return useQuery({
+    queryKey: queryKeys.admin.dashboard(range),
+    queryFn: () => prismClient.dashboardSummary(range),
+    refetchInterval: 60_000,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** Streams playing now, every 5 s. */
+export function useNowPlaying() {
+  return useQuery({
+    queryKey: queryKeys.admin.nowPlaying(),
+    queryFn: () => prismClient.nowPlaying(),
+    refetchInterval: 5_000,
   });
 }
 

@@ -3,6 +3,7 @@ pub mod admin;
 pub mod appearance;
 pub mod catalog;
 pub mod collections;
+pub mod dashboard;
 pub mod fingerprints;
 pub mod identification;
 pub mod identify;

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Plus, UserPlus } from "lucide-react";
 import { ActionButton, PageActions } from "@prism/ui";
 import { useLibraries } from "../../lib/queries";
+import { DashboardView } from "./dashboard/DashboardView";
 import { LibrariesGrid } from "./libraries/LibrariesGrid";
 import { LibraryDialog } from "./libraries/LibraryDialog";
 import { DesktopWorkerCard } from "./settings/DesktopWorkerCard";
@@ -13,7 +14,8 @@ import { UsersList } from "./users/UsersList";
 type DialogKind = "library" | "user" | null;
 
 /**
- * Admin: server settings, libraries (each library's page manages its storage) and users.
+ * Admin: the dashboard, server settings, libraries (each library's page manages its storage) and
+ * users.
  * Header actions open the dialogs.
  */
 export function AdminTab({ section }: { section: string }) {
@@ -23,6 +25,7 @@ export function AdminTab({ section }: { section: string }) {
 
   return (
     <div className="space-y-6" data-testid="admin-tab">
+      {section === "dashboard" && <DashboardView />}
       {section === "settings" && (
         <>
           <DesktopWorkerCard />

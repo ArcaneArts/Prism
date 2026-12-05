@@ -831,3 +831,119 @@ pub struct JobDto {
     pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
 }
+
+// ---- Admin dashboard ---------------------------------------------------------------------------
+
+/// Who a dashboard row is about.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserBriefDto {
+    pub id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub avatar_artifact_id: Option<Uuid>,
+    pub color: Option<String>,
+}
+
+/// One stream playing now, from recent progress heartbeats and live transcode sessions.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct NowPlayingDto {
+    /// The playback session, or `user:item` when the client never opened one.
+    pub id: String,
+    pub user: UserBriefDto,
+    /// The sub-profile playing, if not the main one.
+    pub profile_name: Option<String>,
+    pub item: crate::MediaItemSummaryDto,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
+    pub position_ms: i64,
+    pub duration_ms: Option<i64>,
+    pub percent_complete: f32,
+    /// `playing`, or `paused` when heartbeats have gone quiet.
+    pub state: String,
+    /// `direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or
+    /// `unknown` when the client didn't open a playback session.
+    pub delivery: String,
+    /// For a transcode: `remux`, `audio` or `video`.
+    pub transcode_mode: Option<String>,
+    /// The transcode's target, else the file's own bitrate.
+    pub bitrate_bps: Option<i64>,
+    pub via_relay: bool,
+    pub started_at: DateTime<Utc>,
+    pub last_heartbeat_at: Option<DateTime<Utc>>,
+    /// Set when an admin can stop the stream (a live transcode).
+    pub transcode_session_id: Option<Uuid>,
+}
+
+/// Bytes served in one hour or day.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TrafficPointDto {
+    pub at: DateTime<Utc>,
+    pub bytes: i64,
+    /// Of `bytes`, what went through the relay.
+    pub relay_bytes: i64,
+}
+
+/// Plays and time played in one hour or day.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PlaysPointDto {
+    pub at: DateTime<Utc>,
+    pub plays: i64,
+    pub played_ms: i64,
+}
+
+/// A user's or library's share of traffic and plays.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UsageShareDto {
+    /// `None` for traffic nobody signed in asked for (artwork).
+    pub id: Option<Uuid>,
+    pub label: String,
+    pub bytes: i64,
+    pub plays: i64,
+    pub played_ms: i64,
+}
+
+/// A title among the most played.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TopTitleDto {
+    pub item: crate::MediaItemSummaryDto,
+    pub plays: i64,
+    pub played_ms: i64,
+}
+
+/// One play in the server-wide activity feed.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DashboardPlayDto {
+    pub id: Uuid,
+    pub user: UserBriefDto,
+    pub profile_name: Option<String>,
+    pub item: crate::MediaItemSummaryDto,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub played_ms: i64,
+    pub pages_read: i32,
+    pub completed: bool,
+}
+
+/// `GET /api/v1/admin/dashboard?range=24h|7d|30d`: traffic, usage and recent plays.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DashboardSummaryDto {
+    pub range: String,
+    pub since: DateTime<Utc>,
+    /// `hour` for 24h, `day` otherwise.
+    pub granularity: String,
+    pub traffic: Vec<TrafficPointDto>,
+    pub traffic_bytes: i64,
+    pub relay_bytes: i64,
+    pub traffic_by_user: Vec<UsageShareDto>,
+    pub traffic_by_library: Vec<UsageShareDto>,
+    pub plays: Vec<PlaysPointDto>,
+    pub total_plays: i64,
+    pub total_played_ms: i64,
+    pub usage_by_library: Vec<UsageShareDto>,
+    pub usage_by_user: Vec<UsageShareDto>,
+    pub top_movies: Vec<TopTitleDto>,
+    pub top_shows: Vec<TopTitleDto>,
+    pub top_albums: Vec<TopTitleDto>,
+    pub top_books: Vec<TopTitleDto>,
+    pub recent: Vec<DashboardPlayDto>,
+}

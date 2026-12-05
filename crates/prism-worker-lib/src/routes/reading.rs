@@ -350,7 +350,7 @@ fn markdown_response(filename_stem: &str, body: String) -> Response {
     } else {
         slug
     };
-    (
+    let mut res = (
         [
             (
                 header::CONTENT_TYPE,
@@ -363,7 +363,13 @@ fn markdown_response(filename_stem: &str, body: String) -> Response {
         ],
         body,
     )
-        .into_response()
+        .into_response();
+    res.extensions_mut().insert(crate::dashboard::TrafficTag {
+        user_id: None,
+        library_id: None,
+        kind: "download",
+    });
+    res
 }
 
 pub async fn export_item_annotations(
