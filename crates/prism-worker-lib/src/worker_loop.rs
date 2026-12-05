@@ -30,6 +30,12 @@ pub fn spawn_job_worker(
             Ok(_) => {}
             Err(e) => warn!(error = %e, "could not requeue interrupted jobs"),
         }
+        // Albums filed before their tracks' art reached them (a catalog match with no cover).
+        match crate::ingest::audio::fill_album_covers(&state, None).await {
+            Ok(n) if n > 0 => info!(albums = n, "gave coverless albums their tracks' artwork"),
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "could not fill album covers from tracks"),
+        }
         let gate = JobGate::new();
         let workers = prism_core::background_job_workers();
         info!(workers, "background job queue started");

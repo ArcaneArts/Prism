@@ -415,6 +415,29 @@ pub(crate) async fn ensure_music_album(
     Ok(id)
 }
 
+/// Albums with no cover take their first track's artwork (by disc and track number), so an album
+/// whose release has no cover in the catalogs still shows the art its files carry. `only` limits
+/// it to one album; locked albums are left alone. Returns how many albums gained a cover.
+pub(crate) async fn fill_album_covers(state: &WorkerState, only: Option<Uuid>) -> Result<u64> {
+    let done = sqlx::query(
+        "UPDATE media_items a SET poster_artifact_id = t.poster, updated_at = NOW()
+         FROM (SELECT DISTINCT ON (t.parent_id) t.parent_id, t.poster_artifact_id AS poster
+               FROM media_items t LEFT JOIN music_track_details mt ON mt.item_id = t.id
+               WHERE t.item_kind = 'track' AND t.parent_id IS NOT NULL
+                 AND t.poster_artifact_id IS NOT NULL
+                 AND ($1::uuid IS NULL OR t.parent_id = $1)
+               ORDER BY t.parent_id, mt.disc_number NULLS LAST, mt.track_number NULLS LAST,
+                        t.sort_title) t
+         WHERE a.id = t.parent_id AND a.item_kind = 'album' AND a.poster_artifact_id IS NULL
+           AND a.metadata_locked = FALSE",
+    )
+    .bind(only)
+    .execute(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("fill album covers from tracks: {e}")))?;
+    Ok(done.rows_affected())
+}
+
 /// Removes an album nobody curated once its last track has moved elsewhere.
 pub(crate) async fn remove_album_if_empty(state: &WorkerState, album_id: Uuid) -> Result<()> {
     let album: Option<(Uuid, String, Option<String>)> = sqlx::query_as(

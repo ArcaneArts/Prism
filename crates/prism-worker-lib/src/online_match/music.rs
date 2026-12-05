@@ -314,7 +314,8 @@ async fn apply_match(
             album_name,
             album_artist,
             c.year,
-            cover,
+            // Without a release cover a new album starts with the art the track carries.
+            cover.or(track.poster_artifact_id),
             item_id,
         )
         .await?;
@@ -363,7 +364,18 @@ async fn apply_match(
     } else {
         cover.or(track.poster_artifact_id)
     };
-    finish(state, item_id, c, title, artist, poster, &ids).await
+    finish(state, item_id, c, title, artist, poster, &ids).await?;
+    // An album still without a cover takes its tracks' art.
+    let album: Option<Uuid> = sqlx::query_scalar("SELECT parent_id FROM media_items WHERE id = $1")
+        .bind(item_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("matched track album: {e}")))?
+        .flatten();
+    if let Some(album) = album {
+        crate::ingest::audio::fill_album_covers(state, Some(album)).await?;
+    }
+    Ok(())
 }
 
 /// Writes the track's own fields: artist, title, year, artwork and catalog ids.
