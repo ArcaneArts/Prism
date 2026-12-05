@@ -5,7 +5,7 @@ import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { BarBlur, Button, PageActionsSlot, Toaster, useScrolled } from "@prism/ui";
 import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
 import { BookReader, ReadTab } from "./features/read";
-import { BottomTabBar, ModeSwitcher, SectionTabs } from "./components/Navigation";
+import { BottomTabBar, DesktopSidebar, ModeSwitcher } from "./components/Navigation";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
 import { useAudioStore } from "./lib/audioStore";
@@ -114,6 +114,7 @@ export function App() {
   }
 
   const current = modeDef(mode);
+  const modes = MODES.filter((entry) => allowedModes.includes(entry.id));
   const goPending = onSubProfile ? undefined : () => go("import", "pending");
   const sectionNav = {
     mode: current,
@@ -124,17 +125,18 @@ export function App() {
 
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="min-h-screen bg-background text-foreground flex flex-col md:pl-48">
+      {wide && <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />}
       <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
         {/* Blurred bar material; its edge blur overhangs only once content scrolls under it. */}
         <BarBlur overhang={scrolled} />
         <div className="mx-auto flex h-14 max-w-7xl items-center gap-3 px-3 md:px-4">
-          <ModeSwitcher
-            modes={MODES.filter((m) => allowedModes.includes(m.id))}
+          {!wide && <ModeSwitcher
+            modes={modes}
             current={current}
             onSelect={(m) => go(m)}
-          />
-          <div className="min-w-0 flex-1">{wide && <SectionTabs {...sectionNav} />}</div>
+          />}
+          <div className="min-w-0 flex-1" />
           <div className="flex items-center gap-1 shrink-0">
             <div ref={setActionsEl} className="flex items-center gap-1.5 empty:hidden mr-1" data-testid="page-actions" />
             <ProfileSwitcher

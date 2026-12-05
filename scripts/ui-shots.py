@@ -250,10 +250,12 @@ def session_script(base: str, auth: dict) -> str:
 
 
 def go(page, mode: str, section: str):
-    page.get_by_test_id("mode-switch").click()
+    mobile = page.get_by_test_id("mode-switch").is_visible()
+    if mobile:
+        page.get_by_test_id("mode-switch").click()
     page.get_by_test_id(f"nav-{mode}").click()
-    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
-    page.get_by_test_id(f"{mode}-sub-{section}").click()
+    if mobile or page.get_by_test_id(f"nav-{mode}").get_attribute("data-section") != section:
+        page.get_by_test_id(f"{mode}-sub-{section}").click()
     page.wait_for_load_state("networkidle")
     page.wait_for_timeout(700)  # accent crossfade + enter animations
 
@@ -386,7 +388,8 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra
             page = ctx.new_page()
             page.on("pageerror", lambda e, n=name: errors.append(f"{n}: {e}"))
             page.goto(base, wait_until="networkidle")
-            page.get_by_test_id("mode-switch").click()
+            if page.get_by_test_id("mode-switch").is_visible():
+                page.get_by_test_id("mode-switch").click()
             page.wait_for_timeout(250)
             page.screenshot(path=str(out / f"{name}-mode-menu.png"))
             page.keyboard.press("Escape")

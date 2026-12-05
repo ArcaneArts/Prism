@@ -68,11 +68,9 @@ MELODY = ("0.35*sin(2*PI*220*pow(2,mod(floor(t*3)*7,12)/12)*t)"
 
 
 def go(page, mode, section=None):
-    """Opens a mode from the top-left mode menu, then (optionally) one of its sections."""
-    page.get_by_test_id("mode-switch").click()
     page.get_by_test_id(f"nav-{mode}").click()
-    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
-    if section:
+    page.locator(f'[data-testid="desktop-sidebar"][data-mode="{mode}"]').wait_for(timeout=5000)
+    if section and section != page.get_by_test_id(f"nav-{mode}").get_attribute("data-section"):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
 
@@ -913,7 +911,7 @@ def main():
             alice.get_by_test_id("create-playlist-btn").click()
             alice.get_by_test_id("playlist-detail").wait_for(timeout=10_000)
             alice.get_by_test_id("playlist-back-btn").click()
-            alice.get_by_test_id("listen-sub-music").click()
+            alice.get_by_test_id("nav-listen").click()
             for title in ("Loud Tone", "Quiet Tone"):
                 alice.get_by_test_id(f"add-to-playlist-{title}").click()
                 alice.get_by_test_id("add-to-playlist-option-Road Trip").click()
@@ -1291,8 +1289,7 @@ def main():
             alice.locator('[data-testid="collection-card-Movie Night"][data-count="1"]').wait_for(timeout=10_000)
             for hidden in ("Night Terror", "Prism Sync Test", "Cipher Party", "Prism Signal"):
                 assert alice.get_by_test_id(f"media-card-{hidden}").count() == 0, f"kids profile sees {hidden}"
-            alice.get_by_test_id("mode-switch").click()
-            alice.get_by_test_id("nav-watch").wait_for(timeout=5000)  # the mode menu is open
+            alice.get_by_test_id("nav-watch").wait_for(timeout=5000)
             for nav in ("nav-admin", "nav-import"):
                 assert alice.get_by_test_id(nav).count() == 0, f"kids profile sees {nav}"
             alice.keyboard.press("Escape")
@@ -1331,7 +1328,6 @@ def main():
             alice.get_by_test_id("profile-unlock-submit").click()
             alice.locator('[data-testid="profile-switcher-btn"][data-active-profile="main"]').wait_for(timeout=10_000)
             alice.get_by_test_id("media-card-Night Terror").wait_for(timeout=15_000)
-            alice.get_by_test_id("mode-switch").click()
             alice.get_by_test_id("nav-admin").wait_for(timeout=5000)
             alice.keyboard.press("Escape")
             print("[ok] Back to the main profile only with the account password; restricted titles visible again")

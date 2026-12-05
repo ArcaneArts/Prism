@@ -27,11 +27,9 @@ TINY_PNG = bytes([
 
 
 def go(page, mode, section=None):
-    """Opens a mode from the top-left mode menu, then (optionally) one of its sections."""
-    page.get_by_test_id("mode-switch").click()
     page.get_by_test_id(f"nav-{mode}").click()
-    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
-    if section:
+    page.locator(f'[data-testid="desktop-sidebar"][data-mode="{mode}"]').wait_for(timeout=5000)
+    if section and section != page.get_by_test_id(f"nav-{mode}").get_attribute("data-section"):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
 
@@ -198,7 +196,7 @@ def main():
             raise RuntimeError("prism-worker did not start in time")
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(headless=True, args=["--disable-gpu"])
             page = browser.new_page()
 
             # 1. Load embedded Web UI directly from prism-worker & bootstrap admin
@@ -209,6 +207,41 @@ def main():
             page.get_by_test_id("auth-submit").click()
 
             page.get_by_test_id("watch-tab").wait_for(timeout=10000)
+            # Sample the real transitions at fixed times rather than racing the frame clock.
+            motion = page.get_by_test_id("desktop-sidebar").evaluate('''async sidebar => {
+                const button = sidebar.querySelector('[data-testid="nav-listen"]');
+                button.click();
+                await new Promise(requestAnimationFrame);
+                const animations = sidebar.getAnimations({subtree: true});
+                const samples = [0, 0.5, 1].map(fraction => {
+                    for (const animation of animations) {
+                        animation.pause();
+                        animation.currentTime = fraction * animation.effect.getTiming().duration;
+                    }
+                    return button.getBoundingClientRect().top;
+                });
+                for (const animation of animations) animation.finish();
+                return {samples, properties: animations.map(animation => animation.transitionProperty)};
+            }''')
+            start, middle, end = motion["samples"]
+            assert start > middle > end and middle - end < start - middle, motion
+            assert "color" in motion["properties"], motion
+            go(page, "listen", "queue")
+            go(page, "watch", "movies")
+            go(page, "listen")
+            assert page.get_by_test_id("nav-listen").get_attribute("aria-current") == "page"
+            assert page.get_by_test_id("listen-sub-music").count() == 0
+            assert page.get_by_test_id("nav-watch").get_attribute("aria-expanded") == "false"
+            assert page.get_by_test_id("watch-sub-movies").evaluate("el => !!el.closest('[inert]')")
+            page.set_viewport_size({"width": 320, "height": 720})
+            page.get_by_test_id("bottom-tab-bar").wait_for()
+            page.get_by_test_id("mode-switch").click()
+            page.get_by_test_id("nav-watch").click()
+            assert page.get_by_test_id("watch-sub-movies").get_attribute("aria-current") == "page"
+            page.set_viewport_size({"width": 1280, "height": 800})
+            go(page, "watch")
+            assert page.get_by_test_id("nav-watch").get_attribute("aria-current") == "page"
+            assert page.get_by_test_id("watch-sub-home").count() == 0
 
             # 2. Configure TMDB key, Local Mixed Source & Library via Admin Console
             go(page, "admin", "settings")

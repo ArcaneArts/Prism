@@ -31,11 +31,9 @@ TINY_PNG = bytes([
 
 
 def go(page, mode, section=None):
-    """Opens a mode from the top-left mode menu, then (optionally) one of its sections."""
-    page.get_by_test_id("mode-switch").click()
     page.get_by_test_id(f"nav-{mode}").click()
-    page.locator(f'[data-testid="mode-switch"][data-mode="{mode}"]').wait_for(timeout=5000)
-    if section:
+    page.locator(f'[data-testid="desktop-sidebar"][data-mode="{mode}"]').wait_for(timeout=5000)
+    if section and section != page.get_by_test_id(f"nav-{mode}").get_attribute("data-section"):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
 
@@ -595,7 +593,7 @@ def main():
             minio_requests.clear()
             worker_stream_requests.clear()
             go(page, "listen", "music")
-            page.get_by_test_id("listen-sub-music").click()
+            page.get_by_test_id("nav-listen").click()
             page.get_by_test_id("track-row-Encrypted Nocturne").wait_for(timeout=10_000)
             page.get_by_test_id("track-row-Encrypted Nocturne").locator("button").first.click()
             page.wait_for_function(

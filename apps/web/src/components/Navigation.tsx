@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { BarBlur, CountBadge, Menu, MenuItem, Tabs, cn, useContentBelow } from "@prism/ui";
+import { BarBlur, CountBadge, Menu, MenuItem, cn, useContentBelow } from "@prism/ui";
 import type { Mode, ModeDef } from "../lib/navigation";
 
 /** Top-left menu that switches between Watch / Listen / Read / Import / Admin. */
@@ -53,21 +53,33 @@ interface SectionNavProps {
   badges?: Record<string, number | undefined>;
 }
 
-/** Wide screens: the current mode's sections inline in the header. */
-export function SectionTabs({ mode, active, onSelect, badges }: SectionNavProps) {
+export function DesktopSidebar({ modes, mode, active, onMode, onSelect, badges }: SectionNavProps & {
+  modes: ModeDef[];
+  onMode: (mode: ModeDef) => void;
+}) {
   return (
-    <Tabs
-      aria-label={`${mode.label} sections`}
-      value={active}
-      onChange={onSelect}
-      items={mode.sections.map((s) => ({
-        id: s.id,
-        label: s.label,
-        icon: s.icon,
-        badge: badges?.[s.id],
-        testid: `${mode.id}-sub-${s.id}`,
-      }))}
-    />
+    <nav aria-label="Library navigation" data-testid="desktop-sidebar" data-mode={mode.id}
+      className="desktop-sidebar fixed inset-y-0 left-0 w-48 overflow-y-auto px-3 pt-[calc(var(--app-inset-top)+0.75rem)] pb-24">
+      {modes.map((entry) => (
+        <div key={entry.id} className="mb-1">
+          <button type="button" aria-controls={`sidebar-${entry.id}`} aria-expanded={entry.id === mode.id} data-testid={`nav-${entry.id}`}
+            data-section={entry.sections[0]!.id} aria-current={entry.id === mode.id && active === entry.sections[0]!.id ? "page" : undefined}
+            onClick={() => onMode(entry)} className={cn("flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left font-medium hover:bg-muted", entry.id === mode.id && "text-tint-400")}>
+            <entry.icon className="size-5" />{entry.label}
+          </button>
+          <div id={`sidebar-${entry.id}`} className="sidebar-sections" inert={entry.id !== mode.id}>
+          <div className="min-h-0 overflow-hidden"><ul className="ml-6 space-y-0.5 py-1">
+            {entry.sections.slice(1).map((section) => (
+              <li key={section.id}><button type="button" onClick={() => onSelect(section.id)}
+                data-testid={`${entry.id}-sub-${section.id}`} aria-current={active === section.id ? "page" : undefined}
+                className={cn("flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm hover:bg-muted", active === section.id ? "bg-muted font-medium" : "text-muted-foreground")}>
+                {section.label}{badges?.[section.id] ? <CountBadge n={badges[section.id]} /> : null}
+              </button></li>
+            ))}
+          </ul></div></div>
+        </div>
+      ))}
+    </nav>
   );
 }
 
