@@ -252,7 +252,8 @@
           "thumb",
           "trickplay",
           "trickplay_vtt",
-          "waveform"
+          "waveform",
+          "picture"
         ]
       },
       "ArtistDetailResponse": {
@@ -1859,6 +1860,19 @@
           }
         }
       },
+      "ImageUploadResponse": {
+        "type": "object",
+        "description": "A stored picture, ready to set as a library image or profile picture.",
+        "required": [
+          "artifact_id"
+        ],
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "ItemKind": {
         "type": "string",
         "enum": [
@@ -1878,6 +1892,23 @@
           "unclassified_ebook",
           "unknown"
         ]
+      },
+      "ItemKindCountDto": {
+        "type": "object",
+        "description": "How many items of one kind a library holds.",
+        "required": [
+          "item_kind",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          }
+        }
       },
       "ItemRatingDto": {
         "type": "object",
@@ -2006,6 +2037,13 @@
           "created_at"
         ],
         "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`#rrggbb`; tints the library's card and page. Without one they take the picture's color."
+          },
           "content_type": {
             "$ref": "#/components/schemas/ContentType"
           },
@@ -2035,6 +2073,14 @@
           "id": {
             "type": "string",
             "format": "uuid"
+          },
+          "image_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The library's picture (an artifact uploaded through `POST /api/v1/images`)."
           },
           "name": {
             "type": "string"
@@ -2089,6 +2135,71 @@
           "source_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "LibrarySourceStatsDto": {
+        "type": "object",
+        "description": "What one source holds for a library: its files (missing ones left out) and their size.",
+        "required": [
+          "source_id",
+          "file_count",
+          "total_bytes"
+        ],
+        "properties": {
+          "file_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "LibraryStatsDto": {
+        "type": "object",
+        "description": "A library at a glance: its files and their size across its sources, its items by kind, and\nhow many still wait in Pending.",
+        "required": [
+          "library_id",
+          "file_count",
+          "total_bytes",
+          "pending_count",
+          "items",
+          "sources"
+        ],
+        "properties": {
+          "file_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemKindCountDto"
+            }
+          },
+          "library_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pending_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySourceStatsDto"
+            }
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -4525,6 +4636,31 @@
           }
         }
       },
+      "UpdateAppearanceRequest": {
+        "type": "object",
+        "description": "A user's own name, profile picture and color (`PATCH /api/v1/me`, or an admin's\n`PATCH /api/v1/admin/users/{id}/appearance`). Absent fields stay; `null` clears.",
+        "properties": {
+          "avatar_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateFeatureSettingsRequest": {
         "type": "object",
         "properties": {
@@ -4575,6 +4711,47 @@
           "tmdb_collection_grouping_enabled": {
             "type": [
               "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateLibraryRequest": {
+        "type": "object",
+        "description": "Absent fields stay as they are; `null` clears the description, picture or color.",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content_type": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContentType"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "image_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "string",
               "null"
             ]
           }
@@ -4942,6 +5119,21 @@
           "created_at"
         ],
         "properties": {
+          "avatar_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Profile picture (an artifact uploaded through `POST /api/v1/images`)."
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`#rrggbb`; tints the user's page. Without one the page takes the picture's color."
+          },
           "content_rating_limit": {
             "type": [
               "string",

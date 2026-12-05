@@ -9,7 +9,10 @@ import { pageTransition } from "./pageTransition";
 export type DetailRoute =
   | { kind: "item"; id: string; seed?: MediaItemSummaryDto }
   | { kind: "artist"; name: string; libraryId: string | null; seed?: ArtistSummaryDto }
-  | { kind: "genre"; name: string; libraryId: string | null };
+  | { kind: "genre"; name: string; libraryId: string | null }
+  /** Admin: a library's page (its stats and storage) and a user's page. */
+  | { kind: "library"; id: string }
+  | { kind: "user"; id: string };
 
 type Entry = DetailRoute & { scrollY?: number };
 
@@ -70,6 +73,9 @@ export const openTitle = (item: MediaItemSummaryDto) => open({ kind: "item", id:
 export const openArtist = (name: string, libraryId: string | null, seed?: ArtistSummaryDto) =>
   open({ kind: "artist", name, libraryId, seed });
 export const openGenre = (name: string, libraryId: string | null) => open({ kind: "genre", name, libraryId });
+
+export const openLibrary = (id: string) => open({ kind: "library", id });
+export const openUser = (id: string) => open({ kind: "user", id });
 
 /** Leaves the top detail page, animating back. */
 export const goBack = () => {

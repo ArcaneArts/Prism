@@ -26,6 +26,8 @@ pub fn user_row_to_dto(u: &users_repo::UserRow) -> UserDto {
         is_disabled: u.is_disabled,
         max_bitrate_bps: u.max_bitrate_bps,
         content_rating_limit: u.content_rating_limit.clone(),
+        avatar_artifact_id: u.avatar_artifact_id,
+        color: u.color.clone(),
         created_at: u.created_at,
     }
 }

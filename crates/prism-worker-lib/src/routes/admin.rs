@@ -113,6 +113,8 @@ pub async fn build_library_dto(
         default_upload_subpath: lib.default_upload_subpath.clone(),
         sources: mapped,
         user_access,
+        image_artifact_id: lib.image_artifact_id,
+        color: lib.color.clone(),
         created_at: lib.created_at,
     })
 }
@@ -356,7 +358,20 @@ pub async fn update_library_sources(
             allow_uploads: s.allow_uploads,
         })
         .collect();
+    let before = storage_repo::list_library_sources(state.db.pool(), library_id).await?;
     storage_repo::set_library_sources(state.db.pool(), library_id, &inputs).await?;
+    // A source newly attached here gets scanned right away, as one attached at creation does.
+    for s in inputs
+        .iter()
+        .filter(|s| !before.iter().any(|b| b.source_id == s.source_id))
+    {
+        let _ = jobs_repo::enqueue_job(
+            state.db.pool(),
+            JobType::ScanSource,
+            serde_json::json!({ "source_id": s.source_id }),
+        )
+        .await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

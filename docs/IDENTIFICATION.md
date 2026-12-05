@@ -100,7 +100,8 @@ parsed title and artist or author, never the raw file name. Accepting marks the 
 
 ## 5. Scanning, rescanning and removing
 
-Admin > Libraries and Admin > Storage hold the controls:
+A library's page (Admin > Libraries, then the library) holds the controls, for the library and for
+each storage location it files from:
 
 - **Scan** lists a source's files and probes new and changed ones. It also queues again any file
   whose processing never finished (it failed, or the worker stopped mid-way).
@@ -126,7 +127,7 @@ A synced folder (iCloud Drive and similar) can hold placeholders whose contents 
 - The main job queue never downloads. A cloud-only file is identified from its name right away.
 - Work that needs the contents (tags, probing, fingerprints) goes to the cloud lane, which
   downloads one file at a time, does every queued job for it, then removes the download.
-- Each source has a **Download cloud files** switch (Admin > Storage, on by default). Off, the
+- Each source has a **Download cloud files** switch (on the library's page, under Storage; on by default). Off, the
   cloud lane skips that source and its cloud-only files keep their name-based identification.
 - Online lookups and Rescan all read only the database and the file name, so they never download.
 - Video scrub thumbnails (trickplay) are made after a file is identified, so a long video gets its

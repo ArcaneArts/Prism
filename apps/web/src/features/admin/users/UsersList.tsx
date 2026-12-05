@@ -1,8 +1,11 @@
-import { UserRound, Users } from "lucide-react";
+import { Users } from "lucide-react";
 import type { LibraryDto, UserDto } from "@prism/api-client";
 import { Badge, Button, EmptyState, List, ListRow, errorText, toast } from "@prism/ui";
+import { openUser } from "../../../lib/detailStore";
 import { useUsers } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
+import { artUrl } from "../../detail/parts";
+import { ProfileAvatar } from "../../profiles";
 
 async function grantReadAll(user: UserDto, libs: LibraryDto[]) {
   try {
@@ -15,6 +18,9 @@ async function grantReadAll(user: UserDto, libs: LibraryDto[]) {
   }
 }
 
+export const roleOf = (u: UserDto) => (u.is_owner ? "Owner" : u.is_admin ? "Admin" : "Member");
+
+/** The server's users; each row opens the user's page. */
 export function UsersList({ libs }: { libs?: LibraryDto[] }) {
   const users = useUsers().data;
   if (!users) return null;
@@ -24,15 +30,16 @@ export function UsersList({ libs }: { libs?: LibraryDto[] }) {
       {users.map((u) => (
         <ListRow
           key={u.id}
-          icon={UserRound}
+          leading={<ProfileAvatar name={u.display_name} src={artUrl(u.avatar_artifact_id)} color={u.color} size="lg" />}
           title={
             <>
               {u.display_name}
-              <Badge variant={u.is_admin ? "default" : "secondary"}>{u.is_owner ? "Owner" : u.is_admin ? "Admin" : "Member"}</Badge>
+              <Badge variant={u.is_admin ? "default" : "secondary"}>{roleOf(u)}</Badge>
               {u.is_disabled && <Badge variant="warning">Disabled</Badge>}
             </>
           }
           detail={`@${u.username}`}
+          onClick={() => openUser(u.id)}
           data-testid={`user-row-${u.username}`}
           trailing={
             !u.is_admin && libs && libs.length > 0 ? (

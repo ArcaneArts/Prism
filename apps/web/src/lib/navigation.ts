@@ -4,7 +4,6 @@ import {
   Clapperboard,
   Compass,
   Film,
-  HardDrive,
   Headphones,
   Home,
   Import,
@@ -107,7 +106,6 @@ export const MODES: ModeDef[] = [
     accent: PRISM,
     sections: [
       { id: "settings", label: "Server", icon: Server },
-      { id: "storage", label: "Storage", icon: HardDrive },
       { id: "libraries", label: "Libraries", icon: Library },
       { id: "users", label: "Users", icon: Users },
     ],

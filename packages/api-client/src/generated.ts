@@ -78,7 +78,7 @@ export interface components {
             message: string;
         };
         /** @enum {string} */
-        ArtifactKind: "poster" | "backdrop" | "thumb" | "trickplay" | "trickplay_vtt" | "waveform";
+        ArtifactKind: "poster" | "backdrop" | "thumb" | "trickplay" | "trickplay_vtt" | "waveform" | "picture";
         /** @description One artist: their albums, newest first, and every track on them. */
         ArtistDetailResponse: {
             albums: components["schemas"]["MediaItemSummaryDto"][];
@@ -487,8 +487,19 @@ export interface components {
             source_object_id: string;
             suggestions: components["schemas"]["IdentifySuggestionDto"][];
         };
+        /** @description A stored picture, ready to set as a library image or profile picture. */
+        ImageUploadResponse: {
+            /** Format: uuid */
+            artifact_id: string;
+        };
         /** @enum {string} */
         ItemKind: "movie" | "series" | "season" | "episode" | "artist" | "album" | "track" | "audiobook" | "podcast_show" | "podcast_episode" | "ebook" | "unclassified_video" | "unclassified_audio" | "unclassified_ebook" | "unknown";
+        /** @description How many items of one kind a library holds. */
+        ItemKindCountDto: {
+            /** Format: int64 */
+            count: number;
+            item_kind: components["schemas"]["ItemKind"];
+        };
         ItemRatingDto: {
             favorite: boolean;
             /** Format: int32 */
@@ -521,6 +532,8 @@ export interface components {
         /** @enum {string} */
         LibraryAccessLevel: "read" | "read_write";
         LibraryDto: {
+            /** @description `#rrggbb`; tints the library's card and page. Without one they take the picture's color. */
+            color?: string | null;
             content_type: components["schemas"]["ContentType"];
             /** Format: date-time */
             created_at: string;
@@ -530,6 +543,11 @@ export interface components {
             description?: string | null;
             /** Format: uuid */
             id: string;
+            /**
+             * Format: uuid
+             * @description The library's picture (an artifact uploaded through `POST /api/v1/images`).
+             */
+            image_artifact_id?: string | null;
             name: string;
             sources: components["schemas"]["LibrarySourceAttachmentDto"][];
             user_access?: null | components["schemas"]["LibraryAccessLevel"];
@@ -542,6 +560,31 @@ export interface components {
             priority: number;
             /** Format: uuid */
             source_id: string;
+        };
+        /** @description What one source holds for a library: its files (missing ones left out) and their size. */
+        LibrarySourceStatsDto: {
+            /** Format: int64 */
+            file_count: number;
+            /** Format: uuid */
+            source_id: string;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        /**
+         * @description A library at a glance: its files and their size across its sources, its items by kind, and
+         *     how many still wait in Pending.
+         */
+        LibraryStatsDto: {
+            /** Format: int64 */
+            file_count: number;
+            items: components["schemas"]["ItemKindCountDto"][];
+            /** Format: uuid */
+            library_id: string;
+            /** Format: int64 */
+            pending_count: number;
+            sources: components["schemas"]["LibrarySourceStatsDto"][];
+            /** Format: int64 */
+            total_bytes: number;
         };
         ListenHomeResponse: {
             /** @description Album artists, those with the most tracks first. */
@@ -1201,6 +1244,16 @@ export interface components {
             kind?: null | components["schemas"]["AnnotationKind"];
             note_markdown?: string | null;
         };
+        /**
+         * @description A user's own name, profile picture and color (`PATCH /api/v1/me`, or an admin's
+         *     `PATCH /api/v1/admin/users/{id}/appearance`). Absent fields stay; `null` clears.
+         */
+        UpdateAppearanceRequest: {
+            /** Format: uuid */
+            avatar_artifact_id?: string | null;
+            color?: string | null;
+            display_name?: string | null;
+        };
         UpdateFeatureSettingsRequest: {
             /** @description `""` clears the stored key; omitted keeps it. */
             acoustid_api_key?: string | null;
@@ -1212,6 +1265,15 @@ export interface components {
             loudness_analysis_enabled?: boolean | null;
             online_metadata_enabled?: boolean | null;
             tmdb_collection_grouping_enabled?: boolean | null;
+        };
+        /** @description Absent fields stay as they are; `null` clears the description, picture or color. */
+        UpdateLibraryRequest: {
+            color?: string | null;
+            content_type?: null | components["schemas"]["ContentType"];
+            description?: string | null;
+            /** Format: uuid */
+            image_artifact_id?: string | null;
+            name?: string | null;
         };
         UpdateLibrarySourcesRequest: {
             sources: components["schemas"]["LibrarySourceAttachmentDto"][];
@@ -1296,6 +1358,13 @@ export interface components {
             target: number;
         };
         UserDto: {
+            /**
+             * Format: uuid
+             * @description Profile picture (an artifact uploaded through `POST /api/v1/images`).
+             */
+            avatar_artifact_id?: string | null;
+            /** @description `#rrggbb`; tints the user's page. Without one the page takes the picture's color. */
+            color?: string | null;
             content_rating_limit?: string | null;
             /** Format: date-time */
             created_at: string;

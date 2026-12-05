@@ -14,6 +14,8 @@ pub struct UserRow {
     pub is_disabled: bool,
     pub max_bitrate_bps: Option<i64>,
     pub content_rating_limit: Option<String>,
+    pub avatar_artifact_id: Option<Uuid>,
+    pub color: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -60,7 +62,7 @@ pub async fn create_user(
         INSERT INTO users (id, username, display_name, password_hash, is_admin, is_owner, max_bitrate_bps, content_rating_limit)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         RETURNING id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
-                  max_bitrate_bps, content_rating_limit, created_at, updated_at
+                  max_bitrate_bps, content_rating_limit, avatar_artifact_id, color, created_at, updated_at
         "#,
     )
     .bind(id)
@@ -87,7 +89,7 @@ pub async fn get_user_by_username(pool: &PgPool, username: &str) -> Result<Optio
     sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
-               max_bitrate_bps, content_rating_limit, created_at, updated_at
+               max_bitrate_bps, content_rating_limit, avatar_artifact_id, color, created_at, updated_at
         FROM users
         WHERE LOWER(username) = LOWER($1)
         "#,
@@ -102,7 +104,7 @@ pub async fn get_user_by_id(pool: &PgPool, id: Uuid) -> Result<Option<UserRow>> 
     sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
-               max_bitrate_bps, content_rating_limit, created_at, updated_at
+               max_bitrate_bps, content_rating_limit, avatar_artifact_id, color, created_at, updated_at
         FROM users
         WHERE id = $1
         "#,
@@ -117,7 +119,7 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>> {
     sqlx::query_as::<_, UserRow>(
         r#"
         SELECT id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
-               max_bitrate_bps, content_rating_limit, created_at, updated_at
+               max_bitrate_bps, content_rating_limit, avatar_artifact_id, color, created_at, updated_at
         FROM users
         ORDER BY created_at ASC
         "#,
@@ -150,7 +152,7 @@ pub async fn update_user(
             updated_at = NOW()
         WHERE id = $1
         RETURNING id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
-                  max_bitrate_bps, content_rating_limit, created_at, updated_at
+                  max_bitrate_bps, content_rating_limit, avatar_artifact_id, color, created_at, updated_at
         "#,
     )
     .bind(id)
@@ -163,6 +165,39 @@ pub async fn update_user(
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("update_user failed: {e}")))?
+    .ok_or_else(|| PrismError::NotFound(format!("user {id} not found")))
+}
+
+/// Sets a user's name, profile picture or color. `None` leaves a field as is; `Some(None)` clears
+/// the picture or color.
+pub async fn update_user_appearance(
+    pool: &PgPool,
+    id: Uuid,
+    display_name: Option<&str>,
+    avatar_artifact_id: Option<Option<Uuid>>,
+    color: Option<Option<&str>>,
+) -> Result<UserRow> {
+    sqlx::query_as::<_, UserRow>(
+        r#"
+        UPDATE users
+        SET display_name = COALESCE($2, display_name),
+            avatar_artifact_id = CASE WHEN $3 THEN $4 ELSE avatar_artifact_id END,
+            color = CASE WHEN $5 THEN $6 ELSE color END,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, username, display_name, password_hash, is_admin, is_owner, is_disabled,
+                  max_bitrate_bps, content_rating_limit, avatar_artifact_id, color, created_at, updated_at
+        "#,
+    )
+    .bind(id)
+    .bind(display_name)
+    .bind(avatar_artifact_id.is_some())
+    .bind(avatar_artifact_id.flatten())
+    .bind(color.is_some())
+    .bind(color.flatten())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("update_user_appearance failed: {e}")))?
     .ok_or_else(|| PrismError::NotFound(format!("user {id} not found")))
 }
 

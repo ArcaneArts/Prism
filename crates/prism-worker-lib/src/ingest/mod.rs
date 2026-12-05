@@ -6,7 +6,7 @@
 //! - [`ebook`]: EPUB and PDF
 //! - [`identify`]: manual and "Import All" identification of those kinds
 
-mod artwork;
+pub(crate) mod artwork;
 pub(crate) mod audio;
 mod audiobook;
 mod ebook;

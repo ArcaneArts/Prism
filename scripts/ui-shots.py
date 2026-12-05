@@ -46,7 +46,7 @@ SECTIONS = {
     "listen": ["music", "playlists", "queue"],
     "read": ["library", "progress"],
     "settings": ["general", "watch", "import"],
-    "admin": ["settings", "storage", "libraries", "users"],
+    "admin": ["settings", "libraries", "users"],
 }
 # (mode, section, button test id, dialog label) opened after the section screenshot.
 DIALOGS = [
@@ -57,10 +57,7 @@ DIALOGS = [
     ("read", "progress", "goal-add-btn", "add-goal"),
     ("admin", "settings", "admin-edit-tmdb", "tmdb"),
     ("admin", "settings", "acoustid-edit-btn", "acoustid"),
-    ("admin", "storage", "admin-add-source", "add-source"),
-    ("admin", "storage", "admin-add-connection", "add-s3"),
     ("admin", "libraries", "admin-add-library", "new-library"),
-    ("admin", "libraries", "library-reidentify-Everything", "reidentify"),
     ("admin", "users", "admin-add-user", "add-user"),
 ]
 
@@ -277,6 +274,8 @@ DETAILS = [
     ("watch", "shows", "media-card-Sherlock Holmes", "show-page", "show"),
     ("listen", "music", "audio-card-Piano Sonatas", "album-page", "album"),
     ("listen", "music", "artist-card-Ludwig van Beethoven", "artist-page", "artist"),
+    ("admin", "libraries", "library-card-Everything", "library-page", "library"),
+    ("admin", "users", "user-row-admin", "user-page", "user"),
 ]
 
 # Sections also captured scrolled down (content under the header, and on phones under the bottom

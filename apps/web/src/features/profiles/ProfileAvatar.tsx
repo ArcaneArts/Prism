@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { ProfileDto } from "@prism/api-client";
 import { Baby } from "lucide-react";
 import { cn } from "@prism/ui";
@@ -20,27 +21,39 @@ const SIZES = {
   sm: "size-6 text-[10px]",
   md: "size-8 text-xs",
   lg: "size-10 text-sm",
+  xl: "size-20 text-2xl",
 } as const;
 
-/** A round avatar with a profile's initials (a kids profile shows a baby). */
+/**
+ * A round avatar: the picture (`src`) when there is one, else initials (a kids profile shows a
+ * baby) on `color`, or on a hue fixed per name.
+ */
 export function ProfileAvatar({
   name,
   kids = false,
+  src,
+  color,
   size = "md",
   className,
 }: {
   name: string;
   kids?: boolean;
+  src?: string | null;
+  color?: string | null;
   size?: keyof typeof SIZES;
   className?: string;
 }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const base = cn("grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold leading-none", SIZES[size], className);
+  if (src && failed !== src) {
+    return <img src={src} alt="" aria-hidden onError={() => setFailed(src)} className={cn(base, "object-cover")} />;
+  }
   const hue = hueFor(name);
+  const style = color
+    ? { background: `color-mix(in oklab, ${color} 55%, #09090b)`, color: `color-mix(in oklab, ${color} 25%, #ffffff)` }
+    : { background: `hsl(${hue} 38% 26%)`, color: `hsl(${hue} 85% 86%)` };
   return (
-    <span
-      aria-hidden
-      className={cn("grid shrink-0 place-items-center rounded-full font-semibold leading-none", SIZES[size], className)}
-      style={{ background: `hsl(${hue} 38% 26%)`, color: `hsl(${hue} 85% 86%)` }}
-    >
+    <span aria-hidden className={base} style={style}>
       {kids ? <Baby className="size-[55%]" /> : initials(name)}
     </span>
   );

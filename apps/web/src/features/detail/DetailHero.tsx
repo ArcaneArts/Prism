@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { ArtPlaceholder, ProgressiveBlur, cn, useArtworkAccent } from "@prism/ui";
+import { ArtPlaceholder, ProgressiveBlur, accentFromHex, cn, useArtworkAccent } from "@prism/ui";
 import { useDetailStore } from "../../lib/detailStore";
 
 /** Tint over the blurred side of a backdrop, so the text reads on any still. */
@@ -13,16 +13,33 @@ const UNDER_SIDEBAR = "md:-ml-[var(--sidebar-w)]";
 const CONTENT_COLUMN = "md:ml-[var(--sidebar-w)]";
 
 /**
- * The page around a detail hero: tints the app with the artwork's color (`accentFrom`). While a
+ * The page around a detail hero: tints the app with a chosen color (`color`, a library's or a
+ * user's) or else the artwork's (`accentFrom`); with neither, the app's own accent stays. While a
  * detail page shows, the whole window (sidebar, bars, right to the edge) sits on that color
  * (`--detail-bg`, index.css), and the hero melts into it at its foot.
  */
-export function DetailFrame({ accentFrom, children, testid }: { accentFrom: string | null; children: ReactNode; testid: string }) {
-  const accent = useArtworkAccent(accentFrom);
+export function DetailFrame({
+  accentFrom,
+  color,
+  children,
+  testid,
+}: {
+  accentFrom: string | null;
+  color?: string | null;
+  children: ReactNode;
+  testid: string;
+}) {
+  const fromArt = useArtworkAccent(color ? null : accentFrom);
+  const chosen = accentFromHex(color);
+  const accent = chosen ?? fromArt;
   const setAccent = useDetailStore((s) => s.setAccent);
+  const key = accent ? `${accent.color} ${accent.on}` : null;
+  // Keyed by value: a chosen color makes a new object each render. Nothing to take a color from
+  // (no picture, no color): back to the app's accent.
   useEffect(() => {
     if (accent) setAccent(accent);
-  }, [accent, setAccent]);
+    else if (!accentFrom && !color) setAccent(null);
+  }, [key, accentFrom, color, setAccent]);
   return (
     <div
       data-testid={testid}
@@ -45,6 +62,8 @@ export interface DetailHeroProps {
   covers?: string[];
   coverShape?: "poster" | "square" | "circle";
   placeholderIcon?: ComponentType<{ className?: string }>;
+  /** Drawn in the cover's frame when there's no cover, instead of a placeholder in a hue of the title. */
+  placeholder?: ReactNode;
   /** Under the title (an album's artist). */
   byline?: ReactNode;
   /** Facts joined with dots: year, rating, runtime, genres. Empty entries are skipped. */
@@ -75,7 +94,7 @@ function BackdropHero({ backdrop, ...text }: DetailHeroProps & { backdrop: strin
 }
 
 /** No still: the cover, sharp, over a wide blur of itself. */
-function CoverHero({ cover, covers, coverShape = "square", placeholderIcon, ...text }: DetailHeroProps) {
+function CoverHero({ cover, covers, coverShape = "square", placeholderIcon, placeholder, ...text }: DetailHeroProps) {
   const ambient = cover ?? covers?.[0] ?? null;
   return (
     <section className={cn("relative isolate overflow-hidden bg-[var(--detail-bg)]", UNDER_SIDEBAR)}>
@@ -87,14 +106,28 @@ function CoverHero({ cover, covers, coverShape = "square", placeholderIcon, ...t
         className={cn("flex flex-col gap-6 px-4 pb-8 md:flex-row md:items-end md:gap-10 md:px-10 md:pb-12", CONTENT_COLUMN)}
         style={{ paddingTop: `calc(${UNDER_HEADER} + 1.5rem)` }}
       >
-        <Cover title={text.title} cover={cover} covers={covers} shape={coverShape} icon={placeholderIcon} />
+        <Cover title={text.title} cover={cover} covers={covers} shape={coverShape} icon={placeholderIcon} placeholder={placeholder} />
         <HeroText {...text} />
       </div>
     </section>
   );
 }
 
-function Cover({ title, cover, covers, shape, icon }: { title: string; cover?: string | null; covers?: string[]; shape: "poster" | "square" | "circle"; icon?: ComponentType<{ className?: string }> }) {
+function Cover({
+  title,
+  cover,
+  covers,
+  shape,
+  icon,
+  placeholder,
+}: {
+  title: string;
+  cover?: string | null;
+  covers?: string[];
+  shape: "poster" | "square" | "circle";
+  icon?: ComponentType<{ className?: string }>;
+  placeholder?: ReactNode;
+}) {
   const [failed, setFailed] = useState(false);
   const mosaic = !cover && covers && covers.length >= 4 ? covers.slice(0, 4) : null;
   const single = cover ?? (!mosaic ? covers?.[0] : null) ?? null;
@@ -114,7 +147,7 @@ function Cover({ title, cover, covers, shape, icon }: { title: string; cover?: s
       ) : single && !failed ? (
         <img src={single} alt="" onError={() => setFailed(true)} className="h-full w-full object-cover" />
       ) : (
-        <ArtPlaceholder seed={title} icon={icon} />
+        (placeholder ?? <ArtPlaceholder seed={title} icon={icon} />)
       )}
     </div>
   );

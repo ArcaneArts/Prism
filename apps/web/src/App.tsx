@@ -182,8 +182,7 @@ export function App() {
 
   const accountControls = (
     <ProfileSwitcher
-      displayName={user.display_name}
-      username={user.username}
+      user={user}
       variant={wide ? "row" : "avatar"}
       onOpenSettings={() => go("settings", "general")}
       onSwitched={() => {
@@ -204,7 +203,9 @@ export function App() {
     ? sectionLabel
     : below.kind === "item"
       ? (below.seed?.item_kind === "episode" || below.seed?.item_kind === "track" ? "Back" : (below.seed?.title ?? "Back"))
-      : below.name;
+      : "name" in below
+        ? below.name
+        : "Back";
   const sectionNav = {
     mode: current,
     active: section,
@@ -276,7 +277,7 @@ export function App() {
         {mode === "listen" && <ListenTab section={section} onGoPending={goPending} />}
         {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
         {mode === "settings" && <SettingsTab section={section} user={user} onPlayItem={setActivePlayback} />}
-        {mode === "admin" && <AdminTab section={section} onSection={(s) => go("admin", s)} />}
+        {mode === "admin" && <AdminTab section={section} />}
         </div>
       </main>
       </PageActionsSlot.Provider>

@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod appearance;
 pub mod catalog;
 pub mod collections;
 pub mod fingerprints;

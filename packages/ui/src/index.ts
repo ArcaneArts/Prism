@@ -15,7 +15,7 @@ export * from "./components/list";
 export * from "./components/feedback";
 export * from "./components/progressive-blur";
 export * from "./components/media";
-export { useArtworkAccent } from "./lib/useArtworkAccent";
+export { accentFromHex, useArtworkAccent } from "./lib/useArtworkAccent";
 export * from "./components/toaster";
 export * from "./components/page-actions";
 export * from "./components/page-scrollbar";

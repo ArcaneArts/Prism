@@ -1,7 +1,7 @@
 import { CheckCircle2, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { Badge, Button, Checkbox, IconButton, ListRow } from "@prism/ui";
 import { CoverThumb } from "../CoverThumb";
-import { formatBytes } from "./format";
+import { formatBytes } from "../../../lib/format";
 import type { StagedFile } from "./useUploadQueue";
 
 /** A file in the upload queue, with its poster once it is identified. */

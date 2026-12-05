@@ -261,19 +261,34 @@ def main():
             page.get_by_test_id("admin-tmdb-save").click()
             page.get_by_text("Configured").wait_for(timeout=5000)
 
-            page.get_by_test_id("admin-sub-storage").click()
-            page.get_by_test_id("admin-add-source").click()
-            page.get_by_test_id("admin-source-name").fill("Local Mixed")
-            page.get_by_test_id("admin-source-root").fill(str(media_dir))
-            page.get_by_test_id("admin-source-submit").click()
-            page.get_by_text("Local Mixed").first.wait_for(timeout=5000)
-
+            assert page.get_by_test_id("admin-sub-storage").count() == 0, "storage is managed per library"
             page.get_by_test_id("admin-sub-libraries").click()
             page.get_by_test_id("admin-add-library").click()
             page.get_by_test_id("admin-lib-name").fill("Everything")
-            page.locator("label", has_text="Local Mixed").locator("input[type=checkbox]").check()
             page.get_by_test_id("admin-lib-submit").click()
             page.get_by_test_id("admin-library-dialog").wait_for(state="detached", timeout=10000)
+            # A new library opens on its page, where its storage is added (and scanned).
+            page.get_by_test_id("library-page").wait_for(timeout=10000)
+            page.get_by_test_id("library-add-source").click()
+            page.get_by_test_id("admin-source-name").fill("Local Mixed")
+            page.get_by_test_id("admin-source-root").fill(str(media_dir))
+            page.get_by_test_id("admin-source-submit").click()
+            page.get_by_test_id("source-row-Local Mixed").wait_for(timeout=10000)
+            # A chosen color tints the page.
+            accent = "getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()"
+            before = page.evaluate(accent)
+            page.get_by_test_id("library-edit").click()
+            page.get_by_test_id("appearance-color-ef4444").click()
+            page.get_by_test_id("appearance-save").click()
+            page.get_by_test_id("appearance-dialog").wait_for(state="detached", timeout=10000)
+            page.wait_for_function(f"{accent} !== {before!r}", timeout=5000)
+            # Back on the grid, the card shows what the scan found.
+            page.get_by_test_id("detail-back").click()
+            page.locator('[data-testid="library-card-stats-Everything"]', has_text="items").wait_for(timeout=10000)
+            page.wait_for_function(
+                "!document.querySelector('[data-testid=\"library-card-stats-Everything\"]').textContent.startsWith('0 B')",
+                timeout=15000,
+            )
 
             # 3. Switch to Watch tab and verify auto-identified Movies & TV Shows appear!
             go(page, "watch", "home")

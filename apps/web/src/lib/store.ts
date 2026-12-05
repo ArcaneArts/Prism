@@ -49,6 +49,8 @@ function savePersisted(s: PersistedSession): void {
 interface AuthState extends PersistedSession {
   setServerUrl: (url: string) => void;
   setAuth: (auth: AuthResponse, workerId?: string) => void;
+  /** The signed-in user changed (their name, picture or color). */
+  setUser: (user: UserDto) => void;
   clearAuth: () => void;
 }
 
@@ -79,6 +81,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     };
     savePersisted(next);
     set(next);
+  },
+  setUser: (user) => {
+    const { serverUrl, accessToken, refreshToken, workerId } = get();
+    savePersisted({ serverUrl, accessToken, refreshToken, workerId, user });
+    set({ user });
   },
   clearAuth: () => {
     clearCachedFileKeys();

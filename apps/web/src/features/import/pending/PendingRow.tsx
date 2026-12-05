@@ -1,7 +1,7 @@
 import { BookOpen, Check, File, FileAudio, FileVideo, Play, Search } from "lucide-react";
 import type { PendingObjectDto } from "@prism/api-client";
 import { Badge, Button, ListRow } from "@prism/ui";
-import { formatBytes } from "../upload/format";
+import { formatBytes } from "../../../lib/format";
 
 const KIND_ICON = { video: FileVideo, audio: FileAudio, ebook: BookOpen } as const;
 const IDENTIFIABLE = new Set(["video", "audio", "ebook"]);

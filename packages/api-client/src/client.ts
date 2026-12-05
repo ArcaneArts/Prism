@@ -11,6 +11,10 @@ export type UserLibraryPermissionDto = Schemas["UserLibraryPermissionDto"];
 export type SetUserPermissionsRequest = Schemas["SetUserPermissionsRequest"];
 export type LibraryDto = Schemas["LibraryDto"];
 export type CreateLibraryRequest = Schemas["CreateLibraryRequest"];
+export type UpdateLibraryRequest = Schemas["UpdateLibraryRequest"];
+export type LibraryStatsDto = Schemas["LibraryStatsDto"];
+export type LibrarySourceAttachmentDto = Schemas["LibrarySourceAttachmentDto"];
+export type UpdateAppearanceRequest = Schemas["UpdateAppearanceRequest"];
 export type SourceDto = Schemas["SourceDto"];
 export type CreateSourceRequest = Schemas["CreateSourceRequest"];
 export type UpdateSourceRequest = Schemas["UpdateSourceRequest"];
@@ -565,6 +569,44 @@ export class PrismClient {
       "POST",
       `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/scan`
     );
+  }
+  /** Renames a library or sets its type, picture or color (`null` clears one). */
+  updateLibrary(libraryId: string, req: UpdateLibraryRequest): Promise<LibraryDto> {
+    return this.request("PATCH", `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}`, req);
+  }
+  /** Replaces the sources a library files from (in priority order). */
+  setLibrarySources(libraryId: string, sources: LibrarySourceAttachmentDto[]): Promise<void> {
+    return this.request("PUT", `/api/v1/admin/libraries/${encodeURIComponent(libraryId)}/sources`, { sources });
+  }
+  /** Every library's files, size, items by kind and pending count. */
+  libraryStats(): Promise<LibraryStatsDto[]> {
+    return this.request("GET", "/api/v1/admin/library-stats");
+  }
+  /** Sets another user's name, profile picture or color (`null` clears one). */
+  updateUserAppearance(userId: string, req: UpdateAppearanceRequest): Promise<UserDto> {
+    return this.request("PATCH", `/api/v1/admin/users/${encodeURIComponent(userId)}/appearance`, req);
+  }
+  /** The signed-in account's own name, profile picture or color. */
+  updateMe(req: UpdateAppearanceRequest): Promise<UserDto> {
+    return this.request("PATCH", "/api/v1/me", req);
+  }
+  /** Stores a picture (PNG, JPEG, WebP or GIF, up to 12 MB) for a library image or profile picture. */
+  async uploadImage(file: Blob): Promise<{ artifact_id: string }> {
+    const headers: Record<string, string> = { "Content-Type": file.type || "application/octet-stream" };
+    const token = this.config.getAccessToken?.();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await fetch(`${this.activeBaseUrl}/api/v1/images`, { method: "POST", headers, body: file });
+    if (!res.ok) {
+      let message = `Upload failed (${res.status})`;
+      try {
+        const err = (await res.json()) as { message?: string };
+        if (err.message) message = err.message;
+      } catch {
+        // not JSON
+      }
+      throw new PrismApiError(res.status, "image_upload_failed", message);
+    }
+    return (await res.json()) as { artifact_id: string };
   }
   /** Removes a library and everything filed in it; its sources and their files stay. */
   deleteLibrary(libraryId: string): Promise<RemovedResponse> {

@@ -75,7 +75,33 @@ pub struct UserDto {
     pub is_disabled: bool,
     pub max_bitrate_bps: Option<i64>,
     pub content_rating_limit: Option<String>,
+    /// Profile picture (an artifact uploaded through `POST /api/v1/images`).
+    #[serde(default)]
+    pub avatar_artifact_id: Option<Uuid>,
+    /// `#rrggbb`; tints the user's page. Without one the page takes the picture's color.
+    #[serde(default)]
+    pub color: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// A user's own name, profile picture and color (`PATCH /api/v1/me`, or an admin's
+/// `PATCH /api/v1/admin/users/{id}/appearance`). Absent fields stay; `null` clears.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UpdateAppearanceRequest {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<Uuid>, nullable)]
+    pub avatar_artifact_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub color: Option<Option<String>>,
+}
+
+/// A stored picture, ready to set as a library image or profile picture.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ImageUploadResponse {
+    pub artifact_id: Uuid,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -219,7 +245,58 @@ pub struct LibraryDto {
     pub default_upload_subpath: Option<String>,
     pub sources: Vec<LibrarySourceAttachmentDto>,
     pub user_access: Option<LibraryAccessLevel>,
+    /// The library's picture (an artifact uploaded through `POST /api/v1/images`).
+    #[serde(default)]
+    pub image_artifact_id: Option<Uuid>,
+    /// `#rrggbb`; tints the library's card and page. Without one they take the picture's color.
+    #[serde(default)]
+    pub color: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// Absent fields stay as they are; `null` clears the description, picture or color.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct UpdateLibraryRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<ContentType>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub description: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<Uuid>, nullable)]
+    pub image_artifact_id: Option<Option<Uuid>>,
+    #[serde(default, deserialize_with = "crate::double_option")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub color: Option<Option<String>>,
+}
+
+/// What one source holds for a library: its files (missing ones left out) and their size.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LibrarySourceStatsDto {
+    pub source_id: Uuid,
+    pub file_count: i64,
+    pub total_bytes: i64,
+}
+
+/// How many items of one kind a library holds.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ItemKindCountDto {
+    pub item_kind: ItemKind,
+    pub count: i64,
+}
+
+/// A library at a glance: its files and their size across its sources, its items by kind, and
+/// how many still wait in Pending.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct LibraryStatsDto {
+    pub library_id: Uuid,
+    pub file_count: i64,
+    pub total_bytes: i64,
+    pub pending_count: i64,
+    pub items: Vec<ItemKindCountDto>,
+    pub sources: Vec<LibrarySourceStatsDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

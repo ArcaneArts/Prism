@@ -370,6 +370,8 @@ pub enum ArtifactKind {
     Trickplay,
     TrickplayVtt,
     Waveform,
+    /// A picture someone uploaded: a library's image or a user's profile picture.
+    Picture,
 }
 
 impl ArtifactKind {
@@ -381,6 +383,7 @@ impl ArtifactKind {
             Self::Trickplay => "trickplay",
             Self::TrickplayVtt => "trickplay_vtt",
             Self::Waveform => "waveform",
+            Self::Picture => "picture",
         }
     }
 }

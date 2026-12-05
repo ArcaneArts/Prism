@@ -44,6 +44,13 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/auth/refresh", post(routes::info_auth::refresh))
         .route("/api/v1/auth/logout", post(routes::info_auth::logout))
         .route("/api/v1/auth/me", get(routes::info_auth::me))
+        .route("/api/v1/me", patch(routes::appearance::update_me))
+        .route(
+            "/api/v1/images",
+            post(routes::appearance::upload_image).layer(axum::extract::DefaultBodyLimit::max(
+                routes::appearance::MAX_IMAGE_BYTES + 1024,
+            )),
+        )
         // Client Catalog & Streaming
         .route("/api/v1/libraries", get(routes::catalog::list_libraries))
         .route(
@@ -370,7 +377,12 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route(
             "/api/v1/admin/libraries/{library_id}",
-            delete(routes::identification::delete_library),
+            patch(routes::appearance::update_library)
+                .delete(routes::identification::delete_library),
+        )
+        .route(
+            "/api/v1/admin/library-stats",
+            get(routes::appearance::library_stats),
         )
         .route(
             "/api/v1/admin/libraries/{library_id}/reidentify",
@@ -391,6 +403,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/admin/users/{user_id}",
             patch(routes::admin::update_user).delete(routes::admin::delete_user),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/appearance",
+            patch(routes::appearance::update_user_appearance),
         )
         .route(
             "/api/v1/admin/users/{user_id}/permissions",

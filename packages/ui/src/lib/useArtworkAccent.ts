@@ -107,6 +107,20 @@ export function extractAccentFromPixels(rgba: Uint8ClampedArray): Accent | null 
   return { color: toHex(r, g, b), on };
 }
 
+/**
+ * An accent from a chosen `#rrggbb` color (a library's or a user's), toned like artwork accents
+ * so it reads on dark glass; null when `hex` isn't a color.
+ */
+export function accentFromHex(hex: string | null | undefined): Accent | null {
+  const m = hex?.trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return null;
+  const n = parseInt(m[1]!, 16);
+  const [h, s, l] = rgbToHsl((n >> 16) & 255, (n >> 8) & 255, n & 255);
+  const [r, g, b] = hslToRgb(h, s < 0.08 ? s : Math.min(0.9, Math.max(0.45, s)), Math.min(0.66, Math.max(0.42, l)));
+  const on = relativeLuminance(r, g, b) > 0.34 ? "#09090b" : "#ffffff";
+  return { color: toHex(r, g, b), on };
+}
+
 export function useArtworkAccent(coverUrl: string | null): Accent | null {
   const [, refresh] = useState(0);
 

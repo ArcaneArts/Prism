@@ -1,19 +1,19 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronsUpDown, Lock, LogOut, Settings, Users } from "lucide-react";
-import type { ProfileDto } from "@prism/api-client";
+import type { ProfileDto, UserDto } from "@prism/api-client";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { queryKeys, useProfiles } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
+import { artUrl } from "../detail/parts";
 import { ManageProfilesDialog } from "./ManageProfilesDialog";
 import { ProfileAvatar, profileKind } from "./ProfileAvatar";
 import { UnlockDialog } from "./UnlockDialog";
 import { isRestricted, type UnlockTarget } from "./shared";
 
 interface ProfileSwitcherProps {
-  displayName: string;
-  username: string;
+  user: UserDto;
   /** Called after the active profile changed (the app resets its view). */
   onSwitched: () => void;
   onOpenSettings: () => void;
@@ -32,7 +32,9 @@ const OPEN = "aria-expanded:bg-[color-mix(in_oklab,var(--color-foreground)_10%,t
  * The account button. Its menu names who is browsing, switches to the main profile or a kids /
  * parental sub-profile (PIN / password gates), opens Settings, manages profiles, and signs out.
  */
-export function ProfileSwitcher({ displayName, username, onSwitched, onOpenSettings, onSignOut, variant = "row" }: ProfileSwitcherProps) {
+export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, variant = "row" }: ProfileSwitcherProps) {
+  const displayName = user.display_name;
+  const mainLook = { src: artUrl(user.avatar_artifact_id), color: user.color };
   const qc = useQueryClient();
   const profilesQuery = useProfiles();
   const [manage, setManage] = useState(false);
@@ -44,7 +46,9 @@ export function ProfileSwitcher({ displayName, username, onSwitched, onOpenSetti
   const activeId = profilesQuery.data?.active_profile_id ?? null;
   const active = profiles.find((p) => p.id === activeId) ?? null;
   const name = active?.name ?? displayName;
-  const kind = profileKind(active, `@${username}`);
+  const kind = profileKind(active, `@${user.username}`);
+  // The main profile wears the account's picture and color.
+  const look = active ? { kids: active.is_kids } : mainLook;
 
   const doSwitch = async (profile: ProfileDto | null, pin: string | null, password: string | null) => {
     setBusy(true);
@@ -96,7 +100,7 @@ export function ProfileSwitcher({ displayName, username, onSwitched, onOpenSetti
               variant === "row" ? "w-full gap-2.5 px-2 py-1.5" : "size-10 justify-center rounded-full",
             )}
           >
-            <ProfileAvatar name={name} kids={active?.is_kids} />
+            <ProfileAvatar name={name} {...look} />
             {variant === "row" && (
               <>
                 <span className="min-w-0 flex-1 leading-tight">
@@ -110,7 +114,7 @@ export function ProfileSwitcher({ displayName, username, onSwitched, onOpenSetti
         )}
       >
         <div className="flex items-center gap-3 px-3 pb-2 pt-2.5" data-testid="profile-menu-header">
-          <ProfileAvatar name={name} kids={active?.is_kids} size="lg" />
+          <ProfileAvatar name={name} {...look} size="lg" />
           <div className="min-w-0 leading-tight">
             <div className="truncate text-sm font-semibold">{name}</div>
             <div className="truncate text-xs text-muted-foreground">{active ? `${kind} · ${displayName}` : kind}</div>
@@ -123,7 +127,7 @@ export function ProfileSwitcher({ displayName, username, onSwitched, onOpenSetti
             <MenuLabel>Switch to</MenuLabel>
             {canSwitchToMain && (
               <MenuItem
-                leading={<ProfileAvatar name={displayName} size="sm" />}
+                leading={<ProfileAvatar name={displayName} {...mainLook} size="sm" />}
                 onSelect={() => choose(null)}
                 data-testid="profile-option-main"
               >

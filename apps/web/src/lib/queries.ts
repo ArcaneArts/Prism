@@ -67,6 +67,7 @@ export const queryKeys = {
     providers: () => ["admin-providers"] as const,
     relay: () => ["admin-relay"] as const,
     users: () => ["admin-users"] as const,
+    libraryStats: () => ["admin-library-stats"] as const,
     jobs: () => ["admin-jobs"] as const,
   },
 } as const;
@@ -410,6 +411,15 @@ export function useRelaySettings() {
   return useQuery({
     queryKey: queryKeys.admin.relay(),
     queryFn: () => prismClient.getRelaySettings(),
+  });
+}
+
+/** Every library's files, size, items by kind and pending count (admins). */
+export function useLibraryStats(pollMs: number | false = false) {
+  return useQuery({
+    queryKey: queryKeys.admin.libraryStats(),
+    queryFn: () => prismClient.libraryStats(),
+    refetchInterval: pollMs,
   });
 }
 

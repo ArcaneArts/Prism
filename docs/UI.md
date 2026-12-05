@@ -20,6 +20,17 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   until they have options), and Import (Pending above Upload; main profile only, so a kids or
   parental profile never sees it). Content comes in through sources and libraries; there's no
   separate Import mode.
+- Admin: Server (settings), Libraries and Users. Libraries is a grid of wide cards, one per
+  library: its picture over a blur of itself in the library's color, its size, item count and
+  pending count, what it holds by kind, and its storage with each location's size. A card opens
+  the library's page, where its storage is added (a folder, or an S3 bucket with its credentials
+  entered right there), scanned and removed; there's no separate Storage list. Storage that no
+  library files from any more (its library was removed) is listed under the grid. A user's row
+  opens their page.
+- Library and user pages are detail pages: the window takes the chosen color, else the
+  picture's, else the app's violet. Libraries and users each carry an optional picture and
+  color, set in `AppearanceDialog` (`POST /api/v1/images` stores the picture). Your own picture,
+  name and color are edited from Settings > General and show on the account button.
 - Shows, movies, podcasts, albums, artists, genres and audiobooks open as **detail pages**, not
   dialogs (see "Detail pages" below). The sidebar stays visible beside them.
 - Page actions go in the header, top-right, through `<PageActions>`. An action that needs input
@@ -84,7 +95,8 @@ features import from there, not from the files inside.
 | `features/read/readers/` | `BookReader` (picks EPUB or PDF), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
-| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `storage/` (`SourcesList` with the per-source "Download cloud files" switch and Remove, `SourceDialog`, `ConnectionsList` with the CORS dialog, `ConnectionDialog`); `libraries/` (`LibrariesList` with Scan, Rescan all (with progress) and Remove, `LibraryDialog`, `ReidentifyDialog`); `users/` (`UsersList`, `UserDialog`) |
+| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog` and `RelayDialog`, `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList`, `UserPage`, `UserDialog`) |
+| `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/settings/` | `SettingsTab` (General, the per-mode pages, and Import: `PendingSection` and `UploadSection` on one page) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |

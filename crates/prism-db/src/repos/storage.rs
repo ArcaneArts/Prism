@@ -46,6 +46,8 @@ pub struct LibraryRow {
     pub description: Option<String>,
     pub default_upload_source_id: Option<Uuid>,
     pub default_upload_subpath: Option<String>,
+    pub image_artifact_id: Option<Uuid>,
+    pub color: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -253,7 +255,7 @@ pub async fn create_library(
         r#"
         INSERT INTO libraries (id, name, content_type, description, default_upload_source_id, default_upload_subpath)
         VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING id, name, content_type, description, default_upload_source_id, default_upload_subpath, created_at
+        RETURNING id, name, content_type, description, default_upload_source_id, default_upload_subpath, image_artifact_id, color, created_at
         "#,
     )
     .bind(id)
@@ -265,6 +267,45 @@ pub async fn create_library(
     .fetch_one(pool)
     .await
     .map_err(|e| PrismError::Database(format!("create_library failed: {e}")))
+}
+
+/// Renames a library or changes its type, picture or color. `None` leaves a field as is;
+/// `Some(None)` clears the picture, color or description.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_library(
+    pool: &PgPool,
+    id: Uuid,
+    name: Option<&str>,
+    content_type: Option<ContentType>,
+    description: Option<Option<&str>>,
+    image_artifact_id: Option<Option<Uuid>>,
+    color: Option<Option<&str>>,
+) -> Result<LibraryRow> {
+    sqlx::query_as::<_, LibraryRow>(
+        r#"
+        UPDATE libraries
+        SET name = COALESCE($2, name),
+            content_type = COALESCE($3, content_type),
+            description = CASE WHEN $4 THEN $5 ELSE description END,
+            image_artifact_id = CASE WHEN $6 THEN $7 ELSE image_artifact_id END,
+            color = CASE WHEN $8 THEN $9 ELSE color END
+        WHERE id = $1
+        RETURNING id, name, content_type, description, default_upload_source_id, default_upload_subpath, image_artifact_id, color, created_at
+        "#,
+    )
+    .bind(id)
+    .bind(name)
+    .bind(content_type.map(|c| c.as_str()))
+    .bind(description.is_some())
+    .bind(description.flatten())
+    .bind(image_artifact_id.is_some())
+    .bind(image_artifact_id.flatten())
+    .bind(color.is_some())
+    .bind(color.flatten())
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("update_library failed: {e}")))?
+    .ok_or_else(|| PrismError::NotFound(format!("library {id} not found")))
 }
 
 #[derive(Debug, Clone)]
@@ -337,7 +378,7 @@ pub async fn list_library_sources(
 pub async fn list_libraries_for_source(pool: &PgPool, source_id: Uuid) -> Result<Vec<LibraryRow>> {
     sqlx::query_as::<_, LibraryRow>(
         r#"
-        SELECT l.id, l.name, l.content_type, l.description, l.default_upload_source_id, l.default_upload_subpath, l.created_at
+        SELECT l.id, l.name, l.content_type, l.description, l.default_upload_source_id, l.default_upload_subpath, l.image_artifact_id, l.color, l.created_at
         FROM libraries l
         JOIN library_sources ls ON ls.library_id = l.id
         WHERE ls.source_id = $1
@@ -353,7 +394,7 @@ pub async fn list_libraries_for_source(pool: &PgPool, source_id: Uuid) -> Result
 pub async fn list_all_libraries(pool: &PgPool) -> Result<Vec<LibraryRow>> {
     sqlx::query_as::<_, LibraryRow>(
         r#"
-        SELECT id, name, content_type, description, default_upload_source_id, default_upload_subpath, created_at
+        SELECT id, name, content_type, description, default_upload_source_id, default_upload_subpath, image_artifact_id, color, created_at
         FROM libraries
         ORDER BY created_at ASC
         "#,
@@ -361,4 +402,54 @@ pub async fn list_all_libraries(pool: &PgPool) -> Result<Vec<LibraryRow>> {
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("list_all_libraries failed: {e}")))
+}
+
+/// Files and bytes each library holds through each of its sources (missing files left out).
+#[derive(Debug, Clone, FromRow)]
+pub struct LibrarySourceStatsRow {
+    pub library_id: Uuid,
+    pub source_id: Uuid,
+    pub file_count: i64,
+    pub total_bytes: i64,
+}
+
+pub async fn library_source_stats(pool: &PgPool) -> Result<Vec<LibrarySourceStatsRow>> {
+    sqlx::query_as::<_, LibrarySourceStatsRow>(
+        r#"
+        SELECT ls.library_id, ls.source_id,
+               COUNT(so.id)::BIGINT AS file_count,
+               COALESCE(SUM(so.size_bytes), 0)::BIGINT AS total_bytes
+        FROM library_sources ls
+        LEFT JOIN source_objects so ON so.source_id = ls.source_id AND NOT so.is_missing
+        GROUP BY ls.library_id, ls.source_id, ls.priority
+        ORDER BY ls.library_id, ls.priority
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("library_source_stats failed: {e}")))
+}
+
+/// Items per library and kind: `count` filed into a tab, `pending` still waiting in Pending.
+#[derive(Debug, Clone, FromRow)]
+pub struct LibraryKindCountRow {
+    pub library_id: Uuid,
+    pub item_kind: String,
+    pub count: i64,
+    pub pending: i64,
+}
+
+pub async fn library_kind_counts(pool: &PgPool) -> Result<Vec<LibraryKindCountRow>> {
+    sqlx::query_as::<_, LibraryKindCountRow>(
+        r#"
+        SELECT library_id, item_kind,
+               COUNT(*) FILTER (WHERE client_tab <> 'pending')::BIGINT AS count,
+               COUNT(*) FILTER (WHERE client_tab = 'pending')::BIGINT AS pending
+        FROM media_items
+        GROUP BY library_id, item_kind
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("library_kind_counts failed: {e}")))
 }

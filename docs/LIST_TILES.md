@@ -286,7 +286,7 @@ use `Card` with `divide-y` as a list container. That is the pattern this doc rep
   - data attributes pass through
   - `ListAvatarButton` is labelled
 - `scripts/ui-shots.py` captures every section at phone and desktop sizes. Check `settings-import`,
-  `listen-music` and `admin-storage` when touching tiles; on the phone shots, actions should wrap
+  `listen-music` and `detail-library` when touching tiles; on the phone shots, actions should wrap
   under the text rather than squeeze it.
 - Row `data-testid`s used by the E2E suites (`pending-row-*`, `track-row-*`, `playlist-card-*`,
   `playlist-entry-*`) sit on `ListRow`. If you rename one, update `tests/e2e` in the same change.
