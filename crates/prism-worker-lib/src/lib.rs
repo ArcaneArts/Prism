@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod auth;
 pub mod cloud_files;
 pub mod collections;
+pub mod env_keys;
 pub mod error;
 pub mod fingerprinting;
 pub mod identifier;
@@ -449,6 +450,7 @@ impl PrismWorkerHandle {
     pub async fn start(config: WorkerRuntimeConfig, setup_token: Option<String>) -> Result<Self> {
         let bind_addr = config.bind_addr;
         let state = WorkerState::initialize(config, setup_token).await?;
+        env_keys::apply(&state, &env_keys::EnvKeys::from_env()).await?;
         let listener = TcpListener::bind(bind_addr)
             .await
             .map_err(|e| PrismError::Internal(format!("failed to bind {bind_addr}: {e}")))?;

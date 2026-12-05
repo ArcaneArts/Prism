@@ -21,6 +21,8 @@
 //
 // Options: `--release` builds the worker / desktop app in release mode.
 // Environment: PRISM_DATA_DIR, PRISM_BIND_ADDR and any other PRISM_* variable pass through.
+// A `.env` at the repo root (gitignored; see .env.example) is read first, for API keys like
+// PRISM_TMDB_API_KEY that the worker stores on every start. Variables already set in the shell win.
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -30,6 +32,8 @@ import { fileURLToPath } from "node:url";
 import { runMobile } from "./dev-mobile.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const envFile = path.join(root, ".env");
+if (existsSync(envFile)) process.loadEnvFile(envFile);
 const release = process.argv.includes("--release");
 const desktop = process.argv.includes("--desktop");
 const mobile = process.argv.find((a) => a.startsWith("--mobile="))?.slice("--mobile=".length) ?? null;

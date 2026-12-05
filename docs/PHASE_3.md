@@ -358,6 +358,9 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
   - The app runs the worker inside itself, on the same `.prism-dev/` data via `PRISM_WORKER_DATA_DIR`.
   - Its window shows the Vite dev server, so web edits hot-reload.
   - `PRISM_DESKTOP_TRAY=1` starts it in the tray only.
+- **API keys in `.env`:** both read a gitignored `.env` at the repo root (template: `.env.example`).
+  - On every start the worker stores `PRISM_TMDB_API_KEY` and `PRISM_ACOUSTID_API_KEY` as if they were saved in Settings, so a fresh data dir starts with them.
+  - A key that's blank or missing leaves the stored one alone. A new AcoustID key also turns AcoustID on.
 - **Tray menu** (a left or right click opens it):
   - Live status lines: the worker address and job counts, including jobs waiting for a cloud download and recent failures.
   - Open Prism, Worker Admin… and Pending Files…, which open the GUI on that tab through a `prism:navigate` window event.
