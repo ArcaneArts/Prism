@@ -191,6 +191,12 @@ export interface BarBlurProps {
   taper?: boolean;
   /** Defaults to {@link BAR_TINT}. */
   tint?: string;
+  /**
+   * How far the full blur continues past the bar's straight edge (a CSS length), over a bar
+   * pinned beside it that draws no blur of its own: the mini player's blur runs on under the
+   * phone tab bar, so the two read as one surface.
+   */
+  extend?: string;
   className?: string;
 }
 
@@ -199,7 +205,8 @@ export interface BarBlurProps {
  * one edge with the locked {@link EDGE_BLUR} values. Put it first inside a positioned bar (sticky
  * or fixed) that has no background, blur, filter, opacity or mask of its own.
  */
-export function BarBlur({ edge = "bottom", overhang = true, taper = true, tint = BAR_TINT, className }: BarBlurProps) {
+export function BarBlur({ edge = "bottom", overhang = true, taper = true, tint = BAR_TINT, extend, className }: BarBlurProps) {
+  const height = taper && overhang ? `calc(100% + ${EDGE_BLUR.fade})` : "100%";
   return (
     <ProgressiveBlur
       direction={edge === "bottom" ? "down" : "up"}
@@ -210,7 +217,11 @@ export function BarBlur({ edge = "bottom", overhang = true, taper = true, tint =
         edge === "bottom" ? "top-0" : "bottom-0",
         className,
       )}
-      style={{ height: taper && overhang ? `calc(100% + ${EDGE_BLUR.fade})` : "100%" }}
+      style={
+        extend
+          ? { height: `calc(${height} + ${extend})`, [edge === "bottom" ? "top" : "bottom"]: `calc(-1 * ${extend})` }
+          : { height }
+      }
     />
   );
 }

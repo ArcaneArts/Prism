@@ -88,6 +88,7 @@ export function App() {
   const wide = useMediaQuery("(min-width: 768px)");
   const queueLength = useAudioStore((s) => s.queue.length);
   const audioActive = useAudioStore((s) => s.queue[s.currentIndex] != null);
+  const playerExpanded = useAudioStore((s) => s.expanded);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -200,9 +201,11 @@ export function App() {
     <div className={cn("flex min-h-screen flex-col text-foreground md:pl-48 md:[--sidebar-w:12rem]", detail ? "bg-transparent" : "bg-background")}>
       {/*
         Transparent and above the page and the header: a detail page's hero art and the header's
-        blur both run on under it, so nothing draws a seam where the sidebar meets the content.
+        blur both run on under it, so nothing draws a seam where the sidebar meets the content. Also
+        above the mini player's edge blur (z-41), so its footer stays sharp, except while the player
+        is expanded and grows up over it.
       */}
-      {wide && <aside className="fixed left-0 top-0 z-40 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
+      {wide && <aside className={cn("fixed left-0 top-0 flex w-48 flex-col", playerExpanded ? "z-40" : "z-[41]")} style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
         <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />
         <div className="flex shrink-0 items-center px-3 py-2">{accountControls}</div>
       </aside>}
@@ -263,7 +266,7 @@ export function App() {
       </main>
       </PageActionsSlot.Provider>
 
-      {!wide && <BottomTabBar {...sectionNav} taper={!audioActive} tint={detail ? "transparent" : undefined} />}
+      {!wide && <BottomTabBar {...sectionNav} blur={!audioActive} tint={detail ? "transparent" : undefined} />}
 
       {activePlayback && (
         <VideoPlayerModal

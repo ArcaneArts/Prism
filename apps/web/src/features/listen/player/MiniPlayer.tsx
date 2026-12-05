@@ -18,7 +18,8 @@ export function MiniPlayer() {
   const expanded = useAudioStore((s) => s.expanded);
   const setExpanded = useAudioStore((s) => s.setExpanded);
   const contentBelow = useContentBelow();
-  // Over a detail page the window is already the artwork's color: the collapsed bar only blurs.
+  // Over a detail page the window is already the artwork's color: the bar (and the expanded
+  // player) only blurs.
   const onDetail = useDetailStore((s) => s.stack.length > 0);
   const item = engine.currentItem;
   const coverUrl = item?.posterArtifactId
@@ -44,8 +45,17 @@ export function MiniPlayer() {
         data-testid="mini-player"
         data-expanded={expanded ? "true" : "false"}
       >
-        {/* One progressive top edge blur matching the top bar; expanding shifts it upward smoothly. */}
-        <BarBlur edge="top" overhang={contentBelow || expanded} tint={onDetail && !expanded ? "transparent" : undefined} />
+        {/*
+          One progressive top edge blur matching the top bar; expanding shifts it upward smoothly. On
+          phones it runs on under the tab bar (which draws none while the player shows), so the bar
+          and the tabs are one blurred surface.
+        */}
+        <BarBlur
+          edge="top"
+          overhang={contentBelow || expanded}
+          tint={onDetail ? "transparent" : undefined}
+          extend="var(--prism-bottom-bar, 0px)"
+        />
         <div
           className="transition-[--accent,--accent-on] duration-500 ease-out"
           style={accentVars}

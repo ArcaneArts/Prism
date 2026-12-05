@@ -106,8 +106,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   `--detail-bg` (the accent mixed into the background; `html.prism-detail` in index.css): page,
   sidebar and the window edge, with no seam (the page scrollbar floats over it). The hero art runs under the sidebar
   (`--sidebar-w`), and sidebar fills are translucent so they sit on the color.
-- The header, the phone tab bar and the collapsed now-playing bar only blur over a detail page,
-  with no tint, at rest and scrolled: the background already matches the artwork and the theme.
+- The header, the phone tab bar and the now-playing bar (collapsed or expanded) only blur over a
+  detail page, with no tint, at rest and scrolled: the background already matches the artwork and
+  the theme.
 - `DetailHero` has two forms. With a wide still (movies, shows): the still is full-bleed behind
   the header, and a `ProgressiveBlur` with the accent tint tapers in from the text side (left on
   wide screens, bottom on phones). Without one (albums, artists, podcasts, genres, audiobooks): the
@@ -236,6 +237,12 @@ fading in opacity. Every blurred bar uses `BarBlur`; any other blur that meets s
 (text over full-bleed card art, for example) uses `ProgressiveBlur`. The defaults are locked in
 `EDGE_BLUR` / `BAR_TINT`. How it works, when to use it, and the values:
 [docs/EDGE_BLUR.md](EDGE_BLUR.md).
+
+While something plays on a phone, the mini player's blur runs on under the tab bar
+(`BarBlur` `extend`), and the tab bar draws none of its own, so the two read as one blurred
+surface collapsed and expanded. The tab bar sits above that blur (z-41) so its icons stay sharp;
+on wide screens the sidebar does the same (z-41) except while the player is expanded over it.
+The seek line has no track: a rounded accent line with a soft blurred glow.
 
 On wide screens the sidebar is transparent and sits above the header (z-40), and the header's
 `BarBlur` runs on under it (`md:-left-[var(--sidebar-w)]`). Content scrolling under the header

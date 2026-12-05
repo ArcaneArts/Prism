@@ -31,7 +31,7 @@ export function Transport({ variant }: { variant: "bar" | "sheet" }) {
       >
         {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
       </Button>
-      <IconButton icon={SkipForward} label="Next" size={size} onClick={next} />
+      <IconButton icon={SkipForward} label="Next" size={size} className={bar ? "max-sm:h-9 max-sm:w-9" : undefined} onClick={next} />
       <IconButton icon={RotateCw} label="Forward 30s" size={size} className={wideOnly} onClick={() => requestSeekMs(positionMs + 30_000)} />
       <IconButton icon={Repeat} label={`Repeat: ${repeat}`} size={size} active={repeat !== "off"} className={wideOnly} onClick={cycleRepeat} />
     </div>

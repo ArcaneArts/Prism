@@ -85,19 +85,20 @@ export function DesktopSidebar({ modes, mode, active, onMode, onSelect, badges }
 
 /**
  * Phones: the current mode's sections as a bottom tab bar. Its material is a {@link BarBlur} that
- * tapers above the bar while content is under it. `taper={false}` makes it a full blur with no
- * taper, for when another bar (the mini player) sits directly on top and carries the taper instead.
- * `tint` overrides the bar's tint: "transparent" over a detail page, whose color is already the window's.
+ * tapers above the bar while content is under it. `blur={false}` while the mini player shows: its
+ * blur runs on under the tabs instead (one surface), and the tabs sit above it (z-41) so it never
+ * blurs their icons. `tint` overrides the bar's tint: "transparent" over a detail page, whose color
+ * is already the window's.
  */
-export function BottomTabBar({ mode, active, onSelect, badges, taper = true, tint }: SectionNavProps & { taper?: boolean; tint?: string }) {
+export function BottomTabBar({ mode, active, onSelect, badges, blur = true, tint }: SectionNavProps & { blur?: boolean; tint?: string }) {
   const contentBelow = useContentBelow();
   return (
     <nav
-      className="fixed inset-x-0 bottom-0 z-40 pb-[env(safe-area-inset-bottom)]"
+      className="fixed inset-x-0 bottom-0 z-[41] pb-[env(safe-area-inset-bottom)]"
       aria-label={`${mode.label} sections`}
       data-testid="bottom-tab-bar"
     >
-      <BarBlur edge="top" taper={taper} overhang={contentBelow} tint={tint} />
+      {blur && <BarBlur edge="top" overhang={contentBelow} tint={tint} />}
       <div className="grid h-14" style={{ gridTemplateColumns: `repeat(${mode.sections.length}, minmax(0, 1fr))` }}>
         {mode.sections.map((s) => {
           const Icon = s.icon;
