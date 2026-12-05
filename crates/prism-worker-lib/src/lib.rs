@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod analysis;
 pub mod auth;
 pub mod cloud_files;
@@ -423,6 +424,10 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route("/api/v1/admin/jobs", get(routes::admin::list_jobs))
         .route(
+            "/api/v1/admin/activity",
+            get(routes::activity::get_activity),
+        )
+        .route(
             "/api/v1/admin/system/hwaccel",
             get(routes::playback::get_hwaccel_info),
         )
@@ -444,6 +449,7 @@ pub struct PrismWorkerHandle {
     job_task: tokio::task::JoinHandle<()>,
     relay_task: tokio::task::JoinHandle<()>,
     watch_party_task: tokio::task::JoinHandle<()>,
+    activity_task: tokio::task::JoinHandle<()>,
 }
 
 impl PrismWorkerHandle {
@@ -467,6 +473,7 @@ impl PrismWorkerHandle {
         let relay_task = relay_client::spawn_relay_publisher(state.clone(), relay_shutdown_rx);
         let watch_party_task =
             watch_party::WatchPartyHub::spawn_ticker(state.clone(), watch_party_shutdown_rx);
+        let activity_task = activity::spawn_notifier(state.clone(), shutdown_tx.subscribe());
         let router = build_router(state.clone());
 
         let server_task = tokio::spawn(async move {
@@ -492,6 +499,7 @@ impl PrismWorkerHandle {
             job_task,
             relay_task,
             watch_party_task,
+            activity_task,
         })
     }
 
@@ -501,6 +509,7 @@ impl PrismWorkerHandle {
         let _ = self.job_task.await;
         let _ = self.relay_task.await;
         let _ = self.watch_party_task.await;
+        let _ = self.activity_task.await;
         self.state.transcoder.shutdown_all().await;
         self.state.db.shutdown().await;
     }

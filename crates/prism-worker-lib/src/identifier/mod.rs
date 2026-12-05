@@ -131,6 +131,7 @@ async fn probe_and_identify_inner(
         item_id: None,
         state: ProcessingState::Probing,
     });
+    crate::activity::step(Some("Reading tags and streams"));
 
     let driver = state.resolve_source_driver(&source).await?;
     let rel_path = RelPath::parse(&obj.relative_path)?;
@@ -189,6 +190,7 @@ async fn probe_and_identify_inner(
     };
 
     let hashes_json = serde_json::json!({ "opensubtitles": os_hash });
+    crate::activity::step(Some("Matching"));
     catalog_repo::update_source_object_processing(
         state.db.pool(),
         obj.id,

@@ -182,7 +182,9 @@ pub async fn ensure_local(path: &Path) -> Result<CloudLease> {
     info!(file = %path.display(), "downloading cloud-only file for analysis");
     // Created first so a failed or cancelled download is also cleaned up.
     let lease = CloudLease::first(path);
+    crate::activity::step(Some("Downloading from the cloud"));
     cloud::download(path, download_timeout(path)).await?;
+    crate::activity::step(None);
     Ok(lease)
 }
 

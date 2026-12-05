@@ -19,6 +19,242 @@
           "read_write"
         ]
       },
+      "ActivityDto": {
+        "type": "object",
+        "required": [
+          "summary",
+          "jobs",
+          "more_queued",
+          "recent"
+        ],
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityJobDto"
+            },
+            "description": "Running and waiting jobs first, then the head of the queue."
+          },
+          "more_queued": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queued jobs not listed in `jobs`."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityJobDto"
+            },
+            "description": "Jobs that finished in the last few minutes and failures from the last hour, newest first."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ActivitySummaryDto"
+          }
+        }
+      },
+      "ActivityJobDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "job_type",
+          "label",
+          "state",
+          "attempts",
+          "created_at",
+          "run_after"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_type": {
+            "$ref": "#/components/schemas/JobType"
+          },
+          "label": {
+            "type": "string",
+            "description": "The job in plain words: \"Identifying\", \"Measuring loudness\"."
+          },
+          "progress_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "0–100 for jobs that report progress."
+          },
+          "run_after": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When a queued job may start (a retry or a debounced job)."
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ActivityState"
+          },
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What a running job is doing right now: \"Downloading from the cloud\", \"Fetching artwork\"."
+          },
+          "target": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ActivityTargetDto"
+              }
+            ]
+          },
+          "wait_detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Names what it waits on, when known (\"MusicBrainz\")."
+          },
+          "waiting_on": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WaitReason"
+              }
+            ]
+          }
+        }
+      },
+      "ActivityState": {
+        "type": "string",
+        "description": "Where a job stands, as the activity list shows it.",
+        "enum": [
+          "running",
+          "queued",
+          "waiting",
+          "done",
+          "failed"
+        ]
+      },
+      "ActivitySummaryDto": {
+        "type": "object",
+        "required": [
+          "running",
+          "queued",
+          "waiting",
+          "failed",
+          "paused"
+        ],
+        "properties": {
+          "failed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Failed in the last hour."
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ActivityTargetDto": {
+        "type": "object",
+        "description": "The file, item, storage or library a job works on.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "artwork_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "More context: the folder a file is in, or the album / show an item belongs to."
+          },
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "item_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemKind"
+              }
+            ]
+          },
+          "library_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "library_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "The file name, item title, storage or library name."
+          }
+        }
+      },
       "AddPlaylistItemsRequest": {
         "type": "object",
         "required": [
@@ -4112,6 +4348,21 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "The background job queue changed (sent at most a few times a second): refetch the activity.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "jobs_changed"
+                ]
+              }
+            }
           }
         ]
       },
@@ -5195,6 +5446,19 @@
             "format": "uuid"
           }
         }
+      },
+      "WaitReason": {
+        "type": "string",
+        "description": "What a waiting job is waiting on.",
+        "enum": [
+          "cloud_download",
+          "provider",
+          "same_file",
+          "library_rescan",
+          "other_jobs",
+          "retry",
+          "paused"
+        ]
       },
       "WatchHomeResponse": {
         "type": "object",

@@ -33,6 +33,7 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
         .ok_or_else(|| PrismError::NotFound(format!("source {source_id} not found")))?;
 
     let driver = state.resolve_source_driver(&source).await?;
+    crate::activity::step(Some("Listing files"));
     let objects = match driver {
         ResolvedDriver::Local(d) => d.list_prefix(&RelPath::root()).await?,
         ResolvedDriver::S3(d) => d.list_prefix(&RelPath::root()).await?,
@@ -41,7 +42,11 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
     let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
     let mut newly_discovered = 0u64;
 
-    for obj in &objects {
+    let total = objects.len();
+    for (n, obj) in objects.iter().enumerate() {
+        if n % 50 == 0 {
+            crate::activity::step(Some(&format!("Checking {} of {total} files", n + 1)));
+        }
         let rel_str = obj.relative_path.as_str();
         let filename = obj.relative_path.file_name().unwrap_or(rel_str).to_string();
         let detected_kind = obj

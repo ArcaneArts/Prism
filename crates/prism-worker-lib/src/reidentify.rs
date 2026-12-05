@@ -45,6 +45,7 @@ pub async fn run_job(state: &WorkerState, job_id: Uuid, library_id: Uuid) -> Res
             warn!(%source_object_id, error = %e, "re-identifying a file failed");
         }
         jobs_repo::set_job_progress(pool, job_id, 100.0 * (done + 1) as f32 / total).await?;
+        crate::activity::touch();
     }
     let removed = remove_empty_albums(state, library_id).await?;
     info!(%library_id, files = objects.len(), failed, empty_albums_removed = removed, "library re-identified");

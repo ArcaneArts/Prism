@@ -1,5 +1,6 @@
 use utoipa::OpenApi;
 
+use crate::activity::*;
 use crate::dto::*;
 use crate::events::ServerEvent;
 use crate::music::*;
@@ -83,6 +84,12 @@ use crate::watch_party::*;
         ProviderSettingsDto,
         RelaySettingsDto,
         JobDto,
+        ActivityState,
+        WaitReason,
+        ActivityTargetDto,
+        ActivityJobDto,
+        ActivitySummaryDto,
+        ActivityDto,
         ServerEvent,
         prism_core::ContentType,
         prism_core::ClientTab,

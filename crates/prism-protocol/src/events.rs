@@ -60,6 +60,8 @@ pub enum ServerEvent {
     MarkersUpdated {
         item_id: Uuid,
     },
+    /// The background job queue changed (sent at most a few times a second): refetch the activity.
+    JobsChanged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

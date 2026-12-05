@@ -9,6 +9,85 @@ export interface components {
     schemas: {
         /** @enum {string} */
         AccessMode: "read_only" | "read_write";
+        ActivityDto: {
+            /** @description Running and waiting jobs first, then the head of the queue. */
+            jobs: components["schemas"]["ActivityJobDto"][];
+            /**
+             * Format: int64
+             * @description Queued jobs not listed in `jobs`.
+             */
+            more_queued: number;
+            /** @description Jobs that finished in the last few minutes and failures from the last hour, newest first. */
+            recent: components["schemas"]["ActivityJobDto"][];
+            summary: components["schemas"]["ActivitySummaryDto"];
+        };
+        ActivityJobDto: {
+            /** Format: int32 */
+            attempts: number;
+            /** Format: date-time */
+            created_at: string;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            job_type: components["schemas"]["JobType"];
+            /** @description The job in plain words: "Identifying", "Measuring loudness". */
+            label: string;
+            /**
+             * Format: float
+             * @description 0–100 for jobs that report progress.
+             */
+            progress_pct?: number | null;
+            /**
+             * Format: date-time
+             * @description When a queued job may start (a retry or a debounced job).
+             */
+            run_after: string;
+            /** Format: date-time */
+            started_at?: string | null;
+            state: components["schemas"]["ActivityState"];
+            /** @description What a running job is doing right now: "Downloading from the cloud", "Fetching artwork". */
+            step?: string | null;
+            target?: null | components["schemas"]["ActivityTargetDto"];
+            /** @description Names what it waits on, when known ("MusicBrainz"). */
+            wait_detail?: string | null;
+            waiting_on?: null | components["schemas"]["WaitReason"];
+        };
+        /**
+         * @description Where a job stands, as the activity list shows it.
+         * @enum {string}
+         */
+        ActivityState: "running" | "queued" | "waiting" | "done" | "failed";
+        ActivitySummaryDto: {
+            /**
+             * Format: int64
+             * @description Failed in the last hour.
+             */
+            failed: number;
+            paused: boolean;
+            /** Format: int64 */
+            queued: number;
+            /** Format: int64 */
+            running: number;
+            /** Format: int64 */
+            waiting: number;
+        };
+        /** @description The file, item, storage or library a job works on. */
+        ActivityTargetDto: {
+            /** Format: uuid */
+            artwork_artifact_id?: string | null;
+            /** @description More context: the folder a file is in, or the album / show an item belongs to. */
+            detail?: string | null;
+            /** Format: uuid */
+            item_id?: string | null;
+            item_kind?: null | components["schemas"]["ItemKind"];
+            /** Format: uuid */
+            library_id?: string | null;
+            library_name?: string | null;
+            /** @description The file name, item title, storage or library name. */
+            name: string;
+        };
         AddPlaylistItemsRequest: {
             item_ids: string[];
         };
@@ -1106,6 +1185,9 @@ export interface components {
             item_id: string;
             /** @enum {string} */
             type: "markers_updated";
+        } | {
+            /** @enum {string} */
+            type: "jobs_changed";
         };
         ServerInfoResponse: {
             display_name: string;
@@ -1385,6 +1467,11 @@ export interface components {
             /** Format: uuid */
             library_id: string;
         };
+        /**
+         * @description What a waiting job is waiting on.
+         * @enum {string}
+         */
+        WaitReason: "cloud_download" | "provider" | "same_file" | "library_rescan" | "other_jobs" | "retry" | "paused";
         WatchHomeResponse: {
             /** @description Collections / box sets with at least one title visible to the caller. */
             collections?: components["schemas"]["CollectionDto"][];

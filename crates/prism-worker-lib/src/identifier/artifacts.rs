@@ -27,6 +27,7 @@ pub(crate) async fn cache_remote_artwork(
     if let Some(id) = existing {
         return Ok(id);
     }
+    crate::activity::step(Some("Fetching artwork"));
 
     let (bytes, mime) = prism_media::web::download_image(&prism_media::web::client(), url).await?;
     let ext = if mime.contains("png") {

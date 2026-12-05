@@ -85,26 +85,36 @@ async fn run_lane(
         }
         match jobs_repo::claim_next_job_in_lane(state.db.pool(), lane).await {
             Ok(Some(job)) => {
+                let activity = state.activity.clone();
+                activity.begin(job.id);
                 // Online lookups only touch the database row of one item; they skip the gate.
                 let _permit = if lane == JobLane::Online {
                     None
                 } else {
-                    Some(
-                        gate.enter(&job.job_type, payload_uuid(&job, "source_object_id"))
-                            .await,
-                    )
+                    let permit = gate
+                        .enter_reporting(
+                            &job.job_type,
+                            payload_uuid(&job, "source_object_id"),
+                            |reason| activity.set_waiting(job.id, reason, None),
+                        )
+                        .await;
+                    activity.clear_waiting(job.id);
+                    Some(permit)
                 };
+                let run =
+                    crate::activity::scope(activity.clone(), job.id, execute_job(&state, &job));
                 let result = if lane == JobLane::Cloud {
                     // A download can take minutes: shutdown interrupts it and requeues the job.
-                    let run = crate::cloud_files::on_cloud_lane(execute_job(&state, &job));
+                    let run = crate::cloud_files::on_cloud_lane(run);
                     tokio::select! {
                         r = run => Some(r),
                         _ = wait_for_shutdown(&mut shutdown_rx) => None,
                     }
                 } else {
-                    Some(execute_job(&state, &job).await)
+                    Some(run.await)
                 };
                 finish_job(&state, &job, result).await;
+                activity.end(job.id);
             }
             Ok(None) => {
                 tokio::select! {
@@ -228,9 +238,12 @@ pub(crate) async fn run_queued_jobs_for_object(state: &WorkerState, source_objec
         }
     };
     for job in claimed {
+        state.activity.begin(job.id);
         // Boxed: the probe job that calls this is itself an `execute_job` future.
-        let result = Box::pin(execute_job(state, &job)).await;
+        let run = crate::activity::scope(state.activity.clone(), job.id, execute_job(state, &job));
+        let result = Box::pin(run).await;
         finish_job(state, &job, Some(result)).await;
+        state.activity.end(job.id);
     }
 }
 

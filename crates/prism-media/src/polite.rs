@@ -30,17 +30,49 @@ pub fn gap_for(service: &str) -> Duration {
     }
 }
 
+/// Told when a request to a service has to wait (`true`, with the service) and when it goes ahead
+/// (`false`). It runs on the waiting task, so it can tell which job is waiting.
+pub type WaitObserver = fn(&'static str, bool);
+
+static WAIT_OBSERVER: OnceLock<WaitObserver> = OnceLock::new();
+
+/// Installs the process-wide [`WaitObserver`] (the first call wins).
+pub fn set_wait_observer(observer: WaitObserver) {
+    let _ = WAIT_OBSERVER.set(observer);
+}
+
+fn observe(service: &'static str, waiting: bool) {
+    if let Some(observer) = WAIT_OBSERVER.get() {
+        observer(service, waiting);
+    }
+}
+
 /// Waits until a request to `service` is allowed, then books the slot. Callers take turns in
 /// arrival order because the lock is held while waiting.
 pub async fn wait_turn(service: &'static str) {
-    let mut last = last_request().lock().await;
+    let mut waited = false;
+    let mut last = match last_request().try_lock() {
+        Ok(last) => last,
+        Err(_) => {
+            observe(service, true);
+            waited = true;
+            last_request().lock().await
+        }
+    };
     if let Some(prev) = last.get(service) {
         let ready = *prev + gap_for(service);
         if ready > Instant::now() {
+            if !waited {
+                observe(service, true);
+                waited = true;
+            }
             tokio::time::sleep_until(ready).await;
         }
     }
     last.insert(service, Instant::now());
+    if waited {
+        observe(service, false);
+    }
 }
 
 /// Retries after a 503 / 429 before giving up.
@@ -75,7 +107,9 @@ pub async fn get(
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
+        observe(service, true);
         tokio::time::sleep(backoff(attempt, retry_after.as_deref())).await;
+        observe(service, false);
         attempt += 1;
     }
 }

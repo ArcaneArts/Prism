@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use prism_core::{PrismError, Result};
+use prism_protocol::WaitReason;
 use sqlx::{Postgres, Transaction};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock};
 use uuid::Uuid;
@@ -59,20 +60,51 @@ impl JobGate {
         job_type: &str,
         source_object_id: Option<Uuid>,
     ) -> JobPermit {
+        self.enter_reporting(job_type, source_object_id, |_| {})
+            .await
+    }
+
+    /// [`Self::enter`], calling `on_wait` with the reason before it has to wait.
+    pub async fn enter_reporting(
+        self: &Arc<Self>,
+        job_type: &str,
+        source_object_id: Option<Uuid>,
+        mut on_wait: impl FnMut(WaitReason),
+    ) -> JobPermit {
         if EXCLUSIVE_JOBS.contains(&job_type) {
-            return JobPermit::Exclusive(self.queue.clone().write_owned().await);
+            let guard = match self.queue.clone().try_write_owned() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    on_wait(WaitReason::OtherJobs);
+                    self.queue.clone().write_owned().await
+                }
+            };
+            return JobPermit::Exclusive(guard);
         }
-        let shared = self.queue.clone().read_owned().await;
+        let shared = match self.queue.clone().try_read_owned() {
+            Ok(guard) => guard,
+            Err(_) => {
+                on_wait(WaitReason::LibraryRescan);
+                self.queue.clone().read_owned().await
+            }
+        };
         let object = match source_object_id {
             Some(id) => {
                 let lock = {
                     let mut map = self.objects.lock().unwrap_or_else(|e| e.into_inner());
                     map.entry(id).or_default().clone()
                 };
+                let guard = match lock.clone().try_lock_owned() {
+                    Ok(guard) => guard,
+                    Err(_) => {
+                        on_wait(WaitReason::SameFile);
+                        lock.lock_owned().await
+                    }
+                };
                 Some(ObjectPermit {
                     gate: self.clone(),
                     id,
-                    _guard: Some(lock.lock_owned().await),
+                    _guard: Some(guard),
                 })
             }
             None => None,
@@ -155,6 +187,41 @@ mod tests {
         .await;
         assert!(b.is_ok(), "different files run side by side");
         drop((a, b));
+    }
+
+    #[tokio::test]
+    async fn a_job_that_has_to_wait_says_why() {
+        let gate = JobGate::new();
+        let file = Uuid::now_v7();
+        let mut reasons = Vec::new();
+        let first = gate
+            .enter_reporting("probe_object", Some(file), |r| reasons.push(r))
+            .await;
+        assert!(reasons.is_empty(), "a free gate doesn't wait");
+        let g = gate.clone();
+        let second = tokio::spawn(async move {
+            let mut reasons = Vec::new();
+            let _p = g
+                .enter_reporting("analyze_loudness", Some(file), |r| reasons.push(r))
+                .await;
+            reasons
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(first);
+        assert_eq!(second.await.unwrap(), vec![WaitReason::SameFile]);
+
+        let running = gate.enter("scan_source", None).await;
+        let g = gate.clone();
+        let rescan = tokio::spawn(async move {
+            let mut reasons = Vec::new();
+            let _p = g
+                .enter_reporting("reidentify_library", None, |r| reasons.push(r))
+                .await;
+            reasons
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(running);
+        assert_eq!(rescan.await.unwrap(), vec![WaitReason::OtherJobs]);
     }
 
     #[tokio::test]
