@@ -2,14 +2,14 @@ import * as React from "react";
 import { cn } from "../lib/utils";
 
 export function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("prism-shimmer rounded-md bg-zinc-800/60", className)} aria-hidden {...props} />;
+  return <div className={cn("prism-shimmer rounded-md bg-accent/60", className)} aria-hidden {...props} />;
 }
 
 /** Thin progress bar in the accent color. `value` is 0..1. */
 export function ProgressBar({ value, className, ...props }: { value: number } & React.HTMLAttributes<HTMLDivElement>) {
   const pct = Math.max(0, Math.min(100, value * 100));
   return (
-    <div className={cn("h-1 overflow-hidden rounded-full bg-zinc-800", className)} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} {...props}>
+    <div className={cn("h-1 overflow-hidden rounded-full bg-accent", className)} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} {...props}>
       <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${pct}%` }} />
     </div>
   );

@@ -123,7 +123,7 @@ function AnnotationTile({
   const loc = locationLabel(a.locator);
   return (
     <li
-      className="space-y-1.5 rounded-lg px-3 py-2.5 text-sm transition-colors hover:bg-white/[0.04]"
+      className="space-y-1.5 rounded-lg px-3 py-2.5 text-sm transition-colors hover:bg-wash/[0.04]"
       data-testid={`annotation-${a.id}`}
       data-kind={a.kind}
       data-note={a.note_markdown ?? ""}

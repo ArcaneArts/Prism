@@ -73,7 +73,7 @@ export function UploadSection() {
 
       {q.blocked.length > 0 && (
         <div
-          className="flex items-start gap-3 rounded-lg bg-amber-950/40 p-4 text-sm text-amber-200"
+          className="flex items-start gap-3 rounded-lg bg-warn-box p-4 text-sm text-warn"
           data-testid="unidentified-warning-banner"
         >
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
@@ -81,7 +81,7 @@ export function UploadSection() {
             <div className="font-semibold">
               {q.blocked.length} unidentified file{q.blocked.length === 1 ? "" : "s"} won't upload
             </div>
-            <p className="mt-0.5 text-xs text-amber-300/80">Identify them, or tick "Upload anyway".</p>
+            <p className="mt-0.5 text-xs text-warn/80">Identify them, or tick "Upload anyway".</p>
           </div>
         </div>
       )}

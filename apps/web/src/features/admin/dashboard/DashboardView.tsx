@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Disc3, Film, HardDrive, MonitorPlay, Square, Tv, type LucideIcon } from "lucide-react";
 import type { DashboardPlayDto, DashboardRange, NowPlayingDto, TopTitleDto, UsageShareDto } from "@prism/api-client";
-import { Badge, EmptyState, IconButton, List, ListRow, ProgressBar, SectionHeader, Skeleton, cn, errorText, toast } from "@prism/ui";
+import { Badge, EmptyState, Segmented, IconButton, List, ListRow, ProgressBar, SectionHeader, Skeleton, cn, errorText, toast } from "@prism/ui";
 import { openTitle, openUser } from "../../../lib/detailStore";
 import { formatBytes } from "../../../lib/format";
 import { queryKeys, useDashboard, useLibraries, useLibraryStats, useNowPlaying } from "../../../lib/queries";
@@ -50,23 +50,7 @@ export function DashboardView() {
         <SectionHeader
           title="Usage"
           action={
-            <div className="flex rounded-full bg-[color-mix(in_oklab,var(--color-foreground)_8%,transparent)] p-0.5" role="group" aria-label="Range">
-              {RANGES.map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  aria-pressed={range === r.id}
-                  onClick={() => setRange(r.id)}
-                  data-testid={`dashboard-range-${r.id}`}
-                  className={cn(
-                    "h-7 rounded-full px-3 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    range === r.id ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
+            <Segmented options={RANGES.map((r) => ({ value: r.id, label: r.label, testid: `dashboard-range-${r.id}` }))} value={range} onChange={setRange} />
           }
         />
         {!d ? (

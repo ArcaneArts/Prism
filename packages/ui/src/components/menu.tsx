@@ -117,7 +117,7 @@ export function Menu({ trigger, children, align = "start", width = 224, classNam
                 ...(pos.up ? { bottom: window.innerHeight - pos.top } : { top: pos.top }),
               }}
               className={cn(
-                "prism-pop-in z-[70] max-h-[60vh] overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-950/95 p-1 shadow-2xl backdrop-blur-md",
+                "prism-pop-in z-[70] max-h-[60vh] overflow-y-auto rounded-xl border border-border bg-popover/95 p-1 shadow-2xl backdrop-blur-md",
                 className,
               )}
               data-testid={rest["data-testid"]}
@@ -154,9 +154,9 @@ export function MenuItem({ icon: Icon, iconColor, leading, selected, keepOpen, o
       aria-checked={selected}
       className={cn(
         "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm outline-none transition-colors",
-        "hover:bg-zinc-800/80 focus-visible:bg-zinc-800/80 disabled:opacity-50",
+        "hover:bg-accent/80 focus-visible:bg-accent/80 disabled:opacity-50",
         selected && "text-tint-300",
-        tone === "danger" && "text-red-300",
+        tone === "danger" && "text-danger",
         className,
       )}
       onClick={(e) => {
@@ -179,5 +179,5 @@ export function MenuLabel({ children }: { children: React.ReactNode }) {
 }
 
 export function MenuSeparator() {
-  return <div className="my-1 h-px bg-zinc-800" role="separator" />;
+  return <div className="my-1 h-px bg-border" role="separator" />;
 }

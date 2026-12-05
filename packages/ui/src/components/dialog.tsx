@@ -90,7 +90,7 @@ export function Dialog({
       <div className={cn("max-h-[70vh] space-y-4 overflow-y-auto px-5 py-4", bodyClassName)}>{children}</div>
       {error && (
         <p
-          className="mx-5 mb-3 rounded-md border border-red-900/60 bg-red-950/40 px-3 py-2 text-xs text-red-200"
+          className="mx-5 mb-3 rounded-md border border-danger-edge bg-danger-box px-3 py-2 text-xs text-danger"
           role="alert"
           data-testid={errorTestId ?? "dialog-error"}
         >

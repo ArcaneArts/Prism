@@ -134,7 +134,7 @@ function Cover({
   return (
     <div
       className={cn(
-        "relative shrink-0 overflow-hidden bg-zinc-900 shadow-2xl shadow-black/50 ring-1 ring-white/10 prism-rise-in",
+        "relative shrink-0 overflow-hidden bg-muted shadow-2xl shadow-black/50 ring-1 ring-wash/10 prism-rise-in",
         shape === "poster" ? "aspect-[2/3] w-40 md:w-56" : "aspect-square w-48 md:w-64",
         shape === "circle" ? "rounded-full" : "rounded-2xl",
       )}
@@ -205,9 +205,9 @@ export function RatingChip({ children }: { children: ReactNode }) {
 export function HeroSkeleton() {
   return (
     <div style={{ marginTop: `calc(-1 * ${UNDER_HEADER})`, paddingTop: `calc(${UNDER_HEADER} + 6rem)` }} className="space-y-4 px-4 md:px-10" data-testid="detail-loading">
-      <div className="h-4 w-24 animate-pulse rounded bg-white/10" />
-      <div className="h-12 w-2/3 max-w-md animate-pulse rounded bg-white/10" />
-      <div className="h-4 w-1/2 max-w-sm animate-pulse rounded bg-white/10" />
+      <div className="h-4 w-24 animate-pulse rounded bg-wash/10" />
+      <div className="h-12 w-2/3 max-w-md animate-pulse rounded bg-wash/10" />
+      <div className="h-4 w-1/2 max-w-sm animate-pulse rounded bg-wash/10" />
     </div>
   );
 }

@@ -23,7 +23,7 @@ export function AuthScreen() {
       data-testid="auth-screen"
     >
       <AmbientWaves opacity={0.55} speed={0.3} scale={narrow ? 3.2 : 2.2} rotation={narrow ? 90 : 0} />
-      <Card className="relative w-full max-w-sm space-y-6 border-white/[0.06] bg-card/75 p-6 shadow-2xl backdrop-blur-xl">
+      <Card className="relative w-full max-w-sm space-y-6 border-wash/[0.06] bg-card/75 p-6 shadow-2xl backdrop-blur-xl">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold tracking-tight">{firstRun ? "Set up Prism" : "Sign in"}</h1>
           {info.data && <p className="text-sm text-muted-foreground">{firstRun ? "Create the owner account" : info.data.display_name}</p>}

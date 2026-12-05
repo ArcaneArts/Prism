@@ -50,8 +50,8 @@ export function ProfileAvatar({
   }
   const hue = hueFor(name);
   const style = color
-    ? { background: `color-mix(in oklab, ${color} 55%, #09090b)`, color: `color-mix(in oklab, ${color} 25%, #ffffff)` }
-    : { background: `hsl(${hue} 38% 26%)`, color: `hsl(${hue} 85% 86%)` };
+    ? { background: `color-mix(in oklab, ${color} 55%, var(--color-background))`, color: `color-mix(in oklab, ${color} 25%, var(--tint-ink))` }
+    : { background: `light-dark(hsl(${hue} 55% 86%), hsl(${hue} 38% 26%))`, color: `light-dark(hsl(${hue} 45% 28%), hsl(${hue} 85% 86%))` };
   return (
     <span aria-hidden className={base} style={style}>
       {kids ? <Baby className="size-[55%]" /> : initials(name)}

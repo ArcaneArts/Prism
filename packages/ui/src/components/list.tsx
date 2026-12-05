@@ -65,7 +65,7 @@ export function ListRow({ icon: Icon, leading, title, detail, trailing, active, 
     <div
       className={cn(
         "flex min-h-14 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2 transition-colors",
-        interactive && "cursor-pointer hover:bg-white/[0.04] focus-visible:bg-white/[0.06] focus-visible:outline-none active:bg-white/[0.07]",
+        interactive && "cursor-pointer hover:bg-wash/[0.04] focus-visible:bg-wash/[0.06] focus-visible:outline-none active:bg-wash/[0.07]",
         active && "bg-tint-950/40 hover:bg-tint-950/50",
         className,
       )}
@@ -117,7 +117,7 @@ export function ListAvatarButton({
       aria-label={label}
       title={label}
       className={cn(
-        "grid size-10 shrink-0 place-items-center rounded-full bg-tint-950 text-tint-300 transition-colors hover:bg-[color-mix(in_oklab,var(--accent)_42%,#09090b)] hover:text-tint-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "grid size-10 shrink-0 place-items-center rounded-full bg-tint-950 text-tint-300 transition-colors hover:bg-[color-mix(in_oklab,var(--accent)_42%,var(--color-background))] hover:text-tint-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       {...props}

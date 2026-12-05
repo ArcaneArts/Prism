@@ -20,7 +20,7 @@ export function ModeSwitcher({
         <button
           type="button"
           {...props}
-          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-lg font-semibold tracking-tight hover:bg-zinc-900"
+          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-lg font-semibold tracking-tight hover:bg-muted"
           data-testid="mode-switch"
           data-mode={current.id}
         >

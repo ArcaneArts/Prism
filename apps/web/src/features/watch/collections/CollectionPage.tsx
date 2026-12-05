@@ -214,7 +214,7 @@ function Arrange({ collection: c, items }: { collection: CollectionDto; items: M
             setDragging(null);
             setOver(null);
           }}
-          className={cn(dragging === item.id && "opacity-40", over === item.id && dragging !== item.id && "bg-white/[0.06]")}
+          className={cn(dragging === item.id && "opacity-40", over === item.id && dragging !== item.id && "bg-wash/[0.06]")}
           leading={
             <div className="flex items-center gap-2">
               <GripVertical className="hidden h-4 w-4 cursor-grab text-muted-foreground md:block" aria-hidden />
@@ -260,7 +260,7 @@ function EditCollectionDialog({ collection: c, items, onClose }: { collection: C
       nameLabel="Name"
       initial={{ name: c.name, picture: c.image_artifact_id ?? null, color: c.color ?? null }}
       preview={(p) => (
-        <div className="aspect-[2/3] w-16 shrink-0 overflow-hidden rounded-lg ring-1 ring-white/10">
+        <div className="aspect-[2/3] w-16 shrink-0 overflow-hidden rounded-lg ring-1 ring-wash/10">
           {p.src ? (
             <img src={p.src} alt="" className="size-full object-cover" />
           ) : (

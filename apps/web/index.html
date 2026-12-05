@@ -1,7 +1,16 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // The theme before the first paint (lib/theme.ts owns it after that).
+      (function () {
+        var p = null;
+        try { p = localStorage.getItem("prism.theme"); } catch (e) {}
+        var light = p === "light" || (p !== "dark" && window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches);
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Prism</title>
   </head>

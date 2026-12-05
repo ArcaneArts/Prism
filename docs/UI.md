@@ -54,7 +54,29 @@ keep its color. Both variables are registered with `@property` so a mode change 
 
 Use the theme names, never raw colors, for anything that should follow the accent:
 `bg-primary`, `text-primary-foreground`, `ring-ring`, and the `tint-200` … `tint-950` scale
-(color-mix of the accent with black or white).
+(color-mix of the accent toward the theme's ink: white on dark, near-black on light).
+
+## Themes
+
+Light, Dark or System, chosen in Settings → General and kept per device (`lib/theme.ts`,
+localStorage `prism.theme`). System is the default and follows the device live. The choice is
+applied as `data-theme` on `<html>`: by an inline script in `index.html` before the first paint
+(no flash), then by `initTheme()`.
+
+- `index.css` defines every color role once for dark (`@theme`) and again under
+  `:root[data-theme="light"]`. Components use the roles, never raw grays: `background`,
+  `foreground`, `card`, `muted`, `secondary`, `accent` (hover fills, a tab's pill, progress
+  tracks), `border`, `surface` (tooltips, toasts), `popover` (menus, sheets), `control` (a
+  switch's track) and `wash`, the ink of translucent hovers, rings and skeletons
+  (`bg-wash/[0.04]`, `ring-wash/10`: white on dark, black on light). Status text is `danger`,
+  `warn` and `ok` (pale on dark, deep on light), with `danger-box`, `danger-edge` and `warn-box`
+  for the quiet boxes around them.
+- Artwork stays as it is in both themes: posters and their placeholders, the dark gradient
+  tiles of libraries and collections without a picture, video and the player. Text over art
+  keeps its scrim; the scrims and the detail page's color mix from `--color-background`, so they
+  turn light with the page.
+- Avatars without a picture use `light-dark()` so their pastel or deep fill follows
+  `color-scheme`.
 
 ## Components
 
@@ -188,8 +210,8 @@ How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
     rounded tops and a 2 px gap between stacked parts, hairline gridlines, a tooltip on hover or
     keyboard focus, a legend when there are two series, and a screen-reader table. Colors come
     from `--viz-1`, `--viz-2` and `--viz-grid` in `index.css`, checked for color-vision
-    deficiency and contrast against the dark background. A light theme sets its own steps under
-    `:root[data-theme="light"]`.
+    deficiency and contrast against each theme's background (the light theme's steps are under
+    `:root[data-theme="light"]`).
   - Shares are flat rows with a thin bar under the label (`ShareBar`), not pie charts.
 
 ## Data layer
@@ -248,8 +270,9 @@ design, so it shouldn't draw a lane down the side of the window. Defined once, a
   plus `scrollbar-color`, applied under `@supports not selector(::-webkit-scrollbar)`. Chromium
   would let those standard properties override the `::-webkit-scrollbar` rules, so they must not
   reach it.
-- **`color-scheme: dark`** on `:root`. Without it WebKit drew its light default scrollbar (the grey
-  gutter) on a dark page, and native pickers and autofill render light.
+- **`color-scheme`** follows the theme (`dark` on `:root`, `light` under `data-theme="light"`).
+  Without it WebKit drew its light default scrollbar (the grey gutter) on a dark page, and native
+  pickers and autofill rendered in the wrong theme. The thumb is `--color-wash` at 20–50%.
 - **Hiding a scrollbar** (horizontal rails): `[scrollbar-width:none] [&::-webkit-scrollbar]:hidden`
   on that element, as `Rail` does. Only hide one when the content also scrolls another obvious
   way (swipe, arrow buttons).

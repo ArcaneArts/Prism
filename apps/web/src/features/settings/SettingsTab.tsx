@@ -1,18 +1,25 @@
 import { useState } from "react";
-import { BookOpen, Film, Headphones, Pencil, Users } from "lucide-react";
+import { BookOpen, Film, Headphones, Pencil, SunMoon, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
-import { Button, EmptyState, List, ListRow } from "@prism/ui";
+import { Button, EmptyState, List, ListRow, Segmented } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
 import { useProfiles } from "../../lib/queries";
+import { setThemePref, useThemePref, type ThemePref } from "../../lib/theme";
 import { prismClient, useAuthStore } from "../../lib/store";
 
 const role = (user: UserDto) => (user.is_owner ? "Owner" : user.is_admin ? "Admin" : "Member");
 
-/** Who is signed in, and the profiles on the account. */
+const THEMES: { id: ThemePref; label: string }[] = [
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+  { id: "system", label: "System" },
+];
+
+/** Who is signed in, the profiles on the account, and the theme on this device. */
 function GeneralSettings({ user }: { user: UserDto }) {
   const data = useProfiles().data;
   const [manage, setManage] = useState(false);
@@ -21,6 +28,7 @@ function GeneralSettings({ user }: { user: UserDto }) {
   const look = { src: artUrl(user.avatar_artifact_id), color: user.color };
   const profiles = data?.profiles ?? [];
   const activeId = data?.active_profile_id ?? null;
+  const theme = useThemePref();
 
   return (
     <div className="space-y-8" data-testid="settings-general">
@@ -68,6 +76,20 @@ function GeneralSettings({ user }: { user: UserDto }) {
             active={p.id === activeId}
           />
         ))}
+      </List>
+
+      <List title="Appearance">
+        <ListRow
+          leading={
+            <span className="grid size-10 place-items-center rounded-full bg-tint-950 text-tint-300">
+              <SunMoon className="size-5" />
+            </span>
+          }
+          title="Theme"
+          detail="System follows this device"
+          trailing={<Segmented options={THEMES.map((t) => ({ value: t.id, label: t.label, testid: `settings-theme-${t.id}` }))} value={theme} onChange={setThemePref} />}
+          data-testid="settings-theme-row"
+        />
       </List>
 
       {manage && <ManageProfilesDialog profiles={profiles} onClose={() => setManage(false)} />}

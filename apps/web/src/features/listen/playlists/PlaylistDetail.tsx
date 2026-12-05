@@ -112,7 +112,7 @@ export function PlaylistDetail({ id, onBack }: { id: string; onBack: () => void 
       {dialog === "share" && <SharePlaylistDialog playlist={playlist} actions={actions} onClose={() => setDialog(null)} />}
       {dialog === "delete" && <DeletePlaylistDialog playlist={playlist} onClose={() => setDialog(null)} onDeleted={onBack} />}
       {actions.error && dialog === null && (
-        <p className="text-xs text-red-300" data-testid="playlist-error">
+        <p className="text-xs text-danger" data-testid="playlist-error">
           {actions.error}
         </p>
       )}

@@ -16,7 +16,7 @@ export function Toaster() {
           key={t.id}
           className={cn(
             "prism-rise-in pointer-events-auto flex max-w-sm items-start gap-2 rounded-lg border px-3 py-2 text-sm shadow-xl",
-            t.tone === "error" ? "border-red-900/70 bg-red-950/95 text-red-100" : "border-border bg-zinc-900/95 text-foreground",
+            t.tone === "error" ? "border-red-900/70 bg-red-950/95 text-red-100" : "border-border bg-surface/95 text-foreground",
           )}
           role={t.tone === "error" ? "alert" : "status"}
           data-testid="toast"

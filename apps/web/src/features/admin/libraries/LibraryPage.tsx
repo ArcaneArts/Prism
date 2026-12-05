@@ -118,7 +118,7 @@ function LibraryView({ lib, libraries }: { lib: LibraryDto; libraries: LibraryDt
                 value={stats.pending_count}
                 label="pending"
                 icon={Inbox}
-                className="text-amber-200"
+                className="text-warn"
                 onClick={() => navigateTo("settings", "import")}
                 testid="library-pending-tile"
               />

@@ -17,11 +17,59 @@
   --color-destructive-foreground: #ffffff;
   --color-border: #27272a;
   --color-input: #27272a;
+  /* Floating panels: tooltips, toasts. */
+  --color-surface: #18181b;
+  /* Menus and sheets. */
+  --color-popover: #09090b;
+  /* A switch's track when off. */
+  --color-control: #3f3f46;
+  /* The ink of translucent hovers, rings and skeletons: white on dark, black on light. */
+  --color-wash: #ffffff;
+  /* Status text and its quiet box: errors, warnings, done. */
+  --color-danger: #fca5a5;
+  --color-danger-box: color-mix(in oklab, #450a0a 40%, transparent);
+  --color-danger-edge: color-mix(in oklab, #7f1d1d 60%, transparent);
+  --color-warn: #fcd34d;
+  --color-warn-box: color-mix(in oklab, #451a03 40%, transparent);
+  --color-ok: #6ee7b7;
 }
 
 /*
- * Chart colors (Admin → Dashboard). Categorical slots stepped and validated for the dark surface
- * (CVD ΔE 27, contrast ≥ 3:1); a light theme would swap in its own steps here.
+ * Light theme: the same roles, stepped for a light page. `data-theme` on <html> is set from the
+ * viewer's choice (Light, Dark or System) in lib/theme.ts before the app renders.
+ */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-background: #fbfbfc;
+  --color-foreground: #09090b;
+  --color-card: #ffffff;
+  --color-card-foreground: #09090b;
+  --color-secondary: #efeff2;
+  --color-secondary-foreground: #27272a;
+  --color-muted: #f1f1f4;
+  --color-muted-foreground: #5f5f68;
+  --color-accent: #e7e7eb;
+  --color-accent-foreground: #09090b;
+  --color-destructive: #dc2626;
+  --color-destructive-foreground: #ffffff;
+  --color-border: #e4e4e7;
+  --color-input: #dcdce0;
+  --color-surface: #ffffff;
+  --color-popover: #ffffff;
+  --color-control: #d4d4d8;
+  --color-wash: #000000;
+  --color-danger: #b91c1c;
+  --color-danger-box: color-mix(in oklab, #fee2e2 70%, transparent);
+  --color-danger-edge: #fecaca;
+  --color-warn: #b45309;
+  --color-warn-box: color-mix(in oklab, #fef3c7 70%, transparent);
+  --color-ok: #047857;
+  --tint-ink: #09090b;
+}
+
+/*
+ * Chart colors (Admin → Dashboard). Categorical slots stepped and validated for each theme's
+ * surface (scripts/validate_palette.js from the dataviz skill: CVD ΔE ≥ 8, contrast ≥ 3:1).
  */
 :root {
   --viz-1: #338ced;
@@ -30,8 +78,8 @@
 }
 :root[data-theme="light"] {
   --viz-1: #257de0;
-  --viz-2: #f47230;
-  --viz-grid: color-mix(in oklab, #191919 10%, transparent);
+  --viz-2: #e2621f;
+  --viz-grid: color-mix(in oklab, var(--color-foreground) 10%, transparent);
 }
 
 /*
@@ -54,6 +102,8 @@
   initial-value: #ffffff;
 }
 :root {
+  /* What accent tints mix toward (see `tint-*`). */
+  --tint-ink: #ffffff;
   /* Height of the macOS title bar the page draws under in the desktop app (desktopBridge.ts). */
   --titlebar-h: 0px;
   /* Space to keep clear at the top: the notch/status bar on phones, the title bar on desktop. */
@@ -75,11 +125,12 @@
   --color-primary: var(--accent);
   --color-primary-foreground: var(--accent-on);
   --color-ring: var(--accent);
-  --color-tint-200: color-mix(in oklab, var(--accent) 45%, white);
-  --color-tint-300: color-mix(in oklab, var(--accent) 65%, white);
-  --color-tint-400: color-mix(in oklab, var(--accent) 85%, white);
+  /* Toward white on dark, toward black on light, so tinted text stays readable on both. */
+  --color-tint-200: color-mix(in oklab, var(--accent) 45%, var(--tint-ink));
+  --color-tint-300: color-mix(in oklab, var(--accent) 65%, var(--tint-ink));
+  --color-tint-400: color-mix(in oklab, var(--accent) 85%, var(--tint-ink));
   --color-tint-500: var(--accent);
-  --color-tint-950: color-mix(in oklab, var(--accent) 28%, #09090b);
+  --color-tint-950: color-mix(in oklab, var(--accent) 28%, var(--color-background));
 }
 
 /* iOS zooms the page into any focused field under 16px and leaves it zoomed; phones get 16px fields. */

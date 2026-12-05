@@ -1,11 +1,14 @@
 /* Base styles shared by @prism/ui: scrollbars and motion. Imported once by the app's index.css. */
 
 /*
- * The app is dark-only: native controls (scrollbars where not styled below, form pickers,
- * autofill) render dark instead of light on a dark page.
+ * Native controls (scrollbars where not styled below, form pickers, autofill) follow the theme:
+ * dark by default, light under `data-theme="light"` (the app's index.css).
  */
 :root {
   color-scheme: dark;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
 /*
@@ -21,9 +24,9 @@
   :root {
     --scrollbar-size: 9px; /* gutter; the visible thumb is this minus 2 × inset */
     --scrollbar-inset: 2px;
-    --scrollbar-thumb: rgb(255 255 255 / 0.2);
-    --scrollbar-thumb-hover: rgb(255 255 255 / 0.35);
-    --scrollbar-thumb-active: rgb(255 255 255 / 0.5);
+    --scrollbar-thumb: color-mix(in oklab, var(--color-wash, #fff) 20%, transparent);
+    --scrollbar-thumb-hover: color-mix(in oklab, var(--color-wash, #fff) 35%, transparent);
+    --scrollbar-thumb-active: color-mix(in oklab, var(--color-wash, #fff) 50%, transparent);
   }
 
   ::-webkit-scrollbar {
@@ -93,7 +96,7 @@
 .prism-rise-in { animation: prism-rise-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
 .prism-pop-in { animation: prism-pop-in 160ms ease-out both; transform-origin: top; }
 .prism-shimmer {
-  background-image: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.05), transparent);
+  background-image: linear-gradient(90deg, transparent, color-mix(in oklab, var(--color-wash, #fff) 5%, transparent), transparent);
   background-size: 200% 100%;
   animation: prism-shimmer 1.4s linear infinite;
 }

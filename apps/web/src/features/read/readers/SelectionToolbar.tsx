@@ -33,7 +33,7 @@ export function SelectionToolbar({ x, y, testIdPrefix, onHighlight, onNote }: Se
       ))}
       <button
         type="button"
-        className="ml-1 flex items-center gap-1 rounded-full px-2 py-1 text-xs text-foreground hover:bg-white/[0.06]"
+        className="ml-1 flex items-center gap-1 rounded-full px-2 py-1 text-xs text-foreground hover:bg-wash/[0.06]"
         onClick={onNote}
         data-testid={`${testIdPrefix}-add-note-btn`}
       >

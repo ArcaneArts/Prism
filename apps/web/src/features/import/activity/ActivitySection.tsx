@@ -163,12 +163,12 @@ function Summary({ data }: { data: ActivityDto }) {
     { n: s.running, label: "running", className: "text-foreground", testid: "activity-running" },
     { n: s.queued, label: "queued", testid: "activity-queued" },
     { n: s.waiting, label: "waiting", testid: "activity-waiting" },
-    { n: s.failed, label: "failed", className: "text-red-300", testid: "activity-failed" },
+    { n: s.failed, label: "failed", className: "text-danger", testid: "activity-failed" },
   ];
   return (
     <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-muted-foreground">
       {s.paused && (
-        <span className="inline-flex items-center gap-1 text-amber-300" data-testid="activity-paused">
+        <span className="inline-flex items-center gap-1 text-warn" data-testid="activity-paused">
           <Pause className="size-3" /> Paused
         </span>
       )}
@@ -299,7 +299,7 @@ function Leading({ job, done }: { job: ActivityJobDto; done: boolean }) {
 function Status({ job, done }: { job: ActivityJobDto; done: boolean }) {
   if (done)
     return (
-      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-emerald-300">
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-ok">
         <Check className="size-3.5" /> Done
       </span>
     );
@@ -313,7 +313,7 @@ function Status({ job, done }: { job: ActivityJobDto; done: boolean }) {
   if (job.state === "waiting")
     return (
       <span
-        className="inline-flex max-w-[45%] shrink-0 items-center gap-1.5 text-xs text-amber-200"
+        className="inline-flex max-w-[45%] shrink-0 items-center gap-1.5 text-xs text-warn"
         title={job.waiting_on === "retry" ? (job.error_message ?? undefined) : undefined}
         data-testid="activity-wait"
       >
@@ -355,12 +355,12 @@ function FailedList({ jobs }: { jobs: ActivityJobDto[] }) {
     <List title="Failed in the last hour" data-testid="activity-failed-list">
       {jobs.map((job) => (
         <div key={job.id} className="flex min-h-14 items-center gap-3 rounded-lg px-3 py-2" data-testid="activity-row-failed">
-          <div className="grid size-10 shrink-0 place-items-center rounded-full bg-red-500/15 text-red-300">
+          <div className="grid size-10 shrink-0 place-items-center rounded-full bg-red-500/15 text-danger">
             <AlertTriangle className="h-[18px] w-[18px]" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium">{job.target?.name ?? job.label}</div>
-            <div className="truncate text-xs text-red-300/90" title={job.error_message ?? undefined}>
+            <div className="truncate text-xs text-danger/90" title={job.error_message ?? undefined}>
               {job.label} · {job.error_message ?? "Failed"}
             </div>
           </div>

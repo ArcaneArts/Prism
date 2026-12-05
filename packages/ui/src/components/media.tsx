@@ -24,7 +24,7 @@ export function ArtPlaceholder({ seed, icon: Icon, className }: { seed: string; 
       className={cn("flex h-full w-full items-center justify-center", className)}
       style={{ background: `linear-gradient(150deg, hsl(${h} 45% 28%), hsl(${(h + 40) % 360} 55% 12%))` }}
     >
-      {Icon && <Icon className="h-1/4 w-1/4 max-h-12 max-w-12 text-white/35" />}
+      {Icon && <Icon className="h-1/4 w-1/4 max-h-12 max-w-12 text-wash/35" />}
     </div>
   );
 }
@@ -210,7 +210,7 @@ export function PosterCard({
       >
         <div
           className={cn(
-            "relative overflow-hidden bg-zinc-900 shadow-lg shadow-black/40 ring-1 ring-white/5 transition duration-300",
+            "relative overflow-hidden bg-muted shadow-lg shadow-black/40 ring-1 ring-wash/5 transition duration-300",
             "group-hover:-translate-y-1 group-hover:shadow-[0_18px_40px_-12px_color-mix(in_oklab,var(--card-accent,var(--accent))_45%,transparent)] group-hover:ring-[color:var(--card-accent,var(--accent))]/60",
             "group-focus-within:ring-2 group-focus-within:ring-[color:var(--card-accent,var(--accent))]",
             circle ? "rounded-full" : "rounded-xl",
@@ -307,10 +307,10 @@ export function Rail({
           <div className="flex items-center gap-1">
             {action}
             <div className="hidden gap-1 [@media(pointer:fine)]:flex">
-              <button type="button" aria-label="Scroll left" disabled={edges.start} onClick={() => page(-1)} className="rounded-full p-1.5 text-muted-foreground hover:bg-zinc-800 hover:text-foreground disabled:opacity-30">
+              <button type="button" aria-label="Scroll left" disabled={edges.start} onClick={() => page(-1)} className="rounded-full p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30">
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <button type="button" aria-label="Scroll right" disabled={edges.end} onClick={() => page(1)} className="rounded-full p-1.5 text-muted-foreground hover:bg-zinc-800 hover:text-foreground disabled:opacity-30">
+              <button type="button" aria-label="Scroll right" disabled={edges.end} onClick={() => page(1)} className="rounded-full p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30">
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>

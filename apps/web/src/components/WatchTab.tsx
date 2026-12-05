@@ -140,7 +140,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
       {section === "home" && (
         <Progressive first={3} step={1}>
           {home?.featured ? (
-            <div className="relative overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 min-h-[240px] md:min-h-[280px] flex items-end">
+            <div className="relative overflow-hidden rounded-2xl border border-border bg-muted min-h-[240px] md:min-h-[280px] flex items-end">
               {backdropUrl(home.featured) && (
                 <img
                   src={backdropUrl(home.featured)!}
@@ -148,7 +148,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
                   className="absolute inset-0 h-full w-full object-cover opacity-35"
                 />
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/65 to-transparent" />
+              <div className="absolute inset-0 bg-gradient-to-t from-background via-background/65 to-transparent" />
               <div className="relative z-10 p-5 md:p-8 max-w-2xl space-y-3">
                 <div className="flex items-center gap-2">
                   {home.featured.year && <Badge variant="secondary">{home.featured.year}</Badge>}
@@ -158,7 +158,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
                 </div>
                 <h2 className="text-2xl md:text-4xl font-bold tracking-tight">{home.featured.title}</h2>
                 {home.featured.overview && (
-                  <p className="text-sm text-zinc-300 line-clamp-2 md:line-clamp-3">{home.featured.overview}</p>
+                  <p className="text-sm text-foreground/80 line-clamp-2 md:line-clamp-3">{home.featured.overview}</p>
                 )}
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button

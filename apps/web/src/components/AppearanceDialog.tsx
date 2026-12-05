@@ -133,7 +133,7 @@ export function AppearanceDialog({
           <label
             className={cn(
               "relative grid size-8 cursor-pointer place-items-center rounded-full ring-offset-2 ring-offset-zinc-950 transition",
-              custom ? "ring-2 ring-white" : "ring-1 ring-white/15 hover:ring-white/40",
+              custom ? "ring-2 ring-foreground" : "ring-1 ring-wash/15 hover:ring-wash/40",
             )}
             style={{ background: custom ? color : "conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #8b5cf6, #ec4899, #ef4444)" }}
             title="Pick a color"
@@ -180,8 +180,8 @@ function Swatch({
       data-testid={testid}
       className={cn(
         "grid size-8 place-items-center rounded-full ring-offset-2 ring-offset-zinc-950 transition",
-        selected ? "ring-2 ring-white" : "ring-1 ring-white/15 hover:ring-white/40",
-        !color && "bg-zinc-900",
+        selected ? "ring-2 ring-foreground" : "ring-1 ring-wash/15 hover:ring-wash/40",
+        !color && "bg-muted",
       )}
       style={color ? { background: color } : undefined}
     >

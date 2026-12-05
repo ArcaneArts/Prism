@@ -27,8 +27,8 @@ export function LibraryCard({ lib, stats, sources }: { lib: LibraryDto; stats?: 
       type="button"
       onClick={() => openLibrary(lib.id)}
       data-testid={`library-card-${lib.name}`}
-      className="group relative isolate flex min-h-48 w-full flex-col gap-5 overflow-hidden rounded-2xl p-5 text-left ring-1 ring-white/[0.07] transition duration-300 hover:-translate-y-0.5 hover:ring-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 sm:flex-row"
-      style={{ background: `color-mix(in oklab, ${color} 16%, #0a0a0d)` }}
+      className="group relative isolate flex min-h-48 w-full flex-col gap-5 overflow-hidden rounded-2xl p-5 text-left ring-1 ring-wash/[0.07] transition duration-300 hover:-translate-y-0.5 hover:ring-wash/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-wash/50 sm:flex-row"
+      style={{ background: `color-mix(in oklab, ${color} 16%, var(--color-background))` }}
     >
       {/* The picture, blurred into the card; then the color glowing in from the corner. */}
       {image && (
@@ -38,7 +38,7 @@ export function LibraryCard({ lib, stats, sources }: { lib: LibraryDto; stats?: 
         aria-hidden
         className="absolute inset-0 -z-10"
         style={{
-          background: `radial-gradient(120% 130% at 0% 0%, color-mix(in oklab, ${color} 45%, transparent), transparent 60%), radial-gradient(90% 90% at 100% 100%, color-mix(in oklab, ${color} 18%, transparent), transparent 70%), linear-gradient(to bottom right, transparent 40%, rgb(0 0 0 / 0.35))`,
+          background: `radial-gradient(120% 130% at 0% 0%, color-mix(in oklab, ${color} 45%, transparent), transparent 60%), radial-gradient(90% 90% at 100% 100%, color-mix(in oklab, ${color} 18%, transparent), transparent 70%), linear-gradient(to bottom right, transparent 40%, color-mix(in oklab, var(--color-background) 35%, transparent))`,
         }}
       />
 
@@ -55,7 +55,7 @@ export function LibraryCard({ lib, stats, sources }: { lib: LibraryDto; stats?: 
 
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         <div className="min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-[0.16em]" style={{ color: `color-mix(in oklab, ${color} 45%, #fff)` }}>
+          <div className="text-[11px] font-semibold uppercase tracking-[0.16em]" style={{ color: `color-mix(in oklab, ${color} 45%, var(--tint-ink))` }}>
             {typeLabel(lib)}
           </div>
           <div className="truncate text-2xl font-bold tracking-tight">{lib.name}</div>
@@ -65,14 +65,14 @@ export function LibraryCard({ lib, stats, sources }: { lib: LibraryDto; stats?: 
           <Stat value={stats ? formatBytes(stats.total_bytes) : "—"} label="on disk" />
           <Stat value={stats ? items.toLocaleString() : "—"} label={items === 1 ? "item" : "items"} />
           {stats && stats.pending_count > 0 && (
-            <Stat value={stats.pending_count.toLocaleString()} label="pending" className="text-amber-300" />
+            <Stat value={stats.pending_count.toLocaleString()} label="pending" className="text-warn" />
           )}
         </div>
 
         {kinds.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {kinds.map((k) => (
-              <span key={k} className="rounded-full bg-white/[0.08] px-2.5 py-0.5 text-xs text-[color-mix(in_oklab,var(--color-foreground)_85%,transparent)] backdrop-blur-sm">
+              <span key={k} className="rounded-full bg-wash/[0.08] px-2.5 py-0.5 text-xs text-[color-mix(in_oklab,var(--color-foreground)_85%,transparent)] backdrop-blur-sm">
                 {k}
               </span>
             ))}

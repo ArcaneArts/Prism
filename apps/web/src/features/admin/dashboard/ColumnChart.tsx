@@ -129,7 +129,7 @@ export function ColumnChart({
         )}
         {shown && hover !== null && (
           <div
-            className="pointer-events-none absolute z-10 min-w-36 -translate-x-1/2 rounded-lg bg-zinc-900/95 px-3 py-2 text-xs shadow-lg ring-1 ring-white/10 backdrop-blur"
+            className="pointer-events-none absolute z-10 min-w-36 -translate-x-1/2 rounded-lg bg-surface/95 px-3 py-2 text-xs shadow-lg ring-1 ring-wash/10 backdrop-blur"
             style={{
               left: Math.min(Math.max(PAD.left + (hover + 0.5) * band, 80), width - 80),
               top: 0,

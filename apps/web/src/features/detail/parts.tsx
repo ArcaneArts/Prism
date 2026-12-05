@@ -157,7 +157,7 @@ export function EpisodeRow({
       data-testid={testid}
       className="group flex w-full items-start gap-4 rounded-2xl p-2 text-left transition hover:bg-[color-mix(in_oklab,var(--color-foreground)_6%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:gap-5"
     >
-      <div className={cn("relative shrink-0 overflow-hidden rounded-xl bg-zinc-900 ring-1 ring-white/5", square ? "aspect-square w-20 md:w-24" : "aspect-video w-36 sm:w-48 md:w-64")}>
+      <div className={cn("relative shrink-0 overflow-hidden rounded-xl bg-muted ring-1 ring-wash/5", square ? "aspect-square w-20 md:w-24" : "aspect-video w-36 sm:w-48 md:w-64")}>
         {art && !failed ? (
           <img src={art} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-105", !episode.backdrop_artifact_id && !episode.poster_artifact_id && "opacity-60")} />
         ) : (

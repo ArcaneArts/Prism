@@ -108,7 +108,7 @@ export const Switch = React.forwardRef<HTMLInputElement, CheckProps>(({ label, h
   <label className={cn("inline-flex cursor-pointer items-center gap-3 text-sm", props.disabled && "opacity-50", className)} title={title}>
     <span className="relative inline-flex h-5 w-9 shrink-0">
       <input ref={ref} type="checkbox" role="switch" className="peer absolute inset-0 z-10 m-0 cursor-pointer opacity-0" {...props} />
-      <span className="absolute inset-0 rounded-full bg-zinc-700 transition-colors peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring" />
+      <span className="absolute inset-0 rounded-full bg-control transition-colors peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring" />
       <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />
     </span>
     {label && (

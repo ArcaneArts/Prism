@@ -58,7 +58,7 @@ export function Tabs({
       {pill && (
         <span
           aria-hidden
-          className="absolute inset-y-0 rounded-md bg-zinc-800 transition-[left,width] duration-300 ease-out"
+          className="absolute inset-y-0 rounded-md bg-accent transition-[left,width] duration-300 ease-out"
           style={{ left: pill.left, width: pill.width }}
         />
       )}

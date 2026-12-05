@@ -349,6 +349,29 @@ def main():
             page.get_by_test_id("start-import-upload-btn").click()
             page.get_by_test_id("import-done-mystery_clip_01.mp4").wait_for(timeout=15000)
 
+            go(page, "settings", "general")
+            page.get_by_test_id("settings-general").wait_for(timeout=5000)
+            # Theme: System follows the device live; Light and Dark stick across a reload.
+            theme = lambda: page.evaluate("document.documentElement.dataset.theme")
+            bg = lambda: page.evaluate("getComputedStyle(document.body).backgroundColor")
+            page.emulate_media(color_scheme="dark")
+            page.wait_for_function("document.documentElement.dataset.theme === 'dark'", timeout=3000)
+            page.emulate_media(color_scheme="light")
+            page.wait_for_function("document.documentElement.dataset.theme === 'light'", timeout=3000)
+            assert bg() != "rgb(9, 9, 11)", bg()
+            page.get_by_test_id("settings-theme-dark").click()
+            assert theme() == "dark" and bg() == "rgb(9, 9, 11)", (theme(), bg())
+            page.reload(wait_until="networkidle")
+            assert theme() == "dark", theme()
+            go(page, "settings", "general")
+            page.get_by_test_id("settings-general").wait_for(timeout=5000)
+            assert page.get_by_test_id("settings-theme-dark").get_attribute("aria-checked") == "true"
+            page.get_by_test_id("settings-theme-system").click()
+            assert theme() == "light", theme()
+            page.emulate_media(color_scheme="dark")
+            page.wait_for_function("document.documentElement.dataset.theme === 'dark'", timeout=3000)
+            print("[ok] Theme: System follows the device, Dark survives a reload")
+
             browser.close()
         print("PLAYWRIGHT E2E PASSED ALL CHECKS!")
     finally:

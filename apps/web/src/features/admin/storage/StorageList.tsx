@@ -94,7 +94,7 @@ export function StorageList({
               }
               detail={
                 s.last_error ? (
-                  <span className="text-red-300">{s.last_error}</span>
+                  <span className="text-danger">{s.last_error}</span>
                 ) : own ? (
                   `${where} · ${plural(own.file_count, "file")} · ${formatBytes(own.total_bytes)}`
                 ) : (
@@ -178,7 +178,7 @@ export function StorageList({
               adding the storage again files them again.
             </p>
             {removing.encrypt_s3 && (
-              <p className="text-red-300">
+              <p className="text-danger">
                 Prism encrypted the files in this bucket and holds the only keys. Removing the storage deletes those keys, so the
                 encrypted files can never be read again.
               </p>
@@ -199,7 +199,7 @@ export function StorageList({
       >
         <Badge variant={cors?.ok ? "success" : "warning"}>{cors?.message}</Badge>
         <Field label="Recommended bucket CORS">
-          <pre className="max-h-64 overflow-auto rounded-md bg-zinc-950 p-3 text-[11px]">{cors?.json}</pre>
+          <pre className="max-h-64 overflow-auto rounded-md bg-popover p-3 text-[11px]">{cors?.json}</pre>
         </Field>
       </Dialog>
     </>
