@@ -7,6 +7,7 @@ use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
 use super::audio::AudioCtx;
+use crate::job_gate::CreateLock;
 
 /// Files an audiobook file: a folder of parts becomes one book with a chapter per part; a
 /// standalone file (e.g. `.m4b`) is a book on its own.
@@ -65,6 +66,9 @@ pub(super) async fn ingest_audiobook_file(
     if is_folder_book {
         // Merge multi-file folder audiobook into a single virtual Audiobook item without touching files!
         let folder_key = format!("{}:{rel_parent}", obj.source_id);
+        // Parts of one book are ingested in parallel: one at a time finds or creates the book and
+        // rebuilds its chapters, so none is missed.
+        let lock = CreateLock::take(state, &format!("audiobook:{library_id}:{folder_key}")).await?;
         let existing_book_id: Option<Uuid> = sqlx::query_scalar(
             r#"
             SELECT id FROM media_items
@@ -237,6 +241,7 @@ pub(super) async fn ingest_audiobook_file(
             1.0,
         )
         .await?;
+        lock.release().await?;
         state.emit(ServerEvent::ItemIdentified {
             item_id: book_id,
             library_id,

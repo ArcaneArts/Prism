@@ -29,8 +29,10 @@ impl PrismDb {
             }
         };
 
+        // Each background job can hold a lock connection while it queries on another; the rest
+        // serve the API.
         let pool = PgPoolOptions::new()
-            .max_connections(16)
+            .max_connections((prism_core::background_job_workers() * 2 + 16).min(80) as u32)
             .acquire_timeout(Duration::from_secs(10))
             .connect(&url)
             .await

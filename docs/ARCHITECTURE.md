@@ -1,5 +1,24 @@
 # Architecture notes
 
+## Background jobs
+
+Jobs live in the `jobs` table and run in three lanes (`worker_loop.rs`):
+
+- **Main:** one loop per CPU core (`prism_core::background_job_workers()`), so a 16-core machine
+  runs 16 jobs at once. Scans, probes, identification, loudness, fingerprints and markers run here.
+- **Cloud:** one loop that downloads one cloud-only file at a time.
+- **Online:** one loop paced for MusicBrainz and Open Library.
+
+`job_gate.rs` keeps parallel jobs from stepping on each other:
+
+- Two jobs for the same file never run at once.
+- `reidentify_library` waits for running jobs and runs alone.
+- Finding or creating a shared parent (album, series, season, folder audiobook) takes a
+  PostgreSQL advisory lock on its key (`CreateLock`), so it is created once.
+
+The connection pool is sized to match: two connections per main loop plus 16 for the API, at most
+80. The embedded PostgreSQL allows 100.
+
 ## Large files
 
 New and rewritten Rust files stay under about 600 lines; a module that grows past that becomes a

@@ -6,6 +6,7 @@ use prism_protocol::{IdentifyItemRequest, ServerEvent};
 use uuid::Uuid;
 
 use super::{build_tmdb_client, cache_remote_artwork};
+use crate::job_gate::CreateLock;
 use crate::state::WorkerState;
 
 /// Applies TMDB (or manual) identification to an existing `media_item`, organizing Movies or
@@ -420,6 +421,12 @@ async fn ensure_series_item(
     poster_id: Option<Uuid>,
     backdrop_id: Option<Uuid>,
 ) -> Result<Uuid> {
+    // Episodes of one show are identified in parallel; only the first creates the series.
+    let lock = CreateLock::take(
+        state,
+        &format!("series:{library_id}:{provider}:{external_id}"),
+    )
+    .await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT id FROM media_items
@@ -435,6 +442,7 @@ async fn ensure_series_item(
     .map_err(|e| PrismError::Database(format!("lookup series failed: {e}")))?;
 
     if let Some(id) = existing {
+        lock.release().await?;
         return Ok(id);
     }
 
@@ -466,6 +474,7 @@ async fn ensure_series_item(
         .await
         .map_err(|e| PrismError::Database(format!("insert series_details failed: {e}")))?;
 
+    lock.release().await?;
     Ok(id)
 }
 
@@ -476,6 +485,7 @@ async fn ensure_season_item(
     season_number: i32,
     poster_id: Option<Uuid>,
 ) -> Result<Uuid> {
+    let lock = CreateLock::take(state, &format!("season:{series_id}:{season_number}")).await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
         r#"
         SELECT mi.id
@@ -492,6 +502,7 @@ async fn ensure_season_item(
     .map_err(|e| PrismError::Database(format!("lookup season failed: {e}")))?;
 
     if let Some(id) = existing {
+        lock.release().await?;
         return Ok(id);
     }
 
@@ -524,6 +535,7 @@ async fn ensure_season_item(
         .await
         .map_err(|e| PrismError::Database(format!("insert season_details failed: {e}")))?;
 
+    lock.release().await?;
     Ok(id)
 }
 

@@ -96,7 +96,7 @@ impl EmbeddedPostgres {
             .arg("-c")
             .arg("shared_buffers=32MB")
             .arg("-c")
-            .arg("max_connections=50")
+            .arg("max_connections=100")
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err))
             .spawn()

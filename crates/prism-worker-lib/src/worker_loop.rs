@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use prism_core::PrismError;
@@ -7,12 +8,14 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use crate::job_gate::JobGate;
 use crate::scanner;
 use crate::state::WorkerState;
 
-/// Durable background job loops polling PostgreSQL `FOR UPDATE SKIP LOCKED`: the main queue, the
-/// cloud lane that downloads cloud-only files one at a time (see [`crate::cloud_files`]), and the
-/// online lane for paced metadata lookups (see [`crate::online_match`]).
+/// Durable background job loops polling PostgreSQL `FOR UPDATE SKIP LOCKED`: the main queue, run
+/// by one loop per CPU core; the cloud lane that downloads cloud-only files one at a time (see
+/// [`crate::cloud_files`]); and the online lane for paced metadata lookups (see
+/// [`crate::online_match`]). [`JobGate`] keeps one file's jobs and re-identify from overlapping.
 pub fn spawn_job_worker(
     state: WorkerState,
     shutdown_rx: watch::Receiver<bool>,
@@ -27,19 +30,43 @@ pub fn spawn_job_worker(
             Ok(_) => {}
             Err(e) => warn!(error = %e, "could not requeue interrupted jobs"),
         }
-        let cloud = tokio::spawn(run_lane(state.clone(), shutdown_rx.clone(), JobLane::Cloud));
-        let online = tokio::spawn(run_lane(
-            state.clone(),
-            shutdown_rx.clone(),
-            JobLane::Online,
-        ));
-        run_lane(state, shutdown_rx, JobLane::Main).await;
-        let _ = cloud.await;
-        let _ = online.await;
+        let gate = JobGate::new();
+        let workers = prism_core::background_job_workers();
+        info!(workers, "background job queue started");
+        let mut lanes = vec![
+            tokio::spawn(run_lane(
+                state.clone(),
+                shutdown_rx.clone(),
+                gate.clone(),
+                JobLane::Cloud,
+            )),
+            tokio::spawn(run_lane(
+                state.clone(),
+                shutdown_rx.clone(),
+                gate.clone(),
+                JobLane::Online,
+            )),
+        ];
+        for _ in 0..workers {
+            lanes.push(tokio::spawn(run_lane(
+                state.clone(),
+                shutdown_rx.clone(),
+                gate.clone(),
+                JobLane::Main,
+            )));
+        }
+        for lane in lanes {
+            let _ = lane.await;
+        }
     })
 }
 
-async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, lane: JobLane) {
+async fn run_lane(
+    state: WorkerState,
+    mut shutdown_rx: watch::Receiver<bool>,
+    gate: Arc<JobGate>,
+    lane: JobLane,
+) {
     loop {
         if *shutdown_rx.borrow() {
             break;
@@ -52,6 +79,15 @@ async fn run_lane(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>, la
         }
         match jobs_repo::claim_next_job_in_lane(state.db.pool(), lane).await {
             Ok(Some(job)) => {
+                // Online lookups only touch the database row of one item; they skip the gate.
+                let _permit = if lane == JobLane::Online {
+                    None
+                } else {
+                    Some(
+                        gate.enter(&job.job_type, payload_uuid(&job, "source_object_id"))
+                            .await,
+                    )
+                };
                 let result = if lane == JobLane::Cloud {
                     // A download can take minutes: shutdown interrupts it and requeues the job.
                     let run = crate::cloud_files::on_cloud_lane(execute_job(&state, &job));
@@ -121,14 +157,16 @@ async fn finish_job(
     }
 }
 
+fn payload_uuid(job: &jobs_repo::JobRow, key: &str) -> Option<Uuid> {
+    job.payload
+        .get(key)
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+}
+
 /// Whether the job's file may be downloaded: its source's "download cloud-only files" switch.
 async fn cloud_download_allowed(state: &WorkerState, job: &jobs_repo::JobRow) -> bool {
-    let id = |key: &str| {
-        job.payload
-            .get(key)
-            .and_then(|v| v.as_str())
-            .and_then(|s| Uuid::parse_str(s).ok())
-    };
+    let id = |key: &str| payload_uuid(job, key);
     let pool = state.db.pool();
     let allowed = if let Some(so_id) = id("source_object_id") {
         storage_repo::cloud_download_allowed_for_object(pool, so_id).await

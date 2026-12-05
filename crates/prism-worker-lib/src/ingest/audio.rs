@@ -10,6 +10,7 @@ use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
 use super::artwork::cache_inline_artwork;
+use crate::job_gate::CreateLock;
 use crate::state::WorkerState;
 
 /// What every per-kind audio ingest step needs about the file being ingested.
@@ -346,8 +347,7 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
 }
 
 /// The album `album_name` by `artist_name` in the library, created on first sight. Tracks of one
-/// album are ingested in parallel, so finding-or-creating it is serialized per album: the lock is
-/// held by a transaction and released when it ends, even on error.
+/// album are ingested in parallel, so finding-or-creating it is serialized per album.
 async fn ensure_music_album(
     state: &WorkerState,
     library_id: Uuid,
@@ -356,28 +356,16 @@ async fn ensure_music_album(
     year: Option<i32>,
     poster_id: Option<Uuid>,
 ) -> Result<Uuid> {
-    let mut lock = state
-        .db
-        .pool()
-        .begin()
-        .await
-        .map_err(|e| PrismError::Database(format!("begin album lock failed: {e}")))?;
     let key = format!(
         "music-album:{library_id}:{}:{}",
         album_name.to_lowercase(),
         artist_name.to_lowercase()
     );
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(&key)
-        .execute(&mut *lock)
-        .await
-        .map_err(|e| PrismError::Database(format!("take album lock failed: {e}")))?;
+    let lock = CreateLock::take(state, &key).await?;
     let id =
         find_or_create_music_album(state, library_id, album_name, artist_name, year, poster_id)
             .await?;
-    lock.commit()
-        .await
-        .map_err(|e| PrismError::Database(format!("release album lock failed: {e}")))?;
+    lock.release().await?;
     Ok(id)
 }
 

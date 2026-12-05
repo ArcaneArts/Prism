@@ -6,6 +6,7 @@ pub mod error;
 pub mod fingerprinting;
 pub mod identifier;
 pub mod ingest;
+pub mod job_gate;
 pub mod markers;
 pub mod online_match;
 pub mod reidentify;
