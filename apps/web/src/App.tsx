@@ -198,15 +198,18 @@ export function App() {
   return (
     <EffectsProvider paused={Boolean(activePlayback || activeBook)} accentHex={activeAccent?.color}>
     <div className={cn("flex min-h-screen flex-col text-foreground md:pl-48 md:[--sidebar-w:12rem]", detail ? "bg-transparent" : "bg-background")}>
-      {/* Above the page so a detail page's hero art can run under it (no seam beside the sidebar). */}
-      {wide && <aside className="fixed left-0 top-0 z-20 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
+      {/*
+        Transparent and above the page and the header: a detail page's hero art and the header's
+        blur both run on under it, so nothing draws a seam where the sidebar meets the content.
+      */}
+      {wide && <aside className="fixed left-0 top-0 z-40 flex w-48 flex-col" style={{ bottom: audioActive ? MINI_BAR_HEIGHT : 0 }}>
         <DesktopSidebar {...sectionNav} modes={modes} onMode={(entry) => go(entry.id, entry.sections[0]!.id)} />
         <div className="flex shrink-0 items-center px-3 py-2">{accountControls}</div>
       </aside>}
       <header className="sticky top-0 z-30 pt-[var(--app-inset-top)]">
         {/* Blurred bar material; its edge blur overhangs only once content scrolls under it. */}
         {/* On a detail page the window is already the artwork's color: the bar only blurs, no tint. */}
-        <BarBlur overhang={scrolled} tint={detail ? "transparent" : undefined} />
+        <BarBlur overhang={scrolled} tint={detail ? "transparent" : undefined} className="md:-left-[var(--sidebar-w)]" />
         <div className={cn("mx-auto flex h-14 items-center gap-3 px-3 md:px-6", !detail && "max-w-7xl")}>
           {detail ? (
             <button

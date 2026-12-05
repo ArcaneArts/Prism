@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { BarBlur, useArtworkAccent, useContentBelow, useEscape } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
+import { useDetailStore } from "../../../lib/detailStore";
 import { prismClient } from "../../../lib/store";
 import { MiniBar, MINI_BAR_HEIGHT } from "./MiniBar";
 import { NowPlayingSheet } from "./NowPlayingSheet";
@@ -17,6 +18,8 @@ export function MiniPlayer() {
   const expanded = useAudioStore((s) => s.expanded);
   const setExpanded = useAudioStore((s) => s.setExpanded);
   const contentBelow = useContentBelow();
+  // Over a detail page the window is already the artwork's color: the collapsed bar only blurs.
+  const onDetail = useDetailStore((s) => s.stack.length > 0);
   const item = engine.currentItem;
   const coverUrl = item?.posterArtifactId
     ? prismClient.absoluteUrl(`/api/v1/artifacts/${item.posterArtifactId}`)
@@ -42,7 +45,7 @@ export function MiniPlayer() {
         data-expanded={expanded ? "true" : "false"}
       >
         {/* One progressive top edge blur matching the top bar; expanding shifts it upward smoothly. */}
-        <BarBlur edge="top" overhang={contentBelow || expanded} />
+        <BarBlur edge="top" overhang={contentBelow || expanded} tint={onDetail && !expanded ? "transparent" : undefined} />
         <div
           className="transition-[--accent,--accent-on] duration-500 ease-out"
           style={accentVars}
