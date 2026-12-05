@@ -8,7 +8,7 @@ import { formatBytes } from "../../../lib/format";
 import { queryKeys, useDashboard, useLibraries, useLibraryStats, useNowPlaying } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { useViewerPref } from "../../../lib/viewerPrefs";
-import { ago, duration, verbFor } from "../../account/format";
+import { ago, count, duration, verbFor } from "../../account/format";
 import { artUrl } from "../../detail/parts";
 import { ActivitySection } from "../../import";
 import { CoverThumb } from "../../import/CoverThumb";
@@ -138,7 +138,11 @@ function tickLabel(at: string, granularity: string, long = false): string {
     const time = t.toLocaleTimeString(undefined, { hour: "numeric" });
     return long ? `${t.toLocaleDateString(undefined, { weekday: "short" })} ${time}` : time;
   }
-  return t.toLocaleDateString(undefined, long ? { weekday: "short", month: "short", day: "numeric" } : { month: "short", day: "numeric" });
+  // Day buckets start at midnight UTC; read them as that day wherever the viewer is.
+  return t.toLocaleDateString(
+    undefined,
+    long ? { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" } : { month: "short", day: "numeric", timeZone: "UTC" },
+  );
 }
 
 function Tile({ label, value, hint, testid }: { label: string; value: string; hint?: string; testid: string }) {
@@ -227,7 +231,7 @@ function NowPlaying() {
                     <span className="flex items-center gap-2">
                       <ProgressBar value={s.percent_complete} className="h-1 flex-1" />
                       <span className="shrink-0 text-xs tabular-nums">
-                        {clock(s.position_ms)}
+                        {clock(s.duration_ms ? Math.min(s.position_ms, s.duration_ms) : s.position_ms)}
                         {s.duration_ms ? ` / ${clock(s.duration_ms)}` : ""}
                       </span>
                     </span>
@@ -292,7 +296,7 @@ function Shares({
                 detail={
                   <span className="block space-y-1.5">
                     <span className="block truncate">
-                      {[plays.length > 0 && `${hours(r.played_ms)} · ${r.plays.toLocaleString()} plays`, b > 0 && formatBytes(b)].filter(Boolean).join(" · ")}
+                      {[plays.length > 0 && `${hours(r.played_ms)} · ${count(r.plays, "play")}`, b > 0 && formatBytes(b)].filter(Boolean).join(" · ")}
                     </span>
                     <ShareBar value={plays.length > 0 ? r.played_ms : r.bytes} max={max} />
                   </span>
@@ -325,7 +329,7 @@ function TopList({ title, icon, titles, testid }: { title: string; icon: LucideI
                   <span className="truncate">{t.item.title}</span>
                 </>
               }
-              detail={[`${t.plays.toLocaleString()} plays`, t.played_ms > 0 && hours(t.played_ms)].filter(Boolean).join(" · ")}
+              detail={[count(t.plays, "play"), t.played_ms > 0 && hours(t.played_ms)].filter(Boolean).join(" · ")}
               onClick={() => openTitle(t.item)}
               data-testid={`${testid}-${t.item.title}`}
             />
@@ -360,7 +364,7 @@ function RecentPlays({ plays }: { plays?: DashboardPlayDto[] }) {
               detail={[
                 p.profile_name && `as ${p.profile_name}`,
                 ago(p.started_at),
-                p.pages_read > 0 ? `${p.pages_read} pages` : p.played_ms > 0 ? duration(p.played_ms) : null,
+                p.pages_read > 0 ? count(p.pages_read, "page") : p.played_ms > 0 ? duration(p.played_ms) : null,
                 p.completed && "finished",
               ]
                 .filter(Boolean)
@@ -401,7 +405,7 @@ function Health() {
                   detail={
                     <span className="block space-y-1.5">
                       <span className="block truncate">
-                        {[formatBytes(s.total_bytes), `${s.file_count.toLocaleString()} files`, s.pending_count > 0 && `${s.pending_count} pending`]
+                        {[formatBytes(s.total_bytes), count(s.file_count, "file"), s.pending_count > 0 && `${s.pending_count} pending`]
                           .filter(Boolean)
                           .join(" · ")}
                       </span>

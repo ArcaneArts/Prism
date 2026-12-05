@@ -5,7 +5,7 @@ import { Button, EmptyState, List, ListRow, Skeleton } from "@prism/ui";
 import { openTitle } from "../../lib/detailStore";
 import { DetailSection, artUrl } from "../detail/parts";
 import { CoverThumb } from "../import/CoverThumb";
-import { ago, duration, verbFor } from "./format";
+import { ago, duration, verbFor, count } from "./format";
 
 const VIDEO = new Set(["movie", "episode", "unclassified_video"]);
 const iconFor = (kind: string) => (VIDEO.has(kind) ? Film : kind === "ebook" || kind === "unclassified_ebook" ? BookOpen : Music);
@@ -23,7 +23,7 @@ function Stat({ label, value, testid }: { label: string; value: string; testid: 
 }
 
 function playDetail(h: PlayHistoryEntryDto): string {
-  const amount = h.pages_read > 0 ? `${h.pages_read} pages` : h.played_ms > 0 ? duration(h.played_ms) : null;
+  const amount = h.pages_read > 0 ? count(h.pages_read, "page") : h.played_ms > 0 ? duration(h.played_ms) : null;
   return [verbFor(h.item.item_kind, true), ago(h.started_at), amount].filter(Boolean).join(" · ");
 }
 

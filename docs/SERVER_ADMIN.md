@@ -75,7 +75,7 @@ Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffi
   - Disabling a user or resetting their password signs them out everywhere.
   - Bitrate caps start at 64 kbps; ratings must be known ones; passwords are at least 8
     characters.
-- **Libraries.** `PATCH …/permissions` (exists since phase 1), shown as one choice per library:
+- **Libraries.** `GET`/`PUT …/permissions` (exists since phase 1), shown as one choice per library:
   No access, View, Download, Manage.
 - **Devices.** `GET …/sessions` lists live sign-ins (one row per refresh-token family: device,
   platform, IP, signed in, last seen, profile). `DELETE …/sessions/{id}` signs one out;

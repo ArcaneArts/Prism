@@ -13,7 +13,10 @@ export function useEscape(active: boolean, onEscape: () => void) {
   React.useEffect(() => {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cb.current();
+      if (e.key !== "Escape") return;
+      // Handled: the detail page's own Escape (go back) must not fire as the dialog closes.
+      e.preventDefault();
+      cb.current();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);

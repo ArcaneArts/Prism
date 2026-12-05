@@ -248,6 +248,7 @@ pub async fn upsert_discovered_object(
         r#"
         INSERT INTO source_objects (id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes, etag_or_mtime, detected_kind, processing_state)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'discovered')
+        ON CONFLICT (source_id, relative_path) DO NOTHING
         RETURNING id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
                   etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
                   processing_state, processing_error, is_missing, discovered_at, updated_at
@@ -262,11 +263,30 @@ pub async fn upsert_discovered_object(
     .bind(ciphertext_size_bytes)
     .bind(etag_or_mtime)
     .bind(detected_kind.as_str())
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("insert source_object failed: {e}")))?;
+    if let Some(inserted) = inserted {
+        return Ok((inserted, true));
+    }
 
-    Ok((inserted, true))
+    // Another scan of the same source (a queued scan and a "Scan now", say) filed it between our
+    // lookup and the insert. It's theirs to follow up on.
+    let theirs = sqlx::query_as::<_, SourceObjectRow>(
+        r#"
+        SELECT id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
+               etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
+               processing_state, processing_error, is_missing, discovered_at, updated_at
+        FROM source_objects
+        WHERE source_id = $1 AND relative_path = $2
+        "#,
+    )
+    .bind(source_id)
+    .bind(relative_path)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("source_object lookup failed: {e}")))?;
+    Ok((theirs, false))
 }
 
 pub async fn get_source_object(pool: &PgPool, id: Uuid) -> Result<Option<SourceObjectRow>> {

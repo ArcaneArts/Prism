@@ -17,8 +17,10 @@ export function ago(iso: string, now = Date.now()): string {
   return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-/** "45 min", "12 h", "3.5 h". */
+/** "0.5 s", "40 s", "45 min", "12 h", "3.5 h". */
 export function duration(ms: number): string {
+  if (ms > 0 && ms < 10_000) return `${Math.max(0.1, Math.round(ms / 100) / 10)} s`;
+  if (ms > 0 && ms < MINUTE) return `${Math.round(ms / 1000)} s`;
   if (ms < HOUR) return `${Math.round(ms / MINUTE)} min`;
   const h = ms / HOUR;
   return `${h < 10 ? Math.round(h * 10) / 10 : Math.round(h)} h`;
@@ -52,3 +54,8 @@ export const roleOf = (u: UserDto) => (u.is_owner ? "Owner" : u.is_admin ? "Admi
 
 export const joined = (iso: string) =>
   `Joined ${new Date(iso).toLocaleDateString(undefined, { month: "long", year: "numeric" })}`;
+
+/** "1 play", "3 plays". */
+export function count(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}

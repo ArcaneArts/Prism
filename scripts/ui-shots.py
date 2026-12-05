@@ -46,7 +46,7 @@ SECTIONS = {
     "listen": ["music", "playlists", "queue"],
     "read": ["library", "progress"],
     "settings": ["general", "watch", "import"],
-    "admin": ["settings", "libraries", "users"],
+    "admin": ["dashboard", "settings", "libraries", "users"],
 }
 # (mode, section, button test id, dialog label) opened after the section screenshot.
 DIALOGS = [

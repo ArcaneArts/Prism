@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
 use prism_core::{DetectedKind, JobType, PrismError, RelPath, Result};
 use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::ServerEvent;
@@ -15,6 +18,20 @@ fn unfinished(processing_state: &str) -> bool {
     )
 }
 
+/// One scan of a source at a time. A queued scan and "Scan now" running together would each
+/// file every new file (look up, then insert) and queue its probe, so a file could end up as two
+/// items. The second scan waits, then finds everything already filed.
+fn scan_lock(source_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    LOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(source_id)
+        .or_default()
+        .clone()
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanReport {
     pub source_id: Uuid,
@@ -28,6 +45,8 @@ pub struct ScanReport {
 ///    attached Library so every discovered file is playable by filename right away!
 /// 3. Enqueues background `ProbeObject` jobs for newly discovered media files.
 pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanReport> {
+    let lock = scan_lock(source_id);
+    let _scanning = lock.lock().await;
     let source = storage_repo::get_source(state.db.pool(), source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound(format!("source {source_id} not found")))?;
