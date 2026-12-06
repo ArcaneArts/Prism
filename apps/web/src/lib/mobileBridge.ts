@@ -2,10 +2,13 @@ import { Capacitor } from "@capacitor/core";
 import {
   PrismNative,
   createMobilePlatformAdapter,
+  syncCarSession,
   wireRemoteCommands,
   type RemoteCommandTarget,
 } from "@prism/mobile-native";
+import { localDeviceId } from "../features/offline/offline";
 import { useAudioStore } from "./audioStore";
+import { useAuthStore } from "./store";
 
 /** Routes lock-screen / headset / notification commands into the persistent audio player. */
 export const audioRemoteCommandTarget: RemoteCommandTarget = {
@@ -21,7 +24,35 @@ export const audioRemoteCommandTarget: RemoteCommandTarget = {
   },
   seekTo: (positionMs) => useAudioStore.getState().requestSeekMs(positionMs),
   stop: () => useAudioStore.getState().stop(),
+  playItems: (items, startIndex) =>
+    useAudioStore.getState().playQueue(
+      items.map((i) => ({
+        id: i.id,
+        title: i.title,
+        subtitle: i.subtitle ?? null,
+        authorOrArtist: i.subtitle ?? null,
+        itemKind: i.itemKind,
+        durationMs: i.durationMs ?? null,
+        startPositionMs: i.startPositionMs,
+      })),
+      startIndex,
+    ),
 };
+
+/** Android Auto browses the worker on its own, as whoever is signed in here. */
+function wireCarSession(): void {
+  let last = "";
+  const push = () => {
+    const { serverUrl, accessToken } = useAuthStore.getState();
+    const baseUrl = serverUrl || window.location.origin;
+    const key = `${baseUrl}|${accessToken ?? ""}`;
+    if (key === last) return;
+    last = key;
+    void syncCarSession(PrismNative, { baseUrl, accessToken, deviceId: accessToken ? localDeviceId() : null }).catch(() => undefined);
+  };
+  push();
+  useAuthStore.subscribe(push);
+}
 
 /**
  * When running inside the Prism Capacitor app (iOS/Android), installs the native PlatformAdapter
@@ -39,5 +70,6 @@ export function initMobileBridge(): boolean {
     window.__PRISM_DEFAULT_API_URL__ ??= "http://127.0.0.1:8420";
   }
   void wireRemoteCommands(PrismNative, audioRemoteCommandTarget);
+  wireCarSession();
   return true;
 }

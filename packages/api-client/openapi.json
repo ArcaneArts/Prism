@@ -946,6 +946,17 @@
             ],
             "format": "uuid"
           },
+          "item_kind": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ItemKind",
+                "description": "For playable nodes: track, audiobook or podcast episode, so the app queues it right."
+              }
+            ]
+          },
           "playable": {
             "type": "boolean"
           },

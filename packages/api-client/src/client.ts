@@ -141,6 +141,8 @@ export type UpsertOfflineDeviceRequest = Schemas["UpsertOfflineDeviceRequest"];
 export type UpsertOfflineRuleRequest = Schemas["UpsertOfflineRuleRequest"];
 export type OfflinePlanFileDto = Schemas["OfflinePlanFileDto"];
 export type OfflinePlanResponse = Schemas["OfflinePlanResponse"];
+export type CarBrowseResponse = Schemas["CarBrowseResponse"];
+export type CarNodeDto = Schemas["CarNodeDto"];
 export type OfflineHeldFileDto = Schemas["OfflineHeldFileDto"];
 export type CastReceiver = Schemas["CastReceiver"];
 export type CreateCastLinkRequest = Schemas["CreateCastLinkRequest"];
@@ -827,6 +829,14 @@ export class PrismClient {
     return this.request("DELETE", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/rules/${ruleId}`);
   }
   /** What the device should hold now, in order and cut to its budget. */
+  /** The Listen tree for car head units; `node` comes from a parent's child `id`. */
+  carBrowse(node?: string, deviceId?: string): Promise<CarBrowseResponse> {
+    const q = new URLSearchParams();
+    if (node) q.set("node", node);
+    if (deviceId) q.set("device_id", deviceId);
+    const qs = q.toString();
+    return this.request("GET", `/api/v1/car/browse${qs ? `?${qs}` : ""}`);
+  }
   getOfflinePlan(deviceId: string): Promise<OfflinePlanResponse> {
     return this.request("GET", `/api/v1/offline/plan?device_id=${encodeURIComponent(deviceId)}`);
   }

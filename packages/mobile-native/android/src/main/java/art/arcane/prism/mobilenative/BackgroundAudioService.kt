@@ -53,11 +53,21 @@ class BackgroundAudioService : Service() {
         private const val EXTRA_COMMAND = "command"
 
         @Volatile var commandListener: CommandListener? = null
+        /** The Android Auto player mirrors what the web player reports here. */
+        @Volatile var nowPlayingListener: ((NowPlaying?) -> Unit)? = null
         @Volatile private var current: NowPlaying? = null
         @Volatile private var running = false
 
+        fun nowPlaying(): NowPlaying? = current
+
+        /** Sends a transport command to the web player, as the lock screen would. */
+        fun command(action: String, intervalSeconds: Int? = null, positionMs: Long? = null) {
+            commandListener?.onCommand(action, intervalSeconds, positionMs)
+        }
+
         fun update(context: Context, info: NowPlaying) {
             current = info
+            nowPlayingListener?.invoke(info)
             val intent = Intent(context, BackgroundAudioService::class.java).setAction(ACTION_UPDATE)
             if (info.playing) ContextCompat.startForegroundService(context, intent)
             else if (running) context.startService(intent)
@@ -65,6 +75,7 @@ class BackgroundAudioService : Service() {
 
         fun clear(context: Context) {
             current = null
+            nowPlayingListener?.invoke(null)
             context.stopService(Intent(context, BackgroundAudioService::class.java))
         }
     }

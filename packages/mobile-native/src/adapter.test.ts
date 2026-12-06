@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
-import { createMobilePlatformAdapter, dispatchRemoteCommand, type RemoteCommandTarget } from "./adapter";
+import { createMobilePlatformAdapter, dispatchRemoteCommand, syncCarSession, type RemoteCommandTarget } from "./adapter";
 import type { PrismNativePlugin } from "./definitions";
 
 type Call = { method: string; args: unknown };
@@ -46,6 +46,12 @@ function recordingPlugin(): { plugin: PrismNativePlugin; calls: Call[]; secrets:
     },
     async clearNowPlaying() {
       record("clearNowPlaying");
+    },
+    async setCarSession(args: unknown) {
+      record("setCarSession", args);
+    },
+    async clearCarSession() {
+      record("clearCarSession");
     },
     async wipeOfflineVault() {
       record("wipeOfflineVault");
@@ -117,13 +123,14 @@ describe("createMobilePlatformAdapter", () => {
     });
   });
 
-  it("wipes the vault, lock-screen state and secure storage on logout", async () => {
+  it("wipes the vault, lock-screen state, car session and secure storage on logout", async () => {
     const { plugin, calls, secrets } = recordingPlugin();
     const adapter = createMobilePlatformAdapter(plugin);
     await adapter.setSecret("access_token", "a");
     await adapter.onLogout!();
-    expect(calls.map((c) => c.method).slice(-3)).toEqual([
+    expect(calls.map((c) => c.method).slice(-4)).toEqual([
       "clearNowPlaying",
+      "clearCarSession",
       "wipeOfflineVault",
       "secureClear",
     ]);
@@ -169,5 +176,36 @@ describe("dispatchRemoteCommand", () => {
     dispatchRemoteCommand(t, { action: "toggle" });
     dispatchRemoteCommand(t, { action: "next" });
     expect(log).toEqual(["seekBy:30000", "seekBy:-15000", "seekBy:30000", "seekTo:0", "toggle", "next"]);
+  });
+
+  it("hands a car queue to the player, clamping the start, and ignores empty ones", () => {
+    const { t, log } = target();
+    const played: Array<[string[], number]> = [];
+    t.playItems = (items, start) => played.push([items.map((i) => i.id), start]);
+    const items = [
+      { id: "a", title: "Orbit A", itemKind: "track" },
+      { id: "b", title: "Orbit B", itemKind: "track", startPositionMs: 60_000 },
+    ];
+    dispatchRemoteCommand(t, { action: "playItems", items, startIndex: 1 });
+    dispatchRemoteCommand(t, { action: "playItems", items, startIndex: 9 });
+    dispatchRemoteCommand(t, { action: "playItems", items: [] });
+    dispatchRemoteCommand(t, { action: "playItems" });
+    expect(played).toEqual([
+      [["a", "b"], 1],
+      [["a", "b"], 1],
+    ]);
+    expect(log).toEqual([]);
+  });
+});
+
+describe("syncCarSession", () => {
+  it("sets the session while signed in and clears it after", async () => {
+    const { plugin, calls } = recordingPlugin();
+    await syncCarSession(plugin, { baseUrl: "http://192.168.1.4:8420", accessToken: "tok", deviceId: "phone-1" });
+    await syncCarSession(plugin, { baseUrl: "http://192.168.1.4:8420", accessToken: null, deviceId: "phone-1" });
+    expect(calls).toEqual([
+      { method: "setCarSession", args: { baseUrl: "http://192.168.1.4:8420", accessToken: "tok", deviceId: "phone-1" } },
+      { method: "clearCarSession", args: undefined },
+    ]);
   });
 });

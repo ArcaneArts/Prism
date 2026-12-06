@@ -11,6 +11,7 @@ export * from "./definitions";
 export {
   createMobilePlatformAdapter,
   dispatchRemoteCommand,
+  syncCarSession,
   wireRemoteCommands,
   type RemoteCommandTarget,
 } from "./adapter";

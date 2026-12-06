@@ -11,7 +11,19 @@ export type RemoteCommandAction =
   | "skipForward"
   | "skipBackward"
   | "seek"
-  | "stop";
+  | "stop"
+  | "playItems";
+
+/** One entry of a queue picked on Android Auto / CarPlay (`playItems`). */
+export interface CarQueueItem {
+  id: string;
+  title: string;
+  subtitle?: string | null;
+  itemKind: string;
+  durationMs?: number | null;
+  /** Where this profile left off, or where the car asked to start. */
+  startPositionMs?: number;
+}
 
 export interface RemoteCommandEvent {
   action: RemoteCommandAction;
@@ -19,6 +31,16 @@ export interface RemoteCommandEvent {
   intervalSeconds?: number;
   /** Absolute position for `seek`. */
   positionMs?: number;
+  /** `playItems`: the queue and where to start in it. */
+  items?: CarQueueItem[];
+  startIndex?: number;
+}
+
+/** What Android Auto browses as: the worker, the access token and this install's offline device id. */
+export interface CarSessionOptions {
+  baseUrl: string;
+  accessToken: string;
+  deviceId?: string | null;
 }
 
 export interface NowPlayingInfo {
@@ -87,6 +109,9 @@ export interface PrismNativePlugin {
   /** Activates background audio and publishes lock-screen Now Playing metadata. */
   updateNowPlaying(options: NowPlayingInfo): Promise<void>;
   clearNowPlaying(): Promise<void>;
+  /** Android Auto browses the worker as this session; CarPlay reads it from the app. */
+  setCarSession(options: CarSessionOptions): Promise<void>;
+  clearCarSession(): Promise<void>;
 
   enqueueBackgroundUpload(options: BackgroundUploadRequest): Promise<{ id: string }>;
   getBackgroundUpload(options: { id: string }): Promise<BackgroundUploadStatus>;

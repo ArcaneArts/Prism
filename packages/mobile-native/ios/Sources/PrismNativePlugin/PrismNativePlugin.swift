@@ -24,6 +24,8 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "secureClear", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "updateNowPlaying", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearNowPlaying", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setCarSession", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "clearCarSession", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "enqueueBackgroundUpload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getBackgroundUpload", returnType: CAPPluginReturnPromise),
     ]
@@ -55,6 +57,12 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         uploads = BackgroundUploadManager { [weak self] status in
             self?.notifyListeners("backgroundUpload", data: status.json)
         }
+        #if canImport(CarPlay)
+        // CarPlay picked a queue: the web player plays it.
+        PrismCarPlayBridge.play = { [weak self] data in
+            self?.notifyListeners("remoteCommand", data: data)
+        }
+        #endif
     }
 
     // MARK: - Loopback decryptor
@@ -213,6 +221,26 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self.audio.clear()
             call.resolve()
         }
+    }
+
+    // MARK: - CarPlay
+
+    /// The worker, token and offline device CarPlay browses as; the web layer keeps it fresh.
+    @objc func setCarSession(_ call: CAPPluginCall) {
+        guard let base = call.getString("baseUrl").flatMap(URL.init(string:)), let token = call.getString("accessToken") else {
+            return call.reject("baseUrl and accessToken are required", "INVALID_ARGUMENT")
+        }
+        #if canImport(CarPlay)
+        PrismCarPlayBridge.session = CarSession(baseURL: base, accessToken: token, deviceId: call.getString("deviceId"))
+        #endif
+        call.resolve()
+    }
+
+    @objc func clearCarSession(_ call: CAPPluginCall) {
+        #if canImport(CarPlay)
+        PrismCarPlayBridge.session = nil
+        #endif
+        call.resolve()
     }
 
     // MARK: - Background uploads

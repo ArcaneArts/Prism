@@ -3,6 +3,7 @@ ext {
     androidxCoreVersion = project.hasProperty('androidxCoreVersion') ? rootProject.ext.androidxCoreVersion : '1.15.0'
     androidxMediaVersion = project.hasProperty('androidxMediaVersion') ? rootProject.ext.androidxMediaVersion : '1.7.0'
     androidxWorkVersion = project.hasProperty('androidxWorkVersion') ? rootProject.ext.androidxWorkVersion : '2.10.0'
+    media3Version = project.hasProperty('media3Version') ? rootProject.ext.media3Version : '1.5.1'
 }
 
 buildscript {
@@ -60,6 +61,8 @@ dependencies {
     implementation "androidx.core:core:$androidxCoreVersion"
     implementation "androidx.media:media:$androidxMediaVersion"
     implementation "androidx.work:work-runtime-ktx:$androidxWorkVersion"
+    implementation "androidx.media3:media3-session:$media3Version"
+    implementation "androidx.media3:media3-common:$media3Version"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"
     testImplementation "junit:junit:$junitVersion"
     testImplementation "org.json:json:20240303"

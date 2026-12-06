@@ -279,6 +279,7 @@ export interface components {
             id: string;
             /** Format: uuid */
             item_id?: string | null;
+            item_kind?: null | components["schemas"]["ItemKind"];
             playable: boolean;
             /** Format: int64 */
             progress_ms?: number | null;

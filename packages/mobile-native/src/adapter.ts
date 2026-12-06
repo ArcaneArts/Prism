@@ -1,6 +1,6 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { PlatformAdapter } from "@prism/player";
-import type { PrismNativePlugin, RemoteCommandEvent } from "./definitions";
+import type { CarQueueItem, PrismNativePlugin, RemoteCommandEvent } from "./definitions";
 
 /** Secrets are namespaced so `secureClear` on logout only touches Prism-owned entries. */
 const SECRET_PREFIX = "prism.";
@@ -65,6 +65,7 @@ export function createMobilePlatformAdapter(plugin: PrismNativePlugin): Platform
     },
     async onLogout() {
       await plugin.clearNowPlaying();
+      await plugin.clearCarSession();
       await plugin.wipeOfflineVault();
       await plugin.secureClear();
     },
@@ -82,6 +83,8 @@ export interface RemoteCommandTarget {
   seekBy(deltaMs: number): void;
   seekTo(positionMs: number): void;
   stop(): void;
+  /** A queue picked on the car screen. */
+  playItems?(items: CarQueueItem[], startIndex: number): void;
 }
 
 export function dispatchRemoteCommand(target: RemoteCommandTarget, event: RemoteCommandEvent): void {
@@ -115,6 +118,25 @@ export function dispatchRemoteCommand(target: RemoteCommandTarget, event: Remote
     case "stop":
       target.stop();
       break;
+    case "playItems": {
+      const items = Array.isArray(event.items) ? event.items.filter((i) => typeof i?.id === "string") : [];
+      if (items.length === 0 || !target.playItems) break;
+      const start = Math.min(Math.max(0, Math.trunc(event.startIndex ?? 0)), items.length - 1);
+      target.playItems(items, start);
+      break;
+    }
+  }
+}
+
+/** Keeps the native car session in step with sign-in: set while signed in, cleared after. */
+export async function syncCarSession(
+  plugin: Pick<PrismNativePlugin, "setCarSession" | "clearCarSession">,
+  session: { baseUrl: string; accessToken: string | null; deviceId: string | null },
+): Promise<void> {
+  if (session.accessToken && session.baseUrl) {
+    await plugin.setCarSession({ baseUrl: session.baseUrl, accessToken: session.accessToken, deviceId: session.deviceId });
+  } else {
+    await plugin.clearCarSession();
   }
 }
 

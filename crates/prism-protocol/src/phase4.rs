@@ -255,6 +255,9 @@ pub struct CarNodeDto {
     pub browsable: bool,
     pub playable: bool,
     pub item_id: Option<Uuid>,
+    /// For playable nodes: track, audiobook or podcast episode, so the app queues it right.
+    #[serde(default)]
+    pub item_kind: Option<prism_core::ItemKind>,
     pub duration_ms: Option<i64>,
     pub progress_ms: Option<i64>,
 }

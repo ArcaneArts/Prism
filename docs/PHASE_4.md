@@ -144,8 +144,30 @@
   - A rejected `mpv_load` shows the loader message, renegotiates with HTML5 capabilities and plays a VP9 WebM in `<video>`.
 
 ### Cycle 10: Car
-- `GET /api/v1/car/browse?node=` serves a small Listen tree (continue, playlists, albums, audiobooks, podcasts) that respects the active profile.
-- Android Auto: a Media3 `MediaLibraryService` and `automotive_app_desc.xml`. CarPlay: audio templates in the iOS app.
+**Delivered:**
+- `crates/prism-worker-lib/src/car.rs`: `GET /api/v1/car/browse?node=&device_id=`. The root lists Recent, Playlists, Albums, Audiobooks, Podcasts and Downloads. Folders are `album:<id>`, `playlist:<id>` and `podcast:<show name>`, and a playable leaf's `id` is its item id. Album tracks come in disc and track order, and audiobooks in progress come first. Podcasts are grouped by show name. Downloads lists what `device_id` last reported holding through the offline sync. Every query uses the session's libraries and profile limits, and progress is the profile's own. `CarNodeDto` gained `item_kind`, so the app queues audiobooks and episodes correctly.
+- Android Auto (`packages/mobile-native/android`):
+  - `CarBrowse.kt`: `CarBrowseClient`, `CarLibrary` (cached pages, queue from the picked item's folder), `CarBridge` and `CarTransport`. Plain Kotlin.
+  - `PrismCarService`: a Media3 `MediaLibraryService` over that tree. Its `CarPlayer`, a `SimpleBasePlayer`, mirrors what the web player reports through `BackgroundAudioService` and sends transport buttons back as remote commands. Picking an item sends the queue to the web player as a `playItems` remote command. It leaves the media notification to `BackgroundAudioService`.
+  - `res/xml/automotive_app_desc.xml` and the `com.google.android.gms.car.application` metadata.
+  - The service is exported with the `MediaLibraryService` and `MediaBrowserService` intent filters.
+- CarPlay:
+  - `PrismNativeCore/CarBrowse.swift`: client, `CarLibrary` actor and `CarPlayItems` payload.
+  - `PrismNativePlugin/PrismCarPlay.swift`: `PrismCarPlaySceneDelegate` (`CPTemplateApplicationSceneDelegate`). It shows a `CPTabBarTemplate` with a `CPListTemplate` per branch, pushes list templates for folders, shows artwork and listening progress, and opens `CPNowPlayingTemplate.shared`, which reads the `MPNowPlayingInfoCenter` state the app already publishes.
+  - The app's `Info.plist` declares the `CPTemplateApplicationSceneSessionRoleApplication` scene.
+- Plugin methods `setCarSession` / `clearCarSession` on both platforms. `mobileBridge.ts` pushes the worker URL, access token and offline device id whenever sign-in changes, and clears them on logout. `dispatchRemoteCommand` handles `playItems` by calling `audioStore.playQueue`.
+
+**Verification:**
+- `crates/prism-worker-lib/tests/car_test.rs`:
+  - root order and every branch;
+  - track order, audiobook order, newest-first episodes, and a show name containing a colon;
+  - downloads per device; 404s for unknown nodes and a missing album or playlist; 401 without a token;
+  - a TV-G Kids profile that loses the R album, the R track in a shared playlist, and direct access to the album.
+- The `car::tests::node_ids_round_trip` unit test.
+- `CarBrowseTest.kt`: 8 JVM tests against a socket HTTP server, covering parsing, token-scoped artwork, colon and space node ids, the device id only on Downloads, signed-out / 401 / 503 errors, queue building, the `playItems` payload and seek mapping. `sh apps/mobile/scripts/build-android.sh` runs the plugin JVM tests and `assembleDebug`. The merged manifest has `PrismCarService`, both intent filters and the car metadata.
+- `swift test --package-path packages/mobile-native/ios/PrismNativeCore`: 18 tests, 6 of them `CarBrowseTests` through a stub `URLProtocol`.
+- `sh apps/mobile/scripts/build-ios-simulator.sh` builds the app, including the CarPlay scene delegate, for the iOS Simulator.
+- `packages/mobile-native/src/adapter.test.ts`: `playItems` dispatch with clamping, `syncCarSession`, and clearing the car session on logout.
 
 ### Cycle 11: Acceptance suite, docs and screenshots
 - `tests/e2e/run_phase4_acceptance.sh` runs Phase 3's suite and every Phase 4 check, then the disk and cleanup audit.
@@ -156,6 +178,7 @@
 - Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing (plus booting `PrismTV.app` in a tvOS Simulator once a `tvOS` Simulator runtime is installed in Xcode; `appletvsimulator` SDK build and live-worker `PrismTVCore` Swift smoke tests are green in Part A).
 - A custom Cast receiver that decrypts PrismCrypt on the device, so casting from encrypted S3 needs no worker bytes.
 - Background offline sync on phones (BGTaskScheduler, WorkManager) with real network conditions.
+- CarPlay needs Apple to grant the `com.apple.developer.carplay-audio` entitlement for the app ID before the scene can run on a head unit or in the CarPlay Simulator. Android Auto needs the Desktop Head Unit (not installed here) or a car. Both hand playback to the app's web player, so the app has to be running; starting playback from the car with the app closed comes after head-unit testing.
 - The mpv picture inside the desktop window, and the headless HEVC / AV1 / MKV run against a real libmpv (`brew install mpv`, or `PRISM_TEST_LIBMPV_PATH`). Sidecar subtitle files aren't handed to mpv yet; embedded tracks are.
 
 ---
@@ -170,5 +193,5 @@
 - [x] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
 - [x] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.
 - [x] **Cycle 9:** libmpv engine with HTML5 fallback.
-- [ ] **Cycle 10:** Car browse API, Android Auto service and CarPlay templates.
+- [x] **Cycle 10:** Car browse API, Android Auto service and CarPlay templates.
 - [ ] **Cycle 11:** `run_phase4_acceptance.sh` green, docs and screenshots.

@@ -232,6 +232,17 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - When libmpv won't load, `MpvFallbackNotice` sits at the top of the stage with the loader's own
   message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
 
+### Car (Android Auto and CarPlay)
+
+- The car screens are native templates, not the web UI. Both platforms show the worker's
+  `/api/v1/car/browse` tree as six tabs or folders (Recent, Playlists, Albums, Audiobooks,
+  Podcasts, Downloads), with artwork and listening progress on each row. Picking a row plays its
+  album, playlist or show from that row in the app's web player, then opens the system Now
+  Playing screen.
+- Head units fetch artwork with the token in the query string. Signed out, the lists say "Open
+  Prism on your phone and sign in." (Android Auto) or "Open Prism on your iPhone and sign in."
+  (CarPlay).
+
 ### TV mode and device linking
 
 - `?tv=1` (and the Android TV Leanback build via `PrismAndroidTV` / `window.__PRISM_TV__`) mounts

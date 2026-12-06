@@ -37,10 +37,15 @@ class PrismNativePlugin : Plugin() {
             position?.let { data.put("positionMs", it) }
             notifyListeners("remoteCommand", data)
         }
+        // Android Auto picked something: the web player plays the queue.
+        CarBridge.playListener = CarBridge.PlayListener { payload ->
+            notifyListeners("remoteCommand", JSObject.fromJSONObject(payload))
+        }
     }
 
     override fun handleOnDestroy() {
         BackgroundAudioService.commandListener = null
+        CarBridge.playListener = null
         loopback.stop()
         io.shutdownNow()
         super.handleOnDestroy()
@@ -186,6 +191,23 @@ class PrismNativePlugin : Plugin() {
     @PluginMethod
     fun clearNowPlaying(call: PluginCall) {
         BackgroundAudioService.clear(context)
+        call.resolve()
+    }
+
+    // ---- Android Auto ------------------------------------------------------------------------
+
+    /** The worker, token and offline device the car browses as; the web layer keeps it fresh. */
+    @PluginMethod
+    fun setCarSession(call: PluginCall) {
+        val baseUrl = call.getString("baseUrl") ?: return call.reject("baseUrl is required", "INVALID_ARGUMENT")
+        val token = call.getString("accessToken") ?: return call.reject("accessToken is required", "INVALID_ARGUMENT")
+        CarBridge.session = CarSession(baseUrl, token, call.getString("deviceId"))
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun clearCarSession(call: PluginCall) {
+        CarBridge.session = null
         call.resolve()
     }
 
