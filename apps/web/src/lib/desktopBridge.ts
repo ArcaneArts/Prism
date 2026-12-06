@@ -1,4 +1,9 @@
-import type { PlatformAdapter } from "@prism/player";
+import type {
+  NativeMpvBridge,
+  NativeMpvEventPayload,
+  NativeMpvTrackPayload,
+  PlatformAdapter,
+} from "@prism/player";
 
 interface TauriInternals {
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -86,6 +91,7 @@ export function initDesktopBridge(): void {
     pickLocalFolder: () => tauri.invoke<string | null>("pick_local_folder"),
     updateNowPlaying: (title, artist, playing) =>
       tauri.invoke<void>("update_now_playing", { title, artist, playing }),
+    mpv: createTauriMpvBridge(tauri),
   };
 
   window.__PRISM_PLATFORM__ = adapter;
@@ -122,4 +128,73 @@ function installTitleBar(tauri: TauriInternals): void {
     });
   window.addEventListener("resize", () => void sync());
   void sync();
+}
+
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null;
+}
+
+function isNativeMpvTrack(val: unknown): val is NativeMpvTrackPayload {
+  return (
+    isRecord(val) &&
+    typeof val.id === "number" &&
+    typeof val.track_type === "string" &&
+    (val.title === null || typeof val.title === "string") &&
+    (val.lang === null || typeof val.lang === "string") &&
+    (val.codec === null || typeof val.codec === "string") &&
+    typeof val.selected === "boolean"
+  );
+}
+
+function isNativeMpvEventPayload(val: unknown): val is NativeMpvEventPayload {
+  if (!isRecord(val) || typeof val.kind !== "string") return false;
+  switch (val.kind) {
+    case "position":
+      return typeof val.position_ms === "number";
+    case "duration":
+      return typeof val.duration_ms === "number";
+    case "tracks":
+      return Array.isArray(val.tracks) && val.tracks.every(isNativeMpvTrack);
+    case "buffering":
+      return typeof val.buffering === "boolean";
+    case "paused":
+      return typeof val.paused === "boolean";
+    case "eof":
+      return true;
+    case "error":
+      return typeof val.message === "string";
+    default:
+      return false;
+  }
+}
+
+function createTauriMpvBridge(tauri: TauriInternals): NativeMpvBridge {
+  return {
+    load: ({ url, startPositionMs }) =>
+      tauri.invoke<void>("mpv_load", {
+        url,
+        startPositionMs: startPositionMs ?? null,
+      }),
+    play: () => tauri.invoke<void>("mpv_play"),
+    pause: () => tauri.invoke<void>("mpv_pause"),
+    seek: (positionMs) => tauri.invoke<void>("mpv_seek", { positionMs }),
+    setAudioTrack: (trackId) =>
+      tauri.invoke<readonly NativeMpvTrackPayload[]>("mpv_set_audio_track", { trackId }),
+    setSubtitleTrack: (trackId) =>
+      tauri.invoke<readonly NativeMpvTrackPayload[]>("mpv_set_subtitle_track", { trackId }),
+    setVolume: (volume) => tauri.invoke<void>("mpv_set_volume", { volume }),
+    setRate: (rate) => tauri.invoke<void>("mpv_set_rate", { rate }),
+    stop: () => tauri.invoke<void>("mpv_stop"),
+    subscribe(listener) {
+      const handler = (ev: Event) => {
+        if (!(ev instanceof CustomEvent)) return;
+        const detail: unknown = ev.detail;
+        if (isNativeMpvEventPayload(detail)) {
+          listener(detail);
+        }
+      };
+      window.addEventListener("prism:mpv-event", handler);
+      return () => window.removeEventListener("prism:mpv-event", handler);
+    },
+  };
 }

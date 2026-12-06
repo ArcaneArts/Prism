@@ -11,6 +11,12 @@ import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
 import { useProfiles } from "../../lib/queries";
 import { setThemePref, useThemePref, type ThemePref } from "../../lib/theme";
+import {
+  isDesktopRuntime,
+  setPlayerEnginePref,
+  usePlayerEnginePref,
+} from "../../lib/playerEnginePref";
+import type { PlayerEngineKind } from "@prism/player";
 import { prismClient, useAuthStore } from "../../lib/store";
 
 const role = (user: UserDto) => (user.is_owner ? "Owner" : user.is_admin ? "Admin" : "Member");
@@ -20,6 +26,42 @@ const THEMES: { id: ThemePref; label: string }[] = [
   { id: "dark", label: "Dark" },
   { id: "system", label: "System" },
 ];
+
+const ENGINES: { id: PlayerEngineKind; label: string }[] = [
+  { id: "html5", label: "HTML5" },
+  { id: "mpv", label: "mpv" },
+];
+
+function WatchSettings() {
+  const engine = usePlayerEnginePref();
+  return (
+    <div className="space-y-8" data-testid="settings-watch">
+      <List title="Playback">
+        <ListRow
+          leading={
+            <span className="grid size-10 place-items-center rounded-full bg-tint-950 text-tint-300">
+              <Film className="size-5" />
+            </span>
+          }
+          title="Player engine"
+          detail="mpv plays HEVC, AV1 and MKV directly"
+          trailing={
+            <Segmented
+              options={ENGINES.map((e) => ({
+                value: e.id,
+                label: e.label,
+                testid: `settings-engine-${e.id}`,
+              }))}
+              value={engine}
+              onChange={setPlayerEnginePref}
+            />
+          }
+          data-testid="settings-playback-engine"
+        />
+      </List>
+    </div>
+  );
+}
 
 /** Who is signed in, the profiles on the account, and the theme on this device. */
 function GeneralSettings({ user }: { user: UserDto }) {
@@ -150,6 +192,9 @@ export function SettingsTab({
         <UploadSection />
       </div>
     );
+  }
+  if (section === "watch" && isDesktopRuntime()) {
+    return <WatchSettings />;
   }
   const page = MODE_PAGES[section];
   if (page) {

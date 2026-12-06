@@ -3,17 +3,23 @@ import Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
 import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
 import {
+  HTML5_CAPABILITIES,
+  MPV_CAPABILITIES,
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
+  startMpvEngine,
+  type PlayerEngine,
 } from "@prism/player";
 import { Badge, Button, Select, Sheet } from "@prism/ui";
 import { forgetAudioResume, useAudioStore } from "../lib/audioStore";
+import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemDetail } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
 import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./SkipMarkerOverlay";
 import { CastActiveBar, CastButtons, useCasting } from "../features/cast";
+import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -51,11 +57,26 @@ export function VideoPlayerModal({
   const [versionFileId, setVersionFileId] = useState<string | null>(null);
   const resumeMsRef = useRef<number | null>(null);
   const detailQuery = useItemDetail(itemId);
+  // Desktop only: libmpv plays HEVC / MKV / AV1 as they are. A failed load shows its error and
+  // the effect below renegotiates for HTML5.
+  const enginePref = usePlayerEnginePref();
+  const mpvBridge = typeof window === "undefined" ? undefined : window.__PRISM_PLATFORM__?.mpv;
+  const [mpvError, setMpvError] = useState<string | null>(null);
+  const [mpvNoticeOpen, setMpvNoticeOpen] = useState(true);
+  const wantMpv = enginePref === "mpv" && Boolean(mpvBridge) && !initialPartyRef.current && mpvError === null;
+  const [mpvEngine, setMpvEngine] = useState<PlayerEngine | null>(null);
+  const mpvEngineRef = useRef<PlayerEngine | null>(null);
+  mpvEngineRef.current = mpvEngine;
+  const mpvClockRef = useRef({ positionMs: 0, durationMs: 0 });
+  const currentMs = () =>
+    mpvEngineRef.current
+      ? mpvClockRef.current.positionMs
+      : Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
   const casting = useCasting({
     itemId,
     mediaFileId: versionFileId ?? session?.media_file_id ?? null,
     mediaEl: videoEl,
-    getLocalPositionMs: () => Math.round((videoRef.current?.currentTime ?? 0) * 1000),
+    getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
       if (videoRef.current) videoRef.current.currentTime = posMs / 1000;
     },
@@ -72,6 +93,8 @@ export function VideoPlayerModal({
     let blobUrlToRevoke: string | null = null;
     let activeSessionId: string | null = null;
     let activeDelivery: string | null = null;
+    let mpv: PlayerEngine | null = null;
+    const useMpv = wantMpv && mpvBridge !== undefined;
 
     const inParty = Boolean(initialPartyRef.current);
     const effectiveStartMs = inParty ? 0 : (resumeMsRef.current ?? startPositionMs);
@@ -84,18 +107,54 @@ export function VideoPlayerModal({
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: null,
           subtitle_stream_index: null,
-          capabilities: {
-            video_codecs: ["h264", "vp9", "av1"],
-            audio_codecs: ["aac", "opus", "mp3"],
-            containers: ["mp4", "webm"],
-            supports_s3_direct_decrypt: true,
-            max_bitrate_bps: null,
-          },
+          capabilities: useMpv ? MPV_CAPABILITIES : HTML5_CAPABILITIES,
         });
         if (cancelled) return;
         setSession(res);
         activeSessionId = res.session_id;
         activeDelivery = res.delivery;
+
+        if (useMpv) {
+          let url: string;
+          if (res.delivery === "s3_direct" && res.decryption) {
+            if (workerId) cacheFileDecryptionKey(workerId, res.decryption);
+            const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
+            if (!resolve) {
+              setMpvError("This build has no local decryptor for mpv to read encrypted S3 through.");
+              return;
+            }
+            // The desktop loopback decryptor: mpv reads plain bytes from 127.0.0.1.
+            url = await resolve(res.stream_url, res.decryption, "video/mp4");
+          } else if (res.delivery === "s3_direct") {
+            url = res.stream_url;
+          } else {
+            url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          }
+          if (cancelled) return;
+          setStatusMsg("Starting mpv...");
+          const started = await startMpvEngine(mpvBridge, {
+            url,
+            startPositionMs: effectiveStartMs,
+            decryption: res.decryption,
+          });
+          if (cancelled) {
+            if (started.ok) void started.engine.destroy();
+            return;
+          }
+          if (!started.ok) {
+            setMpvError(started.error);
+            return;
+          }
+          mpv = started.engine;
+          mpvClockRef.current = { positionMs: effectiveStartMs, durationMs: 0 };
+          mpv.subscribe((evt) => {
+            if (evt.kind === "position") mpvClockRef.current.positionMs = evt.positionMs;
+            if (evt.kind === "duration") mpvClockRef.current.durationMs = evt.durationMs;
+          });
+          setMpvEngine(mpv);
+          setStatusMsg("Playing with mpv");
+          return;
+        }
 
         const video = videoRef.current;
         if (!video) return;
@@ -169,14 +228,25 @@ export function VideoPlayerModal({
 
     const syncInterval = window.setInterval(() => {
       if (castingActiveRef.current) return;
-      const video = videoRef.current;
-      if (!video || !video.duration || Number.isNaN(video.duration)) return;
-      const posMs = Math.round(video.currentTime * 1000);
-      const pct = Math.min(1, video.currentTime / video.duration);
+      let posMs: number;
+      let pct: number;
+      let rate = 1;
+      if (mpv) {
+        const { positionMs, durationMs } = mpvClockRef.current;
+        if (!durationMs) return;
+        posMs = positionMs;
+        pct = Math.min(1, positionMs / durationMs);
+      } else {
+        const video = videoRef.current;
+        if (!video || !video.duration || Number.isNaN(video.duration)) return;
+        posMs = Math.round(video.currentTime * 1000);
+        pct = Math.min(1, video.currentTime / video.duration);
+        rate = video.playbackRate;
+      }
       void prismClient.updateProgress(itemId, {
         position_ms: posMs,
         percent_complete: pct,
-        playback_rate: video.playbackRate,
+        playback_rate: rate,
         completed: pct >= 0.92,
         selected_audio_stream: null,
         selected_subtitle_stream: null,
@@ -187,15 +257,32 @@ export function VideoPlayerModal({
       cancelled = true;
       window.clearInterval(syncInterval);
       hls?.destroy();
+      if (mpv) {
+        void mpv.destroy();
+        setMpvEngine(null);
+      }
       if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
       if (activeDelivery === "worker_hls" && activeSessionId) {
         void prismClient.stopTranscode(activeSessionId);
       }
     };
-  }, [itemId, startPositionMs, accessToken, workerId, versionFileId]);
+    // mpvBridge is fixed for the life of the page, so wantMpv covers it.
+  }, [itemId, startPositionMs, accessToken, workerId, versionFileId, wantMpv]);
+
+  // mpv draws under the webview: clear the page behind the player while it plays.
+  useEffect(() => {
+    if (!mpvEngine) return;
+    document.documentElement.classList.add("prism-native-video");
+    return () => document.documentElement.classList.remove("prism-native-video");
+  }, [mpvEngine]);
 
   return (
-    <Sheet tone="black" onClose={onClose} data-testid="video-player-modal">
+    <Sheet
+      tone={mpvEngine ? "clear" : "black"}
+      onClose={onClose}
+      data-testid="video-player-modal"
+      data-engine={mpvEngine ? "mpv" : "html5"}
+    >
       <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/90">
         <div className="flex items-center gap-3 min-w-0">
           <h2 className="font-semibold text-sm truncate">{title}</h2>
@@ -231,7 +318,7 @@ export function VideoPlayerModal({
               className="w-auto"
               value={versionFileId ?? session?.media_file_id ?? ""}
               onChange={(e) => {
-                resumeMsRef.current = Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
+                resumeMsRef.current = currentMs();
                 setVersionFileId(e.target.value);
               }}
               data-testid="version-select"
@@ -244,7 +331,7 @@ export function VideoPlayerModal({
               ))}
             </Select>
           )}
-          {!partyRoom && session && (
+          {!partyRoom && session && !mpvEngine && (
             <Button
               variant="outline"
               size="sm"
@@ -257,7 +344,7 @@ export function VideoPlayerModal({
                     media_file_id: session.media_file_id,
                     name: null,
                     control_mode: "host_only",
-                    start_position_ms: Math.floor((videoRef.current?.currentTime ?? 0) * 1000),
+                    start_position_ms: currentMs(),
                   });
                   setPartyRoom(room);
                 } catch (err) {
@@ -272,12 +359,12 @@ export function VideoPlayerModal({
               <span className="hidden sm:inline">Watch together</span>
             </Button>
           )}
-          {!partyRoom && session && <CastButtons casting={casting} />}
+          {!partyRoom && session && !mpvEngine && <CastButtons casting={casting} />}
           <Button
             variant="outline"
             size="sm"
             onClick={() => {
-              const posMs = Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
+              const posMs = currentMs();
               useAudioStore.getState().playFromVideoHandoff(itemId, title, posMs);
               onClose();
             }}
@@ -298,6 +385,8 @@ export function VideoPlayerModal({
           <div className="rounded-lg border border-red-900 bg-red-950/60 p-4 text-sm text-red-200 max-w-lg">
             {error}
           </div>
+        ) : mpvEngine ? (
+          <MpvStage engine={mpvEngine} />
         ) : (
           <video
             ref={setVideoNode}
@@ -319,8 +408,11 @@ export function VideoPlayerModal({
             ))}
           </video>
         )}
+        {!error && mpvError && mpvNoticeOpen && (
+          <MpvFallbackNotice error={mpvError} onDismiss={() => setMpvNoticeOpen(false)} />
+        )}
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
-        {!error && !casting.castState.active && (
+        {!error && !casting.castState.active && !mpvEngine && (
           <SkipMarkerOverlay
             video={videoEl}
             markers={session?.markers ?? []}

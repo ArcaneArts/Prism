@@ -93,6 +93,17 @@ def make_media(media_dir: Path, upload_dir: Path):
         "-c:a", "aac", "-b:a", "64k", str(local_movie),
     ], check=True)
 
+    # VP9/Opus WebM: Playwright's Chromium has no H.264, so the HTML5 fallback check plays this.
+    webm_dir = media_dir / "Movies" / "Comet Trail (2024)"
+    webm_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc=duration=8:size=320x180:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=330:duration=8",
+        "-c:v", "libvpx-vp9", "-b:v", "200k", "-deadline", "realtime", "-cpu-used", "8",
+        "-c:a", "libopus", "-b:a", "48k", str(webm_dir / "Comet Trail (2024) {tmdb-77703}.webm"),
+    ], check=True)
+
     music_dir = media_dir / "Music" / "Solar Winds"
     music_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run([
@@ -772,6 +783,133 @@ def section_casting(ctx):
     print("[ok] Chromecast: Default Media Receiver loaded signed encrypted-S3 worker stream, synced progress, and revoked link on disconnect")
 
 
+# The loader message the desktop app's `mpv_load` returns when libmpv isn't installed (copied from
+# the headless Rust test's output on a Mac without mpv). Tauri rejects invoke() with that string.
+LIBMPV_LOAD_ERROR = (
+    "Failed to load libmpv (libmpv.2.dylib: dlopen(libmpv.2.dylib, 0x0005): tried: 'libmpv.2.dylib' (no such file), "
+    "'/usr/lib/libmpv.2.dylib' (no such file, not in dyld cache))"
+)
+
+# A desktop platform adapter whose mpv bridge records calls. `__MPV_FAIL__` makes load() reject the
+# way Tauri does when the Rust command returns Err(String).
+MPV_BRIDGE_SCRIPT = r"""
+(() => {
+  window.__MPV_CALLS__ = [];
+  window.__LOOPBACK_CALLS__ = [];
+  const call = (name, arg) => { window.__MPV_CALLS__.push([name, arg ?? null]); return Promise.resolve(); };
+  const tracks = (aid, sid) => [
+    { id: 1, track_type: 'video', title: null, lang: null, codec: 'hevc', selected: true },
+    { id: 2, track_type: 'audio', title: 'Stereo', lang: 'eng', codec: 'aac', selected: aid === 2 },
+    { id: 3, track_type: 'audio', title: 'Commentary', lang: 'jpn', codec: 'opus', selected: aid === 3 },
+    { id: 4, track_type: 'sub', title: null, lang: 'eng', codec: 'subrip', selected: sid === 4 },
+  ];
+  window.__MPV_EMIT__ = (detail) => window.dispatchEvent(new CustomEvent('prism:mpv-event', { detail }));
+  window.__PRISM_PLATFORM__ = {
+    runtime: 'desktop',
+    getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},
+    resolveEncryptedStreamUrl: async (url, dec, mime) => {
+      window.__LOOPBACK_CALLS__.push([url, dec.source_object_id, mime]);
+      return 'http://127.0.0.1:47999/stream/' + dec.source_object_id;
+    },
+    mpv: {
+      load: (opts) => {
+        window.__MPV_CALLS__.push(['load', opts]);
+        return window.__MPV_FAIL__ ? Promise.reject(window.__MPV_FAIL__) : Promise.resolve();
+      },
+      play: () => call('play'), pause: () => call('pause'), seek: (ms) => call('seek', ms),
+      setAudioTrack: (id) => { window.__MPV_CALLS__.push(['audio', id]); return Promise.resolve(tracks(id, null)); },
+      setSubtitleTrack: (id) => { window.__MPV_CALLS__.push(['sub', id]); return Promise.resolve(tracks(2, id)); },
+      setVolume: (v) => call('volume', v), setRate: (r) => call('rate', r), stop: () => call('stop'),
+      subscribe: (fn) => {
+        const h = (ev) => fn(ev.detail);
+        window.addEventListener('prism:mpv-event', h);
+        return () => window.removeEventListener('prism:mpv-event', h);
+      },
+    },
+  };
+  window.__MPV_TRACKS__ = tracks;
+})();
+"""
+
+
+def section_engine(ctx):
+    api = ctx["api"]
+    enc_movie = ensure_encrypted_movie(ctx)
+    webm_movie = wait_until(lambda: movie_by_title(api, "Comet Trail"), 60, "WebM movie catalogued")
+
+    ectx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
+    ectx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");\n" + MPV_BRIDGE_SCRIPT
+    )
+    page = ectx.new_page()
+    page.on("console", lambda m: print(f"[engine:{m.type}] {m.text}") if m.type == "error" else None)
+    page.goto(ctx["base"], wait_until="networkidle")
+    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+
+    # Settings > Watch shows the engine switch on desktop and keeps the choice.
+    go(page, "settings", "watch")
+    page.get_by_test_id("settings-playback-engine").wait_for(timeout=10_000)
+    page.get_by_test_id("settings-engine-mpv").click()
+    assert page.evaluate("() => localStorage.getItem('prism.player.engine')") == "mpv"
+    shot(ctx, page, "settings-player-engine")
+
+    def open_movie(title):
+        go(page, "watch", "movies")
+        page.get_by_test_id(f"media-card-{title}").click(position={"x": 20, "y": 20})
+        page.get_by_test_id("detail-play-btn").click()
+        page.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+
+    # 1. mpv plays encrypted S3 through the loopback decryptor, with mpv's codec list.
+    sessions = []
+    page.on("request", lambda r: sessions.append(json.loads(r.post_data or "{}")) if r.url.endswith("/api/v1/playback/session") and r.method == "POST" else None)
+    open_movie(enc_movie["title"])
+    page.wait_for_function("() => document.querySelector('[data-testid=\"video-player-modal\"]')?.dataset.engine === 'mpv'", timeout=15_000)
+    assert sessions and "mkv" in sessions[-1]["capabilities"]["containers"] and "hevc" in sessions[-1]["capabilities"]["video_codecs"], sessions
+    loopback = page.evaluate("() => window.__LOOPBACK_CALLS__")
+    assert len(loopback) == 1 and loopback[0][0].startswith(f"http://127.0.0.1:{ctx['minio_port']}/"), loopback
+    loads = [c for c in page.evaluate("() => window.__MPV_CALLS__") if c[0] == "load"]
+    assert len(loads) == 1 and loads[0][1]["url"] == f"http://127.0.0.1:47999/stream/{loopback[0][1]}", loads
+    assert page.evaluate("() => document.documentElement.classList.contains('prism-native-video')")
+    assert page.get_by_test_id("prism-video-element").count() == 0
+
+    page.evaluate("() => { __MPV_EMIT__({ kind: 'duration', duration_ms: 12000 }); __MPV_EMIT__({ kind: 'tracks', tracks: __MPV_TRACKS__(2, null) }); __MPV_EMIT__({ kind: 'position', position_ms: 4000 }); __MPV_EMIT__({ kind: 'paused', paused: false }); }")
+    page.wait_for_function("() => document.querySelector('[data-testid=\"mpv-time\"]')?.textContent === '0:04 / 0:12'", timeout=5_000)
+    page.get_by_test_id("mpv-audio-select").select_option("3")
+    page.get_by_test_id("mpv-subtitle-select").select_option("4")
+    page.get_by_test_id("mpv-rate-select").select_option("1.5")
+    page.get_by_test_id("mpv-play-toggle").click()
+    calls = [c for c in page.evaluate("() => window.__MPV_CALLS__") if c[0] != "load"]
+    assert ["audio", 3] in calls and ["sub", 4] in calls and ["rate", 1.5] in calls and ["pause", None] in calls, calls
+    # Progress sync reads mpv's clock: 4 s of 12.
+    wait_until(
+        lambda: (api("GET", f"/api/v1/items/{enc_movie['id']}")["summary"].get("progress") or {}).get("position_ms") == 4000,
+        12, "mpv progress synced to worker",
+    )
+    page.get_by_test_id("close-player-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(state="detached")
+    assert not page.evaluate("() => document.documentElement.classList.contains('prism-native-video')")
+    assert ["stop", None] in page.evaluate("() => window.__MPV_CALLS__")
+    print("[ok] mpv engine: Settings switch, encrypted S3 via loopback URL, mpv capabilities, tracks/rate/pause, progress, stop on close")
+
+    # 2. libmpv fails to load: the real loader message shows and HTML5 plays after renegotiating.
+    page.evaluate(f"() => {{ window.__MPV_FAIL__ = {json.dumps(LIBMPV_LOAD_ERROR)}; window.__MPV_CALLS__ = []; }}")
+    sessions.clear()
+    open_movie(webm_movie["title"])
+    page.get_by_test_id("mpv-fallback-notice").wait_for(timeout=15_000)
+    assert page.get_by_test_id("mpv-fallback-error").inner_text() == LIBMPV_LOAD_ERROR
+    page.wait_for_function(
+        "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && v.currentTime > 0.5; }",
+        timeout=20_000,
+    )
+    assert page.evaluate("() => document.querySelector('[data-testid=\"video-player-modal\"]').dataset.engine") == "html5"
+    assert len(sessions) == 2 and "mkv" in sessions[0]["capabilities"]["containers"] and "mkv" not in sessions[1]["capabilities"]["containers"], sessions
+    assert not page.evaluate("() => document.documentElement.classList.contains('prism-native-video')")
+    shot(ctx, page, "mpv-fallback-notice")
+    page.get_by_test_id("close-player-btn").click()
+    ectx.close()
+    print("[ok] libmpv load failure: player showed the loader's message, renegotiated for HTML5 and played")
+
+
 def shot_tv(page, name):
     out = os.environ.get("PRISM_P4_SHOTS")
     if not out:
@@ -879,6 +1017,7 @@ SECTIONS = [
     ("offline", section_offline),
     ("casting", section_casting),
     ("tv", section_tv),
+    ("engine", section_engine),
 ]
 
 

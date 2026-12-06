@@ -72,6 +72,7 @@ export type IdentifyItemRequest = Schemas["IdentifyItemRequest"];
 export type PlaybackSessionResponse = Schemas["PlaybackSessionResponse"];
 export type CreatePlaybackSessionRequest = Schemas["CreatePlaybackSessionRequest"];
 export type S3DecryptionParamsDto = Schemas["S3DecryptionParamsDto"];
+export type ClientCapabilitiesDto = Schemas["ClientCapabilitiesDto"];
 export type UploadSessionResponse = Schemas["UploadSessionResponse"];
 export type CreateUploadRequest = Schemas["CreateUploadRequest"];
 export type PresignUploadPartResponse = Schemas["PresignUploadPartResponse"];

@@ -192,6 +192,17 @@
 html.prism-detail body {
   background-color: var(--detail-bg);
 }
+/*
+ * Desktop mpv draws into a native view under the webview. While it plays, the page behind the
+ * player sheet goes clear so the picture shows through.
+ */
+html.prism-native-video,
+html.prism-native-video body {
+  background: transparent !important;
+}
+html.prism-native-video #root {
+  visibility: hidden;
+}
 
 .sidebar-sections {
   display: grid;

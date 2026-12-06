@@ -222,6 +222,16 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
   playback position back to the local player.
 
+### Desktop player engine
+
+- Settings → Watch → Player engine (desktop app only) switches `VideoPlayerModal` between the
+  `<video>` element and mpv. mpv draws in a native view under the webview, so while it plays the
+  player sheet uses `tone="clear"`, `html.prism-native-video` clears the page behind it, and
+  `MpvStage` floats a blurred control bar (play/pause, time, seek, audio, subtitles, speed,
+  volume) over the picture.
+- When libmpv won't load, `MpvFallbackNotice` sits at the top of the stage with the loader's own
+  message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
+
 ### TV mode and device linking
 
 - `?tv=1` (and the Android TV Leanback build via `PrismAndroidTV` / `window.__PRISM_TV__`) mounts

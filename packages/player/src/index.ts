@@ -1,9 +1,11 @@
 import type { S3DecryptionParamsDto } from "@prism/api-client";
+import type { NativeMpvBridge } from "./playerEngine";
 
 export * from "./audioQueue";
 export * from "./comicArchive";
 export * from "./loudness";
 export * from "./offlineSync";
+export * from "./playerEngine";
 export * from "./prismcrypt";
 export * from "./readerTransport";
 export * from "./watchParty";
@@ -42,6 +44,8 @@ export interface PlatformAdapter {
     playing: boolean,
     extras?: NowPlayingExtras
   ): Promise<void>;
+  /** Optional desktop native libmpv bridge (Tauri runtime). */
+  mpv?: NativeMpvBridge;
   /** Called on sign-out: wipe decrypted offline caches, cached file keys, and secure tokens. */
   onLogout?(): Promise<void>;
 }

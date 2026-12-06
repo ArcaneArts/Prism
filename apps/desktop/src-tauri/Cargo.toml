@@ -26,11 +26,13 @@ base64 = "0.22"
 bytes = "1"
 directories = "5"
 hex = "0.4"
+libloading = "0.7"
 prism-core = { path = "../../../crates/prism-core" }
 prism-crypto = { path = "../../../crates/prism-crypto" }
 prism-protocol = { path = "../../../crates/prism-protocol" }
 prism-worker-lib = { path = "../../../crates/prism-worker-lib" }
 rand = "0.8"
+raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,6 +48,8 @@ uuid = { version = "1", features = ["v7", "serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSGraphics", "NSView"] }
+objc2-foundation = { version = "0.3", features = ["NSKeyValueCoding", "NSString", "NSValue"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebViewConfiguration"] }
 
 [dev-dependencies]

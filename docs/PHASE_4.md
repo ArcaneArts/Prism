@@ -124,8 +124,24 @@
 - `xcodebuild -project apps/tv-apple/PrismTV.xcodeproj -scheme PrismTV -sdk appletvsimulator -destination 'generic/platform=tvOS Simulator' CODE_SIGNING_ALLOWED=NO build` green against `appletvsimulator27.0`. (No `com.apple.CoreSimulator.SimRuntime.tvOS-*` runtime is installed on this Mac — `xcrun simctl list runtimes` and T3 `device_list` expose only iOS and Android runtimes — so booting a live tvOS Simulator UI screen is recorded under §4 Part B per goal rules.)
 
 ### Cycle 9: libmpv desktop engine
-- A `PlayerEngine` abstraction in the web player; Settings → Playback offers HTML5 or mpv on desktop.
-- The Tauri side loads libmpv at runtime; if loading fails, the player says why and stays on HTML5.
+**Delivered:**
+- `packages/player/src/playerEngine.ts`: the `PlayerEngine` interface (load, play, pause, seek, audio and subtitle tracks, volume, rate, events), `createHtml5PlayerEngine`, `createMpvPlayerEngine` over a `NativeMpvBridge`, `HTML5_CAPABILITIES` / `MPV_CAPABILITIES`, and `startMpvEngine`, which returns the load's own error instead of checking for libmpv first.
+- `apps/desktop/src-tauri/src/mpv_engine.rs`: `MpvEngine` opens libmpv with `libloading` when playback starts (`PRISM_LIBMPV_PATH`, then `libmpv.2.dylib` / `libmpv.so.2` / `libmpv-2.dll` and the Homebrew paths). It sets options, observes `time-pos`, `duration`, `paused-for-cache`, `pause` and `track-list/count` on an event thread and reports position, duration, tracks, buffering, pause, end of file and errors. A failed load returns the dynamic loader's message unchanged.
+- Tauri commands `mpv_load`, `mpv_play`, `mpv_pause`, `mpv_seek`, `mpv_set_audio_track`, `mpv_set_subtitle_track`, `mpv_set_volume`, `mpv_set_rate` and `mpv_stop`; events reach the page as `prism:mpv-event`. On macOS mpv draws into an `NSView` placed under the `WKWebView` (whose background drawing is turned off while mpv plays); on Windows and X11 it gets the window handle.
+- `VideoPlayerModal`: with Settings → Watch → Player engine set to mpv (desktop only), it negotiates with `MPV_CAPABILITIES`, so the worker sends HEVC, AV1 and MKV as they are. Encrypted S3 goes through `resolveEncryptedStreamUrl`, the desktop loopback decryptor, and mpv reads the plain `127.0.0.1` URL. `MpvStage` carries the controls while the page behind the player goes clear (`html.prism-native-video`). If `mpv_load` fails, `MpvFallbackNotice` shows the error, the effect renegotiates with `HTML5_CAPABILITIES` and the `<video>` element plays. Cast and Watch together are hidden while mpv plays.
+
+**Verification:**
+- `apps/desktop/src-tauri/tests/mpv_headless.rs`:
+  - `headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error` builds HEVC, AV1 and MKV (two audio tracks plus subtitles) fixtures with ffmpeg and plays each with `vo=null` / `ao=null`: duration, track list, a seek and end of file. libmpv isn't installed on this Mac, so the test took its other branch and checked the real `dlopen` error (`Failed to load libmpv (libmpv.2.dylib: dlopen(libmpv.2.dylib, 0x0005): tried: … (no such file) …)`). IINA's bundled `libmpv.2.dylib` doesn't load outside IINA either (`Symbol not found: _pl_log_create_349`). `PRISM_TEST_LIBMPV_PATH` points the test at a libmpv elsewhere.
+  - `dynamic_ffi_mpv_engine_commands_events_and_loopback_s3_decrypt` compiles a C stand-in for libmpv's client API, loads it through the same `dlopen` path and drives every command. It fetches an AES-256-GCM S3 object through `LoopbackDecryptorServer` and checks duration, tracks, track switching, seek position and end of file.
+- `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` green.
+- `packages/player/src/playerEngine.test.ts`: command forwarding, event mapping, and `startMpvEngine` returning Tauri's rejected string and tearing the bridge down.
+- `run_phase4_web_e2e.py` `engine`:
+  - The Settings switch is stored.
+  - An encrypted S3 movie loads in mpv from the loopback URL, using mpv's capability list.
+  - Audio, subtitle, rate and pause commands are sent.
+  - Progress syncs from mpv's clock, and `stop` runs on close.
+  - A rejected `mpv_load` shows the loader message, renegotiates with HTML5 capabilities and plays a VP9 WebM in `<video>`.
 
 ### Cycle 10: Car
 - `GET /api/v1/car/browse?node=` serves a small Listen tree (continue, playlists, albums, audiobooks, podcasts) that respects the active profile.
@@ -140,6 +156,7 @@
 - Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing (plus booting `PrismTV.app` in a tvOS Simulator once a `tvOS` Simulator runtime is installed in Xcode; `appletvsimulator` SDK build and live-worker `PrismTVCore` Swift smoke tests are green in Part A).
 - A custom Cast receiver that decrypts PrismCrypt on the device, so casting from encrypted S3 needs no worker bytes.
 - Background offline sync on phones (BGTaskScheduler, WorkManager) with real network conditions.
+- The mpv picture inside the desktop window, and the headless HEVC / AV1 / MKV run against a real libmpv (`brew install mpv`, or `PRISM_TEST_LIBMPV_PATH`). Sidecar subtitle files aren't handed to mpv yet; embedded tracks are.
 
 ---
 
@@ -152,6 +169,6 @@
 - [x] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
 - [x] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
 - [x] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.
-- [ ] **Cycle 9:** libmpv engine with HTML5 fallback.
+- [x] **Cycle 9:** libmpv engine with HTML5 fallback.
 - [ ] **Cycle 10:** Car browse API, Android Auto service and CarPlay templates.
 - [ ] **Cycle 11:** `run_phase4_acceptance.sh` green, docs and screenshots.

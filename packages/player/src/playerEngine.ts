@@ -1,0 +1,294 @@
+import type { ClientCapabilitiesDto, S3DecryptionParamsDto } from "@prism/api-client";
+
+export type PlayerEngineKind = "html5" | "mpv";
+
+export interface PlayerTrack {
+  readonly id: number;
+  readonly trackType: "video" | "audio" | "sub";
+  readonly title: string | null;
+  readonly lang: string | null;
+  readonly codec: string | null;
+  readonly selected: boolean;
+}
+
+export type PlayerEngineEvent =
+  | { readonly kind: "position"; readonly positionMs: number }
+  | { readonly kind: "duration"; readonly durationMs: number }
+  | { readonly kind: "tracks"; readonly tracks: readonly PlayerTrack[] }
+  | { readonly kind: "buffering"; readonly buffering: boolean }
+  | { readonly kind: "paused"; readonly paused: boolean }
+  | { readonly kind: "eof" }
+  | { readonly kind: "error"; readonly message: string };
+
+export interface NativeMpvTrackPayload {
+  readonly id: number;
+  readonly track_type: string;
+  readonly title: string | null;
+  readonly lang: string | null;
+  readonly codec: string | null;
+  readonly selected: boolean;
+}
+
+export type NativeMpvEventPayload =
+  | { readonly kind: "position"; readonly position_ms: number }
+  | { readonly kind: "duration"; readonly duration_ms: number }
+  | { readonly kind: "tracks"; readonly tracks: readonly NativeMpvTrackPayload[] }
+  | { readonly kind: "buffering"; readonly buffering: boolean }
+  | { readonly kind: "paused"; readonly paused: boolean }
+  | { readonly kind: "eof" }
+  | { readonly kind: "error"; readonly message: string };
+
+export interface NativeMpvBridge {
+  load(opts: { url: string; startPositionMs?: number }): Promise<void>;
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  seek(positionMs: number): Promise<void>;
+  setAudioTrack(trackId: number | null): Promise<readonly NativeMpvTrackPayload[] | void>;
+  setSubtitleTrack(trackId: number | null): Promise<readonly NativeMpvTrackPayload[] | void>;
+  setVolume(volume0To100: number): Promise<void>;
+  setRate(rate: number): Promise<void>;
+  stop(): Promise<void>;
+  subscribe(listener: (event: NativeMpvEventPayload) => void): () => void;
+}
+
+export interface PlayerEngineLoadOptions {
+  readonly url: string;
+  readonly startPositionMs: number;
+  readonly decryption?: S3DecryptionParamsDto | null;
+}
+
+export interface PlayerEngine {
+  readonly kind: PlayerEngineKind;
+  load(opts: PlayerEngineLoadOptions): Promise<void>;
+  play(): Promise<void>;
+  pause(): Promise<void>;
+  seek(positionMs: number): Promise<void>;
+  setAudioTrack(trackId: number | null): Promise<void>;
+  setSubtitleTrack(trackId: number | null): Promise<void>;
+  /** Normalized volume in `[0, 1]`. */
+  setVolume(volume: number): Promise<void>;
+  setRate(rate: number): Promise<void>;
+  subscribe(listener: (event: PlayerEngineEvent) => void): () => void;
+  destroy(): Promise<void>;
+}
+
+function normalizeTrackType(raw: string): "video" | "audio" | "sub" | null {
+  if (raw === "video" || raw === "audio" || raw === "sub") return raw;
+  return null;
+}
+
+export function mapNativeMpvTracks(raw: readonly NativeMpvTrackPayload[]): PlayerTrack[] {
+  const out: PlayerTrack[] = [];
+  for (const t of raw) {
+    const trackType = normalizeTrackType(t.track_type);
+    if (!trackType) continue;
+    out.push({
+      id: t.id,
+      trackType,
+      title: t.title,
+      lang: t.lang,
+      codec: t.codec,
+      selected: t.selected,
+    });
+  }
+  return out;
+}
+
+export function mapNativeMpvEvent(payload: NativeMpvEventPayload): PlayerEngineEvent {
+  switch (payload.kind) {
+    case "position":
+      return { kind: "position", positionMs: payload.position_ms };
+    case "duration":
+      return { kind: "duration", durationMs: payload.duration_ms };
+    case "tracks":
+      return { kind: "tracks", tracks: mapNativeMpvTracks(payload.tracks) };
+    case "buffering":
+      return { kind: "buffering", buffering: payload.buffering };
+    case "paused":
+      return { kind: "paused", paused: payload.paused };
+    case "eof":
+      return { kind: "eof" };
+    case "error":
+      return { kind: "error", message: payload.message };
+    default: {
+      const _exhaustive: never = payload;
+      return _exhaustive;
+    }
+  }
+}
+
+export function createMpvPlayerEngine(bridge: NativeMpvBridge): PlayerEngine {
+  const listeners = new Set<(event: PlayerEngineEvent) => void>();
+  const unsubscribeBridge = bridge.subscribe((raw) => {
+    const mapped = mapNativeMpvEvent(raw);
+    for (const fn of listeners) fn(mapped);
+  });
+
+  return {
+    kind: "mpv",
+    async load(opts) {
+      await bridge.load({
+        url: opts.url,
+        startPositionMs: opts.startPositionMs > 0 ? opts.startPositionMs : undefined,
+      });
+    },
+    play: () => bridge.play(),
+    pause: () => bridge.pause(),
+    seek: (positionMs) => bridge.seek(Math.max(0, Math.round(positionMs))),
+    async setAudioTrack(trackId) {
+      const updated = await bridge.setAudioTrack(trackId);
+      if (Array.isArray(updated)) {
+        const evt: PlayerEngineEvent = { kind: "tracks", tracks: mapNativeMpvTracks(updated) };
+        for (const fn of listeners) fn(evt);
+      }
+    },
+    async setSubtitleTrack(trackId) {
+      const updated = await bridge.setSubtitleTrack(trackId);
+      if (Array.isArray(updated)) {
+        const evt: PlayerEngineEvent = { kind: "tracks", tracks: mapNativeMpvTracks(updated) };
+        for (const fn of listeners) fn(evt);
+      }
+    },
+    setVolume: (volume) => bridge.setVolume(Math.max(0, Math.min(1, volume)) * 100),
+    setRate: (rate) => bridge.setRate(rate),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    async destroy() {
+      unsubscribeBridge();
+      listeners.clear();
+      await bridge.stop().catch(() => undefined);
+    },
+  };
+}
+
+/** What the browser's `<video>` plays without the worker transcoding. */
+export const HTML5_CAPABILITIES: ClientCapabilitiesDto = {
+  video_codecs: ["h264", "vp9", "av1"],
+  audio_codecs: ["aac", "opus", "mp3"],
+  containers: ["mp4", "webm"],
+  supports_s3_direct_decrypt: true,
+  max_bitrate_bps: null,
+};
+
+/** libmpv decodes through FFmpeg, so the worker can send nearly any file as it is. */
+export const MPV_CAPABILITIES: ClientCapabilitiesDto = {
+  video_codecs: ["h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1"],
+  audio_codecs: ["aac", "opus", "mp3", "ac3", "eac3", "dts", "truehd", "flac", "vorbis", "alac", "pcm_s16le", "pcm_s24le"],
+  containers: ["mp4", "mkv", "webm", "mov", "avi", "ts", "m2ts"],
+  supports_s3_direct_decrypt: true,
+  max_bitrate_bps: null,
+};
+
+export type MpvStartResult =
+  | { readonly ok: true; readonly engine: PlayerEngine }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Starts mpv on `opts.url`. There is no availability check first: the load itself is the test,
+ * and when it throws (libmpv missing, a symbol mismatch, a bad URL) the caller gets that exact
+ * message back so it can show it and play with HTML5 instead.
+ */
+export async function startMpvEngine(
+  bridge: NativeMpvBridge,
+  opts: PlayerEngineLoadOptions,
+): Promise<MpvStartResult> {
+  const engine = createMpvPlayerEngine(bridge);
+  try {
+    await engine.load(opts);
+    return { ok: true, engine };
+  } catch (err) {
+    await engine.destroy();
+    const message = err instanceof Error ? err.message : typeof err === "string" ? err : String(err);
+    return { ok: false, error: message || "mpv failed to start" };
+  }
+}
+
+export function createHtml5PlayerEngine(video: HTMLVideoElement): PlayerEngine {
+  const listeners = new Set<(event: PlayerEngineEvent) => void>();
+  const emit = (evt: PlayerEngineEvent) => {
+    for (const fn of listeners) fn(evt);
+  };
+
+  const onTimeUpdate = () => {
+    emit({ kind: "position", positionMs: Math.round(video.currentTime * 1000) });
+  };
+  const onDurationChange = () => {
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      emit({ kind: "duration", durationMs: Math.round(video.duration * 1000) });
+    }
+  };
+  const onWaiting = () => emit({ kind: "buffering", buffering: true });
+  const onPlaying = () => {
+    emit({ kind: "buffering", buffering: false });
+    emit({ kind: "paused", paused: false });
+  };
+  const onPause = () => emit({ kind: "paused", paused: true });
+  const onEnded = () => emit({ kind: "eof" });
+  const onError = () => {
+    emit({ kind: "error", message: video.error?.message || "HTML5 video playback error" });
+  };
+
+  video.addEventListener("timeupdate", onTimeUpdate);
+  video.addEventListener("durationchange", onDurationChange);
+  video.addEventListener("waiting", onWaiting);
+  video.addEventListener("playing", onPlaying);
+  video.addEventListener("pause", onPause);
+  video.addEventListener("ended", onEnded);
+  video.addEventListener("error", onError);
+
+  return {
+    kind: "html5",
+    async load(opts) {
+      video.src = opts.url;
+      if (opts.startPositionMs > 0) {
+        video.currentTime = opts.startPositionMs / 1000;
+      }
+    },
+    async play() {
+      await video.play();
+    },
+    async pause() {
+      video.pause();
+    },
+    async seek(positionMs) {
+      video.currentTime = Math.max(0, positionMs) / 1000;
+    },
+    async setAudioTrack() {
+      // Standard HTMLVideoElement multi-audio switching is limited across browsers.
+    },
+    async setSubtitleTrack(trackId) {
+      const tracks = video.textTracks;
+      for (let i = 0; i < tracks.length; i++) {
+        const track = tracks[i];
+        if (!track) continue;
+        track.mode = trackId !== null && i + 1 === trackId ? "showing" : "disabled";
+      }
+    },
+    async setVolume(volume) {
+      video.volume = Math.max(0, Math.min(1, volume));
+    },
+    async setRate(rate) {
+      video.playbackRate = rate;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    async destroy() {
+      video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("durationchange", onDurationChange);
+      video.removeEventListener("waiting", onWaiting);
+      video.removeEventListener("playing", onPlaying);
+      video.removeEventListener("pause", onPause);
+      video.removeEventListener("ended", onEnded);
+      video.removeEventListener("error", onError);
+      listeners.clear();
+    },
+  };
+}

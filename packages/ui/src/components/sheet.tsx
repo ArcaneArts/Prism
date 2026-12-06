@@ -6,8 +6,8 @@ import { useEscape, useLatest, useScrollLock } from "../lib/hooks";
 export interface SheetProps extends Omit<React.HTMLAttributes<HTMLDivElement>, "title"> {
   /** Escape closes it when set (players handle their own keys). */
   onClose?: () => void;
-  /** `black` for video, `surface` for readers. */
-  tone?: "black" | "surface";
+  /** `black` for video, `surface` for readers, `clear` over a native video view (desktop mpv). */
+  tone?: "black" | "surface" | "clear";
 }
 
 /**
@@ -24,7 +24,7 @@ export function Sheet({ onClose, tone = "surface", className, children, ...props
       aria-modal="true"
       className={cn(
         "prism-fade-in fixed inset-0 z-50 flex flex-col pt-[var(--app-inset-top,env(safe-area-inset-top))] pb-[env(safe-area-inset-bottom)]",
-        tone === "black" ? "bg-black text-white" : "bg-popover text-foreground",
+        tone === "black" ? "bg-black text-white" : tone === "clear" ? "bg-transparent text-white" : "bg-popover text-foreground",
         className,
       )}
       {...props}
