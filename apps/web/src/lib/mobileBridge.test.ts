@@ -36,4 +36,19 @@ describe("mobile bridge", () => {
     dispatchRemoteCommand(audioRemoteCommandTarget, { action: "toggle" });
     expect(useAudioStore.getState().isPlaying).toBe(true);
   });
+
+  it("plays a queue picked in the car from the chosen item", () => {
+    dispatchRemoteCommand(audioRemoteCommandTarget, {
+      action: "playItems",
+      startIndex: 1,
+      items: [
+        { id: "t1", title: "Orbit A", itemKind: "track", durationMs: 180_000 },
+        { id: "e2", title: "Daily 2", subtitle: "Daily Prism", itemKind: "podcast_episode", durationMs: 900_000, startPositionMs: 60_000 },
+      ],
+    });
+    const s = useAudioStore.getState();
+    expect(s.queue.map((i) => i.id)).toEqual(["t1", "e2"]);
+    expect(s.currentIndex).toBe(1);
+    expect(s.queue[1]).toMatchObject({ itemKind: "podcast_episode", subtitle: "Daily Prism", startPositionMs: 60_000 });
+  });
 });

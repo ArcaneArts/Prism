@@ -6,9 +6,7 @@ import {
   wireRemoteCommands,
   type RemoteCommandTarget,
 } from "@prism/mobile-native";
-import { localDeviceId } from "../features/offline/offline";
 import { useAudioStore } from "./audioStore";
-import { useAuthStore } from "./store";
 
 /** Routes lock-screen / headset / notification commands into the persistent audio player. */
 export const audioRemoteCommandTarget: RemoteCommandTarget = {
@@ -39,8 +37,16 @@ export const audioRemoteCommandTarget: RemoteCommandTarget = {
     ),
 };
 
-/** Android Auto browses the worker on its own, as whoever is signed in here. */
-function wireCarSession(): void {
+/**
+ * Android Auto and CarPlay browse the worker on their own, as whoever is signed in here. The auth
+ * store and offline module load lazily: they read `window` at import, and only the native shell
+ * gets this far.
+ */
+async function wireCarSession(): Promise<void> {
+  const [{ useAuthStore }, { localDeviceId }] = await Promise.all([
+    import("./store"),
+    import("../features/offline/offline"),
+  ]);
   let last = "";
   const push = () => {
     const { serverUrl, accessToken } = useAuthStore.getState();
@@ -70,6 +76,6 @@ export function initMobileBridge(): boolean {
     window.__PRISM_DEFAULT_API_URL__ ??= "http://127.0.0.1:8420";
   }
   void wireRemoteCommands(PrismNative, audioRemoteCommandTarget);
-  wireCarSession();
+  void wireCarSession();
   return true;
 }
