@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/prism-cli",
     "crates/prism-core",
     "crates/prism-crypto",
     "crates/prism-db",

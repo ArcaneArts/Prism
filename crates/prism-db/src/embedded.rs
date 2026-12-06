@@ -206,7 +206,8 @@ fn pick_free_port() -> Result<u16> {
         .port())
 }
 
-fn find_postgres_bin_dir() -> Result<PathBuf> {
+/// The directory holding `postgres`, `initdb`, `pg_dump` and `pg_restore`.
+pub fn find_postgres_bin_dir() -> Result<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(explicit) = std::env::var("PRISM_PG_BIN_DIR") {

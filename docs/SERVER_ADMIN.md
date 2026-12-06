@@ -132,11 +132,48 @@ server.
   30 plays from `play_history`.
 - **Health** on the page reuses library storage stats and the import activity feed.
 
-## 6. Tests
+## 6. Backups and the `prism` command line
+
+`crates/prism-cli` builds a `prism` binary (`cargo build --release -p prism-cli`). It reads the
+same `PRISM_DATA_DIR` (default `.prism-data`), `DATABASE_URL` and `PRISM_MASTER_KEY_HEX` as the
+worker. Passphrases come from `--passphrase-file`, then `PRISM_PASSPHRASE`, then a prompt.
+
+- **`prism backup create -o worker.prismbak`** works while the worker runs. The file holds a
+  `pg_dump -Fc` of the database, the master key, artwork (leave it out with `--no-artifacts`) and
+  a manifest. Before dumping it checks the key actually opens this database by unwrapping the
+  worker's identity key, so a mismatched `master.key` fails here instead of at restore.
+- **`prism backup verify worker.prismbak`** decrypts everything, checks each file's BLAKE3 against
+  the manifest and lists the dump with `pg_restore -l`.
+- **`prism backup restore worker.prismbak --data-dir new-data`** needs an empty data folder and an
+  empty database (it refuses either otherwise), restores the dump, writes `master.key` (mode
+  0600) and copies the artwork. Start the worker on that folder; people sign in with their old
+  passwords and encrypted S3 files still open.
+- **`prism keys export -o kek.prismkey`** / **`prism keys import kek.prismkey`** escrow the master
+  key on its own. `prism keys show` prints its fingerprint (the first 8 bytes of its BLAKE3) to
+  compare copies. Import refuses to replace a different key unless given `--force`.
+- **`prism db inspect`**: PostgreSQL version, applied migrations and row counts per table.
+- **`prism scan --offline <dir>`**: what the scanner would make of a folder (kind, title,
+  artist or year, episode numbers, ambiguous names that would wait in Pending), without a worker.
+  It only reads.
+- **`prism status`**, **`prism jobs`**, **`prism rescan [source]`** talk to a running worker
+  (`--url`, `--username`/`--password` or `--token`, or `PRISM_URL` and friends).
+
+**The sealed format.** Backups and key files start with a 48-byte header: magic `PRSMSEAL`,
+version, kind (backup or key), the Argon2id cost (64 MiB, 3 passes by default) and salt, and the
+payload length. The rest is a PrismCrypt v1 stream (AES-256-GCM, 1 MiB chunks) keyed from the
+passphrase, so a wrong passphrase or a flipped byte fails with "wrong passphrase, or the file is
+damaged" and nothing is written. Keep the passphrase somewhere other than the backup: without it
+the file can't be opened, and without the master key encrypted S3 files can't be read.
+
+## 7. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
   `dashboard_test.rs` (bytes counted on stream, download and relay; a real transcode in now
   playing with its bitrate; summary buckets; stop).
+- `crates/prism-cli/tests/roundtrip_test.rs`: back up a live worker holding an encrypted MinIO
+  file, check the key and dump aren't readable in the file, verify, reject a wrong passphrase
+  (library and binary), restore into a new folder, sign in and decrypt the file bit-exact, then
+  export and import the key.
 - E2E: `run_web_e2e.py` (import activity) and `run_phase3_web_e2e.py` (collections, movies,
   the user page, your own profile, the dashboard with a live stream).

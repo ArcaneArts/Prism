@@ -94,8 +94,8 @@
 ---
 
 ## 5. Part A Completion Checklist
-- [ ] **Cycle 1:** PHASE_4.md, migration 0010, Phase 4 DTOs, OpenAPI/TS regenerated.
-- [ ] **Cycle 2:** `prism-cli` backup / restore / keys / inspect / offline scan / API commands; MinIO round trip.
+- [x] **Cycle 1:** PHASE_4.md, migration 0010, Phase 4 DTOs, OpenAPI/TS regenerated.
+- [x] **Cycle 2:** `prism-cli` backup / restore / keys / inspect / offline scan / API commands; MinIO round trip.
 - [ ] **Cycle 3:** `/metrics` with admin toggle, scrape token and sample config.
 - [ ] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
 - [ ] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
