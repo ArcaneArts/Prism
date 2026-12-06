@@ -99,9 +99,17 @@
 - `run_phase4_web_e2e.py` `casting`: AirPlay picker + wireless handoff on an encrypted S3 movie, and mocked Cast SDK loading the signed worker stream, syncing progress, and revoking on disconnect.
 
 ### Cycle 7: TV sign-in and the 10-foot layout
-- Device-code sign-in: `POST /api/v1/auth/device/start`, `POST /api/v1/auth/device/token` (poll), and a Link a device page in Settings that also opens from the QR code. Codes expire after 10 minutes; starts and polls are rate limited.
-- `?tv=1` (or the Android TV build) switches the web app to the TV layout with D-pad spatial navigation.
-- Android TV: `LEANBACK_LAUNCHER`, a banner, leanback and touchscreen declared optional.
+**Delivered:**
+- `prism-db::repos::device_auth` + `prism-worker-lib::device_auth`: `POST /api/v1/auth/device/start` (8-char unambiguous code + hashed `device_code`, 10-minute TTL, per-IP rate limit of 15/min), `POST /api/v1/auth/device/token` (TV polling with `slow_down` rate limit, one-time consumption, session creation and profile inheritance), `GET /api/v1/auth/device/lookup`, `POST /api/v1/auth/device/approve` (approve or decline, with optional kids/sub-profile assignment), and `GET /api/v1/auth/device/qr` (SVG QR code).
+- Link-a-device dialog (`features/tv/LinkDeviceDialog.tsx`): reachable from Settings → General → Link a TV or device, and opened automatically from `?link=1` or `?link_code=XXXX-XXXX` QR deep links.
+- 10-foot TV layout (`features/tv/TvApp.tsx`, `TvAuthScreen.tsx`, `spatialNav.ts`, `useSpatialNav.ts`): activates on `?tv=1` and inside the Android TV Leanback build; geometric 2D D-pad spatial focus (`Arrow*`, `Enter`, `Escape`/`Backspace`/`BrowserBack`), large typography, focus scale & rings, unfolded card subtitles without hover, and auto-focused `Skip Intro` in `VideoPlayerModal`.
+- Android TV (`apps/mobile/android`): `LEANBACK_LAUNCHER` intent filter, `@drawable/tv_banner`, `android.software.leanback` and `android.hardware.touchscreen` declared `required="false"`, and `MainActivity` leanback detection setting `PrismAndroidTV` / `window.__PRISM_TV__`.
+
+**Verification:**
+- `crates/prism-worker-lib/tests/device_auth_test.rs`: start + QR SVG, `pending` and `slow_down` poll rate limit, approval by a non-admin user with Kids profile inheritance, one-time consumption, expiry, decline (`denied`), and 429 IP start rate limit.
+- `apps/web/src/features/tv/spatialNav.test.ts`: Vitest unit check for horizontal shelf and vertical column D-pad moves.
+- `sh apps/mobile/scripts/build-android.sh`: `assembleDebug` + plugin JVM tests green; merged `AndroidManifest.xml` verified to contain `android.intent.category.LEANBACK_LAUNCHER`, `@drawable/tv_banner`, and `leanback`/`touchscreen` `required="false"`.
+- `run_phase4_web_e2e.py` `tv`: 1920×1080 keyboard-only TV flow signing in via device code + QR deep link, D-pad browsing, opening a movie, playing, skipping intro with `Enter`, and navigating back with `Escape`.
 
 ### Cycle 8: Apple TV app (`apps/tv-apple`)
 - SwiftUI: device-code sign-in, Home rows, detail pages, AVPlayer playback with progress heartbeats and Skip Intro / Skip Credits.
@@ -134,7 +142,7 @@
 - [x] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
 - [x] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
 - [x] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
-- [ ] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
+- [x] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
 - [ ] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.
 - [ ] **Cycle 9:** libmpv engine with HTML5 fallback.
 - [ ] **Cycle 10:** Car browse API, Android Auto service and CarPlay templates.

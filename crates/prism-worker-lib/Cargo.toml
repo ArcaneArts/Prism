@@ -23,6 +23,7 @@ prism-protocol.workspace = true
 prism-storage.workspace = true
 prism-transcode.workspace = true
 prometheus-client.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true

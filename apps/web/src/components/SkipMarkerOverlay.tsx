@@ -113,8 +113,13 @@ export function SkipMarkerOverlay({ video, markers, disabled, autoSkipIntro, aut
       )}
       {current && (
         <Button
+          ref={(el) => {
+            if (el && document.documentElement.dataset.tv === "true") {
+              el.focus();
+            }
+          }}
           size="sm"
-          className="pointer-events-auto shadow-lg"
+          className="pointer-events-auto shadow-lg focus-visible:scale-105 focus-visible:ring-4 focus-visible:ring-white"
           data-testid={`skip-${current.marker_type}-btn`}
           data-target-ms={current.end_ms}
           data-source={current.source}

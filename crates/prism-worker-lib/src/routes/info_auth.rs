@@ -1,6 +1,6 @@
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::Json;
 use prism_core::{Platform, PrismError};
 use prism_crypto::{hash_password, sign_access_jwt, verify_password};
 use prism_db::repos::{sessions as sessions_repo, users as users_repo, worker as worker_repo};
@@ -13,8 +13,8 @@ use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::state::WorkerState;
 
-const ACCESS_TOKEN_TTL_SECS: i64 = 15 * 60;
-const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
+pub(crate) const ACCESS_TOKEN_TTL_SECS: i64 = 15 * 60;
+pub(crate) const REFRESH_TOKEN_TTL_DAYS: i64 = 30;
 
 pub fn user_row_to_dto(u: &users_repo::UserRow) -> UserDto {
     UserDto {
@@ -233,7 +233,7 @@ pub async fn me(auth: AuthUser) -> Json<UserDto> {
     Json(user_row_to_dto(&auth.user))
 }
 
-async fn build_relay_linkage(
+pub(crate) async fn build_relay_linkage(
     state: &WorkerState,
     key_id: &str,
     linkage_key: &str,

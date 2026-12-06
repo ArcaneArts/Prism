@@ -17,6 +17,7 @@ import { goBack, useDetailStore } from "./lib/detailStore";
 import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { ProfileSwitcher } from "./features/profiles";
 import { SettingsTab } from "./features/settings";
+import { LinkDeviceDialog, TvApp, isTvMode, readInitialLinkParams } from "./features/tv";
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { invalidateMediaHomes, prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
@@ -48,6 +49,8 @@ export function App() {
     party?: WatchPartyRoomDto | null;
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
+  const [tvMode] = useState(() => isTvMode());
+  const [linkModal, setLinkModal] = useState<{ open: boolean; code: string }>(() => readInitialLinkParams());
   const restrictionsQuery = useRestrictions();
   // A sub-profile (kids / parental) only browses; Settings > Import and Admin belong to the main profile.
   const onSubProfile = Boolean(restrictionsQuery.data?.profile_id);
@@ -175,6 +178,10 @@ export function App() {
     applyAccent(activeAccent);
   }, [activeAccent]);
 
+  if (tvMode) {
+    return <TvApp />;
+  }
+
   if (!accessToken || !user) {
     return (
       <EffectsProvider paused={false}>
@@ -299,6 +306,9 @@ export function App() {
       )}
 
       {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
+      {linkModal.open && (
+        <LinkDeviceDialog initialCode={linkModal.code} onClose={() => setLinkModal({ open: false, code: "" })} />
+      )}
 
       <PageScrollbar bottom={`calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"})`} />
       <MiniPlayer />

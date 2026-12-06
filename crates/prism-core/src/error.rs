@@ -22,6 +22,9 @@ pub enum PrismError {
     #[error("bad request: {0}")]
     BadRequest(String),
 
+    #[error("rate limited: {0}")]
+    RateLimited(String),
+
     #[error("storage error: {0}")]
     Storage(String),
 
@@ -58,6 +61,7 @@ impl PrismError {
             Self::Unauthorized(_) => "unauthorized",
             Self::Forbidden(_) => "forbidden",
             Self::BadRequest(_) => "bad_request",
+            Self::RateLimited(_) => "rate_limited",
             Self::Storage(_) => "storage_error",
             Self::Crypto(_) => "crypto_error",
             Self::Database(_) => "database_error",
@@ -76,6 +80,7 @@ impl PrismError {
             Self::Forbidden(_) => 403,
             Self::NotFound(_) => 404,
             Self::Conflict(_) => 409,
+            Self::RateLimited(_) => 429,
             Self::Provider(_) => 502,
             Self::NeedsCloudDownload(_) => 503,
             Self::Storage(_)

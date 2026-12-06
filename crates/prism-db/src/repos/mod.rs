@@ -1,6 +1,7 @@
 pub mod cast;
 pub mod catalog;
 pub mod collections;
+pub mod device_auth;
 pub mod fingerprints;
 pub mod jobs;
 pub mod markers;

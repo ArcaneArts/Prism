@@ -144,6 +144,13 @@ export type OfflineHeldFileDto = Schemas["OfflineHeldFileDto"];
 export type CastReceiver = Schemas["CastReceiver"];
 export type CreateCastLinkRequest = Schemas["CreateCastLinkRequest"];
 export type CastLinkResponse = Schemas["CastLinkResponse"];
+export type DeviceCodeStartRequest = Schemas["DeviceCodeStartRequest"];
+export type DeviceCodeStartResponse = Schemas["DeviceCodeStartResponse"];
+export type DeviceCodePollRequest = Schemas["DeviceCodePollRequest"];
+export type DeviceCodePollResponse = Schemas["DeviceCodePollResponse"];
+export type DeviceCodeStatus = Schemas["DeviceCodeStatus"];
+export type DeviceCodeLookupResponse = Schemas["DeviceCodeLookupResponse"];
+export type DeviceCodeApproveRequest = Schemas["DeviceCodeApproveRequest"];
 export type AnnotationKind = Schemas["AnnotationKind"];
 export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
 export type PdfRectDto = Schemas["PdfRectDto"];
@@ -831,6 +838,18 @@ export class PrismClient {
   }
   revokeCastLink(linkId: string): Promise<void> {
     return this.request("DELETE", `/api/v1/cast/links/${linkId}`);
+  }
+  startDeviceCode(req: DeviceCodeStartRequest): Promise<DeviceCodeStartResponse> {
+    return this.request("POST", "/api/v1/auth/device/start", req);
+  }
+  pollDeviceCode(req: DeviceCodePollRequest): Promise<DeviceCodePollResponse> {
+    return this.request("POST", "/api/v1/auth/device/token", req);
+  }
+  lookupDeviceCode(code: string): Promise<DeviceCodeLookupResponse> {
+    return this.request("GET", `/api/v1/auth/device/lookup?code=${encodeURIComponent(code)}`);
+  }
+  approveDeviceCode(req: DeviceCodeApproveRequest): Promise<void> {
+    return this.request("POST", "/api/v1/auth/device/approve", req);
   }
   /** A comic's pages, reading direction, how to fetch pages and the saved page. */
   getComicManifest(itemId: string): Promise<ComicManifestResponse> {

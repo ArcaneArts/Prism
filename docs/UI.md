@@ -122,6 +122,7 @@ features import from there, not from the files inside.
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
 | `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` |
 | `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useCasting` (AirPlay picker + wireless signed-URL swap, Chromecast Default Media Receiver session, progress sync and disconnect cleanup), `castSdk.ts` |
+| `features/tv/` | `TvApp` and `TvAuthScreen` (10-foot layout for `?tv=1` and Android TV Leanback), `LinkDeviceDialog` (Settings → General and `?link_code=` QR deep link), `spatialNav.ts` and `useSpatialNav.ts` (2D D-pad focus), `tvMode.ts` |
 | `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
@@ -220,6 +221,18 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
   playback position back to the local player.
+
+### TV mode and device linking
+
+- `?tv=1` (and the Android TV Leanback build via `PrismAndroidTV` / `window.__PRISM_TV__`) mounts
+  `TvApp` instead of the sidebar/tab shell. Everything works with D-pad arrow keys, `Enter` and
+  `Escape`/`Backspace`: `TvAuthScreen` displays an 8-character code and QR SVG while polling
+  `/api/v1/auth/device/token`; `TvApp` shows large type, scaled focus rings, always-visible card
+  subtitles (no hover reliance), TV detail pages, and `VideoPlayerModal` with auto-focused
+  `Skip Intro`.
+- Signed-in devices approve TV codes in `LinkDeviceDialog`, opened from Settings → General → Link
+  a TV or device or directly from the QR code's `?link_code=XXXX-XXXX` URL, with an optional
+  profile picker so a TV can be linked straight onto a Kids profile.
 
 ### Import activity, collections, people and the dashboard
 

@@ -6,6 +6,7 @@ pub mod cloud_files;
 pub mod collections;
 pub mod comics;
 pub mod dashboard;
+pub mod device_auth;
 pub mod env_keys;
 pub mod error;
 pub mod fingerprinting;
@@ -52,6 +53,11 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/auth/refresh", post(routes::info_auth::refresh))
         .route("/api/v1/auth/logout", post(routes::info_auth::logout))
         .route("/api/v1/auth/me", get(routes::info_auth::me))
+        .route("/api/v1/auth/device/start", post(device_auth::start))
+        .route("/api/v1/auth/device/token", post(device_auth::poll_token))
+        .route("/api/v1/auth/device/lookup", get(device_auth::lookup))
+        .route("/api/v1/auth/device/approve", post(device_auth::approve))
+        .route("/api/v1/auth/device/qr", get(device_auth::qr_svg))
         .route("/api/v1/me", patch(routes::appearance::update_me))
         .route(
             "/api/v1/images",

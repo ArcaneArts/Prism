@@ -18,6 +18,9 @@ function; `PRISM_P4_ONLY=metrics,comics` runs a subset while iterating.
   * casting: WebKit AirPlay picker + local-to-signed-URL wireless handoff, and mocked Google Cast
     Web Sender SDK session on an encrypted S3 movie (worker-decrypted signed URL, play/pause/seek,
     progress sync, and receiver disconnect revocation).
+  * tv: 1920x1080 keyboard-only TV mode (?tv=1) signs in via device code approved from Settings /
+    QR deep link, navigates shelves with arrow keys, opens a movie, plays, skips the intro with
+    Enter, and navigates back with Escape.
 """
 
 import importlib.util
@@ -769,11 +772,113 @@ def section_casting(ctx):
     print("[ok] Chromecast: Default Media Receiver loaded signed encrypted-S3 worker stream, synced progress, and revoked link on disconnect")
 
 
+def shot_tv(page, name):
+    out = os.environ.get("PRISM_P4_SHOTS")
+    if not out:
+        return
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for scheme in ("light", "dark"):
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_timeout(350)
+        page.screenshot(path=str(Path(out) / f"p4-tv-{name}-{scheme}.png"))
+    page.emulate_media(color_scheme="dark")
+    page.wait_for_timeout(200)
+
+
+def section_tv(ctx):
+    api, page, base = ctx["api"], ctx["admin_page"], ctx["base"]
+    wait_until(lambda: movie_by_title(api, "Starlight Odyssey"), 60, "local movie Starlight Odyssey scanned")
+    movie = movie_by_title(api, "Starlight Odyssey")
+    api("PUT", f"/api/v1/items/{movie['id']}/markers/intro", {
+        "marker_type": "intro", "start_ms": 0, "end_ms": 6000,
+    })
+
+    # Verify Link-a-device dialog is reachable from Settings -> General.
+    go(page, "settings", "general")
+    page.get_by_test_id("settings-link-device").click()
+    page.get_by_test_id("link-device-dialog").wait_for()
+    page.keyboard.press("Escape")
+    page.get_by_test_id("link-device-dialog").wait_for(state="detached")
+
+    # Open a 1920x1080 TV context with NO session (keyboard-only from start to finish).
+    tv_ctx = ctx["browser"].new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
+    tv_page = tv_ctx.new_page()
+    tv_page.on("console", lambda m: print(f"[tv:{m.type}] {m.text}") if m.type == "error" else None)
+    tv_page.goto(f"{base}/?tv=1", wait_until="networkidle")
+    tv_page.get_by_test_id("tv-user-code").wait_for(timeout=15_000)
+    tv_page.wait_for_function(
+        "() => { const i = document.querySelector('[data-testid=\"tv-qr-code\"]'); return !!i && i.complete && i.naturalWidth > 0; }",
+        timeout=10_000,
+    )
+    user_code = tv_page.get_by_test_id("tv-user-code").inner_text().strip()
+    assert len(user_code) == 9 and "-" in user_code, user_code
+    shot_tv(tv_page, "auth")
+
+    # Approve via QR deep link (?link_code=...) on the signed-in admin page.
+    page.goto(f"{base}/?link_code={user_code}", wait_until="networkidle")
+    page.get_by_test_id("link-device-dialog").wait_for(timeout=10_000)
+    page.get_by_test_id("link-device-preview").wait_for(timeout=10_000)
+    assert "Prism TV" in page.get_by_test_id("link-device-preview").inner_text()
+    shot(ctx, page, "device-link")
+    page.get_by_test_id("link-device-approve").click()
+    page.get_by_test_id("link-device-done").wait_for(timeout=10_000)
+    page.get_by_test_id("link-device-close").click()
+    page.get_by_test_id("link-device-dialog").wait_for(state="detached")
+
+    # TV polls and enters Home automatically without touching mouse or keyboard.
+    tv_page.get_by_test_id("tv-home").wait_for(timeout=15_000)
+    shot_tv(tv_page, "home")
+
+    # Keyboard-only D-pad navigation: Home -> ArrowRight to Movies -> Enter -> ArrowDown to movie card -> Enter.
+    tv_page.wait_for_function("() => document.activeElement?.dataset?.testid === 'tv-nav-home'", timeout=5_000)
+    tv_page.keyboard.press("ArrowRight")
+    tv_page.wait_for_function("() => document.activeElement?.dataset?.testid === 'tv-nav-movies'", timeout=5_000)
+    tv_page.keyboard.press("Enter")
+    tv_page.get_by_test_id("tv-movies-grid").wait_for(timeout=10_000)
+
+    tv_page.keyboard.press("ArrowDown")
+    for _ in range(4):
+        focused_id = tv_page.evaluate("() => document.activeElement?.dataset?.testid || ''")
+        if focused_id == "tv-card-Starlight Odyssey":
+            break
+        tv_page.keyboard.press("ArrowRight")
+    assert tv_page.evaluate("() => document.activeElement?.dataset?.testid") == "tv-card-Starlight Odyssey"
+
+    tv_page.keyboard.press("Enter")
+    tv_page.get_by_test_id("tv-detail").wait_for(timeout=10_000)
+    assert tv_page.get_by_test_id("tv-detail-title").inner_text() == "Starlight Odyssey"
+    tv_page.wait_for_function("() => document.activeElement?.dataset?.testid === 'tv-play-btn'", timeout=5_000)
+    shot_tv(tv_page, "detail")
+
+    # Play movie with Enter, wait for Skip Intro to auto-focus, press Enter to skip intro!
+    tv_page.keyboard.press("Enter")
+    tv_page.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+    tv_page.get_by_test_id("skip-intro-btn").wait_for(timeout=15_000)
+    tv_page.wait_for_function("() => document.activeElement?.dataset?.testid === 'skip-intro-btn'", timeout=5_000)
+    tv_page.keyboard.press("Enter")
+    tv_page.wait_for_function(
+        "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.currentTime ?? 0) >= 5.8",
+        timeout=10_000,
+    )
+
+    # Back (Escape): closes player -> returns to detail -> Escape returns to Movies -> Escape returns to Home.
+    tv_page.keyboard.press("Escape")
+    tv_page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=10_000)
+    tv_page.get_by_test_id("tv-detail").wait_for(timeout=5_000)
+    tv_page.keyboard.press("Escape")
+    tv_page.get_by_test_id("tv-movies-grid").wait_for(timeout=5_000)
+    tv_page.keyboard.press("Escape")
+    tv_page.get_by_test_id("tv-home").wait_for(timeout=5_000)
+    tv_ctx.close()
+    print("[ok] TV mode (1920x1080, keyboard-only): device-code sign-in, D-pad browse, movie detail, play, Skip Intro and Back")
+
+
 SECTIONS = [
     ("metrics", section_metrics),
     ("comics", section_comics),
     ("offline", section_offline),
     ("casting", section_casting),
+    ("tv", section_tv),
 ]
 
 

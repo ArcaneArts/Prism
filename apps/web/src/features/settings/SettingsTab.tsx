@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { BookOpen, Film, Headphones, Pencil, SunMoon, Users } from "lucide-react";
+import { BookOpen, Film, Headphones, Pencil, SunMoon, Tv, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
 import { Button, EmptyState, List, ListRow, Segmented } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
 import { OfflineSection } from "../offline";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
+import { LinkDeviceDialog } from "../tv";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
@@ -25,6 +26,7 @@ function GeneralSettings({ user }: { user: UserDto }) {
   const data = useProfiles().data;
   const [manage, setManage] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [linking, setLinking] = useState(false);
   const setUser = useAuthStore((s) => s.setUser);
   const look = { src: artUrl(user.avatar_artifact_id), color: user.color };
   const profiles = data?.profiles ?? [];
@@ -48,6 +50,13 @@ function GeneralSettings({ user }: { user: UserDto }) {
               </Button>
             )
           }
+        />
+        <ListRow
+          icon={Tv}
+          title="Link a TV or device"
+          detail="Approve an 8-character code shown on a TV"
+          onClick={() => setLinking(true)}
+          data-testid="settings-link-device"
         />
       </List>
 
@@ -94,6 +103,7 @@ function GeneralSettings({ user }: { user: UserDto }) {
       </List>
 
       {manage && <ManageProfilesDialog profiles={profiles} onClose={() => setManage(false)} />}
+      {linking && <LinkDeviceDialog onClose={() => setLinking(false)} />}
       {editing && (
         <AppearanceDialog
           title="Edit account"

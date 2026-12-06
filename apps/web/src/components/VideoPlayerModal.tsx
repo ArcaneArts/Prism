@@ -195,7 +195,7 @@ export function VideoPlayerModal({
   }, [itemId, startPositionMs, accessToken, workerId, versionFileId]);
 
   return (
-    <Sheet tone="black" data-testid="video-player-modal">
+    <Sheet tone="black" onClose={onClose} data-testid="video-player-modal">
       <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/90">
         <div className="flex items-center gap-3 min-w-0">
           <h2 className="font-semibold text-sm truncate">{title}</h2>
