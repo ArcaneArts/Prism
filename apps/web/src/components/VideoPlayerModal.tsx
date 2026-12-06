@@ -21,6 +21,7 @@ import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./Sk
 import { CastActiveBar, CastButtons, useCasting } from "../features/cast";
 import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
+import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -58,6 +59,10 @@ export function VideoPlayerModal({
   const [versionFileId, setVersionFileId] = useState<string | null>(null);
   const resumeMsRef = useRef<number | null>(null);
   const detailQuery = useItemDetail(itemId);
+  const trickplayCues = useTrickplayCues(
+    detailQuery.data?.trickplay_vtt_artifact_id,
+    detailQuery.data?.trickplay_sprite_artifact_id,
+  );
   // Desktop only: libmpv plays HEVC / MKV / AV1 as they are. A failed load shows its error and
   // the effect below renegotiates for HTML5.
   const enginePref = usePlayerEnginePref();
@@ -402,7 +407,7 @@ export function VideoPlayerModal({
             {error}
           </div>
         ) : mpvEngine ? (
-          <MpvStage engine={mpvEngine} />
+          <MpvStage engine={mpvEngine} trickplayCues={trickplayCues} />
         ) : (
           <video
             ref={setVideoNode}
@@ -429,6 +434,9 @@ export function VideoPlayerModal({
           <MpvFallbackNotice error={mpvError} onDismiss={() => setMpvNoticeOpen(false)} />
         )}
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
+        {!error && !casting.castState.active && !mpvEngine && !partyRoom && (
+          <TrickplayScrubBar video={videoEl} cues={trickplayCues} />
+        )}
         {!error && !casting.castState.active && !mpvEngine && (
           <SkipMarkerOverlay
             video={videoEl}

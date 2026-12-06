@@ -38,6 +38,8 @@ export const queryKeys = {
   readHome: (libraryId: string | null) => ["read-home", libraryId] as const,
 
   pending: () => ["pending"] as const,
+  search: (q: string, tab: string | null) => ["search", q.trim().toLowerCase(), tab] as const,
+  trickplayVtt: (artifactId: string | null | undefined) => ["trickplay-vtt", artifactId] as const,
   itemDetail: (id: string | null | undefined) => ["item-detail", id] as const,
   itemChildren: (id: string | null | undefined) => ["item-children", id] as const,
   collection: (id: string) => ["collection", id] as const,
@@ -592,5 +594,30 @@ export function useFeatureSettings() {
   return useQuery({
     queryKey: queryKeys.featureSettings(),
     queryFn: () => prismClient.getFeatureSettings(),
+  });
+}
+
+export function useSearch(q: string, tab: string | null) {
+  const trimmed = q.trim();
+  return useQuery({
+    queryKey: queryKeys.search(trimmed, tab),
+    queryFn: () => prismClient.search(trimmed, tab ?? undefined),
+    enabled: trimmed.length > 0,
+    placeholderData: (prev) => (trimmed.length > 0 ? prev : undefined),
+    staleTime: 15_000,
+  });
+}
+
+export function useTrickplayVtt(artifactId: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.trickplayVtt(artifactId),
+    queryFn: async () => {
+      if (!artifactId) return "";
+      const res = await fetch(prismClient.absoluteUrl(`/api/v1/artifacts/${artifactId}`));
+      if (!res.ok) return "";
+      return res.text();
+    },
+    enabled: Boolean(artifactId),
+    staleTime: Infinity,
   });
 }

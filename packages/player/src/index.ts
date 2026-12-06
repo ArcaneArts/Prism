@@ -9,6 +9,7 @@ export * from "./playerEngine";
 export * from "./prismcrypt";
 export * from "./rangeServe";
 export * from "./readerTransport";
+export * from "./trickplay";
 export * from "./watchParty";
 
 /** Optional extended Now Playing metadata used by native lock-screen / OS media controls. */

@@ -131,6 +131,7 @@ features import from there, not from the files inside.
 | `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useAirPlay` (WebKit or iOS route picker, the receiver's name, signed-URL swap and swap back; `airplay.ts` holds the parts without React), `useVideoMediaSession` (the video player on the Media Session), `useCasting` (Chromecast session on Prism's receiver or the Default Media Receiver, receiver status, subtitle tracks, progress sync and disconnect cleanup), `castSdk.ts`, `castTracks.ts` (text tracks and receiver messages) |
 | `castReceiver/` | The Cast receiver page: `receiver.ts` (CAF LOAD and ERROR hooks, fallback to the worker), `resolve.ts` (direct link lookup), `sw.ts` (service worker that decrypts ranges), `main.ts` |
 | `features/tv/` | `TvApp` and `TvAuthScreen` (10-foot layout for `?tv=1` and Android TV Leanback), `LinkDeviceDialog` (Settings → General and `?link_code=` QR deep link), `spatialNav.ts` and `useSpatialNav.ts` (2D D-pad focus), `tvMode.ts` |
+| `features/search/` | `SearchDialog` (global search across Watch, Listen and Read, opened from the header button or `⌘K` / `/`, with scope tabs, `ArrowUp`/`ArrowDown`/`Enter` keyboard navigation and quick-play buttons) |
 | `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
@@ -266,6 +267,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   bar with mpv's message, and playback goes on.
 - When libmpv won't load, `MpvFallbackNotice` sits at the top of the stage with the loader's own
   message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
+- When an item has trickplay sprites (`trickplay_vtt_artifact_id`), both the HTML5 player
+  (`TrickplayScrubBar`) and `MpvStage` display cropped `160×90` sprite frames and timestamps above
+  the timeline while hovering or scrubbing.
 
 ### Car (Android Auto and CarPlay)
 

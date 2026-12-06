@@ -31,6 +31,9 @@ screenshots for review.
     phone's Now Playing, Cast shares the row with Sleep and the selects have no fill of their
     own. The dashboard's Now playing shows a book with a book icon and how far in it is, not
     `0:00`; "Time played" has a unit, and an empty chart says so instead of drawing a scale.
+  * search_and_trickplay: `/` opens global search across Watch, Listen and Read with keyboard
+    navigation (`ArrowDown`, `Enter`) and tab scopes; playing the local movie shows trickplay
+    WebVTT sprite thumbnails on seek-bar hover and seeks on click.
   * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
@@ -958,12 +961,110 @@ def section_ux_fixes(ctx):
     uctx.close()
 
 
+def section_search_and_trickplay(ctx):
+    """Global search with keyboard navigation + trickplay seek-bar sprite previews."""
+    print("=== search_and_trickplay ===")
+    api = ctx["api"]
+    page = ctx["admin_page"]
+    page.set_viewport_size({"width": 1400, "height": 900})
+
+    # Ensure both the local movie (with trickplay) and the long-titled book are catalogued.
+    movie = wait_until(
+        lambda: next((m for m in api("GET", "/api/v1/watch/home")["recent_movies"] if m["title"] == "Comet Trail"), None),
+        60,
+        "Comet Trail movie",
+    )
+    wait_until(
+        lambda: any(b["title"] == LONG_BOOK for b in api("GET", "/api/v1/read/home")["all_books"]),
+        60,
+        "long-titled book",
+    )
+    wait_until(
+        lambda: api("GET", f"/api/v1/items/{movie['id']}").get("trickplay_vtt_artifact_id"),
+        60,
+        "Comet Trail trickplay VTT",
+    )
+
+    go(page, "watch")
+    # Press `/` to open global search via keyboard shortcut.
+    page.locator("body").click(position={"x": 10, "y": 10})
+    page.keyboard.press("/")
+    dlg = page.get_by_test_id("global-search-dialog")
+    dlg.wait_for(timeout=5000)
+    inp = page.get_by_test_id("global-search-input")
+
+    # Broad query returns results across Watch and Read; ArrowDown moves keyboard selection.
+    inp.fill("e")
+    page.get_by_test_id("search-group-watch").wait_for(timeout=10_000)
+    page.get_by_test_id("search-group-read").wait_for(timeout=10_000)
+    options = dlg.locator('[role="option"]')
+    assert options.count() >= 2, f"expected >=2 cross-mode search hits, got {options.count()}"
+    assert options.nth(0).get_attribute("aria-selected") == "true"
+    inp.press("ArrowDown")
+    assert options.nth(1).get_attribute("aria-selected") == "true"
+    shot(ctx, page, "global-search")
+
+    # Scope filter restricts to Read only.
+    page.get_by_test_id("search-tab-read").click()
+    page.wait_for_timeout(200)
+    assert page.get_by_test_id("search-group-watch").count() == 0
+    page.get_by_test_id("search-group-read").wait_for(timeout=5000)
+    page.get_by_test_id("search-tab-all").click()
+
+    # Search for Comet Trail and press Enter to open its detail page.
+    inp.fill("Comet")
+    hit = dlg.locator('[role="option"][data-title="Comet Trail"]').first
+    hit.wait_for(timeout=10_000)
+    inp.press("Enter")
+    dlg.wait_for(state="detached", timeout=5000)
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    assert page.get_by_test_id("detail-title").inner_text().strip() == "Comet Trail"
+    print("[ok] Global search: `/` opens dialog, results group across Watch/Read, ArrowDown + Enter opens Comet Trail")
+
+    # Play Comet Trail and verify trickplay seek-bar sprite previews + click-to-seek.
+    page.get_by_test_id("detail-play-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    scrub = page.get_by_test_id("trickplay-scrub")
+    scrub.wait_for(timeout=15_000)
+    page.wait_for_function(
+        "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && Number.isFinite(v.duration) && v.duration > 0; }",
+        timeout=15_000,
+    )
+    box = scrub.bounding_box()
+    assert box and box["width"] > 100, f"unexpected scrub box: {box}"
+
+    page.mouse.move(box["x"] + box["width"] * 0.15, box["y"] + box["height"] / 2)
+    preview = page.get_by_test_id("trickplay-preview")
+    preview.wait_for(timeout=5000)
+    xywh_early = preview.get_attribute("data-xywh")
+    assert xywh_early and xywh_early.endswith(",160,90"), f"unexpected early trickplay xywh: {xywh_early}"
+
+    page.mouse.move(box["x"] + box["width"] * 0.80, box["y"] + box["height"] / 2)
+    page.wait_for_timeout(150)
+    xywh_late = preview.get_attribute("data-xywh")
+    assert xywh_late and xywh_late != xywh_early, f"expected different sprite frame at 80% vs 15%: {xywh_early} vs {xywh_late}"
+    if os.environ.get("PRISM_P5_SHOTS"):
+        page.emulate_media(color_scheme="dark")
+        page.wait_for_timeout(150)
+        page.screenshot(path=str(Path(os.environ["PRISM_P5_SHOTS"]) / "p5-desktop-trickplay-preview-dark.png"))
+
+    # Click at 60% on the preview bar -> seeks the video element.
+    page.mouse.click(box["x"] + box["width"] * 0.60, box["y"] + box["height"] / 2)
+    page.wait_for_timeout(300)
+    cur = page.get_by_test_id("prism-video-element").evaluate("v => ({ t: v.currentTime, d: v.duration })")
+    assert cur["t"] > cur["d"] * 0.35, f"expected seek near 60%, got {cur}"
+    page.get_by_test_id("close-player-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
+    print(f"[ok] Trickplay seek-bar previews: early={xywh_early}, late={xywh_late}, click sought to {cur['t']:.1f}s/{cur['d']:.1f}s")
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
     ("offline_sync", section_offline_sync),
     ("mpv_sidecars", section_mpv_sidecars),
     ("ux_fixes", section_ux_fixes),
+    ("search_and_trickplay", section_search_and_trickplay),
 ]
 
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Loader2, Pause, Play, Volume2, X } from "lucide-react";
-import type { PlayerEngine, PlayerTrack } from "@prism/player";
+import { findTrickplayCue, type PlayerEngine, type PlayerTrack, type TrickplayCue } from "@prism/player";
 import { Button, Select } from "@prism/ui";
+import { TrickplayThumb } from "./TrickplayPreview";
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -22,7 +23,13 @@ function trackLabel(t: PlayerTrack): string {
  * The page side of the mpv engine. mpv draws into a native view under the webview, so this
  * stage stays transparent and only carries the transport controls.
  */
-export function MpvStage({ engine }: { engine: PlayerEngine }) {
+export function MpvStage({
+  engine,
+  trickplayCues = [],
+}: {
+  engine: PlayerEngine;
+  trickplayCues?: readonly TrickplayCue[];
+}) {
   const [positionMs, setPositionMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -32,6 +39,7 @@ export function MpvStage({ engine }: { engine: PlayerEngine }) {
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
+  const [hoverSeek, setHoverSeek] = useState<{ pct: number; timeMs: number } | null>(null);
   // mpv keeps playing after a non-fatal error (a sidecar it couldn't read): say what happened.
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -91,6 +99,11 @@ export function MpvStage({ engine }: { engine: PlayerEngine }) {
   const audio = tracks.filter((t) => t.trackType === "audio");
   const subs = tracks.filter((t) => t.trackType === "sub");
   const shownMs = scrubMs ?? positionMs;
+  const previewMs = hoverSeek?.timeMs ?? scrubMs;
+  const previewPct =
+    hoverSeek?.pct ?? (scrubMs !== null && durationMs > 0 ? scrubMs / durationMs : null);
+  const previewCue =
+    previewMs !== null && trickplayCues.length > 0 ? findTrickplayCue(trickplayCues, previewMs) : null;
 
   return (
     <div className="absolute inset-0 flex flex-col justify-end" data-testid="mpv-stage" data-duration-ms={durationMs} data-position-ms={positionMs}>
@@ -118,25 +131,38 @@ export function MpvStage({ engine }: { engine: PlayerEngine }) {
         <span className="text-xs tabular-nums text-white/80" data-testid="mpv-time">
           {clock(shownMs)} / {clock(durationMs)}
         </span>
-        <input
-          type="range"
-          aria-label="Position"
-          className="min-w-32 flex-1 accent-white"
-          min={0}
-          max={Math.max(1, durationMs)}
-          step={1000}
-          value={Math.min(shownMs, durationMs)}
-          onChange={(e) => setScrubMs(Number(e.target.value))}
-          onPointerUp={() => {
-            if (scrubMs !== null) void engine.seek(scrubMs);
-            setScrubMs(null);
-          }}
-          onKeyUp={() => {
-            if (scrubMs !== null) void engine.seek(scrubMs);
-            setScrubMs(null);
-          }}
-          data-testid="mpv-seek"
-        />
+        <div className="relative flex min-w-32 flex-1 items-center">
+          {previewCue && previewMs !== null && previewPct !== null && (
+            <TrickplayThumb cue={previewCue} timeMs={previewMs} pct={previewPct} />
+          )}
+          <input
+            type="range"
+            aria-label="Position"
+            className="w-full accent-white"
+            min={0}
+            max={Math.max(1, durationMs)}
+            step={1000}
+            value={Math.min(shownMs, durationMs)}
+            onPointerMove={(e) => {
+              if (durationMs <= 0) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              setHoverSeek({ pct, timeMs: pct * durationMs });
+            }}
+            onPointerLeave={() => setHoverSeek(null)}
+            onChange={(e) => setScrubMs(Number(e.target.value))}
+            onPointerUp={() => {
+              if (scrubMs !== null) void engine.seek(scrubMs);
+              setScrubMs(null);
+            }}
+            onKeyUp={() => {
+              if (scrubMs !== null) void engine.seek(scrubMs);
+              setScrubMs(null);
+            }}
+            data-testid="mpv-seek"
+          />
+        </div>
         {audio.length > 1 && (
           <Select
             compact

@@ -210,6 +210,15 @@ The web build (minified / gzip):
 - `run_phase5_web_e2e.py` `ux_fixes`: borderless phone flyout swipe-to-close + keyboard inset, long-form non-dismissible check, two-line phone book titles, phone Now Playing Cast row + transparent selects, and Dashboard book icon / `%` / `0 min` / empty chart baseline. Screenshots inspected at phone and desktop widths in light and dark.
 
 ### Cycle 8: Search and seek-bar previews
+**Delivered:**
+- Global search (`features/search/SearchDialog.tsx`, `useSearch` in `lib/queries.ts`): opened from the header Search button or via `⌘K` / `Ctrl+K` / `/`. Queries `GET /api/v1/search` with scope filters (`All`, `Watch`, `Listen`, `Read`), groups results by mode as flat list tiles with artwork or kind icons and metadata, supports `ArrowUp` / `ArrowDown` / `Enter` / `Escape` keyboard navigation, opens detail pages or the book reader, and includes a quick-play button on playable video and audio items.
+- Trickplay seek-bar previews (`packages/player/src/trickplay.ts`, `components/TrickplayPreview.tsx`): parses WebVTT `#xywh` sprite cues (`parseTrickplayVtt`, `findTrickplayCue`) from an item's `trickplay_vtt_artifact_id` and renders cropped `160×90` sprite frames with timestamp pills on hover/scrub across both the HTML5 video player (`TrickplayScrubBar`, with click and arrow-key seeking) and `MpvStage`.
+- EPUB reader polish (`packages/player/src/readerTransport.ts`, `features/read/readers/epub/`): inlines archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`), parses EPUB 2 `toc.ncx` and `#fragment` anchors without highlighting sibling TOC entries, removes the chapter-change re-fetch loop, surfaces clear DRM/format errors, and renders one continuous surface with `BarBlur` progressive edge blur on both bars.
+
+**Verification:**
+- Vitest (`packages/player`): `trickplay.test.ts` (WebVTT timestamp and `#xywh` cue parsing, boundary clamping) and `readerTransport.test.ts` (inlined EPUB images, NCX `#fragment` TOC, missing-asset reporting, corrupt/DRM error messages).
+- `pnpm typecheck`, `pnpm --filter @prism/player test`, `pnpm --filter @prism/web build`, `cargo build -p prism-worker`.
+- `run_phase5_web_e2e.py` `search_and_trickplay`: `/` shortcut opens search, cross-mode Watch/Read grouping, `ArrowDown` + `Enter` opens `Comet Trail`, tab scope filtering, and hovering/clicking the trickplay scrub bar displays distinct `#xywh` sprite frames (`160,0,160,90` vs `160,90,160,90`) and seeks the video. Screenshots inspected in light and dark at desktop and phone widths.
 
 ### Cycle 9: Up Next, per-book speed and skip silence
 
@@ -234,6 +243,6 @@ The web build (minified / gzip):
 - [x] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
 - [x] **Cycle 6:** performance fixes with before/after numbers.
 - [x] **Cycle 7:** UX fixes from the audit.
-- [ ] **Cycle 8:** search and seek-bar previews.
+- [x] **Cycle 8:** search and seek-bar previews.
 - [ ] **Cycle 9:** Up Next, per-book speed and skip silence.
 - [ ] **Cycle 10:** `run_phase5_acceptance.sh` green, docs and screenshots.

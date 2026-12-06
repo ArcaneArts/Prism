@@ -1,8 +1,8 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { ChevronLeft } from "lucide-react";
-import { BarBlur, PageActionsSlot, PageScrollbar, Toaster, cn, useScrolled } from "@prism/ui";
+import { ChevronLeft, Search } from "lucide-react";
+import { BarBlur, IconButton, PageActionsSlot, PageScrollbar, Toaster, cn, useScrolled } from "@prism/ui";
 import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
 import { ReadTab } from "./features/read";
 import { BottomTabBar, DesktopSidebar, ModeSwitcher } from "./components/Navigation";
@@ -14,6 +14,7 @@ import { DetailPage } from "./features/detail";
 import { goBack, useDetailStore } from "./lib/detailStore";
 import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { ProfileSwitcher } from "./features/profiles";
+import { SearchDialog } from "./features/search";
 import { SettingsTab } from "./features/settings";
 import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv";
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
@@ -54,6 +55,7 @@ export function App() {
     party?: WatchPartyRoomDto | null;
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [tvMode] = useState(() => isTvMode());
   const [linkModal, setLinkModal] = useState<{ open: boolean; code: string }>(() => readInitialLinkParams());
   const restrictionsQuery = useRestrictions();
@@ -156,6 +158,28 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle("prism-detail", Boolean(detail));
   }, [detail]);
+
+  // Global search shortcuts: Cmd/Ctrl+K anywhere, or `/` outside text inputs (not while a player or reader is open).
+  useEffect(() => {
+    if (!accessToken || tvMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (activePlayback || activeBook) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select, [contenteditable]")) return;
+        if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [accessToken, tvMode, activePlayback, activeBook]);
 
   // Escape or the mouse's back button leaves a detail page (not while a player, reader or dialog is open).
   useEffect(() => {
@@ -280,6 +304,26 @@ export function App() {
           <div className="min-w-0 flex-1" />
           <div className="flex items-center gap-1 shrink-0">
             <div ref={setActionsEl} className={cn("flex items-center gap-1.5 empty:hidden mr-1", detail && "hidden")} data-testid="page-actions" />
+            {wide ? (
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-muted-foreground transition hover:bg-muted hover:text-foreground"
+                aria-label="Search library"
+                data-testid="global-search-btn"
+              >
+                <Search className="h-4 w-4" />
+                <span>Search</span>
+                <kbd className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">⌘K</kbd>
+              </button>
+            ) : (
+              <IconButton
+                icon={Search}
+                label="Search library"
+                onClick={() => setSearchOpen(true)}
+                data-testid="global-search-btn"
+              />
+            )}
             {!wide && accountControls}
           </div>
         </div>
@@ -330,6 +374,12 @@ export function App() {
 
         {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
       </Suspense>
+      <SearchDialog
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onPlayVideo={setActivePlayback}
+        onOpenBook={setActiveBook}
+      />
       {linkModal.open && (
         <LinkDeviceDialog initialCode={linkModal.code} onClose={() => setLinkModal({ open: false, code: "" })} />
       )}
