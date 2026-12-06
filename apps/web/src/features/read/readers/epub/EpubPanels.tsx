@@ -1,23 +1,38 @@
 import { useMemo, useState } from "react";
-import type { ParsedEpubBook } from "@prism/player";
-import { Button, Input, List, ListRow, Segmented } from "@prism/ui";
+import type { EpubTocEntry, ParsedEpubBook } from "@prism/player";
+import { Button, Input, List, ListRow, Segmented, cn } from "@prism/ui";
 
-/** Beside the page on wide screens, over it on phones. */
-const PANEL = "absolute inset-y-0 left-0 z-10 w-72 max-w-[85vw] shrink-0 overflow-y-auto bg-card p-3 shadow-2xl sm:static sm:shadow-none";
+/**
+ * Beside the page on wide screens (same continuous surface as the reader, no seam or card box),
+ * sliding over the page on phones. Padded top and bottom so it clears the floating blurred bars.
+ */
+const PANEL =
+  "absolute inset-y-0 left-0 z-10 w-72 max-w-[85vw] shrink-0 overflow-y-auto px-3 pt-24 pb-24 shadow-2xl sm:static sm:bg-transparent sm:shadow-none";
 
-/** Table of contents as list tiles; the current chapter is highlighted. */
-export function TocPanel({ book, current, onGo }: { book: ParsedEpubBook; current: number; onGo: (chapterIndex: number) => void }) {
+/** Table of contents as list tiles; only the single active TOC entry is highlighted. */
+export function TocPanel({
+  book,
+  activeTocIndex,
+  surfaceClass,
+  onGo,
+}: {
+  book: ParsedEpubBook;
+  activeTocIndex: number;
+  surfaceClass: string;
+  onGo: (entry: EpubTocEntry, tocIndex: number) => void;
+}) {
   return (
-    <aside className={PANEL} aria-label="Contents" data-testid="epub-toc">
+    <aside className={cn(PANEL, surfaceClass)} aria-label="Contents" data-testid="epub-toc">
       <List title="Contents">
         {book.toc.map((entry, idx) => (
           <ListRow
             key={`${entry.href}-${idx}`}
             className="min-h-10"
             title={<span className="truncate font-normal">{entry.title}</span>}
-            active={entry.chapterIndex === current}
-            aria-current={entry.chapterIndex === current ? "true" : undefined}
-            onClick={() => onGo(entry.chapterIndex)}
+            active={idx === activeTocIndex}
+            aria-current={idx === activeTocIndex ? "true" : undefined}
+            onClick={() => onGo(entry, idx)}
+            data-testid={`epub-toc-item-${idx}`}
           />
         ))}
       </List>
@@ -26,7 +41,15 @@ export function TocPanel({ book, current, onGo }: { book: ParsedEpubBook; curren
 }
 
 /** Full-text search across chapters; each hit is a tile with the chapter and a snippet. */
-export function SearchPanel({ book, onGo }: { book: ParsedEpubBook; onGo: (chapterIndex: number) => void }) {
+export function SearchPanel({
+  book,
+  surfaceClass,
+  onGo,
+}: {
+  book: ParsedEpubBook;
+  surfaceClass: string;
+  onGo: (chapterIndex: number) => void;
+}) {
   const [query, setQuery] = useState("");
   const hits = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -39,7 +62,7 @@ export function SearchPanel({ book, onGo }: { book: ParsedEpubBook; onGo: (chapt
       });
   }, [book, query]);
   return (
-    <aside className={`${PANEL} space-y-2`} aria-label="Search" data-testid="epub-search">
+    <aside className={cn(PANEL, "space-y-2", surfaceClass)} aria-label="Search" data-testid="epub-search">
       <Input autoFocus placeholder="Search this book" value={query} onChange={(e) => setQuery(e.target.value)} data-testid="epub-search-input" />
       <List>
         {hits.map((h) => (
@@ -51,12 +74,12 @@ export function SearchPanel({ book, onGo }: { book: ParsedEpubBook; onGo: (chapt
           />
         ))}
       </List>
-      {query.trim() && hits.length === 0 && <p className="px-1 text-xs text-muted-foreground">No matches</p>}
+      {query.trim() && hits.length === 0 && <p className="px-1 text-xs opacity-60">No matches</p>}
     </aside>
   );
 }
 
-export type ReaderTheme = "light" | "sepia" | "dark" | "oled";
+export type ReaderTheme = "dark" | "light" | "sepia" | "oled";
 export type FontFamily = "serif" | "sans" | "mono";
 export type LayoutMode = "paginated" | "scroll";
 
@@ -67,11 +90,23 @@ export interface Appearance {
   layout: LayoutMode;
 }
 
+/**
+ * One continuous surface for the entire reader (bars, sidebar, and page). `"dark"` follows the
+ * app shell's own `--color-background` / `--color-foreground` tokens so there is zero color step.
+ */
 export const THEME_CLASSES: Record<ReaderTheme, string> = {
+  dark: "bg-background text-foreground",
   light: "bg-white text-zinc-900",
   sepia: "bg-[#f4ecd8] text-[#3b2f1e]",
-  dark: "bg-zinc-900 text-zinc-100",
   oled: "bg-black text-zinc-200",
+};
+
+/** Matching BarBlur tint for each reader surface (`undefined` uses Prism's default `BAR_TINT`). */
+export const THEME_BAR_TINT: Record<ReaderTheme, string | undefined> = {
+  dark: undefined,
+  light: "rgba(255, 255, 255, 0.78)",
+  sepia: "rgba(244, 236, 216, 0.82)",
+  oled: "rgba(0, 0, 0, 0.82)",
 };
 
 const THEME_LABEL: Record<ReaderTheme, string> = { light: "Light", sepia: "Sepia", dark: "Dark", oled: "Black" };
@@ -79,11 +114,14 @@ const FONT_LABEL: Record<FontFamily, string> = { serif: "Serif", sans: "Sans", m
 
 export const FONT_CLASSES: Record<FontFamily, string> = { serif: "font-serif", sans: "font-sans", mono: "font-mono" };
 
-/** Page theme, font, size and layout, in a strip under the reader bar. */
+/** Page theme, font, size and layout, floating cleanly below the reader bar. */
 export function AppearanceBar({ value, onChange }: { value: Appearance; onChange: (next: Appearance) => void }) {
   const set = <K extends keyof Appearance>(key: K, v: Appearance[K]) => onChange({ ...value, [key]: v });
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 bg-card px-4 py-2 text-xs" data-testid="epub-appearance">
+    <div
+      className="absolute inset-x-0 top-12 z-20 flex flex-wrap items-center gap-2 px-4 py-2 text-xs backdrop-blur-md"
+      data-testid="epub-appearance"
+    >
       <Segmented
         value={value.theme}
         onChange={(t) => set("theme", t)}

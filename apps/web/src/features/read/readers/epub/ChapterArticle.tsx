@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AnnotationDto } from "@prism/api-client";
 import { cfiSpineStep, resolveCfiRange, type CfiNode, type EpubChapter } from "@prism/player";
 import { HIGHLIGHT_CSS } from "../../../../lib/useAnnotations";
@@ -10,6 +10,12 @@ interface HighlightBox {
   rects: { l: number; t: number; w: number; h: number }[];
 }
 
+const EPUB_CONTENT_CLASSES =
+  "[&_img]:mx-auto [&_img]:my-4 [&_img]:h-auto [&_img]:max-h-[78vh] [&_img]:max-w-full [&_img]:rounded " +
+  "[&_svg]:mx-auto [&_svg]:my-4 [&_svg]:h-auto [&_svg]:max-h-[78vh] [&_svg]:max-w-full " +
+  "[&_p]:mb-4 [&_h1]:mb-4 [&_h1]:text-2xl [&_h1]:font-semibold [&_h2]:mb-3 [&_h2]:text-xl [&_h2]:font-semibold " +
+  "[&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-medium [&_blockquote]:border-l-2 [&_blockquote]:border-current/20 [&_blockquote]:pl-4 [&_blockquote]:italic";
+
 /**
  * One rendered spine item (`<body>` contents) plus a non-mutating highlight overlay: CFI ranges
  * are resolved against the live DOM and painted as rectangles behind the text, so the chapter's
@@ -20,16 +26,32 @@ export function ChapterArticle({
   annotations,
   layoutKey,
   className,
+  onNavigateHref,
 }: {
   chapter: EpubChapter;
   annotations: AnnotationDto[];
   layoutKey: string;
   className: string;
+  onNavigateHref?: (href: string) => void;
 }) {
   const ref = useRef<HTMLElement | null>(null);
   const spineStep = cfiSpineStep(chapter.cfi);
   const [boxes, setBoxes] = useState<HighlightBox[]>([]);
+  const [brokenImages, setBrokenImages] = useState(0);
   const html = useMemo(() => ({ __html: chapter.html }), [chapter.html]);
+
+  useEffect(() => {
+    setBrokenImages(0);
+    const el = ref.current;
+    if (!el) return;
+    const onImgError = (e: Event) => {
+      if (e.target instanceof HTMLImageElement) {
+        setBrokenImages((n) => n + 1);
+      }
+    };
+    el.addEventListener("error", onImgError, true);
+    return () => el.removeEventListener("error", onImgError, true);
+  }, [html]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -62,8 +84,21 @@ export function ChapterArticle({
     return () => ro.disconnect();
   }, [annotations, spineStep, html, layoutKey]);
 
+  const missingCount = (chapter.missingAssets?.length ?? 0) + brokenImages;
+
   return (
     <div className="relative">
+      {missingCount > 0 && (
+        <div
+          role="status"
+          className="mb-4 rounded-lg bg-warn-box px-3 py-2 text-xs text-warn"
+          data-testid="epub-missing-assets"
+        >
+          {chapter.missingAssets && chapter.missingAssets.length > 0
+            ? `Some embedded media referenced by this chapter was not found in the EPUB archive (${chapter.missingAssets.slice(0, 3).join(", ")}).`
+            : `${brokenImages} embedded image${brokenImages === 1 ? "" : "s"} in this chapter could not be decoded.`}
+        </div>
+      )}
       <div className="pointer-events-none absolute inset-0" aria-hidden>
         {boxes.map((b) => (
           <div
@@ -92,9 +127,18 @@ export function ChapterArticle({
       </div>
       <article
         ref={ref}
-        className={`relative ${className}`}
+        className={`relative ${EPUB_CONTENT_CLASSES} ${className}`}
         data-spine-step={spineStep ?? undefined}
         data-chapter-title={chapter.title}
+        onClick={(e) => {
+          if (!onNavigateHref || !(e.target instanceof Element)) return;
+          const anchor = e.target.closest("a[href]");
+          if (!anchor) return;
+          const href = anchor.getAttribute("href");
+          if (!href || /^(?:https?:|mailto:|tel:)/i.test(href)) return;
+          e.preventDefault();
+          onNavigateHref(href);
+        }}
         dangerouslySetInnerHTML={html}
       />
     </div>

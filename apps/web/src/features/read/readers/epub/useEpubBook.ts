@@ -18,6 +18,7 @@ async function fetchEpubBytes(
   }
   if (!sess.decryption) {
     const r = await fetch(sess.stream_url);
+    if (!r.ok) throw new Error(`Direct S3 EPUB fetch failed (${r.status})`);
     return new Uint8Array(await r.arrayBuffer());
   }
   if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
@@ -25,6 +26,7 @@ async function fetchEpubBytes(
   if (platform?.resolveEncryptedStreamUrl) {
     const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/epub+zip");
     const r = await fetch(localUrl);
+    if (!r.ok) throw new Error(`Encrypted EPUB decryptor fetch failed (${r.status})`);
     return new Uint8Array(await r.arrayBuffer());
   }
   // Browser: fetch the ciphertext straight from S3 and decrypt it here (0 worker media bytes).
@@ -45,9 +47,22 @@ export function useEpubBook(book: MediaItemSummaryDto) {
   const [error, setError] = useState<string | null>(null);
   const session = useReadingSession(book.id);
   const prevChapterRef = useRef<number | null>(null);
+  // Capture the saved CFI once when the book opens: saving progress later updates `book.progress`
+  // via query invalidation and must NOT re-fetch/re-parse the EPUB or reset the reader's position.
+  const initialCfiRef = useRef<string | null | undefined>(book.progress?.ebook_locator?.cfi);
+  const initialPageRef = useRef<number | null | undefined>(book.progress?.ebook_locator?.page_number);
+
+  useEffect(() => {
+    initialCfiRef.current = book.progress?.ebook_locator?.cfi;
+    initialPageRef.current = book.progress?.ebook_locator?.page_number;
+    // Only reset initial resume refs when switching to a different book.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book.id]);
 
   useEffect(() => {
     let cancelled = false;
+    setError(null);
+    setParsed(null);
     void (async () => {
       try {
         const sess = await prismClient.createPlaybackSession({
@@ -64,11 +79,20 @@ export function useEpubBook(book: MediaItemSummaryDto) {
         if (cancelled) return;
         const unpacked = parseEpubArchive(bytes);
         setParsed(unpacked);
-        const savedCfi = book.progress?.ebook_locator?.cfi;
+        const savedCfi = initialCfiRef.current;
+        let startIdx = Math.max(0, Math.min(unpacked.chapters.length - 1, (initialPageRef.current ?? 1) - 1));
         if (savedCfi) {
           const idx = unpacked.chapters.findIndex((c) => c.cfi === savedCfi);
-          if (idx >= 0) setChapterIdx(idx);
+          if (idx >= 0) startIdx = idx;
+        } else if (!initialPageRef.current) {
+          // If the opening spine document is completely empty (no text and no rendered image),
+          // advance to the first readable chapter so the reader never opens on a blank page.
+          const firstReadable = unpacked.chapters.findIndex(
+            (c) => c.plainText.length > 0 || /<(?:img|image)\b[^>]+data:/i.test(c.html),
+          );
+          if (firstReadable >= 0) startIdx = firstReadable;
         }
+        setChapterIdx(startIdx);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load EPUB");
       }
@@ -76,7 +100,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
     return () => {
       cancelled = true;
     };
-  }, [book.id, book.progress?.ebook_locator?.cfi, accessToken, workerId]);
+  }, [book.id, accessToken, workerId]);
 
   // Reading-session accounting: finishing a chapter counts its estimated pages (~1800 chars/page).
   useEffect(() => {

@@ -103,4 +103,66 @@ describe("EncryptedS3RangeReader & EPUB archive parser", () => {
     expect(parsed.toc).toHaveLength(2);
     expect(parsed.chapters[1]?.plainText).toContain("Encrypted direct streaming");
   });
+
+  it("inlines embedded images, resolves EPUB 2 NCX fragments, and reports missing assets", () => {
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const epubBytes = zipSync({
+      "META-INF/container.xml": strToU8(
+        `<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+      ),
+      "OEBPS/content.opf": strToU8(`
+        <package><metadata><dc:title>Book Title</dc:title></metadata>
+        <manifest>
+          <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+          <item id="part1" href="Text/part1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="img1" href="Images/cover art.png" media-type="image/png"/>
+        </manifest>
+        <spine toc="ncx"><itemref idref="cover"/><itemref idref="part1"/></spine></package>
+      `),
+      "OEBPS/toc.ncx": strToU8(`
+        <ncx><navMap>
+          <navPoint id="n1"><navLabel><text>Cover</text></navLabel><content src="Text/cover.xhtml"/></navPoint>
+          <navPoint id="n2"><navLabel><text>Chapter One</text></navLabel><content src="Text/part1.xhtml#ch1"/></navPoint>
+          <navPoint id="n3"><navLabel><text>Sarita</text></navLabel><content src="Text/part1.xhtml#sarita"/></navPoint>
+        </navMap></ncx>
+      `),
+      "OEBPS/Images/cover art.png": tinyPng,
+      "OEBPS/Text/cover.xhtml": strToU8(
+        `<html><body><svg viewBox="0 0 100 100"><image xlink:href="../Images/cover%20art.png" href="../Images/cover%20art.png"/></svg></body></html>`,
+      ),
+      "OEBPS/Text/part1.xhtml": strToU8(
+        `<html><body><h1 id="ch1">Chapter One</h1><p>Opening</p><h2 id="sarita">Sarita</h2><img src="../Images/missing.jpg"/></body></html>`,
+      ),
+    });
+
+    const parsed = parseEpubArchive(epubBytes);
+    expect(parsed.chapters).toHaveLength(2);
+    expect(parsed.chapters[0]?.html).toContain("data:image/png;base64,");
+    expect(parsed.chapters[0]?.html).not.toContain("cover%20art.png");
+    expect(parsed.chapters[1]?.missingAssets).toEqual(["../Images/missing.jpg"]);
+    expect(parsed.toc).toEqual([
+      { title: "Cover", href: "Text/cover.xhtml", chapterIndex: 0, fragment: null },
+      { title: "Chapter One", href: "Text/part1.xhtml#ch1", chapterIndex: 1, fragment: "ch1" },
+      { title: "Sarita", href: "Text/part1.xhtml#sarita", chapterIndex: 1, fragment: "sarita" },
+    ]);
+  });
+
+  it("throws informative errors for corrupt, missing-OPF, and DRM-encrypted EPUBs", () => {
+    expect(() => parseEpubArchive(new Uint8Array([1, 2, 3, 4]))).toThrow(/valid ZIP\/EPUB/i);
+
+    const noOpf = zipSync({ "hello.txt": strToU8("hi") });
+    expect(() => parseEpubArchive(noOpf)).toThrow(/container\.xml/i);
+
+    const drm = zipSync({
+      "META-INF/container.xml": strToU8(
+        `<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`,
+      ),
+      "META-INF/encryption.xml": strToU8(
+        `<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></EncryptedData></encryption>`,
+      ),
+      "content.opf": strToU8(`<package><manifest/><spine/></package>`),
+    });
+    expect(() => parseEpubArchive(drm)).toThrow(/DRM/i);
+  });
 });

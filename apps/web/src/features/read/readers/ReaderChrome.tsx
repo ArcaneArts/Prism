@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronLeft, ChevronRight, ShieldCheck, X } from "lucide-react";
-import { Badge, Button, IconButton } from "@prism/ui";
+import { Badge, BarBlur, Button, IconButton, cn } from "@prism/ui";
 
 /** The notes panel: beside the page on wide screens, over it on phones (the page would be ~70px wide). */
 export const NOTES_PANEL = "absolute inset-y-0 right-0 z-10 w-full shadow-2xl sm:static sm:w-80 sm:shadow-none";
@@ -19,6 +19,9 @@ export function ReaderBar({
   children,
   onClose,
   closeTestId,
+  floating = false,
+  overhang = false,
+  tint,
 }: {
   title: string;
   delivery: string;
@@ -29,9 +32,19 @@ export function ReaderBar({
   children: ReactNode;
   onClose: () => void;
   closeTestId: string;
+  /** Float over the scrolling content with progressive edge blur on the bottom edge. */
+  floating?: boolean;
+  overhang?: boolean;
+  tint?: string;
 }) {
   return (
-    <div className="flex h-12 shrink-0 items-center justify-between gap-2 bg-background px-2 sm:px-4">
+    <div
+      className={cn(
+        "flex h-12 shrink-0 items-center justify-between gap-2 px-2 sm:px-4",
+        floating ? "absolute inset-x-0 top-0 z-20" : "bg-background",
+      )}
+    >
+      {floating && <BarBlur edge="bottom" overhang={overhang} tint={tint} />}
       <div className="flex min-w-0 items-center gap-2">
         {leading}
         <span className="truncate text-sm font-semibold">{title}</span>
@@ -41,7 +54,7 @@ export function ReaderBar({
             {delivery}
           </Badge>
         )}
-        {note && <span className="hidden text-xs text-muted-foreground md:inline">{note}</span>}
+        {note && <span className="hidden text-xs opacity-65 md:inline">{note}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {children}
@@ -61,6 +74,9 @@ export function ReaderFooter({
   testIdPrefix,
   children,
   indicatorTestId,
+  floating = false,
+  overhang = false,
+  tint,
 }: {
   /** "Chapter" or "Page". */
   unit: string;
@@ -71,14 +87,24 @@ export function ReaderFooter({
   testIdPrefix: string;
   indicatorTestId: string;
   children: ReactNode;
+  /** Float over the scrolling content with progressive edge blur on the top edge. */
+  floating?: boolean;
+  overhang?: boolean;
+  tint?: string;
 }) {
   return (
-    <div className="flex h-12 shrink-0 items-center justify-between gap-2 bg-background px-2 text-xs sm:px-4">
+    <div
+      className={cn(
+        "flex h-12 shrink-0 items-center justify-between gap-2 px-2 text-xs sm:px-4",
+        floating ? "absolute inset-x-0 bottom-0 z-20" : "bg-background",
+      )}
+    >
+      {floating && <BarBlur edge="top" overhang={overhang} tint={tint} />}
       <Button size="sm" variant="ghost" disabled={!canPrev} onClick={onPrev} data-testid={`${testIdPrefix}-prev-btn`}>
         <ChevronLeft className="h-4 w-4" />
         <span className="hidden sm:inline">Previous {unit.toLowerCase()}</span>
       </Button>
-      <span className="min-w-0 truncate text-center text-muted-foreground" data-testid={indicatorTestId}>
+      <span className="min-w-0 truncate text-center opacity-70" data-testid={indicatorTestId}>
         {children}
       </span>
       <Button size="sm" variant="ghost" disabled={!canNext} onClick={onNext} data-testid={`${testIdPrefix}-next-btn`}>
