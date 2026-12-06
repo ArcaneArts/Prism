@@ -205,10 +205,38 @@ class PrismNativePlugin : Plugin() {
         call.resolve()
     }
 
+    /** Signs out of the car's own session too (on a background thread; it calls the worker). */
     @PluginMethod
     fun clearCarSession(call: PluginCall) {
         CarBridge.session = null
-        call.resolve()
+        background(call, "CAR_SIGN_OUT") {
+            CarAccount.auth(context).signOut()
+            call.resolve()
+        }
+    }
+
+    /** Which account and profile the car's own session belongs to (`null` when none). */
+    @PluginMethod
+    fun getCarLink(call: PluginCall) = background(call, "CAR_LINK") {
+        call.resolve(JSObject().put("linkKey", CarAccount.auth(context).linkKey() ?: JSONObject.NULL))
+    }
+
+    /**
+     * Takes the session the web layer minted for the car (`POST /api/v1/auth/companion`), so
+     * Android Auto browses and plays with the app closed. Replaces (and signs out) any earlier one.
+     */
+    @PluginMethod
+    fun setCarCredentials(call: PluginCall) {
+        val baseUrl = call.getString("baseUrl") ?: return call.reject("baseUrl is required", "INVALID_ARGUMENT")
+        val refresh = call.getString("refreshToken") ?: return call.reject("refreshToken is required", "INVALID_ARGUMENT")
+        val access = call.getString("accessToken") ?: return call.reject("accessToken is required", "INVALID_ARGUMENT")
+        val linkKey = call.getString("linkKey") ?: return call.reject("linkKey is required", "INVALID_ARGUMENT")
+        val expires = call.getInt("expiresInSecs") ?: 900
+        val creds = CarCredentials(baseUrl, refresh, call.getString("deviceId"), linkKey)
+        background(call, "CAR_LINK") {
+            CarAccount.auth(context).link(creds, access, expires.toLong())
+            call.resolve()
+        }
     }
 
     // ---- Background uploads (WorkManager) -----------------------------------------------------

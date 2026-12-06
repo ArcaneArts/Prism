@@ -2,6 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import {
   PrismNative,
   createMobilePlatformAdapter,
+  linkCarAccount,
   syncCarSession,
   wireRemoteCommands,
   type RemoteCommandTarget,
@@ -37,24 +38,61 @@ export const audioRemoteCommandTarget: RemoteCommandTarget = {
     ),
 };
 
+let relinkCar: (() => Promise<void>) | null = null;
+
+/** After a profile switch: the car's own session moves to the new profile (no-op off mobile). */
+export function relinkCarAccount(): void {
+  void relinkCar?.().catch(() => undefined);
+}
+
 /**
- * Android Auto and CarPlay browse the worker on their own, as whoever is signed in here. The auth
- * store and offline module load lazily: they read `window` at import, and only the native shell
- * gets this far.
+ * Android Auto and CarPlay browse the worker on their own, as whoever is signed in here. While
+ * the app runs, they use its token; for playback with the app closed, the car gets its own session
+ * for the same account and profile (`POST /api/v1/auth/companion`), re-minted when the server,
+ * account or profile changes and signed out with the app. The auth store and offline module load
+ * lazily: they read `window` at import, and only the native shell gets this far.
  */
 async function wireCarSession(): Promise<void> {
-  const [{ useAuthStore }, { localDeviceId }] = await Promise.all([
+  const [{ useAuthStore, prismClient }, { localDeviceId }] = await Promise.all([
     import("./store"),
     import("../features/offline/offline"),
   ]);
+  const link = async () => {
+    const { serverUrl, accessToken, user } = useAuthStore.getState();
+    if (!accessToken || !user) return;
+    const baseUrl = serverUrl || window.location.origin;
+    const { active_profile_id } = await prismClient.listProfiles();
+    const platform = Capacitor.getPlatform() === "ios" ? "ios" : "android";
+    await linkCarAccount(
+      PrismNative,
+      () =>
+        prismClient.createCompanionSession({
+          device_id: `car-${localDeviceId()}`,
+          device_name: platform === "ios" ? "CarPlay" : "Android Auto",
+          platform,
+        }),
+      { baseUrl, userId: user.id, profileId: active_profile_id ?? null, deviceId: localDeviceId() },
+    );
+  };
+  relinkCar = link;
   let last = "";
+  let linkedFor = "";
   const push = () => {
-    const { serverUrl, accessToken } = useAuthStore.getState();
+    const { serverUrl, accessToken, user } = useAuthStore.getState();
     const baseUrl = serverUrl || window.location.origin;
     const key = `${baseUrl}|${accessToken ?? ""}`;
     if (key === last) return;
     last = key;
     void syncCarSession(PrismNative, { baseUrl, accessToken, deviceId: accessToken ? localDeviceId() : null }).catch(() => undefined);
+    const who = accessToken && user ? `${baseUrl}|${user.id}` : "";
+    if (who && who !== linkedFor) {
+      linkedFor = who;
+      void link().catch(() => {
+        linkedFor = "";
+      });
+    } else if (!who) {
+      linkedFor = "";
+    }
   };
   push();
   useAuthStore.subscribe(push);

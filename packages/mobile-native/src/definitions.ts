@@ -43,6 +43,19 @@ export interface CarSessionOptions {
   deviceId?: string | null;
 }
 
+/**
+ * The car's own session (`POST /api/v1/auth/companion`) for playback with the app closed.
+ * `linkKey` (`baseUrl|userId|profile`) says whose it is, so the web layer knows when to re-mint.
+ */
+export interface CarCredentialsOptions {
+  baseUrl: string;
+  refreshToken: string;
+  accessToken: string;
+  expiresInSecs: number;
+  deviceId?: string | null;
+  linkKey: string;
+}
+
 export interface NowPlayingInfo {
   title: string;
   artist?: string | null;
@@ -120,7 +133,12 @@ export interface PrismNativePlugin {
   clearNowPlaying(): Promise<void>;
   /** Android Auto browses the worker as this session; CarPlay reads it from the app. */
   setCarSession(options: CarSessionOptions): Promise<void>;
+  /** Also signs the car's own session out on the worker and forgets it. */
   clearCarSession(): Promise<void>;
+  /** Whose car session is stored natively (`null` when none). */
+  getCarLink(): Promise<{ linkKey: string | null }>;
+  /** Hands the car its own session, replacing (and signing out) any earlier one. */
+  setCarCredentials(options: CarCredentialsOptions): Promise<void>;
 
   /** iOS only: opens the system AirPlay / audio output picker (`AVRoutePickerView`). */
   showRoutePicker(): Promise<void>;

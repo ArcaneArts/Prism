@@ -204,7 +204,7 @@
 - Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing.
 - ~~A custom Cast receiver that decrypts PrismCrypt on the device.~~ Built in [PHASE_5.md](./PHASE_5.md) Cycle 1; it needs a registered Cast app ID and a real Chromecast to try.
 - Background offline sync on phones (BGTaskScheduler, WorkManager) with real network conditions.
-- CarPlay needs Apple to grant the `com.apple.developer.carplay-audio` entitlement for the app ID before the scene can run on a head unit or in the CarPlay Simulator. Android Auto needs the Desktop Head Unit (not installed here) or a car. Both hand playback to the app's web player, so the app has to be running; starting playback from the car with the app closed comes after head-unit testing.
+- CarPlay needs Apple to grant the `com.apple.developer.carplay-audio` entitlement for the app ID before the scene can run on a head unit or in the CarPlay Simulator. Android Auto needs the Desktop Head Unit (not installed here) or a car. ~~Starting playback from the car with the app closed~~ is built in [PHASE_5.md](./PHASE_5.md) Cycle 3; trying it still needs a head unit.
 - The mpv picture inside the desktop window, and the headless HEVC / AV1 / MKV run against a real libmpv (`brew install mpv`, or `PRISM_TEST_LIBMPV_PATH`). Sidecar subtitle files aren't handed to mpv yet; embedded tracks are.
 
 ---

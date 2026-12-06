@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
-import { createMobilePlatformAdapter, dispatchRemoteCommand, syncCarSession, type RemoteCommandTarget } from "./adapter";
+import {
+  carLinkKey,
+  createMobilePlatformAdapter,
+  dispatchRemoteCommand,
+  linkCarAccount,
+  syncCarSession,
+  type RemoteCommandTarget,
+} from "./adapter";
 import type { PrismNativePlugin } from "./definitions";
 
 type Call = { method: string; args: unknown };
@@ -253,5 +260,45 @@ describe("syncCarSession", () => {
       { method: "setCarSession", args: { baseUrl: "http://192.168.1.4:8420", accessToken: "tok", deviceId: "phone-1" } },
       { method: "clearCarSession", args: undefined },
     ]);
+  });
+});
+
+describe("linkCarAccount", () => {
+  const who = { baseUrl: "http://192.168.1.4:8420/", userId: "u1", profileId: null, deviceId: "phone-1" };
+  const auth = { access_token: "a", refresh_token: "r", expires_in_secs: 900 };
+
+  it("mints and stores a car session when none matches, and leaves a matching one alone", async () => {
+    let stored: string | null = null;
+    const calls: unknown[] = [];
+    const plugin = {
+      async getCarLink() {
+        return { linkKey: stored };
+      },
+      async setCarCredentials(opts: { linkKey: string }) {
+        calls.push(opts);
+        stored = opts.linkKey;
+      },
+    };
+    let minted = 0;
+    const mint = async () => {
+      minted += 1;
+      return auth;
+    };
+    expect(await linkCarAccount(plugin, mint, who)).toBe(true);
+    expect(calls).toEqual([
+      { baseUrl: who.baseUrl, refreshToken: "r", accessToken: "a", expiresInSecs: 900, deviceId: "phone-1", linkKey: "http://192.168.1.4:8420|u1|main" },
+    ]);
+    expect(await linkCarAccount(plugin, mint, who)).toBe(false);
+    expect(minted).toBe(1);
+
+    // A Kids profile gets its own car session.
+    expect(await linkCarAccount(plugin, mint, { ...who, profileId: "kid" })).toBe(true);
+    expect(stored).toBe("http://192.168.1.4:8420|u1|kid");
+    expect(minted).toBe(2);
+  });
+
+  it("keys by server, account and profile", () => {
+    expect(carLinkKey({ baseUrl: "https://prism.example//", userId: "u", profileId: null })).toBe("https://prism.example|u|main");
+    expect(carLinkKey({ baseUrl: "https://prism.example", userId: "u", profileId: "p" })).toBe("https://prism.example|u|p");
   });
 });

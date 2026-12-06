@@ -1473,6 +1473,26 @@
           }
         }
       },
+      "CompanionSessionRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/auth/companion`: a second session for the signed-in user (and profile) that a\nnative part of the same app keeps on its own, such as car playback with the app closed.",
+        "required": [
+          "device_id",
+          "device_name",
+          "platform"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/Platform"
+          }
+        }
+      },
       "CompleteUploadPartDto": {
         "type": "object",
         "required": [

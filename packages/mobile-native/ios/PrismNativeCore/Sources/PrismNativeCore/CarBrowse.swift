@@ -76,16 +76,17 @@ public final class CarBrowseClient: @unchecked Sendable {
     public static let root = "root"
     public static let downloads = "downloads"
 
-    private let session: @Sendable () -> CarSession?
+    private let session: @Sendable () async throws -> CarSession?
     private let urlSession: URLSession
 
-    public init(session: @escaping @Sendable () -> CarSession?, urlSession: URLSession = .shared) {
+    /// `session` may refresh a token first (the car's own session), so it's async.
+    public init(session: @escaping @Sendable () async throws -> CarSession?, urlSession: URLSession = .shared) {
         self.session = session
         self.urlSession = urlSession
     }
 
     public func browse(_ node: String) async throws -> CarPage {
-        guard let s = session() else { throw CarBrowseError.notSignedIn }
+        guard let s = try await session() else { throw CarBrowseError.notSignedIn }
         var comps = URLComponents(url: s.baseURL.appendingPathComponent("api/v1/car/browse"), resolvingAgainstBaseURL: false)!
         var items = [URLQueryItem(name: "node", value: node)]
         if node == Self.downloads, let device = s.deviceId, !device.isEmpty {

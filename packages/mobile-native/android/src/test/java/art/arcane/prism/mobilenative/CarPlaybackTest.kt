@@ -1,0 +1,295 @@
+package art.arcane.prism.mobilenative
+
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+
+/**
+ * Car playback with the app closed, against a stand-in worker on 127.0.0.1: the car's own session
+ * (rotation saved, sign-out on 401, replacing a link), playback sessions turned into loopback URLs
+ * (a worker stream read range by range with a fresh token each time), and progress reports.
+ */
+class CarPlaybackTest {
+    private class Req(val method: String, val path: String, val headers: Map<String, String>, val body: String)
+
+    private lateinit var server: ServerSocket
+    private lateinit var base: String
+    private val requests = CopyOnWriteArrayList<Req>()
+
+    // The worker's view of the car session.
+    @Volatile private var refreshToken = "r0"
+    @Volatile private var accessToken = "a0"
+    private var rotations = 0
+    private val loggedOut = CopyOnWriteArrayList<String>()
+    private val media = ByteArray(300_000) { (it * 31 % 251).toByte() }
+
+    private fun handle(req: Req): Triple<Int, Map<String, String>, ByteArray> {
+        val bearer = req.headers["authorization"]?.removePrefix("Bearer ")
+        fun json(status: Int, body: JSONObject) = Triple(status, mapOf("Content-Type" to "application/json"), body.toString().toByteArray())
+        fun unauthorized() = json(401, JSONObject().put("message", "invalid token"))
+        return when {
+            req.method == "POST" && req.path == "/api/v1/auth/refresh" -> {
+                if (JSONObject(req.body).getString("refresh_token") != refreshToken) return unauthorized()
+                rotations++
+                refreshToken = "r$rotations"
+                accessToken = "a$rotations"
+                json(200, JSONObject().put("access_token", accessToken).put("refresh_token", refreshToken).put("expires_in_secs", 900))
+            }
+            req.method == "POST" && req.path == "/api/v1/auth/logout" -> {
+                loggedOut += bearer.orEmpty()
+                Triple(204, emptyMap(), ByteArray(0))
+            }
+            bearer != accessToken -> unauthorized()
+            req.method == "POST" && req.path == "/api/v1/playback/session" -> {
+                val body = JSONObject(req.body)
+                assertTrue(body.getJSONObject("capabilities").getBoolean("supports_s3_direct_decrypt"))
+                val res = JSONObject().put("session_id", "s1").put("duration_ms", 180_000).put("subtitles", org.json.JSONArray())
+                when (body.getString("item_id")) {
+                    "local" -> res.put("media_file_id", "f-local").put("delivery", "worker_stream").put("stream_url", "/api/v1/stream/f-local")
+                    "encrypted" -> res.put("media_file_id", "f-enc").put("delivery", "s3_direct").put("stream_url", "https://bucket.example/obj?sig=1")
+                        .put(
+                            "decryption",
+                            JSONObject().put("source_object_id", "obj-1").put("cipher_suite", "aes256_gcm_v1").put("chunk_size_bytes", 1_048_576)
+                                .put("plaintext_size_bytes", 10).put("ciphertext_size_bytes", 74)
+                                .put("file_salt_b64", "AAAAAAAAAAAAAAAAAAAAAA==").put("file_key_b64", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+                        )
+                    "plain-s3" -> res.put("media_file_id", "f-s3").put("delivery", "s3_direct").put("stream_url", "https://bucket.example/plain?sig=1").put("decryption", JSONObject.NULL)
+                    else -> res.put("media_file_id", "f-hls").put("delivery", "worker_hls").put("stream_url", "/api/v1/transcode/x/index.m3u8")
+                }
+                json(200, res)
+            }
+            req.method == "GET" && req.path == "/api/v1/stream/f-local" -> {
+                val (start, end) = req.headers["range"]!!.removePrefix("bytes=").split("-").map { it.toInt() }
+                val last = minOf(end, media.size - 1)
+                Triple(206, mapOf("Content-Range" to "bytes $start-$last/${media.size}"), media.copyOfRange(start, last + 1))
+            }
+            req.method == "PUT" && req.path.startsWith("/api/v1/progress/") -> json(200, JSONObject())
+            else -> json(404, JSONObject().put("message", "no route"))
+        }
+    }
+
+    @Before
+    fun start() {
+        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { s ->
+                        val req = read(BufferedInputStream(s.getInputStream())) ?: return@use
+                        requests += req
+                        val (status, headers, body) = synchronized(this) { handle(req) }
+                        val head = StringBuilder("HTTP/1.1 $status X\r\n")
+                        (headers + mapOf("Content-Length" to body.size.toString(), "Connection" to "close")).forEach { (k, v) -> head.append("$k: $v\r\n") }
+                        head.append("\r\n")
+                        s.getOutputStream().apply { write(head.toString().toByteArray()); write(body); flush() }
+                    }
+                }
+            }
+        }
+        base = "http://127.0.0.1:${server.localPort}"
+    }
+
+    @After
+    fun stop() = server.close()
+
+    private fun read(ins: InputStream): Req? {
+        val head = ByteArrayOutputStream()
+        while (!head.toString().endsWith("\r\n\r\n")) {
+            val b = ins.read()
+            if (b < 0) return null
+            head.write(b)
+        }
+        val lines = head.toString().trimEnd().split("\r\n")
+        val (method, path) = lines[0].split(" ").let { it[0] to it[1] }
+        val headers = lines.drop(1).associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
+        val len = headers["content-length"]?.toInt() ?: 0
+        val body = ByteArray(len).also { var off = 0; while (off < len) off += ins.read(it, off, len - off) }
+        return Req(method, path, headers, String(body))
+    }
+
+    private class MemoryStore(var value: CarCredentials?) : CarCredentialStore {
+        override fun load() = value
+        override fun save(credentials: CarCredentials?) { value = credentials }
+    }
+
+    private class Clock(var now: Long = 1_000_000) : () -> Long {
+        override fun invoke() = now
+    }
+
+    private fun creds(refresh: String = "r0") = CarCredentials(base, refresh, "phone-1", "$base|user|main")
+
+    @Test fun credentialsRoundTripThroughJson() {
+        val c = creds()
+        assertEquals(c, CarCredentials.fromJson(c.toJson()))
+        assertEquals(c.copy(deviceId = null), CarCredentials.fromJson(c.copy(deviceId = null).toJson()))
+        assertNull(CarCredentials.fromJson("not json"))
+    }
+
+    @Test fun refreshesWhenNeededAndSavesEachRotation() {
+        val store = MemoryStore(null)
+        val clock = Clock()
+        val auth = CarAuth(store, clock)
+        assertNull("nothing linked yet", auth.session())
+
+        auth.link(creds(), "a0", 900)
+        assertEquals("a0", auth.session()!!.accessToken)
+        assertEquals("phone-1", auth.session()!!.deviceId)
+        assertEquals(0, rotations)
+
+        clock.now += 850_000 // inside the one-minute margin
+        assertEquals("a1", auth.session()!!.accessToken)
+        assertEquals("r1", store.value!!.refreshToken)
+        assertEquals("$base|user|main", auth.linkKey())
+
+        clock.now += 900_000
+        assertEquals("a2", auth.session()!!.accessToken)
+        assertEquals("r2", store.value!!.refreshToken)
+
+        // Signed out elsewhere: the next refresh is refused, and the car forgets the session.
+        refreshToken = "revoked"
+        clock.now += 900_000
+        assertNull(auth.session())
+        assertNull(store.value)
+    }
+
+    @Test fun linkingAgainSignsOutThePreviousSessionAndSignOutForgets() {
+        val store = MemoryStore(null)
+        val auth = CarAuth(store, Clock())
+        auth.link(creds(), "a0", 900)
+        auth.link(creds("r-new").copy(linkKey = "$base|user|kid"), "a-new", 900)
+        assertEquals(listOf("a0"), loggedOut.toList())
+        assertEquals("$base|user|kid", auth.linkKey())
+        assertEquals("a-new", auth.session()!!.accessToken)
+
+        auth.signOut()
+        assertEquals(listOf("a0", "a-new"), loggedOut.toList())
+        assertNull(store.value)
+        assertNull(auth.session())
+    }
+
+    @Test fun workerStreamPlaysThroughTheLoopbackWithAFreshTokenPerRange() {
+        val clock = Clock()
+        val auth = CarAuth(MemoryStore(null), clock).apply { link(creds(), "a0", 900) }
+        val loopback = LoopbackDecryptServer()
+        loopback.start()
+        try {
+            val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
+                override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = fail("not encrypted") as String
+                override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) =
+                    loopback.registerReader(reader, size, contentType, windowBytes = 65_536)
+            })
+            val source = client.open("local", 5_000)
+            assertEquals("worker_stream", source.delivery)
+            assertEquals(180_000L, source.durationMs)
+            assertTrue(source.url.startsWith("http://127.0.0.1:${loopback.port}/stream/"))
+            val session = requests.first { it.path == "/api/v1/playback/session" }
+            assertEquals(5_000, JSONObject(session.body).getInt("start_position_ms"))
+
+            val head = get(source.url, "bytes=0-99")
+            assertEquals(206, head.first)
+            assertArrayEquals(media.copyOfRange(0, 100), head.second)
+
+            // The access token expires mid-drive; the next range refreshes it.
+            clock.now += 3_600_000
+            val tail = get(source.url, "bytes=200000-")
+            assertEquals(206, tail.first)
+            assertArrayEquals(media.copyOfRange(200_000, media.size), tail.second)
+            assertEquals(1, rotations)
+            val streamTokens = requests.filter { it.path == "/api/v1/stream/f-local" }.map { it.headers["authorization"] }.toSet()
+            assertEquals(setOf("Bearer a0", "Bearer a1"), streamTokens)
+        } finally {
+            loopback.stop()
+        }
+    }
+
+    @Test fun encryptedS3GoesToTheDecryptorAndTranscodesAreRefused() {
+        val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
+        val registered = CopyOnWriteArrayList<Pair<String, DecryptionParams>>()
+        val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
+            override fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String {
+                registered += presignedUrl to params
+                return "http://127.0.0.1:1/stream/enc"
+            }
+            override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = fail("not a worker stream") as String
+        })
+        assertEquals("http://127.0.0.1:1/stream/enc", client.open("encrypted", null).url)
+        assertEquals("https://bucket.example/obj?sig=1", registered.single().first)
+        assertEquals("obj-1", registered.single().second.sourceObjectId)
+        assertEquals(10L, registered.single().second.plaintextSize)
+        assertEquals("https://bucket.example/plain?sig=1", client.open("plain-s3", null).url)
+        try {
+            client.open("needs-transcode", null)
+            fail("a transcode isn't playable in the car yet")
+        } catch (e: CarPlaybackException) {
+            assertTrue(e.message!!.contains("transcode"))
+        }
+        val none = CarPlaybackClient({ null }, object : CarLoopback {
+            override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = ""
+            override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = ""
+        })
+        try {
+            none.open("local", null)
+            fail("no session")
+        } catch (_: CarBrowseException.NotSignedIn) {
+        }
+    }
+
+    @Test fun progressReportsMatchTheWebPlayer() {
+        val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
+        val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
+            override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = ""
+            override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = ""
+        })
+        client.reportProgress("book-1", 45_000, 180_000, 1.25f, completed = false)
+        client.reportProgress("book-1", 180_000, 180_000, 1f, completed = true)
+        client.reportProgress("stream-1", 12_000, null, 1f, completed = false)
+        val puts = requests.filter { it.method == "PUT" }
+        assertEquals(listOf("/api/v1/progress/book-1", "/api/v1/progress/book-1", "/api/v1/progress/stream-1"), puts.map { it.path })
+        val first = JSONObject(puts[0].body)
+        assertEquals(45_000, first.getInt("position_ms"))
+        assertEquals(0.25, first.getDouble("percent_complete"), 1e-9)
+        assertEquals(1.25, first.getDouble("playback_rate"), 1e-6)
+        assertEquals(false, first.getBoolean("completed"))
+        assertEquals(1.0, JSONObject(puts[1].body).getDouble("percent_complete"), 1e-9)
+        assertEquals(true, JSONObject(puts[1].body).getBoolean("completed"))
+        assertEquals(0.0, JSONObject(puts[2].body).getDouble("percent_complete"), 1e-9)
+        assertNotEquals(0, puts.size)
+    }
+
+    @Test fun progressClockReportsEveryTenSecondsAndOnEveryChange() {
+        val c = CarProgressClock(10_000)
+        assertTrue(c.shouldReport(0, playing = true, force = false))
+        assertTrue(!c.shouldReport(5_000, playing = true, force = false))
+        assertTrue(c.shouldReport(10_000, playing = true, force = false))
+        assertTrue(!c.shouldReport(25_000, playing = false, force = false))
+        assertTrue("a pause, skip or seek reports at once", c.shouldReport(25_001, playing = false, force = true))
+        assertTrue(!c.shouldReport(30_000, playing = true, force = false))
+    }
+
+    private fun get(url: String, range: String): Pair<Int, ByteArray> {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.setRequestProperty("Range", range)
+        return try {
+            conn.responseCode to (if (conn.responseCode < 400) conn.inputStream else conn.errorStream).use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

@@ -1,6 +1,6 @@
 //! The car browse tree (`GET /api/v1/car/browse?node=`): root order, every branch, ordering inside
-//! albums and audiobooks, downloads by device, unknown nodes, and a Kids profile seeing only what
-//! it may play.
+//! albums and audiobooks, downloads by device, unknown nodes, a Kids profile seeing only what
+//! it may play, and the car's own companion session.
 
 mod common;
 
@@ -377,4 +377,82 @@ async fn car_tree_branches_order_downloads_and_profiles() {
         titles(&browse(&h, &kid_token, "podcasts").await),
         ["Daily Prism: Live"]
     );
+
+    // The car's own session (playback with the app closed): same user, same Kids profile, its
+    // own refresh token, and signing it out leaves the app signed in.
+    let car: AuthResponse = ok(
+        &h,
+        Method::POST,
+        &kid_token,
+        "/api/v1/auth/companion",
+        Some(json!({"device_id": "car-native", "device_name": "Prism in the car", "platform": "android"})),
+    )
+    .await;
+    assert_ne!(car.refresh_token, login.refresh_token);
+    assert_eq!(
+        titles(&browse(&h, &car.access_token, "albums").await),
+        ["Apogee"]
+    );
+    let refresh = |token: String| {
+        let http = h.http.clone();
+        let url = format!("{}/api/v1/auth/refresh", h.base);
+        async move {
+            http.post(url)
+                .json(&json!({"refresh_token": token}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let car2: AuthResponse = refresh(car.refresh_token.clone())
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        titles(&browse(&h, &car2.access_token, "albums").await),
+        ["Apogee"]
+    );
+    let app2 = refresh(login.refresh_token.clone()).await;
+    assert_eq!(app2.status().as_u16(), 200, "the app's token still rotates");
+    let app2: AuthResponse = app2.json().await.unwrap();
+    let (status, _) = call(
+        &h,
+        Method::POST,
+        &car2.access_token,
+        "/api/v1/auth/logout",
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, _) = call(
+        &h,
+        Method::GET,
+        &car2.access_token,
+        "/api/v1/car/browse?node=albums",
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "a signed-out car session stops working");
+    assert_eq!(
+        titles(&browse(&h, &app2.access_token, "albums").await),
+        ["Apogee"]
+    );
+    let (status, _) = call(
+        &h,
+        Method::POST,
+        &app2.access_token,
+        "/api/v1/auth/companion",
+        Some(json!({"device_id": " ", "device_name": "Car", "platform": "ios"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let anon = h
+        .http
+        .post(format!("{}/api/v1/auth/companion", h.base))
+        .json(&json!({"device_id": "x", "device_name": "Car", "platform": "ios"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status().as_u16(), 401);
 }

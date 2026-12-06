@@ -8,19 +8,26 @@ import PrismNativeCore
 
 /// Between the plugin and the CarPlay scene: the web layer pushes the session in, and picking
 /// something in the car sends the queue back to the web player as a `playItems` remote command.
+/// `play` is set only while the plugin (and so the web app) is loaded.
 public enum PrismCarPlayBridge {
     nonisolated(unsafe) static var session: CarSession?
     nonisolated(unsafe) static var play: (([String: Any]) -> Void)?
+    /// The web player started playing: native car playback stops and hands over.
+    nonisolated(unsafe) static var webStartedPlaying: (() -> Void)?
 }
 
 /// CarPlay audio app: a tab per branch of the worker's car tree (Recent, Playlists, Albums,
 /// Audiobooks, Podcasts, Downloads), list templates for folders, and the system Now Playing
-/// template, which reads the `MPNowPlayingInfoCenter` state `BackgroundAudioManager` keeps.
+/// template with an Up Next list.
+///
+/// With the app running, a pick plays in its web player (Now Playing reads what
+/// `BackgroundAudioManager` publishes). With the app closed, the car's own session (linked by the
+/// web layer, see `CarAccount`) browses, and `CarNativePlayer` plays the queue in AVPlayer.
 ///
 /// Runs only with Apple's `com.apple.developer.carplay-audio` entitlement on the app ID; the
 /// scene role is declared in the app's Info.plist under `CPTemplateApplicationSceneSessionRoleApplication`.
 @objc(PrismCarPlaySceneDelegate)
-public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPNowPlayingTemplateObserver {
     static let tabs: [(node: String, title: String, symbol: String)] = [
         ("recent", "Recent", "clock"),
         ("playlists", "Playlists", "music.note.list"),
@@ -31,7 +38,22 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
     ]
 
     private var interfaceController: CPInterfaceController?
-    private let library = CarLibrary(client: CarBrowseClient(session: { PrismCarPlayBridge.session }))
+    /// The car's own session when one is linked; else whatever the running app pushed in.
+    private static let carSession: @Sendable () async throws -> CarSession? = {
+        try await CarAccount.auth.session() ?? PrismCarPlayBridge.session
+    }
+    private let library = CarLibrary(client: CarBrowseClient(session: carSession))
+    private lazy var native: CarNativePlayer = {
+        let vaultDir = (try? OfflineVault.defaultDirectory())
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("PrismOfflineVault")
+        let vault = OfflineVault(directory: vaultDir)
+        let loopback = LoopbackDecryptServer(vaultLookup: { vault.existingCopy(for: $0) })
+        let player = CarNativePlayer(client: CarPlaybackClient(session: Self.carSession, loopback: loopback))
+        player.onError = { [weak self] message in self?.showError(message) }
+        player.onChange = { [weak self] in self?.refreshUpNext() }
+        return player
+    }()
+    private weak var upNext: CPListTemplate?
 
     public func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -47,6 +69,12 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
             return list
         }
         interfaceController.setRootTemplate(CPTabBarTemplate(templates: lists), animated: false, completion: nil)
+        let nowPlaying = CPNowPlayingTemplate.shared
+        nowPlaying.add(self)
+        nowPlaying.upNextTitle = "Up Next"
+        PrismCarPlayBridge.webStartedPlaying = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.native.stop() } }
+        }
     }
 
     public func templateApplicationScene(
@@ -54,6 +82,7 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
+        CPNowPlayingTemplate.shared.remove(self)
     }
 
     private func load(_ list: CPListTemplate, node: String) {
@@ -94,20 +123,65 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
         } else if node.playable {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let (queue, start) = await library.queue(for: node.id)
-                PrismCarPlayBridge.play?(CarPlayItems.payload(queue.isEmpty ? [node] : queue, start: start))
+                let (found, start) = await library.queue(for: node.id)
+                let queue = found.isEmpty ? [node] : found
+                if let play = PrismCarPlayBridge.play {
+                    native.stop()
+                    play(CarPlayItems.payload(queue, start: start))
+                } else {
+                    native.play(queue, start: start, startPositionMs: nil)
+                }
+                CPNowPlayingTemplate.shared.isUpNextButtonEnabled = native.isActive && native.queue.count > 1
                 interfaceController?.pushTemplate(CPNowPlayingTemplate.shared, animated: true, completion: nil)
             }
         }
     }
 
+    // MARK: - Now Playing
+
+    public func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+        let list = CPListTemplate(title: "Up Next", sections: [])
+        upNext = list
+        refreshUpNext()
+        interfaceController?.pushTemplate(list, animated: true, completion: nil)
+    }
+
+    public func nowPlayingTemplateAlbumArtistButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {}
+
+    /// The native queue, with the playing item marked; picking one plays it.
+    private func refreshUpNext() {
+        CPNowPlayingTemplate.shared.isUpNextButtonEnabled = native.isActive && native.queue.count > 1
+        guard let list = upNext else { return }
+        let items = native.queue.enumerated().map { i, node -> CPListItem in
+            let item = CPListItem(text: node.title, detailText: node.subtitle)
+            item.isPlaying = i == native.index
+            item.handler = { [weak self] _, completion in
+                self?.native.jump(to: i)
+                completion()
+            }
+            return item
+        }
+        list.updateSections([CPListSection(items: items)])
+    }
+
+    private func showError(_ message: String) {
+        let alert = CPAlertTemplate(titleVariants: [message], actions: [
+            CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in
+                self?.interfaceController?.dismissTemplate(animated: true, completion: nil)
+            },
+        ])
+        interfaceController?.presentTemplate(alert, animated: true, completion: nil)
+    }
+
     private func loadArtwork(_ node: CarNode, into item: CPListItem) {
-        guard let session = PrismCarPlayBridge.session,
-              let url = CarBrowseClient.artworkURL(node.artworkPath, session: session) else { return }
-        URLSession.shared.dataTask(with: url) { data, _, _ in
-            guard let data, let image = UIImage(data: data) else { return }
-            DispatchQueue.main.async { item.setImage(image) }
-        }.resume()
+        Task {
+            guard let session = try? await Self.carSession(),
+                  let url = CarBrowseClient.artworkURL(node.artworkPath, session: session) else { return }
+            URLSession.shared.dataTask(with: url) { data, _, _ in
+                guard let data, let image = UIImage(data: data) else { return }
+                DispatchQueue.main.async { item.setImage(image) }
+            }.resume()
+        }
     }
 }
 #endif

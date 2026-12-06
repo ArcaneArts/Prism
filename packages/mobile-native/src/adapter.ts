@@ -159,6 +159,42 @@ export async function syncCarSession(
   }
 }
 
+/** What `POST /api/v1/auth/companion` returns that the car needs. */
+export interface CompanionAuth {
+  access_token: string;
+  refresh_token: string;
+  expires_in_secs: number;
+}
+
+/**
+ * Gives the car its own session for playback with the app closed, when the stored one belongs to
+ * someone else (another server, account or profile) or there is none. `mint` creates it on the
+ * worker; it's only called when needed. Returns whether a new session was linked.
+ */
+export async function linkCarAccount(
+  plugin: Pick<PrismNativePlugin, "getCarLink" | "setCarCredentials">,
+  mint: () => Promise<CompanionAuth>,
+  who: { baseUrl: string; userId: string; profileId: string | null; deviceId: string | null },
+): Promise<boolean> {
+  const linkKey = carLinkKey(who);
+  const { linkKey: stored } = await plugin.getCarLink();
+  if (stored === linkKey) return false;
+  const auth = await mint();
+  await plugin.setCarCredentials({
+    baseUrl: who.baseUrl,
+    refreshToken: auth.refresh_token,
+    accessToken: auth.access_token,
+    expiresInSecs: auth.expires_in_secs,
+    deviceId: who.deviceId,
+    linkKey,
+  });
+  return true;
+}
+
+export function carLinkKey(who: { baseUrl: string; userId: string; profileId: string | null }): string {
+  return `${who.baseUrl.replace(/\/+$/, "")}|${who.userId}|${who.profileId ?? "main"}`;
+}
+
 export function wireRemoteCommands(
   plugin: PrismNativePlugin,
   target: RemoteCommandTarget

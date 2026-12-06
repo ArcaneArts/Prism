@@ -43,6 +43,15 @@ pub struct LoginRequest {
     pub platform: Platform,
 }
 
+/// `POST /api/v1/auth/companion`: a second session for the signed-in user (and profile) that a
+/// native part of the same app keeps on its own, such as car playback with the app closed.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompanionSessionRequest {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: Platform,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RefreshRequest {
     pub refresh_token: String,

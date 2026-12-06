@@ -26,6 +26,8 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "clearNowPlaying", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setCarSession", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearCarSession", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getCarLink", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setCarCredentials", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "enqueueBackgroundUpload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getBackgroundUpload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "showRoutePicker", returnType: CAPPluginReturnPromise),
@@ -214,6 +216,10 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
             spokenWord: call.getBool("spokenWord") ?? false)
         DispatchQueue.main.async {
             do {
+                #if canImport(CarPlay)
+                // The web player owns playback again; native car playback hands over.
+                if info.playing { PrismCarPlayBridge.webStartedPlaying?() }
+                #endif
                 try self.audio.update(info)
                 call.resolve()
             } catch {
@@ -263,11 +269,37 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
+    /// Signs out of the car's own session too.
     @objc func clearCarSession(_ call: CAPPluginCall) {
         #if canImport(CarPlay)
         PrismCarPlayBridge.session = nil
         #endif
-        call.resolve()
+        Task {
+            await CarAccount.auth.signOut()
+            call.resolve()
+        }
+    }
+
+    /// Which account and profile the car's own session belongs to (`null` when none).
+    @objc func getCarLink(_ call: CAPPluginCall) {
+        Task {
+            let key = await CarAccount.auth.linkKey()
+            call.resolve(["linkKey": key ?? NSNull()])
+        }
+    }
+
+    /// Takes the session the web layer minted for the car (`POST /api/v1/auth/companion`), so
+    /// CarPlay browses and plays with the app closed. Replaces (and signs out) any earlier one.
+    @objc func setCarCredentials(_ call: CAPPluginCall) {
+        guard let base = call.getString("baseUrl"), let refresh = call.getString("refreshToken"),
+              let access = call.getString("accessToken"), let linkKey = call.getString("linkKey")
+        else { return call.reject("baseUrl, refreshToken, accessToken and linkKey are required", "INVALID_ARGUMENT") }
+        let creds = CarCredentials(baseURL: base, refreshToken: refresh, deviceId: call.getString("deviceId"), linkKey: linkKey)
+        let expires = call.getDouble("expiresInSecs") ?? 900
+        Task {
+            await CarAccount.auth.link(creds, accessToken: access, expiresInSecs: expires)
+            call.resolve()
+        }
     }
 
     // MARK: - Background uploads

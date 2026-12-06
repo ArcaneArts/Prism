@@ -3,10 +3,13 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use prism_core::{Platform, PrismError};
 use prism_crypto::{hash_password, sign_access_jwt, verify_password};
-use prism_db::repos::{sessions as sessions_repo, users as users_repo, worker as worker_repo};
+use prism_db::repos::{
+    profiles as profiles_repo, sessions as sessions_repo, users as users_repo,
+    worker as worker_repo,
+};
 use prism_protocol::{
-    AuthResponse, BootstrapRequest, LoginRequest, RefreshRequest, RelayLinkageBundle,
-    ServerInfoResponse, UserDto,
+    AuthResponse, BootstrapRequest, CompanionSessionRequest, LoginRequest, RefreshRequest,
+    RelayLinkageBundle, ServerInfoResponse, UserDto,
 };
 
 use crate::auth::AuthUser;
@@ -220,6 +223,55 @@ pub async fn refresh(
         refresh_token: new_refresh_token,
         expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
         user: user_row_to_dto(&user),
+        relay_linkage: None,
+    }))
+}
+
+/// `POST /api/v1/auth/companion`: a new session family for the caller's user and active profile.
+/// Refresh tokens rotate and a replayed one revokes its family, so a native component that runs
+/// without the app (car playback) can't share the app's token; it gets its own, which signs out
+/// on its own and shows up in the session list under its device name.
+pub async fn companion(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Json(req): Json<CompanionSessionRequest>,
+) -> AppResult<Json<AuthResponse>> {
+    let device_id = req.device_id.trim();
+    let device_name = req.device_name.trim();
+    if device_id.is_empty() || device_id.len() > 128 {
+        return Err(PrismError::BadRequest("device_id must be 1–128 characters".into()).into());
+    }
+    if device_name.is_empty() || device_name.len() > 128 {
+        return Err(PrismError::BadRequest("device_name must be 1–128 characters".into()).into());
+    }
+    let pool = state.db.pool();
+    let profile = auth.active_profile_id(&state).await?;
+    let created = sessions_repo::create_session(
+        pool,
+        auth.user.id,
+        device_id,
+        device_name,
+        req.platform,
+        None,
+        REFRESH_TOKEN_TTL_DAYS,
+    )
+    .await?;
+    if profile.is_some() {
+        profiles_repo::set_session_family_profile(pool, created.session.family_id, profile).await?;
+    }
+    let access_token = sign_access_jwt(
+        &state.identity,
+        auth.user.id,
+        created.session.id,
+        auth.user.is_admin,
+        auth.user.is_owner,
+        ACCESS_TOKEN_TTL_SECS,
+    )?;
+    Ok(Json(AuthResponse {
+        access_token,
+        refresh_token: created.refresh_token,
+        expires_in_secs: ACCESS_TOKEN_TTL_SECS as u64,
+        user: user_row_to_dto(&auth.user),
         relay_linkage: None,
     }))
 }

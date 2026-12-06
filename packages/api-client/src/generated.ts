@@ -454,6 +454,15 @@ export interface components {
             /** Format: int64 */
             size_bytes?: number | null;
         };
+        /**
+         * @description `POST /api/v1/auth/companion`: a second session for the signed-in user (and profile) that a
+         *     native part of the same app keeps on its own, such as car playback with the app closed.
+         */
+        CompanionSessionRequest: {
+            device_id: string;
+            device_name: string;
+            platform: components["schemas"]["Platform"];
+        };
         CompleteUploadPartDto: {
             etag: string;
             /** Format: int32 */

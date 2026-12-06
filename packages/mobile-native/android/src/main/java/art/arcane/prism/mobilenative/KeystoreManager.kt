@@ -16,9 +16,9 @@ import javax.crypto.spec.GCMParameterSpec
  * Values are AES-256-GCM encrypted with a non-exportable key held in the Android Keystore
  * (hardware-backed where available) and the ciphertext is kept in app-private SharedPreferences.
  */
-class KeystoreManager(context: Context) {
+class KeystoreManager(context: Context, prefsName: String = PREFS) {
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     private fun secretKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

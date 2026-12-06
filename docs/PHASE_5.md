@@ -105,7 +105,19 @@ Lower value, not picked: sidecar subtitle upload.
 - Not tried: a real AirPlay receiver, and the route picker on a device. Both are Part B.
 
 ### Cycle 3: Car playback without the app
-_Pending._
+**Delivered:**
+- `POST /api/v1/auth/companion`: a second session family for the caller's account and active profile. The car can't share the app's refresh token, because rotation would sign one of them out. The web layer mints it after sign-in and on a server, account or profile change (`linkCarAccount`, keyed `server|user|profile`) and hands it to the native side. Signing out of the app signs it out too.
+- Android: `CarAuth` keeps it in its own Keystore-encrypted store and refreshes it, saving each rotation before the new token is used. When no web player is there to take a pick, `PrismCarService` switches its session to ExoPlayer (`CarNativePlayback`). Queue items carry `prism-car://item/<id>` URIs, and a resolving data source opens the playback session when an item loads. If the web player starts playing, it takes over again. Native playback gets its own foreground notification.
+- iOS: the same `CarAuth` and `CarPlaybackClient` in `PrismNativeCore` (an actor, so overlapping refreshes share one request), credentials in a separate Keychain service, and `CarNativePlayer` (AVPlayer) behind the CarPlay scene. While it plays, it owns Now Playing and the remote commands. Up Next on the Now Playing template lists the queue, and errors show in an alert.
+- Both: encrypted S3 is decrypted on the phone through the loopback decryptor (the offline vault copy when there is one). Worker streams also go through the loopback (`registerReader`), so each range request carries a fresh token; a long audiobook outlives a 15-minute access token. A pick resumes where the profile left off. Progress goes to `PUT /api/v1/progress/{item}` every 10 s and on every pause, skip, seek and track end. Kids limits hold because the car session is the profile's.
+- Not done: files that need a transcode (HLS) don't play natively yet. The car shows "This file needs a transcode, which car playback doesn't do yet." The capabilities list every codec ExoPlayer and AVPlayer decode, so that's rare for audio.
+
+**Verification:**
+- `car_test.rs`: a Kids profile's companion session sees only the Kids tree. Its refresh rotates separately from the app's, signing it out leaves the app's session working, and a blank device or no token is refused.
+- Android JVM tests (`CarPlaybackTest`, stand-in worker on 127.0.0.1): rotation saved, sign-out on a refused refresh, relinking signs out the old session, a worker stream played through the real loopback server with the token refreshed between ranges, encrypted S3 handed to the decryptor, transcodes refused, the progress body, and the progress timing. `assembleDebug` builds with Media3 ExoPlayer.
+- Swift (`CarPlaybackTests`): the same cases, plus two overlapping callers sharing one refresh. The iOS Simulator build compiles the CarPlay scene with the native player.
+- Vitest: `linkCarAccount` mints only when the key changes, and a Kids profile gets its own session.
+- Not tried: a head unit, the Desktop Head Unit or the CarPlay Simulator (the entitlement isn't granted). That's Part B.
 
 ### Cycle 4: Background offline sync on phones
 _Pending._
@@ -137,7 +149,7 @@ Everything in the Cycle 0 defect list.
 - [x] **Cycle 0:** audit (four widths, both schemes, timing probe, bundle size) and this plan.
 - [x] **Cycle 1:** custom Cast receiver decrypting on the device; configurable app ID.
 - [x] **Cycle 2:** AirPlay from Listen, native route picker, Now Playing metadata, handoff.
-- [ ] **Cycle 3:** native car playback on Android Auto and CarPlay.
+- [x] **Cycle 3:** native car playback on Android Auto and CarPlay.
 - [ ] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
 - [ ] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
 - [ ] **Cycle 6:** performance fixes with before/after numbers.

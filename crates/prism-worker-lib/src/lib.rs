@@ -53,6 +53,7 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/auth/login", post(routes::info_auth::login))
         .route("/api/v1/auth/refresh", post(routes::info_auth::refresh))
         .route("/api/v1/auth/logout", post(routes::info_auth::logout))
+        .route("/api/v1/auth/companion", post(routes::info_auth::companion))
         .route("/api/v1/auth/me", get(routes::info_auth::me))
         .route("/api/v1/auth/device/start", post(device_auth::start))
         .route("/api/v1/auth/device/token", post(device_auth::poll_token))

@@ -257,8 +257,12 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - The car screens are native templates, not the web UI. Both platforms show the worker's
   `/api/v1/car/browse` tree as six tabs or folders (Recent, Playlists, Albums, Audiobooks,
   Podcasts, Downloads), with artwork and listening progress on each row. Picking a row plays its
-  album, playlist or show from that row in the app's web player, then opens the system Now
-  Playing screen.
+  album, playlist or show from that row, resuming where the profile left off, then opens the
+  system Now Playing screen.
+- With the app running, the queue plays in its web player. With the app closed, it plays
+  natively in the car service (ExoPlayer on Android, AVPlayer on iOS). CarPlay's Now Playing then
+  has an Up Next button listing the queue; picking an entry plays it. An item that won't start
+  shows the worker's error in an alert (CarPlay) or the player error (Android Auto).
 - Head units fetch artwork with the token in the query string. Signed out, the lists say "Open
   Prism on your phone and sign in." (Android Auto) or "Open Prism on your iPhone and sign in."
   (CarPlay).

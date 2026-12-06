@@ -78,7 +78,13 @@ class LoopbackDecryptServer(
     private val windowChunks: Long = 16,
     private val vaultLookup: (DecryptionParams) -> File? = { null },
 ) {
-    private data class Registration(val presignedUrl: String, val params: DecryptionParams, val contentType: String)
+    /** One URL's bytes: how to read them, how many there are and the window size to read in. */
+    private class Registration(
+        val reader: () -> PlaintextRangeReader,
+        val size: Long,
+        val chunkSize: Long,
+        val contentType: String,
+    )
 
     private class Request(val method: String, val path: String, val headers: Map<String, String>)
 
@@ -121,11 +127,26 @@ class LoopbackDecryptServer(
     /** Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`. */
     fun register(presignedUrl: String, params: DecryptionParams, contentType: String): String {
         params.fileKey() // validate before handing out a URL
+        return add(
+            Registration(
+                reader = { vaultLookup(params)?.let { PlaintextFileReader(it) } ?: EncryptedS3RangeReader(presignedUrl, params) },
+                size = params.plaintextSize,
+                chunkSize = params.chunkSize.toLong(),
+                contentType = contentType,
+            ),
+        )
+    }
+
+    /** Registers any byte source (a worker stream read with a fresh token per range, say). */
+    fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String, windowBytes: Long = 1L shl 20): String =
+        add(Registration({ reader }, size, windowBytes, contentType))
+
+    private fun add(reg: Registration): String {
         val p = port
         if (p == 0) throw PrismCryptException("loopback server is not running")
         val raw = ByteArray(16).also { random.nextBytes(it) }
         val token = raw.joinToString("") { "%02x".format(it) }
-        registrations[token] = Registration(presignedUrl, params, contentType)
+        registrations[token] = reg
         return "http://127.0.0.1:$p/stream/$token"
     }
 
@@ -162,7 +183,7 @@ class LoopbackDecryptServer(
             writeText(out, 404, "Not Found", "unknown loopback stream token")
             return
         }
-        val total = reg.params.plaintextSize
+        val total = reg.size
         when (val range = ByteRange.parse(req.headers["range"], total)) {
             is ByteRange.NotSatisfiable -> writeHead(
                 out, 416, "Range Not Satisfiable",
@@ -173,15 +194,14 @@ class LoopbackDecryptServer(
                 mapOf("Content-Type" to reg.contentType, "Content-Length" to "0", "Accept-Ranges" to "bytes"),
             )
             is ByteRange.Satisfiable -> {
-                val reader: PlaintextRangeReader = vaultLookup(reg.params)?.let { PlaintextFileReader(it) }
-                    ?: EncryptedS3RangeReader(reg.presignedUrl, reg.params)
-                val chunk = reg.params.chunkSize.toLong()
+                val reader = reg.reader()
+                val chunk = reg.chunkSize
                 // Decrypt the first window before committing to a 2xx status, so failures surface as 502.
                 val firstEnd = windowEnd(range.start, range.end, chunk)
                 val firstWindow = try {
                     reader.read(range.start, firstEnd + 1)
                 } catch (e: Exception) {
-                    writeText(out, 502, "Bad Gateway", "loopback S3 decrypt failed: ${e.message}")
+                    writeText(out, 502, "Bad Gateway", "loopback read failed: ${e.message}")
                     return
                 }
                 val headers = linkedMapOf(

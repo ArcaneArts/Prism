@@ -21,6 +21,7 @@ use crate::watch_party::*;
         BootstrapRequest,
         LoginRequest,
         RefreshRequest,
+        CompanionSessionRequest,
         RelayLinkageBundle,
         AuthResponse,
         UserDto,

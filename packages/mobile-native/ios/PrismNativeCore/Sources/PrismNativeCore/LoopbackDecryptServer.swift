@@ -69,9 +69,11 @@ public struct PlaintextFileReader: PlaintextRangeReader {
 /// Large responses are streamed window-by-window so a `bytes=0-` request for a multi-GB movie never
 /// buffers more than `windowChunks` chunks in memory.
 public final class LoopbackDecryptServer: @unchecked Sendable {
+    /// One URL's bytes: how to read them, how many there are and the window size to read in.
     struct Registration {
-        let presignedUrl: URL
-        let params: PrismDecryptionParams
+        let reader: () throws -> PlaintextRangeReader
+        let size: UInt64
+        let windowBytes: UInt64
         let contentType: String
     }
 
@@ -145,12 +147,31 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
     /// Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`.
     public func register(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) throws -> URL {
         _ = try params.fileKey() // validate before handing out a URL
+        let session = self.session
+        let vaultLookup = self.vaultLookup
+        return try add(Registration(
+            reader: {
+                if let vaultFile = vaultLookup(params) { return PlaintextFileReader(url: vaultFile) }
+                return try EncryptedS3RangeReader(presignedUrl: presignedUrl, params: params, session: session)
+            },
+            size: params.plaintextSize,
+            windowBytes: UInt64(params.chunkSize),
+            contentType: contentType
+        ))
+    }
+
+    /// Registers any byte source (a worker stream read with a fresh token per range, say).
+    public func register(reader: PlaintextRangeReader, size: UInt64, contentType: String, windowBytes: UInt64 = 1 << 20) throws -> URL {
+        try add(Registration(reader: { reader }, size: size, windowBytes: max(1, windowBytes), contentType: contentType))
+    }
+
+    private func add(_ reg: Registration) throws -> URL {
         var raw = [UInt8](repeating: 0, count: 16)
         var rng = SystemRandomNumberGenerator()
         for i in raw.indices { raw[i] = UInt8.random(in: 0...255, using: &rng) }
         let token = raw.map { String(format: "%02x", $0) }.joined()
         let port = lock.sync { () -> UInt16 in
-            registrations[token] = Registration(presignedUrl: presignedUrl, params: params, contentType: contentType)
+            registrations[token] = reg
             return self.port
         }
         guard port != 0, let url = URL(string: "http://127.0.0.1:\(port)/stream/\(token)") else {
@@ -195,7 +216,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             try await sendText(connection, status: 404, reason: "Not Found", body: "unknown loopback stream token")
             return
         }
-        let total = reg.params.plaintextSize
+        let total = reg.size
         switch parseByteRange(request.headers["range"], totalSize: total) {
         case .notSatisfiable:
             try await sendHead(
@@ -206,20 +227,15 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
                 connection, status: 200, reason: "OK",
                 headers: ["Content-Type": reg.contentType, "Content-Length": "0", "Accept-Ranges": "bytes"])
         case .satisfiable(let start, let end, let partial):
-            let reader: PlaintextRangeReader
-            if let vaultFile = vaultLookup(reg.params) {
-                reader = PlaintextFileReader(url: vaultFile)
-            } else {
-                reader = try EncryptedS3RangeReader(presignedUrl: reg.presignedUrl, params: reg.params, session: session)
-            }
+            let reader = try reg.reader()
             // Fetch + decrypt the first window before committing to a 2xx status line, so S3/auth
             // failures surface as a clean 502 instead of a truncated body.
-            let firstEnd = windowEnd(after: start, end: end, chunkSize: UInt64(reg.params.chunkSize))
+            let firstEnd = windowEnd(after: start, end: end, chunkSize: reg.windowBytes)
             let firstWindow: [UInt8]
             do {
                 firstWindow = try await reader.read(start: start, endExclusive: firstEnd + 1)
             } catch {
-                try await sendText(connection, status: 502, reason: "Bad Gateway", body: "loopback S3 decrypt failed: \(error)")
+                try await sendText(connection, status: 502, reason: "Bad Gateway", body: "loopback read failed: \(error)")
                 return
             }
             var headers = [
@@ -234,7 +250,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             try await send(connection, Data(firstWindow))
             var pos = firstEnd + 1
             while pos <= end {
-                let wEnd = windowEnd(after: pos, end: end, chunkSize: UInt64(reg.params.chunkSize))
+                let wEnd = windowEnd(after: pos, end: end, chunkSize: reg.windowBytes)
                 let bytes = try await reader.read(start: pos, endExclusive: wEnd + 1)
                 try await send(connection, Data(bytes))
                 pos = wEnd + 1

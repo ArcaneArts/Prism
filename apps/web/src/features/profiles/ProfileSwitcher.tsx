@@ -5,6 +5,7 @@ import type { ProfileDto, UserDto } from "@prism/api-client";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { openMyProfile } from "../../lib/detailStore";
+import { relinkCarAccount } from "../../lib/mobileBridge";
 import { queryKeys, useProfiles } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { artUrl } from "../detail/parts";
@@ -61,6 +62,7 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, v
       // Nothing cached under the previous profile may leak into the new one.
       useAudioStore.getState().stop();
       await qc.resetQueries();
+      relinkCarAccount();
       onSwitched();
     } catch (err) {
       setError(errorText(err));

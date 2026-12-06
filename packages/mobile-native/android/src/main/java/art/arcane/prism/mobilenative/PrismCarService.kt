@@ -20,44 +20,83 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
 /**
- * Android Auto: a Media3 library service over the worker's car tree. Playback stays in the app's
- * web player (the same one `BackgroundAudioService` publishes): picking an item sends the queue
- * to the web layer as a `playItems` remote command, and transport buttons go through the same
- * command path as the lock screen.
+ * Android Auto: a Media3 library service over the worker's car tree.
+ *
+ * With the app running, playback stays in its web player (the one `BackgroundAudioService`
+ * publishes): picking an item sends the queue to the web layer as a `playItems` remote command,
+ * and transport buttons take the lock screen's command path. With the app closed, the car's own
+ * session (linked by the web layer, see `CarAccount`) browses, and `CarNativePlayback` plays the
+ * queue in ExoPlayer and reports progress. When the web player starts again, it takes over.
  */
 @OptIn(UnstableApi::class)
 class PrismCarService : MediaLibraryService() {
     private val io = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor { r -> Thread(r, "prism-car-browse").apply { isDaemon = true } })
-    private val library = CarLibrary(CarBrowseClient({ CarBridge.session }))
+    private val reports = Executors.newSingleThreadExecutor { r -> Thread(r, "prism-car-progress").apply { isDaemon = true } }
+    private lateinit var library: CarLibrary
     private lateinit var player: CarPlayer
+    private lateinit var loopback: CarNativePlayback.Loopback
+    private lateinit var native: CarNativePlayback
     private var session: MediaLibrarySession? = null
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
-        val main = Handler(Looper.getMainLooper())
-        player = CarPlayer(Looper.getMainLooper(), library)
+        val auth = CarAccount.auth(this)
+        // The car's own session when one is linked; else whatever the running app pushed in.
+        val carSession = { auth.session() ?: CarBridge.session }
+        library = CarLibrary(CarBrowseClient(carSession))
+        loopback = CarNativePlayback.Loopback(File(filesDir, "prism-offline-vault"))
+        native = CarNativePlayback(this, CarPlaybackClient(carSession, loopback), reports)
+        player = CarPlayer(Looper.getMainLooper(), library) { items, start, position -> main.post { playNatively(items, start, position) } }
         player.onNowPlaying(BackgroundAudioService.nowPlaying())
-        BackgroundAudioService.nowPlayingListener = { info -> main.post { player.onNowPlaying(info) } }
+        BackgroundAudioService.nowPlayingListener = { info -> main.post { onWebNowPlaying(info) } }
         session = MediaLibrarySession.Builder(this, player, Callback()).setId("PrismCar").build()
+    }
+
+    private fun playingNatively(): Boolean = session?.player === native.player
+
+    private fun playNatively(items: List<MediaItem>, startIndex: Int, startPositionMs: Long?) {
+        val s = session ?: return
+        if (s.player !== native.player) s.player = native.player
+        native.play(items, startIndex, startPositionMs)
+    }
+
+    /** The web player is playing again: it owns playback, and the car mirrors it. */
+    private fun onWebNowPlaying(info: BackgroundAudioService.NowPlaying?) {
+        if (info?.playing == true && playingNatively()) {
+            native.stop()
+            session?.player = player
+        }
+        player.onNowPlaying(info)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
 
-    /** `BackgroundAudioService` already owns the media notification and the foreground slot. */
-    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) = Unit
+    /**
+     * While the web player plays, `BackgroundAudioService` owns the notification and the
+     * foreground slot. Native playback needs its own, or Android stops the service.
+     */
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        if (session.player === native.player) super.onUpdateNotification(session, startInForegroundRequired)
+    }
 
     override fun onDestroy() {
         BackgroundAudioService.nowPlayingListener = null
         session?.let {
-            it.player.release()
+            it.player = player
             it.release()
         }
+        native.release()
+        player.release()
+        loopback.stop()
         session = null
         io.shutdownNow()
+        reports.shutdown()
         super.onDestroy()
     }
 
@@ -108,11 +147,16 @@ class PrismCarService : MediaLibraryService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            // The app is running again: hand the pick to its web player, not ExoPlayer.
+            if (playingNatively() && CarBridge.playListener != null) {
+                native.stop()
+                mediaSession.player = player
+            }
             if (mediaItems.size == 1) {
                 val (queue, index) = library.queueFor(mediaItems[0].mediaId)
                 if (queue.isNotEmpty()) {
                     return Futures.immediateFuture(
-                        MediaSession.MediaItemsWithStartPosition(queue.map(::toMediaItem), index, startPositionMs),
+                        MediaSession.MediaItemsWithStartPosition(queue.map(::toMediaItem), index, resumeAt(queue[index], startPositionMs)),
                     )
                 }
             }
@@ -130,6 +174,10 @@ class PrismCarService : MediaLibraryService() {
         private fun resolve(items: List<MediaItem>): List<MediaItem> =
             items.map { library.node(it.mediaId)?.let(::toMediaItem) ?: it }
     }
+
+    /** Where to start: what the car asked for, else where this profile left off. */
+    private fun resumeAt(node: CarNode, requested: Long): Long =
+        if (requested != C.TIME_UNSET && requested > 0) requested else node.progressMs?.takeIf { it > 0 } ?: C.TIME_UNSET
 
     companion object {
         fun rootItem(): MediaItem = MediaItem.Builder()
@@ -175,7 +223,10 @@ class PrismCarService : MediaLibraryService() {
                     putInt("android.media.extra.PLAYBACK_STATUS", 1)
                 })
             }
-            return MediaItem.Builder().setMediaId(node.id).setMediaMetadata(meta.build()).build()
+            val item = MediaItem.Builder().setMediaId(node.id).setMediaMetadata(meta.build())
+            // ExoPlayer opens this when it plays natively; the web hand-off ignores it.
+            if (node.playable) item.setUri(CarNativePlayback.uriFor(node.itemId ?: node.id))
+            return item.build()
         }
     }
 }
@@ -185,7 +236,12 @@ class PrismCarService : MediaLibraryService() {
  * `BackgroundAudioService`) and transport commands that go back to it.
  */
 @OptIn(UnstableApi::class)
-class CarPlayer(looper: Looper, private val library: CarLibrary) : SimpleBasePlayer(looper) {
+class CarPlayer(
+    looper: Looper,
+    private val library: CarLibrary,
+    /** Plays the queue in the car service when the app isn't there to take it. */
+    private val playNatively: (List<MediaItem>, Int, Long?) -> Unit = { _, _, _ -> },
+) : SimpleBasePlayer(looper) {
     private var info: BackgroundAudioService.NowPlaying? = null
 
     fun onNowPlaying(next: BackgroundAudioService.NowPlaying?) {
@@ -265,7 +321,10 @@ class CarPlayer(looper: Looper, private val library: CarLibrary) : SimpleBasePla
         val nodes = mediaItems.mapNotNull { library.node(it.mediaId) }.filter { it.playable }
         val start = if (startIndex == C.INDEX_UNSET) 0 else startIndex
         val pos = if (startPositionMs == C.TIME_UNSET) null else startPositionMs
-        CarBridge.play(nodes, start, pos)
+        if (!CarBridge.play(nodes, start, pos)) {
+            val queue = nodes.map(PrismCarService::toMediaItem)
+            if (queue.isNotEmpty()) playNatively(queue, start.coerceIn(0, queue.size - 1), pos ?: nodes.getOrNull(start)?.progressMs)
+        }
         return Futures.immediateVoidFuture()
     }
 }

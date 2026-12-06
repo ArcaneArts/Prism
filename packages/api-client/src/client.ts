@@ -5,6 +5,7 @@ export type ServerInfoResponse = Schemas["ServerInfoResponse"];
 export type AuthResponse = Schemas["AuthResponse"];
 export type LoginRequest = Schemas["LoginRequest"];
 export type BootstrapRequest = Schemas["BootstrapRequest"];
+export type CompanionSessionRequest = Schemas["CompanionSessionRequest"];
 export type UserDto = Schemas["UserDto"];
 export type CreateUserRequest = Schemas["CreateUserRequest"];
 export type UserLibraryPermissionDto = Schemas["UserLibraryPermissionDto"];
@@ -436,6 +437,10 @@ export class PrismClient {
   /** Never retried on 401: a rejected refresh token means the session is over. */
   refresh(refreshToken: string): Promise<AuthResponse> {
     return this.request("POST", "/api/v1/auth/refresh", { refresh_token: refreshToken }, false);
+  }
+  /** A separate session for the same user and profile, kept by a native part of the app (car playback). */
+  createCompanionSession(req: CompanionSessionRequest): Promise<AuthResponse> {
+    return this.request("POST", "/api/v1/auth/companion", req);
   }
   logout(): Promise<void> {
     return this.request("POST", "/api/v1/auth/logout");

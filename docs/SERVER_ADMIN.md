@@ -313,7 +313,19 @@ Albums, Audiobooks, Podcasts and Downloads; folders are `album:<id>`, `playlist:
 `podcast:<show name>`. It uses the session's libraries and profile limits, so a Kids profile
 never sees an album, playlist track or episode above its rating. Downloads lists what
 `device_id` last reported holding. Picking something in the car hands the queue to the app's
-web player, so the app has to be running.
+web player while the app is running.
+
+**Playing with the app closed.** The car can't use the app's session: refresh tokens rotate,
+and a replayed one signs out the whole session family. So after sign-in, the app asks for a
+second session for the same account and profile (`POST /api/v1/auth/companion`, named "Android
+Auto" or "CarPlay" in the session list) and hands it to the native side, which keeps it in the
+Keystore or Keychain and refreshes it on its own. The app mints a new one when the server,
+account or profile changes and signs it out when the user signs out. With that session, the car
+service opens playback sessions like the web player does: encrypted S3 is decrypted on the phone
+through the loopback decryptor, and worker streams go through the same loopback so each range
+request carries a fresh token. Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
+every pause, skip, seek and track end, so Continue Listening stays in step. Files that need a
+transcode don't play in the car yet; the car shows the reason.
 
 ## 13. Tests
 
