@@ -177,6 +177,8 @@ export class PrismClient {
   private relayLinkageKey: string | null;
   private relaySessionToken: string | null = null;
   private usingRelay = false;
+  /** One refresh at a time: requests that hit 401 together wait on the same attempt. */
+  private pendingReauth: Promise<string | null> | null = null;
 
   constructor(private readonly config: PrismClientConfig) {
     this.activeBaseUrl = config.baseUrl.replace(/\/+$/, "");
@@ -341,7 +343,7 @@ export class PrismClient {
     });
 
     if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
-      const refreshed = await this.config.onUnauthorized();
+      const refreshed = await this.reauthenticate();
       if (refreshed) {
         return this.request<T>(method, path, body, false);
       }
@@ -367,6 +369,17 @@ export class PrismClient {
     return (await res.json()) as T;
   }
 
+  private reauthenticate(): Promise<string | null> {
+    const handler = this.config.onUnauthorized;
+    if (!handler) return Promise.resolve(null);
+    if (!this.pendingReauth) {
+      this.pendingReauth = handler().finally(() => {
+        this.pendingReauth = null;
+      });
+    }
+    return this.pendingReauth;
+  }
+
   /** GET returning the raw response text (e.g. Markdown exports), with the same auth/relay handling. */
   async requestText(path: string, retryOnAuth = true): Promise<string> {
     const headers: Record<string, string> = {};
@@ -374,7 +387,7 @@ export class PrismClient {
     if (token) headers["Authorization"] = `Bearer ${token}`;
     const res = await this.fetchWithDirectOrRelay(path, { method: "GET", headers });
     if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
-      if (await this.config.onUnauthorized()) return this.requestText(path, false);
+      if (await this.reauthenticate()) return this.requestText(path, false);
     }
     if (!res.ok) throw new PrismApiError(res.status, "http_error", `Request failed with status ${res.status}`);
     return res.text();
@@ -385,15 +398,14 @@ export class PrismClient {
     return this.request("GET", "/api/v1/info");
   }
   bootstrap(req: BootstrapRequest): Promise<AuthResponse> {
-    return this.request("POST", "/api/v1/auth/bootstrap", req);
+    return this.request("POST", "/api/v1/auth/bootstrap", req, false);
   }
   login(req: LoginRequest): Promise<AuthResponse> {
-    return this.request("POST", "/api/v1/auth/login", req);
+    return this.request("POST", "/api/v1/auth/login", req, false);
   }
+  /** Never retried on 401: a rejected refresh token means the session is over. */
   refresh(refreshToken: string): Promise<AuthResponse> {
-    return this.request("POST", "/api/v1/auth/refresh", {
-      refresh_token: refreshToken,
-    });
+    return this.request("POST", "/api/v1/auth/refresh", { refresh_token: refreshToken }, false);
   }
   logout(): Promise<void> {
     return this.request("POST", "/api/v1/auth/logout");

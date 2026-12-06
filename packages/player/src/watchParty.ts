@@ -385,6 +385,11 @@ export class WatchPartySyncController {
         this.send({ type: "buffer_state", epoch: s.barrier_epoch, ready: false, position_ms: Math.round(this.media.currentTimeMs()) });
       }
     } else {
+      // A stall shorter than the grace never re-barriers the room, but it leaves us behind by
+      // its length; jump back to the live position once frames move again.
+      if (this.stallSince !== null && this.stallReportedEpoch !== s.barrier_epoch) {
+        this.seekIfFar(this.expectedPositionMs());
+      }
       this.stallSince = null;
     }
 

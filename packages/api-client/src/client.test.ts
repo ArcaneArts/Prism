@@ -77,3 +77,72 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     ]);
   });
 });
+
+describe("PrismClient after the session is revoked", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const unauthorized = () =>
+    new Response(JSON.stringify({ code: "unauthorized", message: "session revoked" }), { status: 401 });
+
+  it("tries one refresh, never retries the refresh itself, and gives up", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => unauthorized());
+    vi.stubGlobal("fetch", fetchMock);
+    let cleared = 0;
+    const client: PrismClient = new PrismClient({
+      baseUrl: "http://worker",
+      getAccessToken: () => "stale",
+      onUnauthorized: async () => {
+        try {
+          return (await client.refresh("rt")).access_token;
+        } catch {
+          cleared += 1;
+          return null;
+        }
+      },
+    });
+
+    await expect(client.request("GET", "/api/v1/watch/home")).rejects.toMatchObject({ status: 401 });
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls).toEqual(["http://worker/api/v1/watch/home", "http://worker/api/v1/auth/refresh"]);
+    expect(cleared).toBe(1);
+  });
+
+  it("shares one refresh between requests that hit 401 together", async () => {
+    let refreshes = 0;
+    let token = "stale";
+    const fetchMock = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        refreshes += 1;
+        await new Promise((r) => setTimeout(r, 5));
+        return new Response(JSON.stringify({ access_token: "fresh", refresh_token: "rt2" }), { status: 200 });
+      }
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      return auth === "Bearer fresh" ? new Response("{}", { status: 200 }) : unauthorized();
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const client: PrismClient = new PrismClient({
+      baseUrl: "http://worker",
+      getAccessToken: () => token,
+      onUnauthorized: async () => {
+        token = (await client.refresh("rt")).access_token;
+        return token;
+      },
+    });
+
+    await Promise.all([1, 2, 3, 4].map((n) => client.request("GET", `/api/v1/x/${n}`)));
+    expect(refreshes).toBe(1);
+  });
+
+  it("does not refresh when login itself is rejected", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => unauthorized());
+    vi.stubGlobal("fetch", fetchMock);
+    const onUnauthorized = vi.fn(async () => null);
+    const client = new PrismClient({ baseUrl: "http://worker", onUnauthorized });
+    await expect(
+      client.login({ username: "bob", password: "nope" } as Parameters<PrismClient["login"]>[0])
+    ).rejects.toMatchObject({ status: 401 });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+});

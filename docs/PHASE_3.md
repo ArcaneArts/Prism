@@ -437,4 +437,4 @@ Rules compile to parameterized SQL in `prism-db` and are evaluated server-side.
 - [x] **Cycle 6:** Intro/credits detection (±1 s) + skip buttons + auto-skip.
 - [x] **Cycle 7:** Collections + TMDB grouping, version switcher, kids profiles with server-side enforcement.
 - [x] **Cycle 8:** Opt-in AcoustID + keyframe hashing → Identify suggestions.
-- [ ] **Cycle 9:** `run_phase3_acceptance.sh` green, disk < 25 GB, zero leaks, clean git status.
+- [x] **Cycle 9:** `run_phase3_acceptance.sh` green, disk < 25 GB, zero leaks, clean git status.

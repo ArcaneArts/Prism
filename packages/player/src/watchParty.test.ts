@@ -272,6 +272,24 @@ describe("WatchPartySyncController", () => {
     ]);
   });
 
+  it("catches up after a stall too short to re-barrier the room", async () => {
+    const { ctl, media, sent, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", position_ms: 0, anchor_server_time_ms: serverNow() - 1_000, barrier_epoch: 2, version: 4 }));
+    ctl.tick();
+    await Promise.resolve();
+    ctl.tick();
+    media.stalled = true;
+    ctl.tick();
+    clock.t += 900;
+    ctl.tick();
+    media.stalled = false;
+    expect(ctl.expectedPositionMs() - media.currentTimeMs()).toBeGreaterThan(800);
+    ctl.tick();
+    expect(Math.abs(media.currentTimeMs() - ctl.expectedPositionMs())).toBeLessThanOrEqual(2);
+    expect(sent.some((m) => m.type === "buffer_state" && !m.ready)).toBe(false);
+  });
+
   it("re-aligns once when play() resolves late", async () => {
     const { ctl, media, clock, serverNow, syncClock } = setup();
     syncClock();

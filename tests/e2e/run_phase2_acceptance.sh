@@ -97,7 +97,8 @@ if pgrep -fl 'target/(debug|release)/prism-(worker|relay)' >&2; then
   echo "AUDIT FAIL: stray prism-worker / prism-relay processes" >&2
   FAILED=1
 fi
-if pgrep -fl -- '-D .*/pgdata' >&2; then
+# The user's own dev worker (.prism-dev) may be running; only test clusters count.
+if pgrep -fl -- '-D .*/pgdata' | grep -v '/.prism-dev/' >&2; then
   echo "AUDIT FAIL: stray embedded PostgreSQL processes" >&2
   FAILED=1
 fi
