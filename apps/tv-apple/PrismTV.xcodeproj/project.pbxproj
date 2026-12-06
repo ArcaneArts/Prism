@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		906CFAA79E368C4146063827 /* PrismNativeCore in Frameworks */ = {isa = PBXBuildFile; productRef = ECD9900B8A12C27E0EF2A40E /* PrismNativeCore */; };
+		A4D3ECD7E26821DCEEC894E7 /* PrismTVSmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 853D00AEE411C141F0472434 /* PrismTVSmokeUITests.swift */; };
 		B26F0EFA12E6F43ED212F450 /* PrismTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74254E1FC529BD3119900FF3 /* PrismTVApp.swift */; };
 		B9681C911654514965CB7CDB /* PrismTVCore in Frameworks */ = {isa = PBXBuildFile; productRef = DFA97D6B5E274CDE0D3BA702 /* PrismTVCore */; };
 		C100DC2776CA8815B8FA0994 /* PrismTVStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9133C5B9305A981961EF08C0 /* PrismTVStore.swift */; };
@@ -17,14 +18,26 @@
 		E8D7DB7FD1258BB1447FF802 /* DetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35B42B0C8610D07E453E6301 /* DetailView.swift */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		E5C3614C657FB06E18A8FFC8 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 178ABD941876176A8EDAAF0F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D111EC39AC6E458371724D10;
+			remoteInfo = PrismTV;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		053506A04D9C3A021230B1C9 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		0BF8BF14D60DEF186EEF5055 /* PrismNativeCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PrismNativeCore; path = "../../packages/mobile-native/ios/PrismNativeCore"; sourceTree = SOURCE_ROOT; };
+		321913179AF642D4324E7880 /* PrismTVUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PrismTVUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		35B42B0C8610D07E453E6301 /* DetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailView.swift; sourceTree = "<group>"; };
 		74254E1FC529BD3119900FF3 /* PrismTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismTVApp.swift; sourceTree = "<group>"; };
 		74500F45F3B6FAC365D5D413 /* DeviceSignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSignInView.swift; sourceTree = "<group>"; };
 		754B00D8E80FC4A2A7840035 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		828BC6C483BB129FB7414F5B /* PrismTVCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PrismTVCore; path = PrismTVCore; sourceTree = SOURCE_ROOT; };
+		853D00AEE411C141F0472434 /* PrismTVSmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismTVSmokeUITests.swift; sourceTree = "<group>"; };
 		9133C5B9305A981961EF08C0 /* PrismTVStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismTVStore.swift; sourceTree = "<group>"; };
 		A53469EAEBB2F9D5549DDD37 /* PrismTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PrismTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -46,6 +59,7 @@
 			isa = PBXGroup;
 			children = (
 				A53469EAEBB2F9D5549DDD37 /* PrismTV.app */,
+				321913179AF642D4324E7880 /* PrismTVUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -64,8 +78,17 @@
 			children = (
 				326EB8631300B247701EDB55 /* Packages */,
 				6EFD6BD5D70745FAE3DBC553 /* PrismTV */,
+				45890583D743100503AFAB1B /* PrismTVUITests */,
 				1081E4C4EA39B657EC8AFF13 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		45890583D743100503AFAB1B /* PrismTVUITests */ = {
+			isa = PBXGroup;
+			children = (
+				853D00AEE411C141F0472434 /* PrismTVSmokeUITests.swift */,
+			);
+			path = PrismTVUITests;
 			sourceTree = "<group>";
 		};
 		6EFD6BD5D70745FAE3DBC553 /* PrismTV */ = {
@@ -104,6 +127,24 @@
 			productReference = A53469EAEBB2F9D5549DDD37 /* PrismTV.app */;
 			productType = "com.apple.product-type.application";
 		};
+		D51DF993FFFAC6498EF9A89F /* PrismTVUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FDCEC1170B5EC234BDBBECCE /* Build configuration list for PBXNativeTarget "PrismTVUITests" */;
+			buildPhases = (
+				6FBC7EA3CED598A576B51350 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				FEF1D8864884EE6D7768367D /* PBXTargetDependency */,
+			);
+			name = PrismTVUITests;
+			packageProductDependencies = (
+			);
+			productName = PrismTVUITests;
+			productReference = 321913179AF642D4324E7880 /* PrismTVUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -113,6 +154,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					D51DF993FFFAC6498EF9A89F = {
+						TestTargetID = D111EC39AC6E458371724D10;
+					};
 				};
 			};
 			buildConfigurationList = 82995A6C3057948A1B9450C3 /* Build configuration list for PBXProject "PrismTV" */;
@@ -134,11 +178,20 @@
 			projectRoot = "";
 			targets = (
 				D111EC39AC6E458371724D10 /* PrismTV */,
+				D51DF993FFFAC6498EF9A89F /* PrismTVUITests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
+		6FBC7EA3CED598A576B51350 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A4D3ECD7E26821DCEEC894E7 /* PrismTVSmokeUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		AFF8E9EDFBBE2973909013C4 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -153,6 +206,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		FEF1D8864884EE6D7768367D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D111EC39AC6E458371724D10 /* PrismTV */;
+			targetProxy = E5C3614C657FB06E18A8FFC8 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		1582948C25700A88B15C6904 /* Release */ = {
@@ -172,6 +233,28 @@
 				SDKROOT = appletvos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Release;
+		};
+		2F2653D38A8C9E0126422501 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = art.arcane.prism.tv.uitests;
+				SDKROOT = appletvos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = PrismTV;
 				TVOS_DEPLOYMENT_TARGET = 17.0;
 			};
 			name = Release;
@@ -316,6 +399,28 @@
 			};
 			name = Release;
 		};
+		F18C9F8A48183872364C6E7D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = art.arcane.prism.tv.uitests;
+				SDKROOT = appletvos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = 3;
+				TEST_TARGET_NAME = PrismTV;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -333,6 +438,15 @@
 			buildConfigurations = (
 				A1075B04CCAB82DCA799E6D9 /* Debug */,
 				E0CBE30881827CEE702F3EFE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FDCEC1170B5EC234BDBBECCE /* Build configuration list for PBXNativeTarget "PrismTVUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F18C9F8A48183872364C6E7D /* Debug */,
+				2F2653D38A8C9E0126422501 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

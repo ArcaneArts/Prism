@@ -21,6 +21,7 @@ struct DeviceSignInView: View {
                 if let code = store.deviceCode {
                     Text(code.userCode)
                         .font(.system(size: 64, weight: .bold, design: .monospaced))
+                        .accessibilityIdentifier("tv-user-code")
                         .padding(.horizontal, 32)
                         .padding(.vertical, 20)
                         .background(Color.white.opacity(0.08))

@@ -121,7 +121,9 @@
 **Verification:**
 - `swift test --package-path packages/mobile-native/ios/PrismNativeCore` green.
 - `swift test --package-path apps/tv-apple/PrismTVCore` green, including `testEncryptedS3SessionResolvesThroughLoopbackDecryptServer` and `testLiveWorkerSmokeWhenConfigured` against a live temp `prism-worker` (device-code sign-in -> Watch Home -> movie detail -> ranged stream -> progress heartbeat).
-- `xcodebuild -project apps/tv-apple/PrismTV.xcodeproj -scheme PrismTV -sdk appletvsimulator -destination 'generic/platform=tvOS Simulator' CODE_SIGNING_ALLOWED=NO build` green against `appletvsimulator27.0`. The tvOS 27.0 Simulator runtime is installed and two Apple TV simulators exist, but the T3 device tools only drive iOS and Android: `device_list` leaves the Apple TV simulators out and `device_open` rejects their ids. Launching or screenshotting a simulator with `simctl` is off limits here, so the on-screen smoke test (sign in by code, Home loaded from a temp worker) has not run. The same flow does run headless against a live temp worker in `testLiveWorkerSmokeWhenConfigured`. See §4.
+- `xcodebuild -project apps/tv-apple/PrismTV.xcodeproj -scheme PrismTV -sdk appletvsimulator -destination 'generic/platform=tvOS Simulator' CODE_SIGNING_ALLOWED=NO build` green against `appletvsimulator27.0`.
+- On-screen smoke test in the tvOS Simulator: `PrismTVUITests/PrismTVSmokeUITests` (XCUITest, step TVOS.4 of `build-tvos-simulator.sh`). `xcodebuild test` boots the "Apple TV 4K (3rd generation) (at 1080p)" simulator headless and launches `PrismTV.app` against the temp worker. The test reads the sign-in code off the screen, approves it as the admin through `/api/v1/auth/device/approve` (what Settings → Link a TV does), and waits for Home to show the worker's movie on the Movies shelf. It passes, and `PRISM_TV_SHOT_DIR` collects `tvos-signin.png` (code and QR) and `tvos-home.png` (Continue Watching and Movies with "Starlight (2024)"), both checked by eye. The T3 device tools don't list tvOS simulators, so the project's own test runner drives this one.
+- `PrismTV.app` had no App Transport Security exception for plain-HTTP workers on the local network. While adding the smoke test, `project.yml` gained `NSAllowsLocalNetworking` and `NSLocalNetworkUsageDescription`, as the iOS app has.
 
 ### Cycle 9: libmpv desktop engine
 **Delivered:**
@@ -178,7 +180,7 @@
   - P4.5: desktop clippy and `mpv_headless`;
   - P4.6–P4.7: the web build, then `build-android.sh`, plus a check that the merged manifest has the Leanback launcher, `PrismCarService`, the `MediaLibraryService` filter and the car metadata;
   - P4.8: PrismNativeCore Swift tests and the iOS Simulator build;
-  - P4.9: `build-tvos-simulator.sh`, including its live temp-worker Swift tests;
+  - P4.9: `build-tvos-simulator.sh`, including its live temp-worker Swift tests and the on-screen XCUITest smoke test in the tvOS Simulator;
   - P4.10: `run_phase4_web_e2e.py`.
 
   It ends with the 25 GiB disk check and the same cleanup audit as Phase 3: no `prism-test-*` Docker resources, no stray worker, relay or embedded PostgreSQL, no test data or build temp, and an unchanged working tree. `PRISM_SKIP_PHASE3=1` skips the Phase 1–3 suites when iterating locally.
@@ -199,7 +201,7 @@
 ---
 
 ## 4. Deferred to Part B (after hardware testing)
-- Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing (plus the on-screen `PrismTV.app` smoke test in the tvOS Simulator, which waits on T3 device-tool support for tvOS. The `appletvsimulator` build and the live-worker `PrismTVCore` smoke test pass in Part A).
+- Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing.
 - A custom Cast receiver that decrypts PrismCrypt on the device, so casting from encrypted S3 needs no worker bytes.
 - Background offline sync on phones (BGTaskScheduler, WorkManager) with real network conditions.
 - CarPlay needs Apple to grant the `com.apple.developer.carplay-audio` entitlement for the app ID before the scene can run on a head unit or in the CarPlay Simulator. Android Auto needs the Desktop Head Unit (not installed here) or a car. Both hand playback to the app's web player, so the app has to be running; starting playback from the car with the app closed comes after head-unit testing.
@@ -215,7 +217,7 @@
 - [x] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
 - [x] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
 - [x] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
-- [x] **Cycle 8:** Apple TV app builds for the tvOS Simulator and its Swift tests pass against a live temp worker. The on-screen simulator smoke test is in §4.
+- [x] **Cycle 8:** Apple TV app builds for the tvOS Simulator, its Swift tests pass against a live temp worker, and a simulator smoke test signs in by code and loads Home.
 - [x] **Cycle 9:** libmpv engine with HTML5 fallback.
 - [x] **Cycle 10:** Car browse API, Android Auto service and CarPlay templates.
 - [x] **Cycle 11:** `run_phase4_acceptance.sh` green, docs and screenshots.

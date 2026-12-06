@@ -19,6 +19,10 @@ targets:
           - Info.plist
     info:
       path: PrismTV/Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Prism connects to your self-hosted Prism worker on this network.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: art.arcane.prism.tv
@@ -31,3 +35,29 @@ targets:
         product: PrismTVCore
       - package: PrismNativeCore
         product: PrismNativeCore
+  PrismTVUITests:
+    type: bundle.ui-testing
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PrismTVUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.arcane.prism.tv.uitests
+        SWIFT_VERSION: "5.9"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: PrismTV
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: NO
+    dependencies:
+      - target: PrismTV
+schemes:
+  PrismTV:
+    build:
+      targets:
+        PrismTV: all
+        PrismTVUITests: [test]
+    test:
+      targets:
+        - PrismTVUITests

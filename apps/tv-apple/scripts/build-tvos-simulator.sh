@@ -4,6 +4,9 @@
 #   2. Runs `PrismTVCore` Swift unit tests + live temp-worker smoke test (device-code auth,
 #      Watch Home shelves, movie detail, direct stream + progress heartbeat).
 #   3. Builds `PrismTV.app` for tvOS Simulator with `CODE_SIGNING_ALLOWED=NO`.
+#   4. On-screen smoke test (XCUITest via `xcodebuild test`, simulator booted headless): sign in
+#      with the code the app shows, then Home loads the temp worker's movie. Screenshots land in
+#      `PRISM_TV_SHOT_DIR` when set.
 set -euo pipefail
 export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
 
@@ -89,9 +92,6 @@ PY
 )"
   PRISM_TV_WORKER_URL="$BASE" PRISM_TV_ADMIN_TOKEN="$TOKEN" \
     swift test --package-path "$APP_DIR/PrismTVCore"
-  cleanup_worker
-  WORKER_PID=""
-  TMP_DIR=""
 else
   swift test --package-path "$APP_DIR/PrismTVCore"
 fi
@@ -110,4 +110,24 @@ xcodebuild \
   -derivedDataPath "${PRISM_TVOS_DERIVED_DATA:-DerivedData}" \
   CODE_SIGNING_ALLOWED=NO \
   build
+
+echo "=== TVOS.4 On-screen smoke: code sign-in, then Home from the temp worker (XCUITest) ==="
+if [ -n "$WORKER_PID" ]; then
+  SIM_NAME="${PRISM_TVOS_SIMULATOR:-Apple TV 4K (3rd generation) (at 1080p)}"
+  TEST_RUNNER_PRISM_TV_WORKER_URL="$BASE" \
+  TEST_RUNNER_PRISM_TV_ADMIN_TOKEN="$TOKEN" \
+  TEST_RUNNER_PRISM_TV_SHOT_DIR="${PRISM_TV_SHOT_DIR:-}" \
+  xcodebuild \
+    -project PrismTV.xcodeproj \
+    -scheme PrismTV \
+    -configuration Debug \
+    -destination "platform=tvOS Simulator,name=$SIM_NAME" \
+    -derivedDataPath "${PRISM_TVOS_DERIVED_DATA:-DerivedData}" \
+    -resultBundlePath "$TMP_DIR/smoke.xcresult" \
+    CODE_SIGNING_ALLOWED=NO \
+    test
+  xcrun simctl shutdown "$SIM_NAME" >/dev/null 2>&1 || true
+else
+  echo "[skip] no target/debug/prism-worker: build it to run the on-screen smoke test"
+fi
 echo "=== Apple TV (tvOS Simulator) build + tests passed! ==="

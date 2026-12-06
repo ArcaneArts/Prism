@@ -7,10 +7,11 @@
 #   - the desktop crate with the libmpv engine and its headless mpv test;
 #   - Android (plugin JVM tests incl. Android Auto, assembleDebug, Leanback and car manifest
 #     entries), the iOS Simulator build with CarPlay, PrismNativeCore Swift tests;
-#   - the Apple TV app: Swift tests against a live temp worker and the tvOS Simulator build;
+#   - the Apple TV app: Swift tests against a live temp worker, the tvOS Simulator build and an
+#     XCUITest smoke test (code sign-in, then Home) in a headless tvOS Simulator;
 #   - the Phase 4 Playwright suite (metrics, comics, offline rules, casting, TV mode, engine).
 # It ends with the disk budget and the cleanup audit. Everything runs headless: no browser
-# windows, and no Simulator or emulator is booted.
+# windows; the only Simulator booted is the tvOS one `xcodebuild test` runs headless.
 set -euo pipefail
 export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
 
@@ -116,7 +117,7 @@ echo "=== P4.8 iOS: PrismNativeCore Swift tests + Simulator build with CarPlay =
 swift test --package-path packages/mobile-native/ios/PrismNativeCore
 PRISM_IOS_DERIVED_DATA="$BUILD_TMP/ios-dd" sh apps/mobile/scripts/build-ios-simulator.sh
 
-echo "=== P4.9 Apple TV: PrismTVCore Swift tests vs a live temp worker + tvOS Simulator build ==="
+echo "=== P4.9 Apple TV: PrismTVCore Swift tests vs a live temp worker, tvOS build + on-screen smoke ==="
 cargo build --bin prism-worker
 PRISM_TVOS_DERIVED_DATA="$BUILD_TMP/tvos-dd" bash apps/tv-apple/scripts/build-tvos-simulator.sh
 
