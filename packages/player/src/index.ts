@@ -1,6 +1,7 @@
 import type { S3DecryptionParamsDto } from "@prism/api-client";
 
 export * from "./audioQueue";
+export * from "./comicArchive";
 export * from "./loudness";
 export * from "./prismcrypt";
 export * from "./readerTransport";

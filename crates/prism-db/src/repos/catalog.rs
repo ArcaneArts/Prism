@@ -575,6 +575,33 @@ pub async fn get_media_file_joined(
     .map_err(|e| PrismError::Database(format!("get_media_file_joined failed: {e}")))
 }
 
+/// The (first) media file made from a source object.
+pub async fn get_media_file_for_source_object(
+    pool: &PgPool,
+    source_object_id: Uuid,
+) -> Result<Option<MediaFileJoinedRow>> {
+    sqlx::query_as::<_, MediaFileJoinedRow>(
+        r#"
+        SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
+               so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
+               so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
+               mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
+               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
+               mf.probe_data
+        FROM media_files mf
+        JOIN source_objects so ON so.id = mf.source_object_id
+        JOIN sources s ON s.id = so.source_id
+        WHERE mf.source_object_id = $1
+        ORDER BY mf.created_at
+        LIMIT 1
+        "#,
+    )
+    .bind(source_object_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_media_file_for_source_object failed: {e}")))
+}
+
 pub async fn list_pending_objects_for_libraries(
     pool: &PgPool,
     library_ids: &[Uuid],

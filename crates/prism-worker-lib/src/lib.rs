@@ -3,6 +3,7 @@ pub mod analysis;
 pub mod auth;
 pub mod cloud_files;
 pub mod collections;
+pub mod comics;
 pub mod dashboard;
 pub mod env_keys;
 pub mod error;
@@ -502,6 +503,11 @@ pub fn build_router(state: WorkerState) -> Router {
             post(metrics::rotate_token),
         )
         .route(metrics::METRICS_PATH, get(metrics::scrape))
+        .route("/api/v1/items/{item_id}/comic", get(comics::manifest))
+        .route(
+            "/api/v1/comics/{file_id}/pages/{index}",
+            get(comics::page),
+        )
         // Counts every route above by its template; the static-web fallback isn't counted.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

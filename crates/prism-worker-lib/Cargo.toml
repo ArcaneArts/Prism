@@ -39,4 +39,5 @@ uuid.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 reqwest.workspace = true
+prometheus-parse = "0.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }

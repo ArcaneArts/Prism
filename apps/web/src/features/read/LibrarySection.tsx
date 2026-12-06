@@ -7,7 +7,10 @@ import { useBookshelf, useBookshelves, useReadHome } from "../../lib/queries";
 import { BookCard } from "./BookCard";
 import { DeleteShelfDialog, NewShelfDialog } from "./ShelfDialogs";
 
-type Format = "all" | "epub" | "pdf";
+type Format = "all" | "epub" | "pdf" | "comic";
+
+const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
+const isComic = (b: MediaItemSummaryDto) => COMIC_FORMATS.has((b.ebook_format ?? "").toLowerCase());
 
 /** The book library: format filter, shelves, currently reading, then every book (or one shelf). */
 export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book: MediaItemSummaryDto) => void; onGoPending?: () => void }) {
@@ -20,6 +23,7 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
   const shelf = useBookshelf(shelfId);
   const activeShelf = shelves.find((s) => s.id === shelfId) ?? null;
 
+  const comics = home?.all_books.filter(isComic) ?? [];
   const books = shelfId
     ? shelf.data?.items ?? []
     : !home
@@ -28,7 +32,9 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
         ? home.recent_epubs
         : format === "pdf"
           ? home.recent_pdfs
-          : home.all_books;
+          : format === "comic"
+            ? comics
+            : home.all_books;
   const reading = !shelfId && format === "all" ? home?.currently_reading ?? [] : [];
 
   return (
@@ -51,6 +57,7 @@ export function LibrarySection({ onOpenBook, onGoPending }: { onOpenBook: (book:
             { value: "all", label: `All ${home?.all_books.length ?? 0}`, testid: "read-filter-all" },
             { value: "epub", label: `EPUB ${home?.recent_epubs.length ?? 0}`, testid: "read-filter-epub" },
             { value: "pdf", label: `PDF ${home?.recent_pdfs.length ?? 0}`, testid: "read-filter-pdf" },
+            ...(comics.length > 0 ? [{ value: "comic" as const, label: `Comics ${comics.length}`, testid: "read-filter-comic" }] : []),
           ]}
         />
         <LibraryFilter value={libraryId} onChange={setLibraryId} />

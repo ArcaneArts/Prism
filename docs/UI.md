@@ -114,7 +114,7 @@ features import from there, not from the files inside.
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
 | `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
 | `features/read/` | `ReadTab` (shell), `LibrarySection` (formats, shelves, grids), `ProgressSection`, `BookCard`, `ShelfDialogs` (new, delete), `ReadingGoals` (card and add-goal dialog), `SeriesProgressCard`, `read.ts` |
-| `features/read/readers/` | `BookReader` (picks EPUB or PDF), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`) |
+| `features/read/readers/` | `BookReader` (picks EPUB, PDF or comic), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`); `comic/` (`ComicReader`, `useComic`, `comicViews`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
 | `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog` and `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
@@ -180,6 +180,23 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   and episodes resume from their saved position.
 - The audio queue and position are saved in `localStorage` while audio is current. Opening the app
   again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
+
+### Comics
+
+- Read's library has a Comics filter (shown once there's a comic). Comic covers are the first
+  page, with the format badge (CBZ, CBR, CB7) like other books.
+- The reader uses the shared `ReaderBar` and `ReaderFooter`: zoom, fit, two pages (wide screens
+  only), right to left, close. Pages sit on the muted reader background with no frame.
+- Fit follows the window (width when it's taller than wide, height otherwise) until the reader
+  picks one. Zoom goes from 100% to 400% in quarter steps.
+- Two pages: the cover and double pages (ComicInfo `DoublePage`, or an image wider than tall)
+  stand alone; the rest pair up. Right to left puts the later page on the left.
+- Turning pages: the footer buttons, arrow keys (left goes forward in right to left), Page
+  Up/Down, Space, Home and End, a horizontal swipe, or a tap on the outer thirds. Swipes and
+  taps pause while zoomed so they don't fight panning.
+- The next two views and the previous one load ahead. The bar's badge says where pages come
+  from: Worker Stream, Direct S3 or Direct Encrypted S3 (ranged zip), or Worker Pages for CBR
+  and CB7.
 
 ### Import activity, collections, people and the dashboard
 

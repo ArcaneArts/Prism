@@ -466,6 +466,47 @@ pub async fn get_podcast_episode_details(
     .map_err(|e| PrismError::Database(format!("get_podcast_episode_details failed: {e}")))
 }
 
+/// A comic's archive format, reading direction and pages (`[{name, double_page}]`).
+#[derive(Debug, Clone, FromRow)]
+pub struct ComicDetailsRow {
+    pub format: String,
+    pub archive_format: Option<String>,
+    pub reading_direction: Option<String>,
+    pub comic_pages: Option<serde_json::Value>,
+}
+
+pub async fn set_comic_details(
+    pool: &PgPool,
+    item_id: Uuid,
+    archive_format: &str,
+    reading_direction: &str,
+    pages: &serde_json::Value,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE ebook_details SET archive_format = $2, reading_direction = $3, comic_pages = $4 \
+         WHERE item_id = $1",
+    )
+    .bind(item_id)
+    .bind(archive_format)
+    .bind(reading_direction)
+    .bind(pages)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("set comic details failed: {e}")))?;
+    Ok(())
+}
+
+pub async fn get_comic_details(pool: &PgPool, item_id: Uuid) -> Result<Option<ComicDetailsRow>> {
+    sqlx::query_as::<_, ComicDetailsRow>(
+        "SELECT format, archive_format, reading_direction, comic_pages FROM ebook_details \
+         WHERE item_id = $1",
+    )
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get comic details failed: {e}")))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_ebook_details(
     pool: &PgPool,

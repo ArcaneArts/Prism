@@ -33,26 +33,46 @@
 ## 3. Execution Cycles (Part A, 1–11)
 
 ### Cycle 1: Plan doc, schema & protocol foundations
+**Delivered:**
 - This document, migration `0010_phase4_ecosystem.sql` (0001–0009 are never edited).
 - `prism-protocol::phase4` DTOs for device sign-in, metrics, offline sync, casting, car browsing and comics, registered in OpenAPI; `@prism/api-client` regenerated.
 
+**Verification:** every worker test applies 0010 on a fresh embedded PostgreSQL; `pnpm --filter @prism/api-client generate` and `pnpm typecheck` are clean.
+
 ### Cycle 2: `prism-cli`
+**Delivered:**
 - `prism backup create | verify | restore`: one sealed file holding `pg_dump -Fc`, the master key, artifacts and a manifest. Sealed with Argon2id (passphrase) and PrismCrypt v1. Restore needs an empty data dir and refuses a non-empty database.
 - `prism keys export | import | show`: master-key escrow in the same sealed format, with a fingerprint to compare.
 - `prism db inspect`, `prism scan --offline` (walks a folder and prints what the scanner would identify, without a worker).
 - `prism status | jobs | rescan` against a running worker's API.
-- Round trip: back up a worker holding an encrypted MinIO file, restore into a new data dir, sign in and decrypt the file bit-exact.
+
+**Verification:** `crates/prism-cli/tests/roundtrip_test.rs` backs up a live worker holding an encrypted MinIO file, restores it into a new data dir, signs in and decrypts the file bit-exact; a wrong passphrase fails cleanly (library and binary); key export and import round-trips.
 
 ### Cycle 3: Prometheus `/metrics`
+**Delivered:**
 - Off by default. Admin → Settings → Integrations → Prometheus metrics turns it on and shows a scrape token once; scrapes need `Authorization: Bearer <token>` (401 otherwise, 404 while off).
 - HTTP request counts by route template and a latency histogram, bytes served by kind and relay, jobs by type and result, queue depth, live transcodes, Watch Party rooms, DB pool, library storage and build info.
 - `docs/SERVER_ADMIN.md` has a sample Prometheus scrape config.
 
+**Verification:** `metrics_test.rs` parses the text with `prometheus-parse` and checks that counters move after a stream and a job, plus 401/404 and token rotation; the `metrics` section of `run_phase4_web_e2e.py` does the same from the Settings dialog.
+
 ### Cycle 4: Comics (CBZ / CBR / CB7)
-- The scanner sniffs magic bytes (a `.cbr` that is really a zip still opens), sorts pages naturally, reads `ComicInfo.xml` (series, number, writer, manga direction, cover page) and takes the cover and page count.
-- RAR through the `unrar` crate (the UnRAR license allows extraction only; noted in `docs/SERVER_ADMIN.md`), 7z through `sevenz-rust2`.
-- Reader: single page or two-page spread, fit width or height, zoom, right-to-left, keyboard and swipe, preloading of nearby pages, progress synced like other books.
-- CBZ on encrypted S3 is read in the browser with ranged reads of the central directory and each page (0 worker bytes). CBR and CB7 pages come from the worker (documented exception).
+**Delivered:**
+- `prism-media::comic`: the format comes from magic bytes, so a `.cbr` that is really a zip is filed and read as CBZ. Pages are image entries in natural order (`page2` before `page10`), skipping `__MACOSX` and dot files. `ComicInfo.xml` gives the series, number, title, writer, year, `Manga=YesAndRightToLeft` and `DoublePage` pages; without it, the series and number come from the file name (`Starfall Rangers 002`). The first page is the cover.
+- RAR through the `unrar` crate, which bundles RARLAB's UnRAR source (extraction only, see `SERVER_ADMIN.md` §8); 7z through `sevenz-rust2`.
+- Comics are ebooks: `ebook_details` holds the archive format, reading direction and page list, and ComicInfo series feed series progress like EPUB series do. Read's library has a Comics filter.
+- `GET /api/v1/items/{id}/comic`: the pages, direction, delivery and saved page. `GET /api/v1/comics/{file_id}/pages/{index}`: a page the worker extracted (all pages in one pass into `data_dir/tmp/comics`, swept after six idle hours).
+- Reader (`features/read/readers/comic/`): single page or spread (cover and double pages alone), fit width or height (follows the window until picked), zoom, right-to-left, arrow keys, Page Up/Down, Home/End, swipe and tapping the outer thirds, the next two views preloaded, progress saved per page.
+- CBZ is read in the browser from its central directory with ranged reads (`ZipComic` in `@prism/player`), from the worker stream, direct S3, or encrypted S3 decrypted chunk by chunk (0 worker bytes). CBR and CB7 pages come from the worker, which decrypts encrypted S3 files there (the documented exception).
+- Encrypted S3 ebooks of every format are now scanned after upload: the worker decrypts the file to a temp copy, reads it and deletes the copy.
+- Import All accepts `.cbz`, `.cbr` and `.cb7` as books.
+
+**Verification:**
+- `crates/prism-media/tests/comic_test.rs`: CBZ, a real RAR5 CBR, a zip named `.cbr` and a CB7; unit tests for sniffing, natural order and ComicInfo.
+- `crates/prism-worker-lib/tests/comics_test.rs`: scan, manifest, ranged CBZ reads, worker pages byte-exact for CBZ and CBR, progress, 404s; with MinIO, an encrypted CBR served by the worker and an encrypted CBZ handed out as direct S3 with decryption.
+- `packages/player/src/comicArchive.test.ts` (zip directory, deflate and stored entries, the encrypted source) and `comicViews.test.ts` (spread grouping).
+- `run_phase4_web_e2e.py` `comics`: scan results, page turns, spreads, right-to-left, progress in a second browser context, series progress, and a CBZ uploaded through Import All to encrypted MinIO read with 0 worker media requests.
+- Fixtures: `tests/fixtures/generate_comic_fixtures.py`.
 
 ### Cycle 5: Offline auto-sync rules
 - Rules per device: next episodes, audiobooks in progress, a playlist, latest podcast episodes, a bookshelf; each with a count, an order and an on/off switch, and a storage budget for the device.
@@ -97,7 +117,7 @@
 - [x] **Cycle 1:** PHASE_4.md, migration 0010, Phase 4 DTOs, OpenAPI/TS regenerated.
 - [x] **Cycle 2:** `prism-cli` backup / restore / keys / inspect / offline scan / API commands; MinIO round trip.
 - [x] **Cycle 3:** `/metrics` with admin toggle, scrape token and sample config.
-- [ ] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
+- [x] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
 - [ ] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
 - [ ] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
 - [ ] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.

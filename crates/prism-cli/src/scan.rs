@@ -40,7 +40,11 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
         if !e.file_type().is_file() {
             continue;
         }
-        let rel = e.path().strip_prefix(o.dir)?.to_string_lossy().replace('\\', "/");
+        let rel = e
+            .path()
+            .strip_prefix(o.dir)?
+            .to_string_lossy()
+            .replace('\\', "/");
         let name = e.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue;
@@ -51,7 +55,13 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
             .unwrap_or("")
             .to_ascii_lowercase();
         let detected = DetectedKind::from_extension(&ext);
-        if matches!(detected, DetectedKind::Unknown | DetectedKind::Artwork | DetectedKind::Sidecar | DetectedKind::Subtitle) {
+        if matches!(
+            detected,
+            DetectedKind::Unknown
+                | DetectedKind::Artwork
+                | DetectedKind::Sidecar
+                | DetectedKind::Subtitle
+        ) {
             continue;
         }
         let cloud_only = prism_storage::cloud::is_cloud_placeholder(e.path());
@@ -81,7 +91,8 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
                 if p.looks_like_extra {
                     g.note = Some("extra".into());
                 } else if p.looks_ambiguous {
-                    g.note.get_or_insert_with(|| "ambiguous name, would stay in Pending".into());
+                    g.note
+                        .get_or_insert_with(|| "ambiguous name, would stay in Pending".into());
                 }
             }
             DetectedKind::Audio => {
@@ -100,7 +111,9 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
                     }
                 }
                 if g.title.is_none() {
-                    g.title = Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string());
+                    g.title = Path::new(&name)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string());
                 }
             }
             _ => {}
@@ -120,6 +133,7 @@ fn kind_label(c: OwnedMediaClassification) -> &'static str {
         OwnedMediaClassification::AudioPodcast => "podcast",
         OwnedMediaClassification::EbookEpub => "epub",
         OwnedMediaClassification::EbookPdf => "pdf",
+        OwnedMediaClassification::EbookComic => "comic",
         OwnedMediaClassification::Unknown => "unknown",
     }
 }

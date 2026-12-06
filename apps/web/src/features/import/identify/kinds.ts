@@ -32,7 +32,7 @@ const AUDIO_EXTENSIONS = [".mp3", ".flac", ".m4a", ".opus", ".ogg", ".wav"];
 
 export function inferIdentifyKind(filename: string): IdentifySearchKind {
   const lower = filename.toLowerCase();
-  if (lower.endsWith(".epub") || lower.endsWith(".pdf")) return "ebook";
+  if ([".epub", ".pdf", ".cbz", ".cbr", ".cb7"].some((ext) => lower.endsWith(ext))) return "ebook";
   if (lower.endsWith(".m4b")) return "audiobook";
   if (AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
     return lower.includes("podcast") ? "podcast" : "track";

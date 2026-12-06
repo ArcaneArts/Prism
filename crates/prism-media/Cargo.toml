@@ -14,6 +14,8 @@ lopdf = "0.35"
 prism-core.workspace = true
 prism-protocol.workspace = true
 quick-xml = "0.37"
+sevenz-rust2 = { version = "0.27", default-features = false }
+unrar = "0.5"
 regex = "1.11"
 reqwest.workspace = true
 rusty-chromaprint = "0.3"
@@ -28,4 +30,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 axum.workspace = true
+# Writes a CB7 for the comic tests (no 7z encoder in the fixture script).
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
 tempfile.workspace = true

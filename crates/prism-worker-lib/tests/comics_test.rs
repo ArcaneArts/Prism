@@ -1,0 +1,363 @@
+//! Comics end to end on the worker: CBZ, a real RAR5 CBR and a zip named .cbr are scanned into
+//! Read with their pages, the manifest says how to read each (CBZ by range in the client, CBR
+//! from the worker), worker pages match the archive byte for byte, progress comes back as the
+//! saved page, and with MinIO an encrypted S3 CBR is extracted on the worker while an encrypted
+//! CBZ is handed to the client as a direct S3 session.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use common::Harness;
+use prism_crypto::{encrypt_all, PrismCryptFileKey};
+use prism_media::comic::read_entry;
+use prism_media::ArchiveFormat;
+use prism_protocol::{
+    ComicArchiveFormat, ComicManifestResponse, MediaItemSummaryDto, ReadingDirection,
+};
+use serde_json::{json, Value};
+
+fn make_fixtures(dir: &Path) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/generate_comic_fixtures.py");
+    assert!(Command::new("python3")
+        .arg(script)
+        .arg(dir)
+        .status()
+        .unwrap()
+        .success());
+}
+
+async fn wait_items(h: &Harness, titles: &[&str]) -> Vec<MediaItemSummaryDto> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let items: Vec<MediaItemSummaryDto> = h
+            .get(&format!("/api/v1/libraries/{}/items", h.library.id))
+            .await;
+        let found: Vec<MediaItemSummaryDto> = titles
+            .iter()
+            .filter_map(|t| items.iter().find(|i| i.title == *t).cloned())
+            .collect();
+        if found.len() == titles.len() {
+            return found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never filed: {titles:?}; have {:?}",
+            items.iter().map(|i| &i.title).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn format_of(h: &Harness, item: &MediaItemSummaryDto) -> Option<String> {
+    let d: prism_protocol::MediaItemDetailDto = h.get(&format!("/api/v1/items/{}", item.id)).await;
+    d.summary.ebook_format
+}
+
+async fn page_bytes(
+    h: &Harness,
+    m: &ComicManifestResponse,
+    index: usize,
+) -> (u16, String, Vec<u8>) {
+    let url = m.page_url_template.replace("{index}", &index.to_string());
+    let resp = h
+        .http
+        .get(format!("{}{url}", h.base))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let ctype = resp
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    (status, ctype, resp.bytes().await.unwrap().to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn comics_scan_into_read_and_serve_pages() {
+    let media = tempfile::tempdir().unwrap();
+    let comics = media.path().join("Comics");
+    make_fixtures(&comics);
+    let h = Harness::start(media.path(), None).await;
+    h.scan().await;
+    let found = wait_items(
+        &h,
+        &[
+            "Starfall Rangers #1: First Light",
+            "Moon Garden #1: Seeds",
+            "Starfall Rangers #2",
+        ],
+    )
+    .await;
+    let (cbz, cbr, fake) = (&found[0], &found[1], &found[2]);
+    assert_eq!(format_of(&h, cbz).await.as_deref(), Some("cbz"));
+    assert_eq!(format_of(&h, cbr).await.as_deref(), Some("cbr"));
+    assert_eq!(
+        format_of(&h, fake).await.as_deref(),
+        Some("cbz"),
+        "a zip named .cbr is a CBZ"
+    );
+    assert!(
+        cbz.poster_artifact_id.is_some(),
+        "the cover becomes the poster"
+    );
+
+    // CBZ: read by range in the client; pages in natural order with the double page marked.
+    let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", cbz.id)).await;
+    assert_eq!(m.format, ComicArchiveFormat::Zip);
+    assert_eq!(m.delivery, "client_ranged");
+    assert_eq!(m.reading_direction, ReadingDirection::Ltr);
+    assert_eq!(m.pages.len(), 11);
+    assert_eq!(m.pages[9].name, "page10.png");
+    assert!(m.pages[5].double_page && !m.pages[4].double_page);
+    assert!(m.pages[0].is_cover);
+    assert_eq!(m.progress_page, None);
+    // The client's ranged reads go through the ordinary stream route for local files.
+    let ranged = h
+        .http
+        .get(format!("{}/api/v1/stream/{}", h.base, m.media_file_id))
+        .bearer_auth(&h.token)
+        .header("Range", "bytes=-22")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status().as_u16(), 206);
+    let eocd = ranged.bytes().await.unwrap();
+    assert_eq!(
+        &eocd[..4],
+        b"PK\x05\x06",
+        "the last 22 bytes are the zip's end record"
+    );
+    // Worker pages work for CBZ too (native clients).
+    let (status, ctype, png) = page_bytes(&h, &m, 9).await;
+    assert_eq!((status, ctype.as_str()), (200, "image/png"));
+    assert_eq!(
+        png,
+        read_entry(
+            &comics.join("Starfall Rangers 001.cbz"),
+            ArchiveFormat::Zip,
+            "page10.png"
+        )
+        .unwrap()
+    );
+    assert_eq!(page_bytes(&h, &m, 11).await.0, 404);
+
+    // CBR: right to left, pages from the worker, byte for byte.
+    let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", cbr.id)).await;
+    assert_eq!(m.format, ComicArchiveFormat::Rar);
+    assert_eq!(m.delivery, "worker");
+    assert_eq!(m.reading_direction, ReadingDirection::Rtl);
+    assert_eq!(m.pages.len(), 6);
+    let rar = comics.join("Moon Garden v01.cbr");
+    for (i, p) in m.pages.iter().enumerate() {
+        let (status, _, bytes) = page_bytes(&h, &m, i).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            bytes,
+            read_entry(&rar, ArchiveFormat::Rar, &p.name).unwrap(),
+            "page {i}"
+        );
+    }
+    let cache = h.worker.state.config.data_dir.join("tmp/comics");
+    // One extraction per file read through the worker (the CBZ page above, and this CBR).
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+
+    // Progress: page 4 (1-based) comes back as index 3.
+    let resp = h
+        .http
+        .put(format!("{}/api/v1/progress/{}", h.base, cbr.id))
+        .bearer_auth(&h.token)
+        .json(&json!({"position_ms": 0, "percent_complete": 0.66, "playback_rate": 1.0, "completed": false,
+                      "selected_audio_stream": null, "selected_subtitle_stream": null,
+                      "ebook_locator": {"cfi": null, "page_number": 4, "total_pages": 6, "scroll_pct": 0.66}}))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success());
+    let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", cbr.id)).await;
+    assert_eq!(m.progress_page, Some(3));
+
+    // Not a comic: 404.
+    let none = h
+        .http
+        .get(format!(
+            "{}/api/v1/items/{}/comic",
+            h.base,
+            uuid::Uuid::now_v7()
+        ))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(none.status().as_u16(), 404);
+
+    h.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_s3_comics() {
+    let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the encrypted S3 comics");
+        return;
+    };
+    let fixtures = tempfile::tempdir().unwrap();
+    make_fixtures(fixtures.path());
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    encrypted_s3(&h, &minio, fixtures.path()).await;
+    h.worker.shutdown().await;
+}
+
+/// Uploads `bytes` encrypted into a MinIO-backed source of the harness library; returns the item.
+async fn upload_encrypted(h: &Harness, src_id: &Value, name: &str, bytes: &[u8]) -> String {
+    let up = h
+        .post(
+            "/api/v1/uploads",
+            json!({
+                "target_library_id": h.library.id, "target_source_id": src_id,
+                "relative_path": name, "plaintext_size_bytes": bytes.len(),
+                "chunk_size_bytes": null, "conflict_policy": null, "pre_identified": null
+            }),
+        )
+        .await;
+    let enc = &up["encryption"];
+    let fk = PrismCryptFileKey::from_parts(
+        STANDARD
+            .decode(enc["file_key_b64"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        STANDARD
+            .decode(enc["file_salt_b64"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        enc["chunk_size_bytes"].as_u64().unwrap() as u32,
+    )
+    .unwrap();
+    let upload_id = up["upload_id"].as_str().unwrap();
+    let presign: Value = h
+        .get(&format!("/api/v1/uploads/{upload_id}/parts/1/presign"))
+        .await;
+    let put = reqwest::Client::new()
+        .put(presign["url"].as_str().unwrap())
+        .body(encrypt_all(&fk, bytes).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let etag = put.headers()["etag"]
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    let done = h
+        .post(
+            &format!("/api/v1/uploads/{upload_id}/complete"),
+            json!({
+                "parts": [{"part_number": 1, "etag": etag}], "expected_blake3": null
+            }),
+        )
+        .await;
+    done["item_ids"][0].as_str().unwrap().to_string()
+}
+
+async fn encrypted_s3(h: &Harness, minio: &str, comics: &Path) {
+    let access =
+        std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
+    let secret =
+        std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
+    let bucket = format!("prism-comics-{}", prism_core::new_id());
+    prism_storage::S3Driver::new(prism_storage::S3Config {
+        endpoint_url: Some(minio.to_string()),
+        presign_public_endpoint_url: None,
+        region: "us-east-1".into(),
+        bucket: bucket.clone(),
+        root_prefix: prism_core::RelPath::root(),
+        path_style: true,
+        credentials: prism_storage::S3Credentials {
+            access_key_id: access.clone(),
+            secret_access_key: secret.clone(),
+        },
+    })
+    .ensure_bucket()
+    .await
+    .unwrap();
+    let conn = h
+        .post(
+            "/api/v1/admin/storage-connections",
+            json!({
+                "name": "MinIO", "endpoint_url": minio, "region": "us-east-1", "bucket": bucket,
+                "access_key_id": access, "secret_access_key": secret, "path_style": true,
+                "presign_public_endpoint_url": null
+            }),
+        )
+        .await;
+    let src = h
+        .post("/api/v1/admin/sources", json!({
+            "name": "Encrypted comics", "driver_kind": "s3", "storage_connection_id": conn["id"],
+            "encrypt_s3": true, "s3_filename_mode": null, "root_path_or_prefix": "comics",
+            "access_mode": "read_write", "watch_enabled": false
+        }))
+        .await;
+    let rar_bytes = std::fs::read(comics.join("Moon Garden v01.cbr")).unwrap();
+    let cbz_bytes = std::fs::read(comics.join("Starfall Rangers 001.cbz")).unwrap();
+    upload_encrypted(h, &src["id"], "Vault Garden v02.cbr", &rar_bytes).await;
+    upload_encrypted(h, &src["id"], "Vault Rangers 009.cbz", &cbz_bytes).await;
+    // The probe reads each file (decrypting it on the worker) and files it from its ComicInfo.
+    let found = wait_items(
+        h,
+        &["Moon Garden #1: Seeds", "Starfall Rangers #1: First Light"],
+    )
+    .await;
+    let (enc_cbr, enc_cbz) = (&found[0], &found[1]);
+    for item in [enc_cbr, enc_cbz] {
+        let detail: Value = h.get(&format!("/api/v1/items/{}", item.id)).await;
+        assert_eq!(detail["files"][0]["is_encrypted_s3"], true, "{detail}");
+    }
+    assert_eq!(format_of(h, enc_cbr).await.as_deref(), Some("cbr"));
+
+    // CBR on encrypted S3: the documented exception, extracted (and decrypted) on the worker.
+    let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", enc_cbr.id)).await;
+    assert_eq!(m.delivery, "worker");
+    let (status, _, bytes) = page_bytes(h, &m, 2).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        bytes,
+        read_entry(
+            &comics.join("Moon Garden v01.cbr"),
+            ArchiveFormat::Rar,
+            "mg_3.png"
+        )
+        .unwrap()
+    );
+
+    // CBZ on encrypted S3: the client gets a direct, encrypted S3 session and reads pages itself.
+    let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", enc_cbz.id)).await;
+    assert_eq!(m.delivery, "client_ranged");
+    let s = h
+        .post(
+            "/api/v1/playback/session",
+            json!({
+                "item_id": enc_cbz.id, "media_file_id": null, "start_position_ms": null,
+                "audio_stream_index": null, "subtitle_stream_index": null,
+                "capabilities": {"video_codecs": [], "audio_codecs": [], "containers": ["cbz"],
+                                 "supports_s3_direct_decrypt": true, "max_bitrate_bps": null}
+            }),
+        )
+        .await;
+    assert_eq!(s["delivery"], "s3_direct", "{s}");
+    assert!(s["decryption"]["file_key_b64"].is_string());
+    assert_eq!(
+        s["decryption"]["plaintext_size_bytes"].as_u64(),
+        Some(cbz_bytes.len() as u64)
+    );
+}

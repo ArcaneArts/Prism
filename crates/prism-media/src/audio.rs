@@ -89,6 +89,8 @@ pub enum OwnedMediaClassification {
     AudioPodcast,
     EbookEpub,
     EbookPdf,
+    /// CBZ, CBR or CB7.
+    EbookComic,
     Unknown,
 }
 
@@ -100,7 +102,7 @@ impl OwnedMediaClassification {
             Self::MusicTrack => ItemKind::Track,
             Self::Audiobook => ItemKind::Audiobook,
             Self::VideoPodcast | Self::AudioPodcast => ItemKind::PodcastEpisode,
-            Self::EbookEpub | Self::EbookPdf => ItemKind::Ebook,
+            Self::EbookEpub | Self::EbookPdf | Self::EbookComic => ItemKind::Ebook,
             Self::Unknown => ItemKind::Unknown,
         }
     }
@@ -109,7 +111,7 @@ impl OwnedMediaClassification {
         match self {
             Self::Movie | Self::TvEpisode | Self::VideoPodcast => ClientTab::Watch,
             Self::MusicTrack | Self::Audiobook | Self::AudioPodcast => ClientTab::Listen,
-            Self::EbookEpub | Self::EbookPdf => ClientTab::Read,
+            Self::EbookEpub | Self::EbookPdf | Self::EbookComic => ClientTab::Read,
             Self::Unknown => ClientTab::Pending,
         }
     }
@@ -679,6 +681,7 @@ pub fn classify_owned_media(
         DetectedKind::Ebook => match ext.as_str() {
             "epub" => OwnedMediaClassification::EbookEpub,
             "pdf" => OwnedMediaClassification::EbookPdf,
+            "cbz" | "cbr" | "cb7" => OwnedMediaClassification::EbookComic,
             _ => OwnedMediaClassification::Unknown,
         },
         DetectedKind::Video => {

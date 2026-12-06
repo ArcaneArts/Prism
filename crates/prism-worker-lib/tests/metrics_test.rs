@@ -36,6 +36,24 @@ async fn put_settings(h: &Harness, token: &str, enabled: bool) -> reqwest::Respo
         .unwrap()
 }
 
+/// Parses the scrape with a Prometheus text parser and sums the samples of `name` whose labels
+/// include every `(key, value)` pair.
+fn parsed(body: &str, name: &str, labels: &[(&str, &str)]) -> f64 {
+    let scrape = prometheus_parse::Scrape::parse(body.lines().map(|l| Ok(l.to_string())))
+        .expect("valid Prometheus text");
+    scrape
+        .samples
+        .iter()
+        .filter(|s| s.metric == name && labels.iter().all(|(k, v)| s.labels.get(k) == Some(*v)))
+        .map(|s| match s.value {
+            prometheus_parse::Value::Counter(v)
+            | prometheus_parse::Value::Gauge(v)
+            | prometheus_parse::Value::Untyped(v) => v,
+            _ => 0.0,
+        })
+        .sum()
+}
+
 /// The value of the first sample line starting with `prefix` (labels included).
 fn sample(body: &str, prefix: &str) -> Option<f64> {
     body.lines()
@@ -44,19 +62,52 @@ fn sample(body: &str, prefix: &str) -> Option<f64> {
         .and_then(|v| v.parse().ok())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn metrics_are_off_until_an_admin_turns_them_on() {
-    let media = tempfile::tempdir().unwrap();
-    let movie = media.path().join("Movies/Sine (2002)/Sine (2002).mp4");
-    std::fs::create_dir_all(movie.parent().unwrap()).unwrap();
+fn make_movie(path: &std::path::Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let ok = std::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "lavfi", "-i",
-               "testsrc2=size=160x90:rate=10:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
-        .arg(&movie)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=10:duration=2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
         .status()
         .unwrap()
         .success();
     assert!(ok, "ffmpeg failed");
+}
+
+async fn wait_for_title(h: &Harness, title: &str) -> MediaItemSummaryDto {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let items: Vec<MediaItemSummaryDto> = h
+            .get(&format!("/api/v1/libraries/{}/items", h.library.id))
+            .await;
+        if let Some(i) = items.into_iter().find(|i| i.title == title) {
+            return i;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{title} never filed"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn metrics_are_off_until_an_admin_turns_them_on() {
+    let media = tempfile::tempdir().unwrap();
+    make_movie(&media.path().join("Movies/Sine (2002)/Sine (2002).mp4"));
     let h = Harness::start(media.path(), None).await;
 
     // Off by default.
@@ -82,7 +133,13 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
         .json()
         .await
         .unwrap();
-    assert_eq!(put_settings(&h, &bob.access_token, true).await.status().as_u16(), 403);
+    assert_eq!(
+        put_settings(&h, &bob.access_token, true)
+            .await
+            .status()
+            .as_u16(),
+        403
+    );
     let bob_get = h
         .http
         .get(format!("{}/api/v1/admin/settings/metrics", h.base))
@@ -97,7 +154,10 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
     assert!(on.enabled);
     let token = on.token.expect("a token when metrics are turned on");
     let again: MetricsTokenResponse = put_settings(&h, &h.token, true).await.json().await.unwrap();
-    assert!(again.enabled && again.token.is_none(), "turning on twice keeps the token");
+    assert!(
+        again.enabled && again.token.is_none(),
+        "turning on twice keeps the token"
+    );
 
     // 401 without the token, with a wrong one, or with a user's access token.
     for bad in [None, Some("not-the-token"), Some(h.token.as_str())] {
@@ -105,19 +165,22 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
         assert_eq!(status, 401, "{bad:?}");
     }
 
-    // Some traffic: scan (jobs), a stream read by id, an API call.
+    let sine = wait_for_title(&h, "Sine").await;
+
+    // Counters before the traffic below, read through a real parser.
+    let (_, _, before) = scrape(&h, Some(&token)).await;
+    let stream_before = parsed(&before, "prism_bytes_served_total", &[("kind", "stream")]);
+    let probes_before = parsed(
+        &before,
+        "prism_jobs_finished_total",
+        &[("job_type", "probe_object"), ("result", "succeeded")],
+    );
+    assert_eq!(stream_before, 0.0, "{before}");
+
+    // Some traffic: a second movie (scan jobs), a stream read by id, an API call.
+    make_movie(&media.path().join("Movies/Cosine (2003)/Cosine (2003).mp4"));
     h.scan().await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-    let sine = loop {
-        let items: Vec<MediaItemSummaryDto> = h
-            .get(&format!("/api/v1/libraries/{}/items", h.library.id))
-            .await;
-        if let Some(i) = items.into_iter().find(|i| i.title == "Sine") {
-            break i;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "Sine never filed");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    wait_for_title(&h, "Cosine").await;
     let detail: MediaItemDetailDto = h.get(&format!("/api/v1/items/{}", sine.id)).await;
     let file = &detail.files[0];
     let read = h
@@ -135,17 +198,53 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
     let (status, ctype, body) = scrape(&h, Some(&token)).await;
     assert_eq!(status, 200, "{body}");
     assert!(ctype.starts_with("application/openmetrics-text"), "{ctype}");
-    assert!(body.trim_end().ends_with("# EOF"), "OpenMetrics ends with # EOF");
-    assert!(body.contains(&format!("prism_build_info{{version=\"{}\"}} 1", env!("CARGO_PKG_VERSION"))), "{body}");
+    assert!(
+        body.trim_end().ends_with("# EOF"),
+        "OpenMetrics ends with # EOF"
+    );
+    assert!(
+        body.contains(&format!(
+            "prism_build_info{{version=\"{}\"}} 1",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{body}"
+    );
+
+    // The parser accepts the whole scrape, and the counters moved.
+    assert!(
+        parsed(&body, "prism_bytes_served_total", &[("kind", "stream")]) >= stream_before + 1024.0,
+        "{body}"
+    );
+    assert!(
+        parsed(
+            &body,
+            "prism_jobs_finished_total",
+            &[("job_type", "probe_object"), ("result", "succeeded")]
+        ) > probes_before,
+        "{body}"
+    );
+    assert!(
+        parsed(
+            &body,
+            "prism_http_requests_total",
+            &[("route", "/api/v1/info"), ("status", "200")]
+        ) >= 1.0
+    );
 
     // Requests by route template, never the raw id.
-    let info = sample(&body, "prism_http_requests_total{method=\"GET\",route=\"/api/v1/info\",status=\"200\"}");
+    let info = sample(
+        &body,
+        "prism_http_requests_total{method=\"GET\",route=\"/api/v1/info\",status=\"200\"}",
+    );
     assert!(info.unwrap_or(0.0) >= 1.0, "{body}");
     assert!(
         body.contains("route=\"/api/v1/stream/{file_id}\""),
         "stream counted by its template: {body}"
     );
-    assert!(!body.contains(&file.id.to_string()), "an id leaked into a label");
+    assert!(
+        !body.contains(&file.id.to_string()),
+        "an id leaked into a label"
+    );
     assert!(
         body.contains("prism_http_request_duration_seconds_bucket{le=\"0.005\",method=\"GET\",route=\"/api/v1/info\"}")
             || body.contains("prism_http_request_duration_seconds_bucket{method=\"GET\",route=\"/api/v1/info\",le=\"0.005\"}"),
@@ -153,11 +252,17 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
     );
 
     // Bytes served, by kind and relay.
-    let streamed = sample(&body, "prism_bytes_served_total{kind=\"stream\",via_relay=\"false\"}");
+    let streamed = sample(
+        &body,
+        "prism_bytes_served_total{kind=\"stream\",via_relay=\"false\"}",
+    );
     assert!(streamed.unwrap_or(0.0) >= 1024.0, "{body}");
 
     // Jobs finished during the scan, and the scrape-time gauges.
-    assert!(body.contains("prism_jobs_finished_total{job_type=\"probe_object\",result=\"succeeded\"}"), "{body}");
+    assert!(
+        body.contains("prism_jobs_finished_total{job_type=\"probe_object\",result=\"succeeded\"}"),
+        "{body}"
+    );
     for gauge in [
         "prism_job_queue_depth ",
         "prism_transcodes_active 0",
@@ -169,7 +274,10 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
     }
     let lib_bytes = sample(
         &body,
-        &format!("prism_library_bytes{{library=\"{}\",library_id=\"{}\"}}", h.library.name, h.library.id),
+        &format!(
+            "prism_library_bytes{{library=\"{}\",library_id=\"{}\"}}",
+            h.library.name, h.library.id
+        ),
     );
     assert!(lib_bytes.unwrap_or(0.0) > 1000.0, "{body}");
 
@@ -190,7 +298,11 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
     assert_eq!(scrape(&h, Some(&new_token)).await.0, 200);
 
     // Off again: 404, and the token is forgotten.
-    let off: MetricsTokenResponse = put_settings(&h, &h.token, false).await.json().await.unwrap();
+    let off: MetricsTokenResponse = put_settings(&h, &h.token, false)
+        .await
+        .json()
+        .await
+        .unwrap();
     assert!(!off.enabled && off.token.is_none());
     assert_eq!(scrape(&h, Some(&new_token)).await.0, 404);
 

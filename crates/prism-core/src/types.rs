@@ -123,7 +123,7 @@ impl DetectedKind {
             | "flv" | "wmv" => Self::Video,
             "mp3" | "flac" | "m4a" | "m4b" | "ogg" | "opus" | "wav" | "aac" | "alac" | "wv"
             | "aiff" => Self::Audio,
-            "epub" | "pdf" => Self::Ebook,
+            "epub" | "pdf" | "cbz" | "cbr" | "cb7" => Self::Ebook,
             "srt" | "vtt" | "ass" | "ssa" | "sub" | "sup" => Self::Subtitle,
             "jpg" | "jpeg" | "png" | "webp" | "avif" => Self::Artwork,
             "nfo" | "opf" | "lrc" => Self::Sidecar,

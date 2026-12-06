@@ -121,6 +121,16 @@ async fn ingest_ebook(
             &toc_json,
         )
         .await?;
+        if let (Some(archive), Some(pages)) = (&scan.archive_format, &scan.comic_pages) {
+            phase2_repo::set_comic_details(
+                state.db.pool(),
+                item_id,
+                archive,
+                scan.reading_direction.as_deref().unwrap_or("ltr"),
+                &serde_json::to_value(pages).unwrap_or_else(|_| serde_json::json!([])),
+            )
+            .await?;
+        }
 
         state.emit(ServerEvent::ItemIdentified {
             item_id,

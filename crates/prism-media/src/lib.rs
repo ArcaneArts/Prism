@@ -1,6 +1,7 @@
 pub mod acoustid;
 pub mod audio;
 pub mod audio_name;
+pub mod comic;
 pub mod deezer;
 pub mod ebook;
 pub mod hashes;
@@ -28,6 +29,7 @@ pub use audio::{
     OwnedMediaClassification, ScannedChapter, VirtualAudiobookPart, VirtualAudiobookTimeline,
 };
 pub use audio_name::{parse_audio_filename, parse_audio_title, ParsedAudioName};
+pub use comic::{is_comic_extension, ArchiveFormat, ComicPage};
 pub use ebook::{scan_ebook_file, scan_epub_file, scan_pdf_file, EbookScanResult};
 pub use hashes::{compute_opensubtitles_hash, compute_opensubtitles_hash_from_file};
 pub use loudness::{measure_r128_file, LoudnessMeasurement};

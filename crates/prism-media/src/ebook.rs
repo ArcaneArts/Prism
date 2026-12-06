@@ -27,6 +27,12 @@ pub struct EbookScanResult {
     pub has_drm: bool,
     pub toc: Vec<TocEntryDto>,
     pub cover: Option<(String, Vec<u8>)>,
+    /// Comics: `zip`, `rar` or `7z` (from the file's magic bytes, not its extension).
+    pub archive_format: Option<String>,
+    /// Comics: `ltr` or `rtl` (ComicInfo `Manga=YesAndRightToLeft`).
+    pub reading_direction: Option<String>,
+    /// Comics: pages in reading order.
+    pub comic_pages: Option<Vec<crate::comic::ComicPage>>,
 }
 
 /// Dispatches EPUB or PDF pure-Rust scanning based on file extension.
@@ -39,6 +45,7 @@ pub fn scan_ebook_file(path: &Path) -> Result<EbookScanResult> {
     match ext.as_str() {
         "epub" => scan_epub_file(path),
         "pdf" => scan_pdf_file(path),
+        "cbz" | "cbr" | "cb7" => crate::comic::scan_comic_file(path),
         other => Err(PrismError::BadRequest(format!(
             "unsupported ebook extension: {other}"
         ))),
@@ -114,6 +121,7 @@ pub fn scan_epub_file(path: &Path) -> Result<EbookScanResult> {
         has_drm,
         toc,
         cover,
+        ..Default::default()
     };
 
     merge_calibre_opf_sidecar(path, &mut result);
@@ -164,6 +172,7 @@ pub fn scan_pdf_file(path: &Path) -> Result<EbookScanResult> {
         has_drm,
         toc,
         cover: None,
+        ..Default::default()
     };
 
     merge_calibre_opf_sidecar(path, &mut result);

@@ -199,19 +199,49 @@ scrape_configs:
       - targets: ["192.168.1.20:8420"]
 ```
 
-## 8. Tests
+## 8. Comics
+
+Read takes `.cbz`, `.cbr` and `.cb7` files as books, from a folder or through Import All.
+
+- **Format:** the scanner reads the first bytes, so a `.cbr` that is really a zip (common) is
+  filed and read as a CBZ. The item's format says what the file is, not what it's called.
+- **Metadata:** `ComicInfo.xml` gives the series, number, title, writer, year, right-to-left
+  (`Manga=YesAndRightToLeft`) and double pages. Without it, the series and number come from the
+  file name (`Starfall Rangers 002.cbr`). The first page is the cover. Pages are the archive's
+  images in natural order (`page2` before `page10`); `__MACOSX` and dot files are skipped.
+- **Reading CBZ:** the browser reads the zip's directory and then each page with ranged reads,
+  from the worker stream or straight from S3. On encrypted S3 it decrypts in the browser, so
+  the worker sends 0 media bytes.
+- **Reading CBR and CB7 (exception to 0 worker bytes):** RAR and 7z archives are often solid and
+  have no index to read pages from, so the worker extracts them. The first page request extracts
+  every page in one pass into `data_dir/tmp/comics/`; an encrypted S3 file is decrypted on the
+  worker for this, and plaintext never goes back to S3. Extractions untouched for six hours are
+  deleted. To keep encrypted comics off the worker, store them as CBZ.
+- **Scanning encrypted S3 books:** after an upload to encrypted S3, the worker decrypts a temp
+  copy of the book (any format) to read its metadata, then deletes it.
+- **RAR license:** RAR support uses the [`unrar`](https://crates.io/crates/unrar) crate, which
+  bundles RARLAB's UnRAR source. Its license allows extracting RAR files, not creating them or
+  rebuilding the RAR compression algorithm; Prism only extracts. 7z uses `sevenz-rust2`
+  (Apache-2.0).
+
+## 9. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
   `dashboard_test.rs` (bytes counted on stream, download and relay; a real transcode in now
   playing with its bitrate; summary buckets; stop).
 - `crates/prism-worker-lib/tests/metrics_test.rs`: 404 while off, member 403s, 401 without
-  or with a wrong token, counters by route template (no ids in labels), stream bytes, finished
-  jobs, scrape-time gauges, token rotation and turning off. `run_phase4_web_e2e.py` does the
+  or with a wrong token, the scrape parsed with `prometheus-parse` before and after a stream and
+  a scan (the counters move), route templates (no ids in labels), scrape-time gauges, token
+  rotation and turning off. `run_phase4_web_e2e.py` does the
   same from the Settings dialog.
 - `crates/prism-cli/tests/roundtrip_test.rs`: back up a live worker holding an encrypted MinIO
   file, check the key and dump aren't readable in the file, verify, reject a wrong passphrase
   (library and binary), restore into a new folder, sign in and decrypt the file bit-exact, then
   export and import the key.
+- `crates/prism-worker-lib/tests/comics_test.rs`: CBZ, RAR and zip-named-`.cbr` comics
+  scanned, the manifest, ranged CBZ reads, worker pages byte-exact, the saved page; with
+  `PRISM_TEST_MINIO_ENDPOINT` set, an encrypted CBR served by the worker and an encrypted CBZ
+  handed out as direct S3. `run_phase4_web_e2e.py` reads them in the browser.
 - E2E: `run_web_e2e.py` (import activity) and `run_phase3_web_e2e.py` (collections, movies,
   the user page, your own profile, the dashboard with a live stream).

@@ -338,6 +338,29 @@ async fn probe_and_identify_inner(
             {
                 return if hand_off { handed_off() } else { Ok(()) };
             }
+        } else if let Some(file) =
+            catalog_repo::get_media_file_for_source_object(state.db.pool(), obj.id).await?
+        {
+            // On S3 the book is read down (and decrypted, for encrypted sources) into worker temp,
+            // so its metadata, cover and comic pages are read like a local file's.
+            match crate::analysis::materialize_media_file(state, &file).await {
+                Ok(m) => {
+                    if let Ok(true) = crate::ingest::ingest_local_ebook_object(
+                        state,
+                        &obj,
+                        m.path(),
+                        fp,
+                        &pending_items,
+                    )
+                    .await
+                    {
+                        return Ok(());
+                    }
+                }
+                Err(e) => {
+                    debug!(error = %e, object = %obj.id, "couldn't read the book down from S3")
+                }
+            }
         }
     } else if obj.detected_kind == "video" {
         if let Ok(true) = crate::ingest::ingest_video_podcast_if_applicable(

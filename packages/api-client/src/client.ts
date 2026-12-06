@@ -130,6 +130,8 @@ export type MediaMarkerDto = Schemas["MediaMarkerDto"];
 export type SetMarkerRequest = Schemas["SetMarkerRequest"];
 export type MetricsSettingsDto = Schemas["MetricsSettingsDto"];
 export type MetricsTokenResponse = Schemas["MetricsTokenResponse"];
+export type ComicManifestResponse = Schemas["ComicManifestResponse"];
+export type ComicPageDto = Schemas["ComicPageDto"];
 export type AnnotationKind = Schemas["AnnotationKind"];
 export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
 export type PdfRectDto = Schemas["PdfRectDto"];
@@ -784,6 +786,10 @@ export class PrismClient {
   }
   updateProviderSettings(req: ProviderSettingsDto): Promise<ProviderSettingsDto> {
     return this.request("PUT", "/api/v1/admin/settings/providers", req);
+  }
+  /** A comic's pages, reading direction, how to fetch pages and the saved page. */
+  getComicManifest(itemId: string): Promise<ComicManifestResponse> {
+    return this.request("GET", `/api/v1/items/${itemId}/comic`);
   }
   getMetricsSettings(): Promise<MetricsSettingsDto> {
     return this.request("GET", "/api/v1/admin/settings/metrics");
