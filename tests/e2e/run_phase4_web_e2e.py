@@ -171,8 +171,11 @@ def go(page, mode, section=None):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
 
-def shot(ctx, page, name):
-    """Screenshots for review when PRISM_P4_SHOTS names a folder (light and dark)."""
+def shot(ctx, page, name, reveal=None):
+    """Screenshots for review when PRISM_P4_SHOTS names a folder (light and dark).
+
+    `reveal` is a locator scrolled into view at each width, for controls below the phone fold.
+    """
     out = os.environ.get("PRISM_P4_SHOTS")
     if not out:
         return
@@ -180,6 +183,8 @@ def shot(ctx, page, name):
     size = page.viewport_size
     for device, viewport in (("desktop", size), ("phone", {"width": 390, "height": 844})):
         page.set_viewport_size(viewport)
+        if reveal is not None:
+            reveal.scroll_into_view_if_needed()
         for scheme in ("light", "dark"):
             page.emulate_media(color_scheme=scheme)
             page.wait_for_timeout(400)
@@ -772,7 +777,7 @@ def section_casting(ctx):
     cpage.get_by_test_id("now-playing-sheet").wait_for(timeout=10_000)
     cpage.get_by_test_id("chromecast-btn").click()
     cpage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
-    shot(ctx, cpage, "cast-controls")
+    shot(ctx, cpage, "cast-controls", reveal=cpage.get_by_test_id("cast-active-bar"))
 
     audio_cast_url = cpage.evaluate("() => window.__CAST_MOCK__.loaded.at(-1).media.contentId")
     assert unauthed_get(audio_cast_url, "bytes=0-15")[0] == 206
@@ -1029,7 +1034,10 @@ def main():
     if not worker_bin.exists():
         raise SystemExit("build the worker first: cargo build --bin prism-worker")
     only = {s for s in os.environ.get("PRISM_P4_ONLY", "").split(",") if s}
-    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p4-e2e-", dir=os.environ.get("PRISM_TEST_DATA_DIR")))
+    test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
+    if test_data_root:
+        Path(test_data_root).mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p4-e2e-", dir=test_data_root))
     data_dir = tmp_dir / "worker-data"
     media_dir = tmp_dir / "media"
     upload_dir = tmp_dir / "to-upload"

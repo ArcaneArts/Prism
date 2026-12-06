@@ -4,7 +4,9 @@ What a server owner sees and controls beyond the libraries themselves: the live 
 collections shared across libraries, people and their devices, and the admin dashboard. UI rules
 for these screens are in [`UI.md`](./UI.md); this file covers how each one works and why.
 
-Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`.
+Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
+`0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
+fields).
 
 ---
 
@@ -234,7 +236,47 @@ transcoding is needed). Encrypted S3 files are decrypted on the worker for the d
 cast. Closing the cast, calling `DELETE /api/v1/cast/links/{id}`, signing out the session, or
 tightening a kids profile's rating limit invalidates the URL immediately (`401`).
 
-## 10. Tests
+## 10. TV sign-in with a code
+
+TVs and other devices without a keyboard sign in with a code (RFC 8628 style):
+
+1. The TV calls `POST /api/v1/auth/device/start` and shows an 8-character code such as
+   `KJ4M-T7QX` plus a QR code for `/?link_code=KJ4M-T7QX`. Only a BLAKE3 hash of the secret
+   device code is stored.
+2. Someone signed in opens Settings → General → Link a TV or device (or scans the QR code),
+   checks the code with `GET /api/v1/auth/device/lookup` and approves or denies it with
+   `POST /api/v1/auth/device/approve`. They can pin the TV to one of their profiles, such as a
+   Kids profile, so the TV session gets that profile's limits.
+3. The TV polls `POST /api/v1/auth/device/token` every 2 seconds and gets `pending`,
+   `slow_down`, `denied`, `expired` or, once, `approved` with its tokens.
+
+Codes expire after 10 minutes and work once. Each IP can start 15 codes a minute; polling faster
+than every 800 ms answers `slow_down`. Only the approving user's account is signed in on the TV.
+
+## 11. Offline plans
+
+Each signed-in device keeps rules for what it holds offline: the next N unwatched episodes of a
+show, the audiobook in progress, a playlist, the latest N episodes of a podcast, a bookshelf,
+and a storage budget (`/api/v1/offline/devices/{device_id}/rules`). The worker evaluates them:
+`GET /api/v1/offline/plan?device_id=` returns the files to hold in rule order, cut to the
+budget and to what both the device's profile and the asking session may play. The plan carries
+no keys. For an encrypted S3 file, the device opens a playback session for that one file when it
+downloads it. Devices report what they hold with `POST …/report`; Settings shows that and the
+space it uses.
+
+The desktop app has no offline vault for plans to fill. Its vault holds only the encrypted S3
+files it already caches, so offline plans are for phones (background sync on phones is Part B).
+
+## 12. Car browse tree
+
+`GET /api/v1/car/browse?node=` feeds Android Auto and CarPlay. The root lists Recent, Playlists,
+Albums, Audiobooks, Podcasts and Downloads; folders are `album:<id>`, `playlist:<id>` and
+`podcast:<show name>`. It uses the session's libraries and profile limits, so a Kids profile
+never sees an album, playlist track or episode above its rating. Downloads lists what
+`device_id` last reported holding. Picking something in the car hands the queue to the app's
+web player, so the app has to be running.
+
+## 13. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
@@ -253,5 +295,12 @@ tightening a kids profile's rating limit invalidates the URL immediately (`401`)
   scanned, the manifest, ranged CBZ reads, worker pages byte-exact, the saved page; with
   `PRISM_TEST_MINIO_ENDPOINT` set, an encrypted CBR served by the worker and an encrypted CBZ
   handed out as direct S3. `run_phase4_web_e2e.py` reads them in the browser.
+- `crates/prism-worker-lib/tests/device_auth_test.rs` (expiry, rate limit, slow-down, one-time
+  approval by the right user, profile pinning), `offline_test.rs` (every rule kind, kids limits,
+  the budget, reports), `cast_test.rs` (expiry, scope, revocation, sign-out, kids limits) and
+  `car_test.rs` (every branch, ordering, downloads per device, kids limits, 404 and 401).
+- `tests/e2e/run_phase4_acceptance.sh` runs the Phase 3 acceptance, then every Phase 4 check
+  (Rust, Vitest, desktop, Android, iOS, tvOS and `run_phase4_web_e2e.py`), then the cleanup
+  audit.
 - E2E: `run_web_e2e.py` (import activity) and `run_phase3_web_e2e.py` (collections, movies,
   the user page, your own profile, the dashboard with a live stream).
