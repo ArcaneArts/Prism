@@ -25,7 +25,7 @@ One migration per cycle that needs one. Migrations 0001–0010 are never edited.
 | `0011_cast_receiver.sql` | Casting | `worker_config.cast_receiver_app_id`, `cast_links.direct` |
 | (none) | Offline sync | Cycle 4 needed no migration: Wi-Fi only and charging only are settings on the phone, not the worker. |
 | (none) | Performance | Cycle 6 needed no migration: the batched queries use the detail tables' primary keys. |
-| Cycle 9 | Listening | `user_item_prefs` (per user and item: playback speed, skip silence) |
+| `0012_user_item_prefs.sql` | Listening | `user_item_prefs` (per user and item: playback speed, skip silence) |
 
 ---
 
@@ -221,6 +221,16 @@ The web build (minified / gzip):
 - `run_phase5_web_e2e.py` `search_and_trickplay`: `/` shortcut opens search, cross-mode Watch/Read grouping, `ArrowDown` + `Enter` opens `Comet Trail`, tab scope filtering, and hovering/clicking the trickplay scrub bar displays distinct `#xywh` sprite frames (`160,0,160,90` vs `160,90,160,90`) and seeks the video. Screenshots inspected in light and dark at desktop and phone widths.
 
 ### Cycle 9: Up Next, per-book speed and skip silence
+**Delivered:**
+- Up Next (`packages/player/src/upNext.ts`, `components/UpNextOverlay.tsx`, `VideoPlayerModal.tsx`): when an episode ends (or enters a `credits` marker), resolves the next episode in the season (or episode 1 of the next season via `findNextEpisode`) and floats a 10-second countdown card with artwork, `SxxExx · title`, `Play now` and `Cancel`. Works for both HTML5 and mpv playback and stays out of Watch Party and Cast sessions.
+- Per-book speed and skip silence (`0012_user_item_prefs.sql`, `GET / PUT /api/v1/items/{id}/prefs`, `UserItemPrefsDto`, `@prism/api-client` regenerated): stores `playback_rate` (validated `0.5–3.0`, falling back to `audiobook_details.default_playback_rate`) and `skip_silence` per user and item, enforcing library access and kids-profile limits on the server.
+- Skip silence engine (`packages/player/src/skipSilence.ts`, `lib/normalizer.ts`, `features/listen/player/usePlayerEngine.ts`, `PlaybackSettings.tsx`): taps an `AnalyserNode` onto `AudioNormalizer`'s shared `AudioContext`, computes RMS dBFS (`computeRmsDb`), and smoothly accelerates playback across sustained pauses (`SilenceSkipper` with hysteresis) without interrupting speech. Spoken-word items (`audiobook`, `podcast_episode`) load and persist their own speed and `Skip silence` toggle independently of music tracks and other books.
+
+**Verification:**
+- `crates/prism-worker-lib/tests/user_item_prefs_test.rs` (real Postgres): defaults, independent per-book persistence, partial updates preserving the other field, out-of-range speed rejection (`400`), per-user isolation, and Kids profile enforcement (`403`).
+- Vitest (`packages/player`): `upNext.test.ts` (within-season ordering, cross-season rollover, series finale) and `skipSilence.test.ts` (RMS dB math, sustained-silence boost, hysteresis return on speech, reset on disable).
+- `cargo clippy -p prism-protocol -p prism-db -p prism-worker-lib --tests -- -D warnings`, `pnpm typecheck`, `pnpm --filter @prism/player test`, `pnpm --filter @prism/web build`, `cargo build -p prism-worker`.
+- `run_phase5_web_e2e.py` `up_next_and_audiobook_prefs`: credits marker on `Starbound S01E01` triggers the Up Next countdown for `Orbit` and `Play now` transitions directly into `S01E02`; two audiobooks (`Dune` at `1.75x` + Skip silence ON, `Neuromancer` at `1.25x` + Skip silence OFF) persist and restore independently across switches. Screenshots inspected in light and dark at desktop and phone widths.
 
 ### Cycle 10: Acceptance, docs and screenshots
 `tests/e2e/run_phase5_acceptance.sh` and `tests/e2e/run_phase5_web_e2e.py`.
@@ -244,5 +254,5 @@ The web build (minified / gzip):
 - [x] **Cycle 6:** performance fixes with before/after numbers.
 - [x] **Cycle 7:** UX fixes from the audit.
 - [x] **Cycle 8:** search and seek-bar previews.
-- [ ] **Cycle 9:** Up Next, per-book speed and skip silence.
+- [x] **Cycle 9:** Up Next, per-book speed and skip silence.
 - [ ] **Cycle 10:** `run_phase5_acceptance.sh` green, docs and screenshots.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
 import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
@@ -7,13 +7,14 @@ import {
   MPV_CAPABILITIES,
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
+  findNextEpisode,
   startMpvEngine,
   type PlayerEngine,
 } from "@prism/player";
 import { Badge, Button, Select, Sheet } from "@prism/ui";
 import { forgetAudioResume, useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
-import { useItemDetail } from "../lib/queries";
+import { useItemChildren, useItemDetail } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
@@ -22,6 +23,7 @@ import { CastActiveBar, CastButtons, useCasting } from "../features/cast";
 import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
+import { UpNextOverlay } from "./UpNextOverlay";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -29,6 +31,7 @@ interface VideoPlayerModalProps {
   startPositionMs?: number;
   /** Open the player already inside this Watch Party room (joined via invite code). */
   party?: WatchPartyRoomDto | null;
+  onPlayNext?: (next: { id: string; title: string; startPositionMs?: number }) => void;
   onClose: () => void;
 }
 
@@ -37,6 +40,7 @@ export function VideoPlayerModal({
   title,
   startPositionMs = 0,
   party = null,
+  onPlayNext,
   onClose,
 }: VideoPlayerModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -63,6 +67,30 @@ export function VideoPlayerModal({
     detailQuery.data?.trickplay_vtt_artifact_id,
     detailQuery.data?.trickplay_sprite_artifact_id,
   );
+  // Up Next episode resolution (same season, then episode 1 of the next season).
+  const isEpisode = detailQuery.data?.summary.item_kind === "episode";
+  const seasonId = isEpisode ? (detailQuery.data?.summary.parent_id ?? null) : null;
+  const seasonEpisodes = useItemChildren(seasonId).data ?? [];
+  const seasonDetail = useItemDetail(seasonId).data;
+  const showId = seasonDetail?.summary.parent_id ?? null;
+  const showSeasons = useItemChildren(showId).data ?? [];
+  const nextSeasonId = useMemo(() => {
+    if (!seasonId || showSeasons.length < 2) return null;
+    const sorted = [...showSeasons].sort((a, b) => (a.season_number ?? 0) - (b.season_number ?? 0));
+    const idx = sorted.findIndex((s) => s.id === seasonId);
+    return idx >= 0 ? (sorted[idx + 1]?.id ?? null) : null;
+  }, [seasonId, showSeasons]);
+  const nextSeasonEpisodes = useItemChildren(nextSeasonId).data ?? [];
+  const nextEpisode = useMemo(
+    () => (isEpisode ? findNextEpisode(itemId, seasonEpisodes, nextSeasonEpisodes) : null),
+    [isEpisode, itemId, seasonEpisodes, nextSeasonEpisodes],
+  );
+  const [upNextActive, setUpNextActive] = useState(false);
+  const [upNextDismissed, setUpNextDismissed] = useState(false);
+  useEffect(() => {
+    setUpNextActive(false);
+    setUpNextDismissed(false);
+  }, [itemId]);
   // Desktop only: libmpv plays HEVC / MKV / AV1 as they are. A failed load shows its error and
   // the effect below renegotiates for HTML5.
   const enginePref = usePlayerEnginePref();
@@ -297,6 +325,41 @@ export function VideoPlayerModal({
     return () => document.documentElement.classList.remove("prism-native-video");
   }, [mpvEngine]);
 
+  // Show the Up Next countdown when an episode ends or reaches its credits marker.
+  const creditsStartMs = session?.markers?.find((m) => m.marker_type === "credits")?.start_ms ?? null;
+  useEffect(() => {
+    if (!nextEpisode || !onPlayNext || partyRoom || casting.castState.active) return;
+    if (mpvEngine) {
+      return mpvEngine.subscribe((evt) => {
+        if (evt.kind === "eof") setUpNextActive(true);
+        if (evt.kind === "position" && creditsStartMs !== null && evt.positionMs >= creditsStartMs) {
+          setUpNextActive(true);
+        }
+      });
+    }
+    if (!videoEl) return;
+    const onEnded = () => setUpNextActive(true);
+    const onTime = () => {
+      if (creditsStartMs !== null && videoEl.currentTime * 1000 >= creditsStartMs) {
+        setUpNextActive(true);
+      }
+    };
+    videoEl.addEventListener("ended", onEnded);
+    videoEl.addEventListener("timeupdate", onTime);
+    return () => {
+      videoEl.removeEventListener("ended", onEnded);
+      videoEl.removeEventListener("timeupdate", onTime);
+    };
+  }, [nextEpisode, onPlayNext, partyRoom, casting.castState.active, mpvEngine, videoEl, creditsStartMs]);
+
+  const showUpNext = Boolean(
+    nextEpisode && onPlayNext && upNextActive && !upNextDismissed && !partyRoom && !casting.castState.active,
+  );
+  const handlePlayNext = useCallback(() => {
+    if (!nextEpisode || !onPlayNext) return;
+    onPlayNext({ id: nextEpisode.id, title: nextEpisode.title, startPositionMs: 0 });
+  }, [nextEpisode, onPlayNext]);
+
   return (
     <Sheet
       tone={mpvEngine ? "clear" : "black"}
@@ -441,9 +504,16 @@ export function VideoPlayerModal({
           <SkipMarkerOverlay
             video={videoEl}
             markers={session?.markers ?? []}
-            disabled={Boolean(partyRoom)}
+            disabled={Boolean(partyRoom) || showUpNext}
             autoSkipIntro={prefs?.auto_skip_intro ?? false}
             autoSkipCredits={prefs?.auto_skip_credits ?? false}
+          />
+        )}
+        {!error && showUpNext && nextEpisode && (
+          <UpNextOverlay
+            nextEpisode={nextEpisode}
+            onPlayNow={handlePlayNext}
+            onCancel={() => setUpNextDismissed(true)}
           />
         )}
       </div>

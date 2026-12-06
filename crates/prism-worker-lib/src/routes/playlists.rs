@@ -20,6 +20,7 @@ use prism_protocol::{
     PlaylistCollaboratorDto, PlaylistDetailResponse, PlaylistDto, PlaylistEntryDto, PlaylistKind,
     PlaylistVisibility, ReorderPlaylistRequest, ServerEvent, SetCollaboratorRequest,
     SetItemRatingRequest, SmartPlaylistPreviewRequest, TopEntryDto, UpdatePlaylistRequest,
+    UpdateUserItemPrefsRequest, UserItemPrefsDto,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -860,6 +861,68 @@ pub async fn set_playback_preferences(
     }});
     let prefs = users_repo::merge_user_preferences(state.db.pool(), auth.user.id, &patch).await?;
     Ok(Json(prefs_from_json(&prefs)))
+}
+
+async fn ensure_item_visible_for_prefs(
+    state: &WorkerState,
+    auth: &AuthUser,
+    item_id: Uuid,
+) -> Result<(), PrismError> {
+    let row = catalog_repo::get_media_item(state.db.pool(), item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, row.library_id, false).await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()));
+    }
+    let restrictions = auth.restrictions(state).await?;
+    if !profiles_repo::item_allowed(state.db.pool(), item_id, &restrictions).await? {
+        return Err(PrismError::Forbidden(
+            "this item is restricted for the active profile".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn get_user_item_prefs(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<UserItemPrefsDto>> {
+    ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
+    let row = users_repo::get_user_item_prefs(state.db.pool(), auth.user.id, item_id).await?;
+    Ok(Json(UserItemPrefsDto {
+        playback_rate: row.playback_rate,
+        skip_silence: row.skip_silence,
+    }))
+}
+
+pub async fn set_user_item_prefs(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+    Json(req): Json<UpdateUserItemPrefsRequest>,
+) -> AppResult<Json<UserItemPrefsDto>> {
+    ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
+    if let Some(rate) = req.playback_rate {
+        if !rate.is_finite() || !(0.5..=3.0).contains(&rate) {
+            return Err(
+                PrismError::BadRequest("playback_rate must be between 0.5 and 3.0".into()).into(),
+            );
+        }
+    }
+    let row = users_repo::upsert_user_item_prefs(
+        state.db.pool(),
+        auth.user.id,
+        item_id,
+        req.playback_rate,
+        req.skip_silence,
+    )
+    .await?;
+    Ok(Json(UserItemPrefsDto {
+        playback_rate: row.playback_rate,
+        skip_silence: row.skip_silence,
+    }))
 }
 
 /// Admin: enqueue R128 analysis for every track without ReplayGain tags or a measurement.

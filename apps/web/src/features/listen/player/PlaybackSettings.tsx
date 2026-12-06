@@ -1,4 +1,4 @@
-import { Moon } from "lucide-react";
+import { AudioWaveform, Moon } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { PlaybackPreferencesDto } from "@prism/api-client";
 import { Button, Select } from "@prism/ui";
@@ -12,12 +12,22 @@ const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 const DEFAULT_PREFS: PlaybackPreferencesDto = { auto_skip_intro: false, auto_skip_credits: false, normalization: "track" };
 
 /**
- * Loudness normalization, speed and sleep timer for the now-playing sheet. A fragment, so the
- * controls share the sheet's row with the Cast buttons instead of wrapping as one block.
+ * Loudness normalization, speed (persisted per audiobook/podcast), skip silence and sleep timer
+ * for the now-playing sheet. A fragment, so the controls share the sheet's row with the Cast
+ * buttons instead of wrapping as one block.
  */
 export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
-  const { playbackRate, setPlaybackRate, sleepTimerEndAt, setSleepTimerMinutes, sleepEndOfChapter, setSleepEndOfChapter, chapters } =
-    useAudioStore();
+  const {
+    playbackRate,
+    setPlaybackRate,
+    skipSilence,
+    setSkipSilence,
+    sleepTimerEndAt,
+    setSleepTimerMinutes,
+    sleepEndOfChapter,
+    setSleepEndOfChapter,
+    chapters,
+  } = useAudioStore();
   const qc = useQueryClient();
   const savePrefs = useAppMutation({
     mutationFn: (normalization: string) =>
@@ -26,7 +36,14 @@ export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
       qc.setQueryData(queryKeys.playbackPreferences(), saved);
     },
   });
-  const { loudness, gainDb } = engine;
+  const saveItemPrefs = useAppMutation({
+    mutationFn: (patch: { itemId: string; playback_rate: number | null; skip_silence: boolean | null }) =>
+      prismClient.setItemPrefs(patch.itemId, {
+        playback_rate: patch.playback_rate,
+        skip_silence: patch.skip_silence,
+      }),
+  });
+  const { loudness, gainDb, currentItem, isSpokenWord, skippingSilence } = engine;
 
   return (
     <>
@@ -49,7 +66,13 @@ export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
         quiet
         aria-label="Playback speed"
         value={playbackRate}
-        onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
+        onChange={(e) => {
+          const next = parseFloat(e.target.value);
+          setPlaybackRate(next);
+          if (isSpokenWord && currentItem) {
+            saveItemPrefs.mutate({ itemId: currentItem.id, playback_rate: next, skip_silence: null });
+          }
+        }}
         className="w-auto"
         data-testid="audio-speed-select"
       >
@@ -59,6 +82,25 @@ export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
           </option>
         ))}
       </Select>
+      {isSpokenWord && (
+        <Button
+          size="sm"
+          variant={skipSilence ? "default" : "outline"}
+          aria-pressed={skipSilence}
+          data-skipping={skippingSilence ? "true" : "false"}
+          onClick={() => {
+            const next = !skipSilence;
+            setSkipSilence(next);
+            if (currentItem) {
+              saveItemPrefs.mutate({ itemId: currentItem.id, playback_rate: null, skip_silence: next });
+            }
+          }}
+          data-testid="skip-silence-btn"
+        >
+          <AudioWaveform className="h-3.5 w-3.5" />
+          Skip silence
+        </Button>
+      )}
       <Button
         size="sm"
         variant={sleepTimerEndAt ? "default" : "outline"}

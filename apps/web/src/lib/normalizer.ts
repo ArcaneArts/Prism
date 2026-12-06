@@ -1,7 +1,8 @@
-import { dbToLinear } from "@prism/player";
+import { computeRmsDb, dbToLinear } from "@prism/player";
 
 /**
- * Applies ReplayGain / R128 normalization to the persistent `<audio>` element.
+ * Applies ReplayGain / R128 normalization to the persistent `<audio>` element, and exposes a
+ * lightweight `AnalyserNode` tap on the same `AudioContext` for spoken-word skip-silence.
  *
  * On the web (media is same-origin, a decrypted `blob:`, or a CORS-enabled worker/S3 URL) the
  * element is routed through a Web Audio `GainNode`, so quiet tracks can be boosted as well as
@@ -12,6 +13,8 @@ import { dbToLinear } from "@prism/player";
 export class AudioNormalizer {
   private ctx: AudioContext | null = null;
   private gain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private sampleBuf: Float32Array<ArrayBuffer> | null = null;
 
   constructor(private readonly el: HTMLAudioElement) {}
 
@@ -26,6 +29,8 @@ export class AudioNormalizer {
     void this.ctx?.close();
     this.ctx = null;
     this.gain = null;
+    this.analyser = null;
+    this.sampleBuf = null;
   }
 
   static canUseWebAudio(): boolean {
@@ -47,7 +52,10 @@ export class AudioNormalizer {
         this.ctx = new AudioContext();
         const source = this.ctx.createMediaElementSource(this.el);
         this.gain = this.ctx.createGain();
-        source.connect(this.gain).connect(this.ctx.destination);
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 1024;
+        this.sampleBuf = new Float32Array(this.analyser.fftSize);
+        source.connect(this.gain).connect(this.analyser).connect(this.ctx.destination);
       }
       this.gain!.gain.value = dbToLinear(gainDb);
       this.el.volume = 1;
@@ -59,6 +67,13 @@ export class AudioNormalizer {
     this.el.dataset.normalizationGainDb = String(gainDb);
     this.el.dataset.normalizationPath = path;
     this.el.dataset.normalizationLinear = String(this.gain?.gain.value ?? this.el.volume);
+  }
+
+  /** Reads the live RMS loudness in dBFS from the shared Web Audio analyser (`null` when unavailable). */
+  readRmsDb(): number | null {
+    if (!this.analyser || !this.sampleBuf || this.ctx?.state !== "running") return null;
+    this.analyser.getFloatTimeDomainData(this.sampleBuf);
+    return computeRmsDb(this.sampleBuf);
   }
 
   /** Autoplay policy: an AudioContext starts suspended until a user gesture / playback. */

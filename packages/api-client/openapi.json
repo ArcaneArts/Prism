@@ -6582,6 +6582,24 @@
           }
         }
       },
+      "UpdateUserItemPrefsRequest": {
+        "type": "object",
+        "properties": {
+          "playback_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "skip_silence": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdateUserRequest": {
         "type": "object",
         "properties": {
@@ -7025,6 +7043,25 @@
                 "description": "What the user is playing right now, from recent progress heartbeats (admin user lists only)."
               }
             ]
+          }
+        }
+      },
+      "UserItemPrefsDto": {
+        "type": "object",
+        "description": "Per-user, per-item playback overrides (e.g. audiobook speed and skip silence).",
+        "required": [
+          "skip_silence"
+        ],
+        "properties": {
+          "playback_rate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "skip_silence": {
+            "type": "boolean"
           }
         }
       },

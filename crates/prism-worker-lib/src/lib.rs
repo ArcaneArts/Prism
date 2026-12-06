@@ -246,6 +246,11 @@ pub fn build_router(state: WorkerState) -> Router {
                 .put(routes::playlists::set_playback_preferences),
         )
         .route(
+            "/api/v1/items/{id}/prefs",
+            get(routes::playlists::get_user_item_prefs)
+                .put(routes::playlists::set_user_item_prefs),
+        )
+        .route(
             "/api/v1/admin/loudness/analyze",
             post(routes::playlists::analyze_missing_loudness),
         )

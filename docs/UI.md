@@ -189,7 +189,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   **Recent playlists** shelf at the top of Music (played or changed most recently; playing a
   playlist moves it to the front). Audiobooks and podcasts keep their continue-listening rail.
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
-  and episodes resume from their saved position.
+  and episodes resume from their saved position, and remember their own playback speed and
+  `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
 - The audio queue and position are saved in `localStorage` while audio is current. Opening the app
   again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
 
@@ -270,6 +271,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - When an item has trickplay sprites (`trickplay_vtt_artifact_id`), both the HTML5 player
   (`TrickplayScrubBar`) and `MpvStage` display cropped `160×90` sprite frames and timestamps above
   the timeline while hovering or scrubbing.
+- When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`
+  floats a 10-second countdown card for the next episode in the season (or episode 1 of the next
+  season) with `Play now` and `Cancel`.
 
 ### Car (Android Auto and CarPlay)
 

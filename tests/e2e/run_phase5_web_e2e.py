@@ -34,6 +34,9 @@ screenshots for review.
   * search_and_trickplay: `/` opens global search across Watch, Listen and Read with keyboard
     navigation (`ArrowDown`, `Enter`) and tab scopes; playing the local movie shows trickplay
     WebVTT sprite thumbnails on seek-bar hover and seeks on click.
+  * up_next_and_audiobook_prefs: playing S01E01 shows the Up Next countdown overlay on credits/end
+    with Cancel and Play now transitioning to S01E02; two audiobooks store independent playback
+    speed and skip-silence preferences persisted on the worker.
   * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
@@ -104,6 +107,29 @@ def make_media(media_dir: Path, upload_dir: Path):
         "WEBVTT\n\n00:00.500 --> 00:04.000\nLa comète est en avance.\n")
     # A long title, for the two-line card captions on phones.
     make_epub(media_dir / "Books" / f"{LONG_BOOK}.epub", LONG_BOOK, None, [("One", "The lamp is lit.")])
+    # Two TV episodes for Up Next countdown verification (with NFO sidecars so offline identification is immediate).
+    show_root = media_dir / "TV" / "Starbound (2024) {tmdb-77709}"
+    show_dir = show_root / "Season 01"
+    show_dir.mkdir(parents=True, exist_ok=True)
+    (show_root / "tvshow.nfo").write_text("<tvshow><title>Starbound</title><tmdbid>77709</tmdbid></tvshow>")
+    webm(show_dir / "Starbound - S01E01 - Pilot.webm", 4, 380)
+    (show_dir / "Starbound - S01E01 - Pilot.nfo").write_text(
+        "<episodedetails><title>Pilot</title><season>1</season><episode>1</episode><tmdbid>77709</tmdbid></episodedetails>")
+    webm(show_dir / "Starbound - S01E02 - Orbit.webm", 4, 460)
+    (show_dir / "Starbound - S01E02 - Orbit.nfo").write_text(
+        "<episodedetails><title>Orbit</title><season>1</season><episode>2</episode><tmdbid>77709</tmdbid></episodedetails>")
+    # Two audiobooks for per-book playback speed and skip-silence persistence.
+    for author, book_title, freq in [("Frank Herbert", "Dune", 320), ("William Gibson", "Neuromancer", 480)]:
+        ab_dir = media_dir / "Audiobooks" / author / book_title
+        ab_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"sine=frequency={freq}:duration=8",
+            "-c:a", "libmp3lame", "-b:a", "64k",
+            "-metadata", f"title={book_title}", "-metadata", f"artist={author}",
+            "-metadata", f"album={book_title}", "-metadata", "genre=Audiobook",
+            str(ab_dir / f"01 - {book_title}.mp3"),
+        ], check=True)
     upload = upload_dir / f"{ENC_TITLE} (2024) {{tmdb-77704}}.webm"
     webm(upload, 20, 440)
 
@@ -1058,6 +1084,122 @@ def section_search_and_trickplay(ctx):
     print(f"[ok] Trickplay seek-bar previews: early={xywh_early}, late={xywh_late}, click sought to {cur['t']:.1f}s/{cur['d']:.1f}s")
 
 
+def section_up_next_and_audiobook_prefs(ctx):
+    """Up Next episode countdown + per-book speed and skip-silence persistence."""
+    print("=== up_next_and_audiobook_prefs ===")
+    api = ctx["api"]
+    page = ctx["admin_page"]
+    page.set_viewport_size({"width": 1400, "height": 900})
+
+    # Wait for the 2-episode TV show and both audiobooks to finish scanning.
+    show = wait_until(
+        lambda: next((s for s in api("GET", "/api/v1/watch/home")["recent_series"] if s["title"] == "Starbound"), None),
+        60,
+        "Starbound series",
+    )
+    seasons = wait_until(lambda: api("GET", f"/api/v1/items/{show['id']}/children"), 30, "Starbound seasons")
+    episodes = wait_until(
+        lambda: (eps := api("GET", f"/api/v1/items/{seasons[0]['id']}/children")) if len(api("GET", f"/api/v1/items/{seasons[0]['id']}/children")) >= 2 else None,
+        30,
+        "Starbound S01 episodes",
+    )
+    episodes = sorted(episodes, key=lambda e: e.get("episode_number") or 0)
+    ep1, ep2 = episodes[0], episodes[1]
+
+    # Put a credits marker on S01E01 at 1.5s so seeking into credits triggers Up Next deterministically.
+    api("PUT", f"/api/v1/items/{ep1['id']}/markers/credits", {
+        "marker_type": "credits", "start_ms": 1500, "end_ms": 4000,
+    })
+
+    # Open Starbound show detail -> play S01E01 -> seek to credits -> verify Up Next overlay.
+    go(page, "watch", "shows")
+    page.get_by_test_id(f"media-card-{show['title']}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    page.get_by_test_id("play-episode-S01E01").click()
+    page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    page.wait_for_function(
+        "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && Number.isFinite(v.duration) && v.duration > 0; }",
+        timeout=15_000,
+    )
+    page.get_by_test_id("prism-video-element").evaluate("v => { v.pause(); v.currentTime = 2.0; v.dispatchEvent(new Event('timeupdate')); }")
+
+    overlay = page.get_by_test_id("up-next-overlay")
+    overlay.wait_for(timeout=8000)
+    assert ep2["title"] in page.get_by_test_id("up-next-title").inner_text()
+    assert "playing in" in (page.get_by_test_id("up-next-countdown").text_content() or "").lower()
+    if os.environ.get("PRISM_P5_SHOTS"):
+        page.emulate_media(color_scheme="dark")
+        page.wait_for_timeout(200)
+        page.screenshot(path=str(Path(os.environ["PRISM_P5_SHOTS"]) / "p5-desktop-up-next-dark.png"))
+
+    # Play now transitions straight into S01E02.
+    page.get_by_test_id("up-next-play-now").click()
+    page.wait_for_function(
+        f"() => document.querySelector('[data-testid=\"video-player-modal\"] h2')?.textContent?.trim() === {json.dumps(ep2['title'])}",
+        timeout=10_000,
+    )
+    page.get_by_test_id("close-player-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
+    print(f"[ok] Up Next: credits marker showed countdown for {ep2['title']!r} and Play now transitioned seamlessly")
+
+    # ---- Per-book playback speed and skip silence ----
+    audiobooks = wait_until(
+        lambda: (abs_list := api("GET", "/api/v1/listen/items?kind=audiobook")) if len(api("GET", "/api/v1/listen/items?kind=audiobook")) >= 2 else None,
+        60,
+        "two scanned audiobooks",
+    )
+    dune = next(a for a in audiobooks if "Dune" in a["title"])
+    neuro = next(a for a in audiobooks if "Neuromancer" in a["title"])
+
+    go(page, "listen")
+    page.get_by_test_id("browse-tile-audiobooks").click()
+    page.get_by_test_id(f"audio-card-{dune['title']}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("play-audiobook-btn").wait_for(timeout=10_000)
+    page.get_by_test_id("play-audiobook-btn").click()
+    page.get_by_test_id("mini-player").wait_for(timeout=10_000)
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-sheet").wait_for(timeout=5000)
+
+    # Set Dune to 1.75x and turn Skip silence on.
+    page.get_by_test_id("audio-speed-select").select_option("1.75")
+    skip_btn = page.get_by_test_id("skip-silence-btn")
+    skip_btn.wait_for(timeout=5000)
+    skip_btn.click()
+    wait_until(lambda: skip_btn.get_attribute("aria-pressed") == "true", 5, "skip-silence pressed")
+    wait_until(
+        lambda: api("GET", f"/api/v1/items/{dune['id']}/prefs") == {"playback_rate": 1.75, "skip_silence": True},
+        10,
+        "Dune prefs persisted on worker",
+    )
+    shot(ctx, page, "audiobook-prefs")
+
+    # Switch to Neuromancer: starts with default 1x and skip silence off; save 1.25x.
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("detail-back").click()
+    page.get_by_test_id(f"audio-card-{neuro['title']}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("play-audiobook-btn").click()
+    page.get_by_test_id("mini-player-expand").click()
+    wait_until(lambda: page.get_by_test_id("audio-speed-select").input_value() == "1", 10, "Neuromancer default 1x")
+    assert page.get_by_test_id("skip-silence-btn").get_attribute("aria-pressed") == "false"
+    page.get_by_test_id("audio-speed-select").select_option("1.25")
+    wait_until(
+        lambda: api("GET", f"/api/v1/items/{neuro['id']}/prefs").get("playback_rate") == 1.25,
+        10,
+        "Neuromancer 1.25x persisted",
+    )
+
+    # Switch back to Dune: automatically restores 1.75x and skip silence ON!
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("detail-back").click()
+    page.get_by_test_id(f"audio-card-{dune['title']}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("play-audiobook-btn").click()
+    page.get_by_test_id("mini-player-expand").click()
+    wait_until(lambda: page.get_by_test_id("audio-speed-select").input_value() == "1.75", 10, "Dune restored 1.75x")
+    wait_until(lambda: page.get_by_test_id("skip-silence-btn").get_attribute("aria-pressed") == "true", 10, "Dune restored skip silence")
+    page.get_by_test_id("mini-player-expand").click()
+    print("[ok] Per-book prefs: Dune restored 1.75x + skip silence ON while Neuromancer kept 1.25x + skip silence OFF")
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
@@ -1065,6 +1207,7 @@ SECTIONS = [
     ("mpv_sidecars", section_mpv_sidecars),
     ("ux_fixes", section_ux_fixes),
     ("search_and_trickplay", section_search_and_trickplay),
+    ("up_next_and_audiobook_prefs", section_up_next_and_audiobook_prefs),
 ]
 
 

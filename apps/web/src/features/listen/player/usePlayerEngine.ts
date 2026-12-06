@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
 import type { LoudnessDto } from "@prism/api-client";
 import {
+  SilenceSkipper,
   cacheFileDecryptionKey,
   fetchAndDecryptDirectS3ToBlobUrl,
   findActiveChapter,
@@ -76,6 +77,7 @@ export function usePlayerEngine() {
     positionMs,
     durationMs,
     playbackRate,
+    skipSilence,
     sleepEndOfChapter,
     chapters,
     activeChapterFileId,
@@ -91,10 +93,13 @@ export function usePlayerEngine() {
   } = useAudioStore();
 
   const currentItem = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
+  const isSpokenWord = Boolean(currentItem && SPOKEN_WORD_KINDS.has(currentItem.itemKind));
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
   const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [skippingSilence, setSkippingSilence] = useState(false);
   const normalizerRef = useRef<AudioNormalizer | null>(null);
+  const skipperRef = useRef<SilenceSkipper>(new SilenceSkipper());
   // The file the current session plays (an audiobook part even before one was picked).
   const sessionFileIdRef = useRef<string | null>(null);
   const [sessionFileId, setSessionFileId] = useState<string | null>(null);
@@ -120,12 +125,18 @@ export function usePlayerEngine() {
       setDeliveryLabel("");
       try {
         setLoudness(null);
-        const [detail, itemLoudness] = await Promise.all([
+        const spoken = SPOKEN_WORD_KINDS.has(currentItem.itemKind);
+        const [detail, itemLoudness, itemPrefs] = await Promise.all([
           prismClient.getItemDetail(currentItem.id),
           prismClient.getItemLoudness(currentItem.id).catch(() => null),
+          spoken ? prismClient.getItemPrefs(currentItem.id).catch(() => null) : Promise.resolve(null),
         ]);
         if (cancelled) return;
         setLoudness(itemLoudness);
+        if (spoken && itemPrefs) {
+          useAudioStore.getState().setPlaybackRate(itemPrefs.playback_rate ?? 1.0);
+          useAudioStore.getState().setSkipSilence(itemPrefs.skip_silence);
+        }
         const chs = detail.chapters ?? [];
         const lrc = detail.track_meta?.lyrics_lrc ?? null;
         setItemMetadata(chs, lrc);
@@ -236,11 +247,47 @@ export function usePlayerEngine() {
     publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
   }, [isPlaying, currentItem]);
 
-  // Sync playbackRate with <audio> element
+  // Sync playbackRate with <audio> element (and reset skipper when base rate changes)
   useEffect(() => {
     const audio = audioRef.current;
-    if (audio) audio.playbackRate = playbackRate;
+    if (audio && !skipperRef.current.isSkipping) {
+      audio.playbackRate = playbackRate;
+    }
   }, [playbackRate]);
+
+  // Spoken-word skip silence: polls RMS dB from AudioNormalizer's shared AnalyserNode and
+  // accelerates playback across sustained pauses without clicks or stutter.
+  useEffect(() => {
+    const audio = audioRef.current;
+    const skipper = skipperRef.current;
+    if (!audio || !isPlaying || !skipSilence || !isSpokenWord) {
+      skipper.reset();
+      setSkippingSilence(false);
+      if (audio) {
+        audio.playbackRate = playbackRate;
+        audio.dataset.skipSilenceActive = "false";
+      }
+      return;
+    }
+    const tickMs = 60;
+    const id = window.setInterval(() => {
+      const rmsDb = normalizerRef.current?.readRmsDb();
+      if (rmsDb === null || rmsDb === undefined) return;
+      const effectiveRate = skipper.step(rmsDb, tickMs, playbackRate, true);
+      if (Math.abs(audio.playbackRate - effectiveRate) > 0.02) {
+        audio.playbackRate = effectiveRate;
+      }
+      audio.dataset.skipSilenceActive = skipper.isSkipping ? "true" : "false";
+      setSkippingSilence((prev) => (prev === skipper.isSkipping ? prev : skipper.isSkipping));
+    }, tickMs);
+    return () => {
+      window.clearInterval(id);
+      skipper.reset();
+      setSkippingSilence(false);
+      audio.playbackRate = playbackRate;
+      audio.dataset.skipSilenceActive = "false";
+    };
+  }, [isPlaying, skipSilence, isSpokenWord, playbackRate]);
 
   // Apply explicit seek requests, including jumps across multi-file audiobook chapters
   useEffect(() => {
@@ -329,6 +376,8 @@ export function usePlayerEngine() {
     airplay,
     audioProps,
     currentItem,
+    isSpokenWord,
+    skippingSilence,
     sessionFileId,
     activeChapter,
     deliveryLabel,

@@ -144,6 +144,8 @@ use crate::watch_party::*;
         ProfileListResponse,
         EffectiveRestrictionsDto,
         PlaybackPreferencesDto,
+        UserItemPrefsDto,
+        UpdateUserItemPrefsRequest,
         // Phase 3: playlists, smart playlists, ratings, history & loudness
         prism_core::smart::SmartField,
         prism_core::smart::SmartOperator,
@@ -272,6 +274,7 @@ mod tests {
             "CastConfigResponse",
             "CarBrowseResponse",
             "ComicManifestResponse",
+            "UserItemPrefsDto",
         ] {
             assert!(json.contains(name), "missing schema {name}");
         }

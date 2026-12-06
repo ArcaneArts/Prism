@@ -16,6 +16,7 @@ interface AudioPlayerState {
   positionMs: number;
   durationMs: number;
   playbackRate: number;
+  skipSilence: boolean;
   shuffle: boolean;
   repeat: RepeatMode;
   sleepTimerEndAt: number | null;
@@ -41,6 +42,7 @@ interface AudioPlayerState {
   requestSeekMs: (ms: number) => void;
   clearSeekRequest: () => void;
   setPlaybackRate: (rate: number) => void;
+  setSkipSilence: (enabled: boolean) => void;
   toggleShuffle: () => void;
   cycleRepeat: () => void;
   setSleepTimerMinutes: (minutes: number | null) => void;
@@ -70,6 +72,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   positionMs: 0,
   durationMs: 0,
   playbackRate: 1.0,
+  skipSilence: false,
   shuffle: false,
   repeat: "off",
   sleepTimerEndAt: null,
@@ -92,6 +95,8 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       isPlaying: true,
       positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
+      playbackRate: 1.0,
+      skipSilence: false,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
@@ -150,6 +155,8 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       isPlaying: true,
       positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
+      playbackRate: 1.0,
+      skipSilence: false,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
@@ -176,6 +183,8 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       isPlaying: true,
       positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
+      playbackRate: 1.0,
+      skipSilence: false,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
@@ -192,6 +201,8 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       isPlaying: true,
       positionMs: startOf(item),
       durationMs: item?.durationMs ?? 0,
+      playbackRate: 1.0,
+      skipSilence: false,
       chapters: [],
       lyricsLrc: null,
       activeChapterFileId: null,
@@ -217,6 +228,10 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
 
   setPlaybackRate(rate) {
     set({ playbackRate: clampPlaybackRate(rate) });
+  },
+
+  setSkipSilence(skipSilence) {
+    set({ skipSilence });
   },
 
   toggleShuffle() {
@@ -268,6 +283,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       resumeAtMs: null,
       sleepTimerEndAt: null,
       sleepEndOfChapter: false,
+      skipSilence: false,
     });
   },
 }));

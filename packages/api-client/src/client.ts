@@ -111,6 +111,8 @@ export type PlayHistoryEntryDto = Schemas["PlayHistoryEntryDto"];
 export type ListeningStatsResponse = Schemas["ListeningStatsResponse"];
 export type LoudnessDto = Schemas["LoudnessDto"];
 export type PlaybackPreferencesDto = Schemas["PlaybackPreferencesDto"];
+export type UserItemPrefsDto = Schemas["UserItemPrefsDto"];
+export type UpdateUserItemPrefsRequest = Schemas["UpdateUserItemPrefsRequest"];
 export type CreateWatchPartyRequest = Schemas["CreateWatchPartyRequest"];
 export type ProfileDto = Schemas["ProfileDto"];
 export type UpsertProfileRequest = Schemas["UpsertProfileRequest"];
@@ -978,6 +980,12 @@ export class PrismClient {
   }
   setPlaybackPreferences(req: PlaybackPreferencesDto): Promise<PlaybackPreferencesDto> {
     return this.request("PUT", "/api/v1/me/preferences/playback", req);
+  }
+  getItemPrefs(itemId: string): Promise<UserItemPrefsDto> {
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/prefs`);
+  }
+  setItemPrefs(itemId: string, req: UpdateUserItemPrefsRequest): Promise<UserItemPrefsDto> {
+    return this.request("PUT", `/api/v1/items/${encodeURIComponent(itemId)}/prefs`, req);
   }
   analyzeMissingLoudness(): Promise<{ enqueued: number }> {
     return this.request("POST", "/api/v1/admin/loudness/analyze");

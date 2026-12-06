@@ -1868,6 +1868,11 @@ export interface components {
         UpdateSourceRequest: {
             cloud_download_enabled?: boolean | null;
         };
+        UpdateUserItemPrefsRequest: {
+            /** Format: double */
+            playback_rate?: number | null;
+            skip_silence?: boolean | null;
+        };
         UpdateUserRequest: {
             /** @description Absent stays; `null` removes the limit. */
             content_rating_limit?: string | null;
@@ -2000,6 +2005,12 @@ export interface components {
             max_bitrate_bps?: number | null;
             username: string;
             watching?: null | components["schemas"]["UserWatchingDto"];
+        };
+        /** @description Per-user, per-item playback overrides (e.g. audiobook speed and skip silence). */
+        UserItemPrefsDto: {
+            /** Format: double */
+            playback_rate?: number | null;
+            skip_silence: boolean;
         };
         UserLibraryPermissionDto: {
             access_level: components["schemas"]["LibraryAccessLevel"];

@@ -75,6 +75,19 @@ pub struct PlaybackPreferencesDto {
     pub normalization: String,
 }
 
+/// Per-user, per-item playback overrides (e.g. audiobook speed and skip silence).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserItemPrefsDto {
+    pub playback_rate: Option<f64>,
+    pub skip_silence: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateUserItemPrefsRequest {
+    pub playback_rate: Option<f64>,
+    pub skip_silence: Option<bool>,
+}
+
 // ---- Playlists ---------------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

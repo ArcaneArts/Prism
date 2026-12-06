@@ -368,6 +368,7 @@ export function App() {
             title={activePlayback.title}
             startPositionMs={activePlayback.startPositionMs}
             party={activePlayback.party ?? null}
+            onPlayNext={(next) => setActivePlayback(next)}
             onClose={() => setActivePlayback(null)}
           />
         )}
