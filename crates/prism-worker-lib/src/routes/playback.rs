@@ -1,10 +1,10 @@
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::Response;
-use axum::Json;
 use chrono::{Duration as ChronoDuration, Utc};
 use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
@@ -14,8 +14,8 @@ use prism_protocol::{
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
 use prism_transcode::{
-    decide_playback, detect_hwaccel_backends, MediaStreamProfile, PlaybackDecision, TranscodeMode,
-    TranscodeRequest,
+    MediaStreamProfile, PlaybackDecision, TranscodeMode, TranscodeRequest, decide_playback,
+    detect_hwaccel_backends,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -407,7 +407,7 @@ pub async fn get_hwaccel_info(_admin: AdminUser) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "backends": backends }))
 }
 
-async fn load_file_key(
+pub(crate) async fn load_file_key(
     state: &WorkerState,
     source_object_id: Uuid,
 ) -> prism_core::Result<PrismCryptFileKey> {
@@ -447,7 +447,7 @@ fn is_playable_role(role: &str) -> bool {
 
 /// The file a session plays: the requested one when it is playable, else the main file or
 /// version, else the first audiobook part.
-fn pick_playable_file(
+pub(crate) fn pick_playable_file(
     files: &[catalog_repo::MediaFileJoinedRow],
     requested: Option<Uuid>,
 ) -> Option<&catalog_repo::MediaFileJoinedRow> {

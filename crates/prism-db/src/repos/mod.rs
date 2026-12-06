@@ -1,3 +1,4 @@
+pub mod cast;
 pub mod catalog;
 pub mod collections;
 pub mod fingerprints;
@@ -25,13 +26,13 @@ pub(crate) fn db_err(op: &'static str) -> impl FnOnce(sqlx::Error) -> PrismError
             match db.code().as_deref() {
                 Some("23505") => return PrismError::Conflict(format!("{op}: already exists")),
                 Some("23503") => {
-                    return PrismError::NotFound(format!("{op}: referenced record does not exist"))
+                    return PrismError::NotFound(format!("{op}: referenced record does not exist"));
                 }
                 Some("23514") | Some("22P02") => {
                     return PrismError::BadRequest(format!(
                         "{op}: invalid value ({})",
                         db.message()
-                    ))
+                    ));
                 }
                 _ => {}
             }

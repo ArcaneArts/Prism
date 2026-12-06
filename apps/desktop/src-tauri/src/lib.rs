@@ -290,6 +290,22 @@ fn set_dock_visible(app: &AppHandle, visible: bool) {
     let _ = (app, visible);
 }
 
+fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
+    let Some(win_cfg) = app.config().app.windows.first() else {
+        return Ok(());
+    };
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, win_cfg)?;
+    #[cfg(target_os = "macos")]
+    if let Some(mtm) = objc2::MainThreadMarker::new() {
+        let cfg = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
+        unsafe { cfg.setAllowsAirPlayForMediaPlayback(true) };
+        builder = builder.with_webview_configuration(cfg);
+    }
+    builder.build()?;
+    Ok(())
+}
+
 fn show_main_window(app: &AppHandle) {
     set_dock_visible(app, true);
     if let Some(w) = app.get_webview_window("main") {
@@ -561,6 +577,7 @@ pub fn run() {
                 }
             });
             exit_on_termination_signals(app_handle.clone());
+            create_main_window(app)?;
 
             // Show window only if NOT launched with `--tray`
             if !start_in_tray {

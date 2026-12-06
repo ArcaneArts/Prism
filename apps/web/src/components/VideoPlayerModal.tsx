@@ -13,6 +13,7 @@ import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
 import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./SkipMarkerOverlay";
+import { CastActiveBar, CastButtons, useCasting } from "../features/cast";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -50,6 +51,17 @@ export function VideoPlayerModal({
   const [versionFileId, setVersionFileId] = useState<string | null>(null);
   const resumeMsRef = useRef<number | null>(null);
   const detailQuery = useItemDetail(itemId);
+  const casting = useCasting({
+    itemId,
+    mediaFileId: versionFileId ?? session?.media_file_id ?? null,
+    mediaEl: videoEl,
+    getLocalPositionMs: () => Math.round((videoRef.current?.currentTime ?? 0) * 1000),
+    onHandbackPositionMs: (posMs) => {
+      if (videoRef.current) videoRef.current.currentTime = posMs / 1000;
+    },
+  });
+  const castingActiveRef = useRef(false);
+  castingActiveRef.current = casting.castState.active;
   // A video is now the last thing played: the next launch opens without the audio bar.
   useEffect(() => forgetAudioResume(), []);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
@@ -156,6 +168,7 @@ export function VideoPlayerModal({
     boot();
 
     const syncInterval = window.setInterval(() => {
+      if (castingActiveRef.current) return;
       const video = videoRef.current;
       if (!video || !video.duration || Number.isNaN(video.duration)) return;
       const posMs = Math.round(video.currentTime * 1000);
@@ -259,6 +272,7 @@ export function VideoPlayerModal({
               <span className="hidden sm:inline">Watch together</span>
             </Button>
           )}
+          {!partyRoom && session && <CastButtons casting={casting} />}
           <Button
             variant="outline"
             size="sm"
@@ -287,10 +301,10 @@ export function VideoPlayerModal({
         ) : (
           <video
             ref={setVideoNode}
-            controls={!partyRoom}
+            controls={!partyRoom && !casting.castState.active}
             autoPlay={!initialPartyRef.current}
             playsInline
-            className="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
+            className={casting.castState.active ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
             data-testid="prism-video-element"
           >
             {session?.subtitles.map((sub) => (
@@ -305,7 +319,8 @@ export function VideoPlayerModal({
             ))}
           </video>
         )}
-        {!error && (
+        {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
+        {!error && !casting.castState.active && (
           <SkipMarkerOverlay
             video={videoEl}
             markers={session?.markers ?? []}

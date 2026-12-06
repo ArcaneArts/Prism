@@ -2,6 +2,7 @@ import { BookHeadphones, Disc3, Mic, ShieldCheck } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
 import { ArtPlaceholder, Badge } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
+import { CastActiveBar, CastButtons, useCasting } from "../../cast";
 import { AudioBookmarks } from "./AudioBookmarks";
 import { ChapterList } from "./ChapterList";
 import { LyricsPanel } from "./LyricsPanel";
@@ -20,7 +21,16 @@ const BOOKMARKABLE = new Set(["audiobook", "podcast_episode"]);
  */
 export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
   const { positionMs, durationMs, chapters, lyricsLrc, requestSeekMs } = useAudioStore();
-  const { currentItem: item, activeChapter, deliveryLabel } = engine;
+  const { currentItem: item, activeChapter, deliveryLabel, sessionFileId, audioRef } = engine;
+  const casting = useCasting({
+    itemId: item?.id ?? null,
+    mediaFileId: sessionFileId,
+    mediaEl: audioRef.current,
+    getLocalPositionMs: () => positionMs,
+    onHandbackPositionMs: (ms) => {
+      requestSeekMs(ms);
+    },
+  });
   if (!item) return null;
 
   const hasSideDetails =
@@ -75,9 +85,13 @@ export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; co
               </div>
             </div>
             <Transport variant="sheet" />
-            <div className="sm:[&>div]:justify-start">
+            <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
               <PlaybackSettings engine={engine} />
+              <CastButtons casting={casting} />
             </div>
+            {casting.castState.active && (
+              <CastActiveBar casting={casting} title={item.title} className="max-w-none" />
+            )}
           </div>
         </div>
 

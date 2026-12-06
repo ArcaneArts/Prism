@@ -1,6 +1,7 @@
 pub mod activity;
 pub mod analysis;
 pub mod auth;
+pub mod cast;
 pub mod cloud_files;
 pub mod collections;
 pub mod comics;
@@ -27,8 +28,8 @@ pub mod worker_loop;
 
 use std::net::SocketAddr;
 
-use axum::routing::{delete, get, head, patch, post, put};
 use axum::Router;
+use axum::routing::{delete, get, head, patch, post, put};
 use prism_core::{PrismError, Result, WorkerRuntimeConfig};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -524,6 +525,11 @@ pub fn build_router(state: WorkerState) -> Router {
             post(offline::report),
         )
         .route("/api/v1/offline/plan", get(offline::plan))
+        .route("/api/v1/cast/links", post(cast::create_link))
+        .route("/api/v1/cast/links/{link_id}", delete(cast::revoke_link))
+        .route("/api/v1/cast/stream/{token}", get(cast::stream))
+        .route("/api/v1/cast/hls/{token}/{filename}", get(cast::hls_asset))
+        .route("/api/v1/cast/poster/{token}", get(cast::poster))
         // Counts every route above by its template; the static-web fallback isn't counted.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

@@ -15,6 +15,9 @@ function; `PRISM_P4_ONLY=metrics,comics` runs a subset while iterating.
   * offline: Settings -> Offline registers a device, adds a bookshelf rule, evaluates the plan,
     applies a storage budget (showing skipped files), and runs Sync now through the platform vault
     adapter to download and report encrypted S3 files.
+  * casting: WebKit AirPlay picker + local-to-signed-URL wireless handoff, and mocked Google Cast
+    Web Sender SDK session on an encrypted S3 movie (worker-decrypted signed URL, play/pause/seek,
+    progress sync, and receiver disconnect revocation).
 """
 
 import importlib.util
@@ -67,7 +70,7 @@ def wait_until(fn, timeout_s: float, what: str, interval_s: float = 0.25):
 
 
 def make_media(media_dir: Path, upload_dir: Path):
-    """Comic fixtures in the local folder, plus a CBZ (its own ComicInfo) for the encrypted upload."""
+    """Comic, movie and music fixtures in the local folder, plus encrypted upload fixtures."""
     comics = load_fixture_module("generate_comic_fixtures")
     out = media_dir / "Comics"
     sys.argv, argv = [sys.argv[0], str(out)], sys.argv
@@ -75,6 +78,29 @@ def make_media(media_dir: Path, upload_dir: Path):
         comics.main()
     finally:
         sys.argv = argv
+
+    movies_dir = media_dir / "Movies" / "Starlight Odyssey (2024)"
+    movies_dir.mkdir(parents=True, exist_ok=True)
+    local_movie = movies_dir / "Starlight Odyssey (2024) {tmdb-77701}.mp4"
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc=duration=12:size=320x180:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=12",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-c:a", "aac", "-b:a", "64k", str(local_movie),
+    ], check=True)
+
+    music_dir = media_dir / "Music" / "Solar Winds"
+    music_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "sine=frequency=528:duration=6",
+        "-c:a", "libmp3lame", "-b:a", "96k",
+        "-metadata", "title=Orbiting Home", "-metadata", "artist=Solar Winds",
+        "-metadata", "album=Apogee", "-metadata", "track=1", "-metadata", "date=2024",
+        str(music_dir / "01 - Orbiting Home.mp3"),
+    ], check=True)
+
     import zipfile
 
     upload = upload_dir / "Vault Rangers 009.cbz"
@@ -82,7 +108,10 @@ def make_media(media_dir: Path, upload_dir: Path):
         z.writestr("ComicInfo.xml", comics.comic_info("Vault Rangers", "9", "Cipher Night", "Ada Vance", 2023, False, 5))
         for name, data in comics.pages(5, prefix="vr_"):
             z.writestr(name, data)
-    return upload
+
+    video_upload = upload_dir / "Nebula Drift (2024) {tmdb-77702}.mp4"
+    shutil.copyfile(local_movie, video_upload)
+    return upload, video_upload
 
 
 class Api:
@@ -502,10 +531,249 @@ def section_offline(ctx):
     print("[ok] Offline vault sync: Sync now downloaded encrypted S3 book via playback session and removed it when paused")
 
 
+CAST_MOCK_SCRIPT = r"""
+(() => {
+  window.__AIRPLAY_PICKER_CALLS__ = 0;
+  let wireless = false;
+  Object.defineProperty(HTMLMediaElement.prototype, 'webkitCurrentPlaybackTargetIsWireless', {
+    configurable: true,
+    get() { return wireless; },
+  });
+  HTMLMediaElement.prototype.webkitShowPlaybackTargetPicker = function() {
+    window.__AIRPLAY_PICKER_CALLS__ += 1;
+  };
+  window.__SET_AIRPLAY_WIRELESS__ = (el, val) => {
+    wireless = val;
+    el.dispatchEvent(new Event('webkitcurrentplaybacktargetiswirelesschanged'));
+  };
+
+  const state = {
+    options: null,
+    session: null,
+    loaded: [],
+    player: null,
+    listeners: {},
+    ctxListeners: {},
+  };
+  window.__CAST_MOCK__ = state;
+
+  function emit(bag, type, ev) {
+    for (const fn of (bag[type] || [])) fn(ev || {});
+  }
+
+  class RemotePlayer {
+    constructor() {
+      this.isConnected = true;
+      this.isPaused = false;
+      this.currentTime = 0;
+      this.duration = 12;
+      state.player = this;
+    }
+  }
+  class RemotePlayerController {
+    constructor(player) { this.player = player; }
+    playOrPause() {
+      this.player.isPaused = !this.player.isPaused;
+      emit(state.listeners, 'isPausedChanged');
+    }
+    seek() {
+      emit(state.listeners, 'currentTimeChanged');
+    }
+    addEventListener(t, fn) { (state.listeners[t] = state.listeners[t] || []).push(fn); }
+    removeEventListener(t, fn) {
+      state.listeners[t] = (state.listeners[t] || []).filter((x) => x !== fn);
+    }
+  }
+
+  const ctx = {
+    setOptions(opts) { state.options = opts; },
+    async requestSession() {
+      state.session = {
+        getReceiverFriendlyName: () => 'Living Room TV',
+        async loadMedia(req) {
+          state.loaded.push(req);
+          if (state.player) state.player.currentTime = req.currentTime || 0;
+        },
+        endSession() {
+          state.session = null;
+          if (state.player) state.player.isConnected = false;
+          emit(state.ctxListeners, 'sessionStateChanged', { sessionState: 'SESSION_ENDED' });
+        },
+      };
+    },
+    getCurrentSession() { return state.session; },
+    addEventListener(t, fn) { (state.ctxListeners[t] = state.ctxListeners[t] || []).push(fn); },
+    removeEventListener(t, fn) {
+      state.ctxListeners[t] = (state.ctxListeners[t] || []).filter((x) => x !== fn);
+    },
+  };
+
+  window.__CAST_SIMULATE_TIME__ = (sec) => {
+    if (!state.player) return;
+    state.player.currentTime = sec;
+    emit(state.listeners, 'currentTimeChanged');
+  };
+  window.__CAST_SIMULATE_DISCONNECT__ = () => {
+    state.session = null;
+    if (state.player) state.player.isConnected = false;
+    emit(state.listeners, 'isConnectedChanged');
+  };
+
+  window.chrome = window.chrome || {};
+  window.chrome.cast = {
+    AutoJoinPolicy: { ORIGIN_SCOPED: 'origin_scoped' },
+    Image: class { constructor(url) { this.url = url; } },
+    media: {
+      DEFAULT_MEDIA_RECEIVER_APP_ID: 'CC1AD845',
+      GenericMediaMetadata: class {},
+      MediaInfo: class { constructor(contentId, contentType) { this.contentId = contentId; this.contentType = contentType; } },
+      LoadRequest: class { constructor(media) { this.media = media; this.autoplay = true; this.currentTime = 0; } },
+    },
+  };
+  window.cast = {
+    framework: {
+      CastContext: { getInstance: () => ctx },
+      CastContextEventType: { SESSION_STATE_CHANGED: 'sessionStateChanged' },
+      SessionState: { SESSION_ENDED: 'SESSION_ENDED' },
+      RemotePlayer,
+      RemotePlayerController,
+      RemotePlayerEventType: {
+        IS_CONNECTED_CHANGED: 'isConnectedChanged',
+        IS_PAUSED_CHANGED: 'isPausedChanged',
+        CURRENT_TIME_CHANGED: 'currentTimeChanged',
+        DURATION_CHANGED: 'durationChanged',
+      },
+    },
+  };
+})();
+"""
+
+
+def movie_by_title(api, title):
+    for m in api("GET", "/api/v1/watch/movies")["items"]:
+        if m["title"] == title:
+            return m
+    return None
+
+
+def ensure_encrypted_movie(ctx):
+    api, page = ctx["api"], ctx["admin_page"]
+    title = "Nebula Drift"
+    found = movie_by_title(api, title)
+    if found:
+        return found
+    upload = ctx["video_upload"]
+    go(page, "settings", "import")
+    page.get_by_test_id("import-file-input").set_input_files([str(upload)])
+    page.wait_for_timeout(800)
+    resolve = page.get_by_test_id(f"import-resolve-{upload.name}")
+    if resolve.count() > 0:
+        page.get_by_test_id(f"import-row-{upload.name}").get_by_label("Upload anyway").check()
+    page.get_by_test_id("start-import-upload-btn").click()
+    page.get_by_test_id(f"import-done-{upload.name}").wait_for(timeout=30_000)
+    return wait_until(lambda: movie_by_title(api, title), 60, "encrypted movie to be catalogued")
+
+
+def unauthed_get(url: str, range_hdr: str | None = None):
+    req = urllib.request.Request(url)
+    if range_hdr:
+        req.add_header("Range", range_hdr)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def section_casting(ctx):
+    api = ctx["api"]
+    enc_movie = ensure_encrypted_movie(ctx)
+    detail = api("GET", f"/api/v1/items/{enc_movie['id']}")
+    assert detail["files"][0]["is_encrypted_s3"] is True, detail["files"]
+
+    cctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
+    cctx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");\n"
+        + CAST_MOCK_SCRIPT
+    )
+    cpage = cctx.new_page()
+    cpage.on("console", lambda m: print(f"[cast:{m.type}] {m.text}") if m.type == "error" else None)
+    cpage.goto(ctx["base"], wait_until="networkidle")
+    cpage.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+
+    # Open the encrypted S3 movie in the video player.
+    go(cpage, "watch", "movies")
+    cpage.get_by_test_id(f"media-card-{enc_movie['title']}").click(position={"x": 20, "y": 20})
+    cpage.get_by_test_id("detail-play-btn").click()
+    cpage.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+    cpage.wait_for_function(
+        "() => document.querySelector('[data-testid=\"playback-delivery-badge\"]')?.textContent?.includes('Direct Encrypted S3')",
+        timeout=15_000,
+    )
+
+    # 1. AirPlay picker + wireless handoff from blob: URL to signed worker URL and revocation.
+    cpage.get_by_test_id("airplay-btn").wait_for()
+    cpage.get_by_test_id("airplay-btn").click()
+    assert cpage.evaluate("() => window.__AIRPLAY_PICKER_CALLS__") == 1
+    cpage.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(document.querySelector('[data-testid=\"prism-video-element\"]'), true)")
+    cpage.wait_for_function(
+        "() => document.querySelector('[data-testid=\"prism-video-element\"]')?.src?.includes('/api/v1/cast/stream/')",
+        timeout=10_000,
+    )
+    airplay_url = cpage.evaluate("() => document.querySelector('[data-testid=\"prism-video-element\"]').src")
+    status, chunk = unauthed_get(airplay_url, "bytes=0-31")
+    assert status == 206 and len(chunk) == 32 and b"ftyp" in chunk, (status, chunk[:16])
+    cpage.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(document.querySelector('[data-testid=\"prism-video-element\"]'), false)")
+    wait_until(lambda: unauthed_get(airplay_url)[0] == 401, 10, "AirPlay cast link revoked")
+    print("[ok] AirPlay: picker called, wireless switch swapped encrypted blob: to signed worker URL, disconnect revoked it")
+
+    # 2. Chromecast: start session, verify signed worker URL, pause/seek, progress sync, and receiver disconnect.
+    cpage.get_by_test_id("chromecast-btn").click()
+    cpage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
+    assert "Living Room TV" in cpage.get_by_test_id("cast-receiver-name").inner_text()
+    loaded = cpage.evaluate("() => window.__CAST_MOCK__.loaded")
+    assert len(loaded) == 1, loaded
+    cast_url = loaded[0]["media"]["contentId"]
+    assert "/api/v1/cast/stream/" in cast_url, cast_url
+    status, chunk = unauthed_get(cast_url, "bytes=0-31")
+    assert status == 206 and b"ftyp" in chunk, (status, chunk[:16])
+
+    cpage.evaluate("() => window.__CAST_SIMULATE_TIME__(7)")
+    cpage.get_by_test_id("cast-play-pause-btn").click()
+    wait_until(
+        lambda: (api("GET", f"/api/v1/items/{enc_movie['id']}")["summary"].get("progress") or {}).get("position_ms") == 7000,
+        10,
+        "cast progress synced to worker",
+    )
+
+    # Also capture Light/Dark screenshots of Cast controls inside Listen's NowPlayingSheet so themed surfaces are verified.
+    cpage.get_by_test_id("close-player-btn").click()
+    cpage.get_by_test_id("video-player-modal").wait_for(state="detached")
+    wait_until(lambda: unauthed_get(cast_url)[0] == 401, 10, "closing player revoked cast link")
+
+    wait_until(lambda: len(api("GET", "/api/v1/listen/items?kind=track")) >= 1, 30, "music track scanned")
+    go(cpage, "listen", "music")
+    cpage.locator('[data-testid^="track-row-"] button').first.click()
+    cpage.get_by_test_id("mini-player-expand").click()
+    cpage.get_by_test_id("now-playing-sheet").wait_for(timeout=10_000)
+    cpage.get_by_test_id("chromecast-btn").click()
+    cpage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
+    shot(ctx, cpage, "cast-controls")
+
+    audio_cast_url = cpage.evaluate("() => window.__CAST_MOCK__.loaded.at(-1).media.contentId")
+    assert unauthed_get(audio_cast_url, "bytes=0-15")[0] == 206
+    cpage.evaluate("() => window.__CAST_SIMULATE_DISCONNECT__()")
+    cpage.get_by_test_id("cast-active-bar").wait_for(state="detached", timeout=10_000)
+    wait_until(lambda: unauthed_get(audio_cast_url)[0] == 401, 10, "receiver disconnect revoked audio cast link")
+    cctx.close()
+    print("[ok] Chromecast: Default Media Receiver loaded signed encrypted-S3 worker stream, synced progress, and revoked link on disconnect")
+
+
 SECTIONS = [
     ("metrics", section_metrics),
     ("comics", section_comics),
     ("offline", section_offline),
+    ("casting", section_casting),
 ]
 
 
@@ -527,7 +795,7 @@ def main():
     log_fh = None
     ok = False
     try:
-        comic_upload = make_media(media_dir, upload_dir)
+        comic_upload, video_upload = make_media(media_dir, upload_dir)
 
         minio_port = pick_free_port()
         subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -607,7 +875,7 @@ def main():
             ctx = {
                 "base": base, "api": api, "browser": browser, "admin_page": page, "tmp": tmp_dir,
                 "session": session, "minio_port": minio_port, "library": library, "media_dir": media_dir,
-                "comic_upload": comic_upload,
+                "comic_upload": comic_upload, "video_upload": video_upload,
             }
             for name, fn in SECTIONS:
                 if only and name not in only:

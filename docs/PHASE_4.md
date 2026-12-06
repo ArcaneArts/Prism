@@ -87,9 +87,16 @@
 - `run_phase4_web_e2e.py` `offline`: device registration, bookshelf rule, planned files, budget skip, and `Sync now` downloading + removing an encrypted S3 book through the platform vault adapter.
 
 ### Cycle 6: Casting
-- AirPlay through `webkitShowPlaybackTargetPicker` (Safari and the Tauri WebView with `allowsAirPlayForMediaPlayback`).
-- Chromecast through the Cast Web Sender SDK and the Default Media Receiver.
-- Receivers can't send a bearer token or decrypt PrismCrypt, so a cast plays a signed, short-lived, single-file worker URL. Links expire, are scoped to one file and die with the session that made them.
+**Delivered:**
+- `prism-db::repos::cast` + `prism-worker-lib::cast`: `POST /api/v1/cast/links` mints a 4-hour, single-file signed URL (`/api/v1/cast/stream/{token}` with `HEAD` and `Range` support, or `/api/v1/cast/hls/{token}/index.m3u8` when transcoding is needed, plus `/api/v1/cast/poster/{token}`); only the BLAKE3 hash of the 256-bit token is stored in `cast_links`. Encrypted S3 media is decrypted or transcoded on the worker (documented exception to 0 worker media bytes).
+- `DELETE /api/v1/cast/links/{id}` revokes a link and stops any HLS session; links also fail immediately (`401`) if they expire, if the originating auth session signs out, or if user/profile limits disallow the item.
+- AirPlay: `allowsAirPlayForMediaPlayback` enabled on the macOS `WKWebViewConfiguration` in `apps/desktop/src-tauri`, and `webkitShowPlaybackTargetPicker` wired in `@prism/web` (`features/cast/`), automatically swapping local-only `blob:`/loopback encrypted S3 streams to a signed worker URL while wireless playback is active and revoking it on disconnect.
+- Chromecast: Google Cast Web Sender SDK (Default Media Receiver `CC1AD845`) with `CastButtons` and `CastActiveBar` in both Watch (`VideoPlayerModal`) and Listen (`NowPlayingSheet`), 5 s progress sync back to the worker, and link revocation + local position handback on receiver disconnect.
+
+**Verification:**
+- `crates/prism-worker-lib/tests/cast_test.rs`: single-file scope, `HEAD`/`GET`/`Range` streaming without bearer headers, token non-reuse on regular endpoints, explicit revocation, expiry, session sign-out revocation, and kids-profile limits at creation and mid-cast.
+- `apps/desktop/src-tauri` cargo check & tests with `WKWebViewConfiguration` AirPlay setup.
+- `run_phase4_web_e2e.py` `casting`: AirPlay picker + wireless handoff on an encrypted S3 movie, and mocked Cast SDK loading the signed worker stream, syncing progress, and revoking on disconnect.
 
 ### Cycle 7: TV sign-in and the 10-foot layout
 - Device-code sign-in: `POST /api/v1/auth/device/start`, `POST /api/v1/auth/device/token` (poll), and a Link a device page in Settings that also opens from the QR code. Codes expire after 10 minutes; starts and polls are rate limited.
@@ -126,7 +133,7 @@
 - [x] **Cycle 3:** `/metrics` with admin toggle, scrape token and sample config.
 - [x] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
 - [x] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
-- [ ] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
+- [x] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
 - [ ] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
 - [ ] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.
 - [ ] **Cycle 9:** libmpv engine with HTML5 fallback.

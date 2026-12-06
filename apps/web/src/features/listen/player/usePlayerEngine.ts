@@ -62,6 +62,7 @@ export function usePlayerEngine() {
   const normalizerRef = useRef<AudioNormalizer | null>(null);
   // The file the current session plays (an audiobook part even before one was picked).
   const sessionFileIdRef = useRef<string | null>(null);
+  const [sessionFileId, setSessionFileId] = useState<string | null>(null);
   const prefsQuery = usePlaybackPreferences(Boolean(accessToken));
   const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
   const gainDb = normalizationGainDb(loudness, normalizationMode);
@@ -113,6 +114,7 @@ export function usePlayerEngine() {
         });
         if (cancelled) return;
         sessionFileIdRef.current = sess.media_file_id;
+        setSessionFileId(sess.media_file_id);
 
         let resolvedUrl: string;
         if (sess.delivery === "s3_direct") {
@@ -293,6 +295,7 @@ export function usePlayerEngine() {
     audioRef,
     audioProps,
     currentItem,
+    sessionFileId,
     activeChapter,
     deliveryLabel,
     errorMsg,

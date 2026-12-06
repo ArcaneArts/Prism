@@ -121,6 +121,7 @@ features import from there, not from the files inside.
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
 | `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` |
+| `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useCasting` (AirPlay picker + wireless signed-URL swap, Chromecast Default Media Receiver session, progress sync and disconnect cleanup), `castSdk.ts` |
 | `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
@@ -209,6 +210,16 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   (`GET /api/v1/offline/plan`) and any items skipped for budget or profile limits. On desktop and
   mobile apps, `Sync now` reconciles the local decrypted vault with the plan and reports held
   files back; browsers edit rules without storing files locally.
+
+### Casting
+
+- Both `VideoPlayerModal` and `NowPlayingSheet` show `Cast` (Google Cast Web Sender SDK, Default
+  Media Receiver) and, when the WebKit media element exposes `webkitShowPlaybackTargetPicker`
+  (Safari and the macOS Tauri app with `allowsAirPlayForMediaPlayback`), `AirPlay`.
+- While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
+  expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
+  to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
+  playback position back to the local player.
 
 ### Import activity, collections, people and the dashboard
 

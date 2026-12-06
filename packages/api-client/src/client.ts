@@ -141,6 +141,9 @@ export type UpsertOfflineRuleRequest = Schemas["UpsertOfflineRuleRequest"];
 export type OfflinePlanFileDto = Schemas["OfflinePlanFileDto"];
 export type OfflinePlanResponse = Schemas["OfflinePlanResponse"];
 export type OfflineHeldFileDto = Schemas["OfflineHeldFileDto"];
+export type CastReceiver = Schemas["CastReceiver"];
+export type CreateCastLinkRequest = Schemas["CreateCastLinkRequest"];
+export type CastLinkResponse = Schemas["CastLinkResponse"];
 export type AnnotationKind = Schemas["AnnotationKind"];
 export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
 export type PdfRectDto = Schemas["PdfRectDto"];
@@ -821,6 +824,13 @@ export class PrismClient {
   }
   reportOfflineFiles(deviceId: string, files: OfflineHeldFileDto[]): Promise<OfflineDeviceDto> {
     return this.request("POST", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/report`, { files });
+  }
+  /** Mints a short-lived, single-file signed worker URL for Chromecast or AirPlay. */
+  createCastLink(req: CreateCastLinkRequest): Promise<CastLinkResponse> {
+    return this.request("POST", "/api/v1/cast/links", req);
+  }
+  revokeCastLink(linkId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/cast/links/${linkId}`);
   }
   /** A comic's pages, reading direction, how to fetch pages and the saved page. */
   getComicManifest(itemId: string): Promise<ComicManifestResponse> {

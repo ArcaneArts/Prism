@@ -1,0 +1,336 @@
+//! Signed cast URLs: byte-exact streaming + ranged reads without a bearer header, single-file
+//! scope enforcement, kids-profile rating enforcement (at creation and at stream time), expiry,
+//! explicit revocation (`DELETE /api/v1/cast/links/{id}`) and automatic revocation on session
+//! sign-out.
+
+mod common;
+
+use common::Harness;
+use prism_protocol::{AuthResponse, CastLinkResponse, ProfileDto};
+use reqwest::{StatusCode, header};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+async fn seed_movie(
+    pool: &PgPool,
+    library: Uuid,
+    source: Uuid,
+    media_dir: &std::path::Path,
+    title: &str,
+    rating: &str,
+    payload: &[u8],
+) -> (Uuid, Uuid) {
+    let item = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO media_items (id, library_id, item_kind, client_tab, identification_state, title, sort_title, content_rating, duration_ms)
+         VALUES ($1, $2, 'movie', 'watch', 'identified', $3, lower($3), $4, 120000)",
+    )
+    .bind(item)
+    .bind(library)
+    .bind(title)
+    .bind(rating)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let obj = Uuid::now_v7();
+    let rel = format!("{obj}.mp4");
+    std::fs::write(media_dir.join(&rel), payload).unwrap();
+    sqlx::query(
+        "INSERT INTO source_objects (id, source_id, relative_path, storage_key, filename, size_bytes, processing_state)
+         VALUES ($1, $2, $3, $3, $3, $4, 'ready')",
+    )
+    .bind(obj)
+    .bind(source)
+    .bind(&rel)
+    .bind(payload.len() as i64)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let file = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO media_files (id, item_id, source_object_id, role, container, video_codec, audio_codec)
+         VALUES ($1, $2, $3, 'primary', 'mp4', 'h264', 'aac')",
+    )
+    .bind(file)
+    .bind(item)
+    .bind(obj)
+    .execute(pool)
+    .await
+    .unwrap();
+    (item, file)
+}
+
+async fn login(h: &Harness, device: &str) -> AuthResponse {
+    h.http
+        .post(format!("{}/api/v1/auth/login", h.base))
+        .json(&json!({
+            "username": "admin",
+            "password": "admin-password",
+            "device_id": device,
+            "device_name": device,
+            "platform": "web",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cast_links_enforce_scope_expiry_revocation_and_kids_limits() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let pool = h.worker.state.db.pool().clone();
+
+    let bytes_a: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+    let bytes_b: Vec<u8> = (0..2048).map(|i| ((i * 7) % 253) as u8).collect();
+    let (movie_a, _file_a) = seed_movie(
+        &pool,
+        h.library.id,
+        h.source.id,
+        media.path(),
+        "Family Adventure",
+        "G",
+        &bytes_a,
+    )
+    .await;
+    let (movie_b, file_b) = seed_movie(
+        &pool,
+        h.library.id,
+        h.source.id,
+        media.path(),
+        "Midnight Noir",
+        "R",
+        &bytes_b,
+    )
+    .await;
+
+    // Saved progress populates start_ms on the cast link.
+    h.http
+        .put(format!("{}/api/v1/progress/{movie_a}", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"position_ms": 42_000, "percent_complete": 0.35}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Scope check: asking for movie_a with movie_b's file_id fails with 404.
+    let bad_scope = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"item_id": movie_a, "media_file_id": file_b, "receiver": "chromecast"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_scope.status(), StatusCode::NOT_FOUND);
+
+    // Mint a valid Chromecast link for movie_a.
+    let link_res = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"item_id": movie_a, "receiver": "chromecast"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(link_res.status(), StatusCode::CREATED);
+    let link: CastLinkResponse = link_res.json().await.unwrap();
+    assert!(
+        link.url.starts_with(&h.base),
+        "expected absolute url, got {}",
+        link.url
+    );
+    assert_eq!(link.content_type, "video/mp4");
+    assert_eq!(link.title, "Family Adventure");
+    assert_eq!(link.start_ms, Some(42_000));
+    assert_eq!(link.duration_ms, Some(120_000));
+
+    // Receiver fetches without any Authorization header: HEAD, full GET, and Range GET.
+    let head = h.http.head(&link.url).send().await.unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(
+        head.headers()
+            .get(header::CONTENT_LENGTH)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        bytes_a.len().to_string()
+    );
+
+    let full = h.http.get(&link.url).send().await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(full.bytes().await.unwrap().as_ref(), bytes_a.as_slice());
+
+    let ranged = h
+        .http
+        .get(&link.url)
+        .header(header::RANGE, "bytes=100-199")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.bytes().await.unwrap().as_ref(), &bytes_a[100..200]);
+
+    // Token cannot be used as a bearer token on normal worker endpoints (strictly cast-scoped).
+    let token_str = link.url.rsplit('/').next().unwrap();
+    let misuse = h
+        .http
+        .get(format!("{}/api/v1/stream/{file_b}", h.base))
+        .bearer_auth(token_str)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(misuse.status(), StatusCode::UNAUTHORIZED);
+
+    // Explicit revocation: DELETE /api/v1/cast/links/{id} invalidates the URL immediately.
+    let del = h
+        .http
+        .delete(format!("{}/api/v1/cast/links/{}", h.base, link.id))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        h.http.get(&link.url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Expiry: an expired link answers 401.
+    let exp_link: CastLinkResponse = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"item_id": movie_a, "receiver": "airplay"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE cast_links SET expires_at = NOW() - INTERVAL '5 seconds' WHERE id = $1")
+        .bind(exp_link.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.http.get(&exp_link.url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Session logout revocation: signing out the session that minted a cast link kills it.
+    let sess = login(&h, "cast-phone").await;
+    let sess_link: CastLinkResponse = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&sess.access_token)
+        .json(&json!({"item_id": movie_a, "receiver": "chromecast"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        h.http.get(&sess_link.url).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    h.http
+        .post(format!("{}/api/v1/auth/logout", h.base))
+        .bearer_auth(&sess.access_token)
+        .json(&json!({"refresh_token": sess.refresh_token}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        h.http.get(&sess_link.url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Kids profile limits: a G profile cannot mint a link for an R movie, and tightening a
+    // profile's rating mid-cast stops an existing link from streaming.
+    let kid: ProfileDto = h
+        .http
+        .post(format!("{}/api/v1/me/profiles", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"name": "Kid", "is_kids": true, "max_content_rating": "PG-13"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let kid_sess = login(&h, "kid-cast").await;
+    let _: Value = h
+        .http
+        .post(format!("{}/api/v1/me/profiles/select", h.base))
+        .bearer_auth(&kid_sess.access_token)
+        .json(&json!({"profile_id": kid.id, "pin": null}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let r_attempt = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&kid_sess.access_token)
+        .json(&json!({"item_id": movie_b, "receiver": "chromecast"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_attempt.status(), StatusCode::NOT_FOUND);
+
+    // Mint a PG-13 movie on the PG-13 profile, then tighten the profile to G -> stream answers 401.
+    let (pg13_movie, _) = seed_movie(
+        &pool,
+        h.library.id,
+        h.source.id,
+        media.path(),
+        "Teen Quest",
+        "PG-13",
+        &bytes_b,
+    )
+    .await;
+    let kid_link: CastLinkResponse = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&kid_sess.access_token)
+        .json(&json!({"item_id": pg13_movie, "receiver": "chromecast"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        h.http.get(&kid_link.url).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    h.http
+        .put(format!("{}/api/v1/me/profiles/{}", h.base, kid.id))
+        .bearer_auth(&h.token)
+        .json(&json!({"name": "Kid", "is_kids": true, "max_content_rating": "G"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        h.http.get(&kid_link.url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    h.worker.shutdown().await;
+}

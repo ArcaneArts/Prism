@@ -1,14 +1,14 @@
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
-use axum::Json;
 use prism_core::{
     ClientTab, DetectedKind, IdentificationState, ItemKind, LibraryAccessLevel, MediaFileRole,
     PrismError, ProcessingState,
 };
 use prism_db::repos::profiles::{
-    self as profiles_repo, not_duplicate_track, visibility_predicate, ContentRestrictions,
+    self as profiles_repo, ContentRestrictions, not_duplicate_track, visibility_predicate,
 };
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
@@ -1086,7 +1086,7 @@ pub async fn get_artifact(
     Ok(res)
 }
 
-fn parse_range_header(
+pub(crate) fn parse_range_header(
     headers: &HeaderMap,
     total_size: u64,
 ) -> prism_core::Result<(u64, u64, bool)> {

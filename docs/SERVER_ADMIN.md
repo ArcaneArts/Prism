@@ -224,7 +224,17 @@ Read takes `.cbz`, `.cbr` and `.cb7` files as books, from a folder or through Im
   rebuilding the RAR compression algorithm; Prism only extracts. 7z uses `sevenz-rust2`
   (Apache-2.0).
 
-## 9. Tests
+## 9. Casting (exception to 0 worker media bytes)
+
+Chromecast (Default Media Receiver) and AirPlay receivers cannot attach `Authorization: Bearer`
+headers or run client-side PrismCrypt decryption. `POST /api/v1/cast/links` mints a 4-hour token
+(only its BLAKE3 hash is stored in `cast_links`) scoped to a single `media_file_id` and serves it
+from `/api/v1/cast/stream/{token}` (or `/api/v1/cast/hls/{token}/index.m3u8` when container/codec
+transcoding is needed). Encrypted S3 files are decrypted on the worker for the duration of the
+cast. Closing the cast, calling `DELETE /api/v1/cast/links/{id}`, signing out the session, or
+tightening a kids profile's rating limit invalidates the URL immediately (`401`).
+
+## 10. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
