@@ -126,7 +126,8 @@ impl DetectedKind {
             "epub" | "pdf" | "cbz" | "cbr" | "cb7" => Self::Ebook,
             "srt" | "vtt" | "ass" | "ssa" | "sub" | "sup" => Self::Subtitle,
             "jpg" | "jpeg" | "png" | "webp" | "avif" => Self::Artwork,
-            "nfo" | "opf" | "lrc" => Self::Sidecar,
+            // `json`: audiobook `metadata.json`, yt-dlp `.info.json`.
+            "nfo" | "opf" | "lrc" | "json" => Self::Sidecar,
             _ => Self::Unknown,
         }
     }

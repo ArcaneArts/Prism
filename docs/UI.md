@@ -83,11 +83,11 @@ applied as `data-theme` on `<html>`: by an inline script in `index.html` before 
 | Component | Use it for |
 | --- | --- |
 | `Button`, `ActionButton`, `IconButton` | Actions. `ActionButton` collapses to an icon on phones; `IconButton` always has an `aria-label`. |
-| `Dialog` | Any form or detail view over the page. Bottom sheet on phones, centered card on wider screens. Escape and the backdrop close it, the first field gets focus, `onSubmit` wraps the body in a form, `error` shows above the footer. |
+| `Dialog` | Any form or detail view over the page. A bottom flyout on phones (with a grabber; a swipe down closes it once its content is scrolled to the top, and it sits above the on-screen keyboard), a centered card on wider screens. No border: the panel's fill and the backdrop make the edge. Escape, X and the backdrop close it, the first field gets focus, `onSubmit` wraps the body in a form, `error` shows above the footer. Set `dismissible={false}` on long multi-field forms (Add storage, Add user, New profile, New playlist) so a stray tap or swipe can't throw the edits away; they still close from Cancel, X and Escape. |
 | `Sheet` | Full-screen surfaces: the video player and the readers. |
 | `Menu`, `MenuItem`, `MenuLabel`, `MenuSeparator` | Dropdowns. Portaled with fixed positioning so nothing clips them; arrow keys move between items. `selected` makes an item a checked radio item. |
 | `Tabs`, `CountBadge` | Header section tabs with the sliding pill. |
-| `Field`, `Input`, `Select`, `Segmented` | Form fields. `Select` keeps the native picker (better on phones); `compact` matches small toolbar buttons. |
+| `Field`, `Input`, `Select`, `Segmented` | Form fields. `Select` keeps the native picker (better on phones); `compact` matches small toolbar buttons, and `quiet` drops its fill (like an outline button) where it sits on a tinted surface such as Now Playing. |
 | `Checkbox`, `Switch` | Booleans. `Switch` for settings that apply right away, `Checkbox` for choices inside a form or list. Both render a real checkbox, and `data-testid` lands on the input. |
 | `List`, `ListRow`, `ListAvatarButton`, `SectionHeader`, `Toolbar` | Any row-based view: pending files, tracks, playlists, settings and admin lists. Flat tiles, see [Lists](#lists). |
 | `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` keeps its title on the art over a blur tinted from the artwork, details on hover, and lifts with an artwork-colored outline and play button; `shape="circle"` for artists, an array of `art` for a 2×2 playlist mosaic. See [CARD_TEXT.md](CARD_TEXT.md). `ArtPlaceholder` gives missing art a stable per-title gradient. |
@@ -98,7 +98,14 @@ applied as `data-theme` on `<html>`: by an inline script in `index.html` before 
 
 Hooks in `@prism/ui`: `useEscape`, `useOutsidePointer`, `useScrollLock` (ref-counted, so stacked
 dialogs are fine), `useReducedMotion`, `useLatest`, `useScrolled` (true once the window has
-scrolled; used to show a bar's scroll-edge effect only while content is under it).
+scrolled; used to show a bar's scroll-edge effect only while content is under it),
+`useKeyboardInset` (how much of the screen the on-screen keyboard covers) and `useSwipeToClose`
+(the flyout's drag-down gesture).
+
+Screens that most visits never open load on first use: `lazyNamed` (`apps/web/src/lib/lazy.ts`)
+wraps the video player, the book readers, Admin and the TV layout in `React.lazy`, and hls.js is
+imported only for a transcode. Render them inside a `Suspense`. Keep anything that the first
+screen needs out of those chunks.
 
 ## Feature folders
 

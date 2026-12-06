@@ -196,7 +196,18 @@ The web build (minified / gzip):
 - Vitest (43) and `pnpm typecheck`.
 
 ### Cycle 7: UX fixes
-Everything in the Cycle 0 defect list.
+**Delivered:**
+- `Dialog` (`packages/ui/src/components/dialog.tsx`, `lib/hooks.ts`): removed the panel border so fill and backdrop define the edge. Phone flyouts show a top grabber, close on a downward swipe once the scroller is at the top (`useSwipeToClose`), and rise above the on-screen keyboard (`useKeyboardInset`). Long multi-field forms (`AddStorageDialog`, `UserDialog`, `CreatePlaylistDialog`, `NewProfileDialog`) set `dismissible={false}` so accidental taps or swipes cannot discard edits while Cancel, X and Escape still close them.
+- Dashboard (`DashboardView.tsx`, `ColumnChart.tsx`): Now playing picks a kind-specific placeholder icon (`BookOpen`, `Disc3`, `Headphones`, `Mic`, `Tv`, `Film`) and shows `%` instead of `0:00` for books; the "Time played" tile always includes a unit (`0 min`); empty column charts show a single `0` baseline and an empty-range note instead of a fabricated scale.
+- Read cards (`packages/ui/src/components/media.tsx`): book titles clamp to two lines (`line-clamp-2`) so narrow phone columns show more of the title.
+- Phone Now Playing (`PlaybackSettings.tsx`, `field.tsx`): renders as a fragment so Cast shares the row with Sleep, and `Select quiet` drops its opaque fill over the artwork tint.
+- Pending sidecars (`prism-core/src/types.rs`, `prism-db/src/repos/catalog.rs`): `metadata.json` and `.info.json` are classified as `sidecar` rather than `unknown`, and rescans reclassify older `unknown` rows so they no longer clutter Pending.
+- Docs updated: `docs/UI.md`, `docs/CARD_TEXT.md`.
+
+**Verification:**
+- `crates/prism-worker-lib/tests/pending_sidecars_test.rs`: `metadata.json` and `.info.json` are filed as `sidecar`, stay out of `/api/v1/pending`, and older `unknown` rows are reclassified on rescan while genuine unknown files remain visible.
+- `cargo clippy -p prism-core -p prism-db -p prism-worker-lib --tests -- -D warnings`, `pnpm typecheck`, `pnpm test`, `pnpm --filter @prism/web build`, `cargo build -p prism-worker`.
+- `run_phase5_web_e2e.py` `ux_fixes`: borderless phone flyout swipe-to-close + keyboard inset, long-form non-dismissible check, two-line phone book titles, phone Now Playing Cast row + transparent selects, and Dashboard book icon / `%` / `0 min` / empty chart baseline. Screenshots inspected at phone and desktop widths in light and dark.
 
 ### Cycle 8: Search and seek-bar previews
 
@@ -222,7 +233,7 @@ Everything in the Cycle 0 defect list.
 - [x] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
 - [x] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
 - [x] **Cycle 6:** performance fixes with before/after numbers.
-- [ ] **Cycle 7:** UX fixes from the audit.
+- [x] **Cycle 7:** UX fixes from the audit.
 - [ ] **Cycle 8:** search and seek-bar previews.
 - [ ] **Cycle 9:** Up Next, per-book speed and skip silence.
 - [ ] **Cycle 10:** `run_phase5_acceptance.sh` green, docs and screenshots.

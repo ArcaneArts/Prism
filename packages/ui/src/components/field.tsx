@@ -26,15 +26,23 @@ export function Field({
 export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
   /** Matches the small (h-8) buttons in toolbars. */
   compact?: boolean;
+  /**
+   * No fill of its own, like an outline button, for selects sitting on a tinted surface (the
+   * now-playing sheet) where the field fill would show as a dark slab.
+   */
+  quiet?: boolean;
 }
 
 /** Native select (keeps the OS picker on phones) styled like Input. */
-export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(({ className, compact = false, ...props }, ref) => (
+export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(({ className, compact = false, quiet = false, ...props }, ref) => (
   <span className={cn("relative inline-flex w-full", className)}>
     <select
       ref={ref}
       className={cn(
-        "w-full appearance-none rounded-md border border-input bg-background pl-2.5 pr-8 shadow-sm",
+        "w-full appearance-none rounded-md border pl-2.5 pr-8",
+        quiet
+          ? "border-border bg-transparent hover:bg-accent [&>option]:bg-popover [&>option]:text-popover-foreground"
+          : "border-input bg-background shadow-sm",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
         compact ? "h-8 text-xs" : "h-9 text-sm",
       )}

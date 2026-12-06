@@ -89,6 +89,7 @@ export function AddStorageDialog({ library, conns, onClose }: { library: Library
       open
       onClose={onClose}
       title="Add storage"
+      dismissible={false}
       onSubmit={submit}
       footer={<DialogFooter onClose={onClose} busy={false} label="Add" testid="admin-source-submit" />}
       data-testid="admin-source-dialog"

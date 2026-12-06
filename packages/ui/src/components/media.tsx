@@ -240,7 +240,8 @@ export function PosterCard({
             <div className="absolute inset-x-0 bottom-0">
               <ProgressiveBlur direction="up" layers={CARD_BLUR_LAYERS} tint={CARD_SCRIM} className="absolute inset-0" />
               <div className="relative px-2.5 pb-2.5 [text-shadow:0_1px_2px_color-mix(in_oklab,var(--color-background)_60%,transparent)]" style={{ paddingTop: EDGE_BLUR.fade }}>
-                <div className="truncate text-sm font-medium leading-snug text-foreground">{title}</div>
+                {/* Two lines before it cuts off: half-width phone cards fit about a dozen characters a line. */}
+                <div className="line-clamp-2 break-words text-sm font-medium leading-snug text-foreground">{title}</div>
                 {hasDetails && (
                   <HoverReveal>
                     <DetailsRow subtitle={subtitle} meta={meta} className={cn("pt-0.5", FG_75)} />

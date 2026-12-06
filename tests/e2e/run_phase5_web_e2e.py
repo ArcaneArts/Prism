@@ -24,6 +24,13 @@ screenshots for review.
     the mpv engine (bridge mocked, as in Phase 4), mpv is handed them as token URLs that serve
     WebVTT; a sidecar error shows on the stage without stopping playback. HTML5 gets the same
     tracks as <track> elements.
+  * ux_fixes: the Cycle 0 audit's defects, checked in the UI. At phone width a dialog is a
+    borderless bottom flyout with a grabber; a swipe down or a backdrop tap closes it, it sits
+    above the on-screen keyboard, and a long form (Add user) ignores both and closes only from
+    Cancel, X or Escape. A long book title wraps to two lines on the phone's Read cards. On the
+    phone's Now Playing, Cast shares the row with Sleep and the selects have no fill of their
+    own. The dashboard's Now playing shows a book with a book icon and how far in it is, not
+    `0:00`; "Time played" has a unit, and an empty chart says so instead of drawing a scale.
   * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
@@ -54,6 +61,7 @@ os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors  # noqa: E402
+from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +74,7 @@ ENC_TITLE = "Aurora Run"
 
 
 ALBUM = ("Apogee", "Solar Winds", ["Orbiting Home", "Second Light"])
+LONG_BOOK = "The Lighthouse Keeper and the Unfinished Almanac"
 
 
 def make_media(media_dir: Path, upload_dir: Path):
@@ -90,6 +99,8 @@ def make_media(media_dir: Path, upload_dir: Path):
         "1\n00:00:00,500 --> 00:00:04,000\nThe comet is early.\n")
     (comet / "Comet Trail (2024) {tmdb-77703}.fr.forced.vtt").write_text(
         "WEBVTT\n\n00:00.500 --> 00:04.000\nLa comète est en avance.\n")
+    # A long title, for the two-line card captions on phones.
+    make_epub(media_dir / "Books" / f"{LONG_BOOK}.epub", LONG_BOOK, None, [("One", "The lamp is lit.")])
     upload = upload_dir / f"{ENC_TITLE} (2024) {{tmdb-77704}}.webm"
     webm(upload, 20, 440)
 
@@ -778,11 +789,181 @@ def section_offline_sync(ctx):
     api("DELETE", f"/api/v1/playlists/{playlist['id']}")
 
 
+DIALOG = '[role="dialog"][aria-modal="true"][aria-labelledby]'
+
+# A stand-in for the visual viewport, so a test can "open the keyboard" by shrinking it.
+FAKE_VISUAL_VIEWPORT = """
+(() => {
+  const vv = new EventTarget();
+  vv.height = window.innerHeight;
+  vv.offsetTop = 0;
+  Object.defineProperty(window, "visualViewport", { configurable: true, get: () => vv });
+  window.__vv = vv;
+})();
+"""
+
+
+def swipe(cdp, x, y0, dy, steps=8):
+    """A one-finger drag down by `dy` px, as a phone would send it."""
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y0}]})
+    for i in range(1, steps + 1):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y0 + dy * i / steps}]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def section_ux_fixes(ctx):
+    api, base = ctx["api"], ctx["base"]
+    phone = {"width": 390, "height": 844}
+    uctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900}, has_touch=True)
+    uctx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+        + FAKE_VISUAL_VIEWPORT
+    )
+    page = uctx.new_page()
+    page.on("console", lambda m: print(f"[ux:{m.type}] {m.text}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: print(f"[ux:pageerror] {e}"))
+    cdp = uctx.new_cdp_session(page)
+    page.goto(base, wait_until="networkidle")
+    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+
+    # ---- Dialogs are bottom flyouts on phones ----
+    page.set_viewport_size(phone)
+    dialog = page.locator(DIALOG)
+
+    def open_join():
+        page.get_by_test_id("join-watch-party-open").click()
+        dialog.wait_for(timeout=5000)
+        page.wait_for_timeout(350)  # the entrance animation
+
+    open_join()
+    style = dialog.evaluate("""el => {
+        const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+        return { border: cs.borderTopWidth, ring: cs.boxShadow, top: r.top, bottom: r.bottom, height: r.height,
+                 grabber: !!el.querySelector('[aria-hidden="true"].rounded-full') };
+    }""")
+    assert style["border"] == "0px", style
+    assert style["grabber"], style
+    assert abs(style["bottom"] - phone["height"]) <= 1, f"flyout not on the bottom edge: {style}"
+    assert style["height"] < phone["height"] / 2, f"short flyout should shrink-wrap: {style}"
+    if os.environ.get("PRISM_P5_SHOTS"):
+        for scheme in ("light", "dark"):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(Path(os.environ["PRISM_P5_SHOTS"]) / f"p5-phone-flyout-{scheme}.png"))
+        page.emulate_media(color_scheme="light")
+    # A short drag springs back; a long one closes.
+    swipe(cdp, 195, style["top"] + 12, 30)
+    page.wait_for_timeout(400)
+    assert dialog.count() == 1, "a short drag closed the flyout"
+    swipe(cdp, 195, style["top"] + 12, 320)
+    dialog.wait_for(state="detached", timeout=3000)
+    # A tap on the backdrop closes it too.
+    open_join()
+    page.touchscreen.tap(195, 60)
+    dialog.wait_for(state="detached", timeout=3000)
+
+    # The on-screen keyboard: the flyout moves up to sit just above it.
+    open_join()
+    page.evaluate("() => { window.__vv.height = window.innerHeight - 300; window.__vv.dispatchEvent(new Event('resize')); }")
+    page.wait_for_timeout(200)
+    placed = dialog.evaluate("el => ({ bottom: el.getBoundingClientRect().bottom, overlay: el.parentElement.style.bottom })")
+    assert placed["overlay"] == "300px", placed
+    assert abs(placed["bottom"] - (phone["height"] - 300)) <= 1, f"flyout not above the keyboard: {placed}"
+    page.evaluate("() => { window.__vv.height = window.innerHeight; window.__vv.dispatchEvent(new Event('resize')); }")
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached", timeout=3000)
+    print("[ok] Phone dialogs: borderless bottom flyout with a grabber, shrink-wrapped; swipe down and backdrop tap close it; it sits above the keyboard")
+
+    # A long form keeps its edits: no backdrop or swipe dismissal, Escape still closes.
+    page.set_viewport_size({"width": 1400, "height": 900})
+    go(page, "admin", "users")
+    page.get_by_test_id("admin-add-user").click()
+    dialog.wait_for(timeout=5000)
+    page.mouse.click(10, 10)
+    page.wait_for_timeout(300)
+    assert dialog.count() == 1, "a backdrop click closed the Add user form"
+    page.set_viewport_size(phone)
+    page.wait_for_timeout(300)
+    assert dialog.evaluate("el => el.querySelector('.rounded-full[aria-hidden]') === null"), "the long form shows a grabber"
+    top = dialog.bounding_box()["y"]
+    swipe(cdp, 195, top + 30, 320)
+    page.wait_for_timeout(500)
+    assert dialog.count() == 1, "a swipe closed the Add user form"
+    page.keyboard.press("Escape")
+    dialog.wait_for(state="detached", timeout=3000)
+    print("[ok] Add user (a long form) ignores backdrop clicks and swipes; Escape closes it")
+
+    # ---- Read on phones: long titles get two lines ----
+    page.set_viewport_size({"width": 1400, "height": 900})
+    wait_until(lambda: any(b["title"] == LONG_BOOK for b in api("GET", "/api/v1/read/home")["all_books"]), 60, "the long-titled EPUB")
+    go(page, "read")
+    page.set_viewport_size(phone)
+    title = page.get_by_test_id(f"book-card-{LONG_BOOK}").first.locator(".line-clamp-2")
+    title.wait_for(timeout=10_000)
+    lines = title.evaluate("el => { const cs = getComputedStyle(el); return { clamp: cs.webkitLineClamp, lines: Math.round(el.getBoundingClientRect().height / parseFloat(cs.lineHeight)) }; }")
+    assert lines == {"clamp": "2", "lines": 2}, f"phone book title should wrap to two lines: {lines}"
+    shot(ctx, page, "read-two-line-titles", phone=False)
+    print("[ok] Read on phones: a long book title wraps to two lines on its card")
+
+    # ---- Now Playing on phones: Cast shares the row with Sleep; selects have no fill ----
+    album, artist, titles = ALBUM
+
+    def tracks():
+        return {t["title"]: t for t in api("GET", "/api/v1/listen/items?kind=track")}
+
+    if not all(t in tracks() for t in titles):
+        import_files(ctx["admin_page"], ctx["track_uploads"])
+        wait_until(lambda: all(t in tracks() for t in titles), 90, "encrypted tracks to be catalogued")
+    page.set_viewport_size({"width": 1400, "height": 900})
+    go(page, "listen", "music")
+    page.get_by_test_id(f"track-row-{titles[0]}").get_by_role("button", name=f"Play {titles[0]}").click()
+    page.get_by_test_id("mini-player").wait_for(timeout=10_000)
+    page.set_viewport_size(phone)
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-sheet").wait_for(timeout=5000)
+    page.wait_for_timeout(400)
+    cast, sleep = page.get_by_test_id("chromecast-btn").bounding_box(), page.get_by_test_id("sleep-timer-btn").bounding_box()
+    assert abs(cast["y"] - sleep["y"]) < 6, f"Cast on its own row: cast {cast} sleep {sleep}"
+    fill = page.get_by_test_id("audio-speed-select").evaluate("el => getComputedStyle(el).backgroundColor")
+    assert fill == "rgba(0, 0, 0, 0)", f"speed select has a fill: {fill}"
+    shot(ctx, page, "now-playing-row", phone=False)
+    page.get_by_test_id("mini-player-expand").click()
+    print("[ok] Phone Now Playing: Cast sits on the row with Sleep; the selects have no fill over the artwork tint")
+
+    # ---- Dashboard: a book in Now playing; Time played has a unit ----
+    book = next(b for b in api("GET", "/api/v1/read/home")["all_books"] if b["title"] == LONG_BOOK)
+    api("PUT", f"/api/v1/progress/{book['id']}", {
+        "position_ms": 0, "percent_complete": 0.37, "playback_rate": 1, "completed": False,
+        "selected_audio_stream": None, "selected_subtitle_stream": None,
+    })
+    page.set_viewport_size({"width": 1400, "height": 900})
+    go(page, "admin", "dashboard")
+    row = page.get_by_test_id(f"now-playing-{LONG_BOOK}")
+    row.wait_for(timeout=15_000)
+    text = row.inner_text()
+    assert "37%" in text and "0:00" not in text, f"book row should show how far in, not a clock: {text!r}"
+    assert row.locator("svg.lucide-book-open").count() == 1, "book row should have a book icon"
+    track_row = page.get_by_test_id(f"now-playing-{titles[0]}")
+    if track_row.count():
+        assert track_row.locator("svg.lucide-film").count() == 0, "a track got the film icon"
+    played = page.get_by_test_id("tile-played-value").inner_text().strip()
+    assert any(played.endswith(unit) for unit in (" s", " min", " h")), f"Time played without a unit: {played!r}"
+    if played == "0 min":
+        # No made-up scale over an empty range: just the baseline and a note.
+        page.get_by_test_id("chart-plays-empty").wait_for(timeout=5000)
+        labels = page.get_by_test_id("chart-plays").locator('svg text[text-anchor="end"]').evaluate_all("els => els.map(e => e.textContent)")
+        assert labels == ["0"], f"empty chart still has a scale: {labels}"
+    shot(ctx, page, "dashboard-now-playing", reveal=row)
+    print(f"[ok] Dashboard: the book plays as '37%' with a book icon (no 0:00); Time played reads {played!r}")
+    uctx.close()
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
     ("offline_sync", section_offline_sync),
     ("mpv_sidecars", section_mpv_sidecars),
+    ("ux_fixes", section_ux_fixes),
 ]
 
 

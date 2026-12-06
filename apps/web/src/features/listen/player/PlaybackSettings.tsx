@@ -11,7 +11,10 @@ const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
 
 const DEFAULT_PREFS: PlaybackPreferencesDto = { auto_skip_intro: false, auto_skip_credits: false, normalization: "track" };
 
-/** Loudness normalization, speed and sleep timer for the now-playing sheet. */
+/**
+ * Loudness normalization, speed and sleep timer for the now-playing sheet. A fragment, so the
+ * controls share the sheet's row with the Cast buttons instead of wrapping as one block.
+ */
 export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
   const { playbackRate, setPlaybackRate, sleepTimerEndAt, setSleepTimerMinutes, sleepEndOfChapter, setSleepEndOfChapter, chapters } =
     useAudioStore();
@@ -26,9 +29,10 @@ export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
   const { loudness, gainDb } = engine;
 
   return (
-    <div className="flex flex-wrap items-center justify-center gap-2">
+    <>
       <Select
         compact
+        quiet
         aria-label="Loudness normalization"
         value={engine.normalizationMode}
         onChange={(e) => savePrefs.mutate(e.target.value)}
@@ -42,6 +46,7 @@ export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
       </Select>
       <Select
         compact
+        quiet
         aria-label="Playback speed"
         value={playbackRate}
         onChange={(e) => setPlaybackRate(parseFloat(e.target.value))}
@@ -68,6 +73,6 @@ export function PlaybackSettings({ engine }: { engine: PlayerEngine }) {
           End of chapter
         </Button>
       )}
-    </div>
+    </>
   );
 }

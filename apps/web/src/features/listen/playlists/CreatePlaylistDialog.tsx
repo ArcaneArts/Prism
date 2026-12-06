@@ -52,6 +52,7 @@ export function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: Pl
       open
       onClose={onClose}
       title="New playlist"
+      dismissible={false}
       className={smart ? "sm:max-w-2xl" : undefined}
       onSubmit={() => {
         if (name.trim()) void create();

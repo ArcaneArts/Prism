@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Disc3, Film, HardDrive, MonitorPlay, Square, Tv, type LucideIcon } from "lucide-react";
+import { BookOpen, Disc3, Film, HardDrive, Headphones, Mic, MonitorPlay, Square, Tv, type LucideIcon } from "lucide-react";
 import type { DashboardPlayDto, DashboardRange, NowPlayingDto, TopTitleDto, UsageShareDto } from "@prism/api-client";
 import { Badge, EmptyState, Segmented, IconButton, List, ListRow, ProgressBar, SectionHeader, Skeleton, cn, errorText, toast } from "@prism/ui";
 import { openTitle, openUser } from "../../../lib/detailStore";
@@ -28,6 +28,19 @@ const clock = (ms: number) => {
   const sec = String(s % 60).padStart(2, "0");
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 };
+/** The placeholder icon for a title without artwork, by what it is. */
+const KIND_ICON: Record<string, LucideIcon> = {
+  episode: Tv,
+  track: Disc3,
+  album: Disc3,
+  unclassified_audio: Disc3,
+  audiobook: Headphones,
+  podcast_episode: Mic,
+  ebook: BookOpen,
+  unclassified_ebook: BookOpen,
+};
+const kindIcon = (kind: string): LucideIcon => KIND_ICON[kind] ?? Film;
+const READING = new Set(["ebook", "unclassified_ebook"]);
 const mbps = (bps: number) => (bps >= 1_000_000 ? `${(bps / 1_000_000).toFixed(1)} Mbps` : `${Math.round(bps / 1000)} kbps`);
 const hours = (ms: number) => (ms === 0 ? "0" : duration(ms));
 
@@ -59,7 +72,7 @@ export function DashboardView() {
           <div className={cn("space-y-8 transition-opacity", q.isPlaceholderData && "opacity-60")} data-range={d.range} data-testid="dashboard-usage">
             <div className="prism-stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
               <Tile label="Plays" value={d.total_plays.toLocaleString()} testid="tile-plays" />
-              <Tile label="Time played" value={hours(d.total_played_ms)} testid="tile-played" />
+              <Tile label="Time played" value={duration(d.total_played_ms)} testid="tile-played" />
               <Tile label="Data served" value={formatBytes(d.traffic_bytes)} testid="tile-bytes" />
               <Tile
                 label="Through the relay"
@@ -73,6 +86,7 @@ export function DashboardView() {
               <ChartBlock title="Data served">
                 <ColumnChart
                   testid="chart-traffic"
+                  empty="Nothing served in this range."
                   label="Data served over time, local and through the relay"
                   columns={d.traffic.map((t) => ({ at: t.at, values: [t.bytes - t.relay_bytes, t.relay_bytes] }))}
                   series={[
@@ -86,6 +100,7 @@ export function DashboardView() {
               <ChartBlock title="Time played">
                 <ColumnChart
                   testid="chart-plays"
+                  empty="Nothing played in this range."
                   label="Time played over time"
                   columns={d.plays.map((p) => ({ at: p.at, values: [p.played_ms] }))}
                   series={[{ label: "Time played", color: "var(--viz-1)" }]}
@@ -196,7 +211,7 @@ function NowPlaying() {
             return (
               <ListRow
                 key={s.id}
-                leading={<CoverThumb url={artUrl(s.item.poster_artifact_id)} icon={s.item.item_kind === "episode" ? Tv : Film} />}
+                leading={<CoverThumb url={artUrl(s.item.poster_artifact_id)} icon={kindIcon(s.item.item_kind)} />}
                 title={
                   <>
                     <span className="truncate">{s.item.title}</span>
@@ -215,8 +230,15 @@ function NowPlaying() {
                     <span className="flex items-center gap-2">
                       <ProgressBar value={s.percent_complete} className="h-1 flex-1" />
                       <span className="shrink-0 text-xs tabular-nums">
-                        {clock(s.duration_ms ? Math.min(s.position_ms, s.duration_ms) : s.position_ms)}
-                        {s.duration_ms ? ` / ${clock(s.duration_ms)}` : ""}
+                        {READING.has(s.item.item_kind) ? (
+                          // A book has no clock: show how far in it is.
+                          `${Math.round(s.percent_complete * 100)}%`
+                        ) : (
+                          <>
+                            {clock(s.duration_ms ? Math.min(s.position_ms, s.duration_ms) : s.position_ms)}
+                            {s.duration_ms ? ` / ${clock(s.duration_ms)}` : ""}
+                          </>
+                        )}
                       </span>
                     </span>
                   </span>

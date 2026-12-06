@@ -25,7 +25,7 @@ export function UserDialog({ onClose }: { onClose: () => void }) {
     onClose();
   });
   return (
-    <Dialog open onClose={onClose} title="Add user" onSubmit={submit} error={error} footer={<DialogFooter onClose={onClose} busy={busy} label="Add" />}>
+    <Dialog open onClose={onClose} title="Add user" dismissible={false} onSubmit={submit} error={error} footer={<DialogFooter onClose={onClose} busy={busy} label="Add" />}>
       <Field label="Username">
         <Input value={username} onChange={(e) => setUsername(e.target.value)} required autoComplete="off" />
       </Field>

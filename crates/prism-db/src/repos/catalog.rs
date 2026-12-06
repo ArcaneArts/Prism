@@ -214,7 +214,20 @@ pub async fn upsert_discovered_object(
     .await
     .map_err(|e| PrismError::Database(format!("lookup source_object failed: {e}")))?;
 
-    if let Some(row) = existing {
+    if let Some(mut row) = existing {
+        // A file filed as unknown before this version learned its extension (`metadata.json`)
+        // takes the new kind on the next scan.
+        if row.detected_kind == "unknown" && detected_kind != DetectedKind::Unknown {
+            sqlx::query(
+                "UPDATE source_objects SET detected_kind = $2, updated_at = NOW() WHERE id = $1",
+            )
+            .bind(row.id)
+            .bind(detected_kind.as_str())
+            .execute(pool)
+            .await
+            .map_err(|e| PrismError::Database(format!("reclassify source_object failed: {e}")))?;
+            row.detected_kind = detected_kind.as_str().to_string();
+        }
         let changed = !same_file_version(row.etag_or_mtime.as_deref(), etag_or_mtime)
             || row.size_bytes != size_bytes;
         if changed || row.is_missing {

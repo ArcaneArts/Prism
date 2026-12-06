@@ -45,6 +45,7 @@ export function ColumnChart({
   tick,
   label,
   testid,
+  empty = "Nothing in this range.",
 }: {
   columns: ChartColumn[];
   series: ChartSeries[];
@@ -54,6 +55,8 @@ export function ColumnChart({
   tick: (at: string, long?: boolean) => string;
   label: string;
   testid: string;
+  /** Shown over the baseline when every column is zero, instead of a scale made up for no data. */
+  empty?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -68,6 +71,7 @@ export function ColumnChart({
 
   const totals = columns.map((c) => c.values.reduce((a, b) => a + b, 0));
   const top = niceCeil(Math.max(0, ...totals));
+  const isEmpty = totals.every((t) => t === 0);
   const plotW = Math.max(0, width - PAD.left - PAD.right);
   const plotH = HEIGHT - PAD.top - PAD.bottom;
   const band = columns.length ? plotW / columns.length : 0;
@@ -80,9 +84,14 @@ export function ColumnChart({
   return (
     <figure className="relative" data-testid={testid}>
       <div ref={box} className="relative w-full" style={{ height: HEIGHT }} onPointerLeave={() => setHover(null)}>
+        {width > 0 && isEmpty && (
+          <p className="absolute inset-x-0 top-0 flex items-center justify-center text-sm text-muted-foreground" style={{ bottom: PAD.bottom }} data-testid={`${testid}-empty`}>
+            {empty}
+          </p>
+        )}
         {width > 0 && (
           <svg width={width} height={HEIGHT} role="img" aria-label={label} className="block overflow-visible">
-            {[0, 0.5, 1].map((f) => (
+            {(isEmpty ? [0] : [0, 0.5, 1]).map((f) => (
               <g key={f}>
                 <line x1={PAD.left} x2={width - PAD.right} y1={y(top * f)} y2={y(top * f)} stroke="var(--viz-grid)" strokeWidth={1} />
                 <text x={PAD.left - 8} y={y(top * f)} dy="0.32em" textAnchor="end" className="fill-[var(--color-muted-foreground)] text-[11px] tabular-nums">

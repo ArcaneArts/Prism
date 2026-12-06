@@ -20,6 +20,7 @@ export function NewProfileDialog({ onCreated, onBack, userId }: { onCreated: () 
       open
       onClose={onBack}
       title="New profile"
+      dismissible={false}
       error={error}
       errorTestId="profile-error"
       data-testid="profiles-dialog"
