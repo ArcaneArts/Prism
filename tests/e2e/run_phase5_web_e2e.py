@@ -20,6 +20,10 @@ screenshots for review.
     the old one is revoked; turning AirPlay off goes back to a local blob: at the same position and
     revokes the link. The Media Session carries the title, artist, album and artwork, and its
     next-track button drives Listen.
+  * mpv_sidecars: `.srt` / `.vtt` files next to a local movie become its subtitle tracks. With
+    the mpv engine (bridge mocked, as in Phase 4), mpv is handed them as token URLs that serve
+    WebVTT; a sidecar error shows on the stage without stopping playback. HTML5 gets the same
+    tracks as <track> elements.
   * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
@@ -50,7 +54,7 @@ os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors  # noqa: E402
-from run_phase4_web_e2e import Api, go, unauthed_get, wait_until  # noqa: E402
+from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p5-pass-123"
@@ -79,7 +83,13 @@ def make_media(media_dir: Path, upload_dir: Path):
             "-c:a", "libopus", "-b:a", "48k", str(path),
         ], check=True)
 
-    webm(media_dir / "Movies" / "Comet Trail (2024)" / "Comet Trail (2024) {tmdb-77703}.webm", 8, 330)
+    comet = media_dir / "Movies" / "Comet Trail (2024)"
+    webm(comet / "Comet Trail (2024) {tmdb-77703}.webm", 8, 330)
+    # Sidecar subtitles next to it: the scanner files them as the movie's tracks.
+    (comet / "Comet Trail (2024) {tmdb-77703}.en.srt").write_text(
+        "1\n00:00:00,500 --> 00:00:04,000\nThe comet is early.\n")
+    (comet / "Comet Trail (2024) {tmdb-77703}.fr.forced.vtt").write_text(
+        "WEBVTT\n\n00:00.500 --> 00:04.000\nLa comète est en avance.\n")
     upload = upload_dir / f"{ENC_TITLE} (2024) {{tmdb-77704}}.webm"
     webm(upload, 20, 440)
 
@@ -560,6 +570,64 @@ def section_airplay(ctx):
     actx.close()
 
 
+# ---- mpv sidecar subtitles --------------------------------------------------------------------
+
+def section_mpv_sidecars(ctx):
+    api, base = ctx["api"], ctx["base"]
+    movie = wait_until(lambda: movie_by_title(api, "Comet Trail"), 60, "local movie catalogued")
+
+    def subtitle_files():
+        return [f for f in api("GET", f"/api/v1/items/{movie['id']}")["files"] if f["role"] == "subtitle"]
+
+    wait_until(lambda: len(subtitle_files()) == 2, 30, "the scanner to file both sidecars")
+
+    mctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
+    mctx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+        + "localStorage.setItem('prism.player.engine', 'mpv');\n" + MPV_BRIDGE_SCRIPT
+    )
+    page = mctx.new_page()
+    page.on("pageerror", lambda e: print(f"[mpv:pageerror] {e}"))
+    page.goto(base, wait_until="networkidle")
+    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+
+    def open_movie():
+        go(page, "watch", "movies")
+        page.get_by_test_id("media-card-Comet Trail").click(position={"x": 20, "y": 20})
+        page.get_by_test_id("detail-play-btn").click()
+        page.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+
+    open_movie()
+    page.wait_for_function("() => document.querySelector('[data-testid=\"video-player-modal\"]')?.dataset.engine === 'mpv'", timeout=15_000)
+    load = next(c for c in page.evaluate("() => window.__MPV_CALLS__") if c[0] == "load")[1]
+    subs = sorted(load["subtitles"], key=lambda s: s["title"])
+    assert [(s["title"], s["lang"]) for s in subs] == [("English", "en"), ("French (Forced)", "fr")], subs
+    assert all(s["url"].startswith(f"{base}/api/v1/subtitles/") and "token=" in s["url"] for s in subs), subs
+    # What mpv fetches is WebVTT (the SRT converted), readable with only the URL's token.
+    text = page.evaluate("async (u) => (await fetch(u)).text()", subs[0]["url"])
+    assert text.startswith("WEBVTT") and "The comet is early." in text, text
+
+    # mpv reports a sidecar it couldn't read; the stage says so and keeps playing.
+    page.evaluate("() => __MPV_EMIT__({ kind: 'error', message: 'French (Forced) didn\\'t load: mpv_command(sub-add): loading failed (-13)' })")
+    page.get_by_test_id("mpv-notice").wait_for(timeout=5_000)
+    assert "French (Forced) didn't load" in page.get_by_test_id("mpv-notice").inner_text()
+    shot(ctx, page, "mpv-sidecar-notice", phone=False)
+    page.get_by_test_id("close-player-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(state="detached")
+
+    # The HTML5 player gets the same files as <track> elements.
+    go(page, "settings", "watch")
+    page.get_by_test_id("settings-engine-html5").click()
+    open_movie()
+    page.get_by_test_id("prism-video-element").wait_for(timeout=15_000)
+    labels = page.evaluate("() => [...document.querySelectorAll('[data-testid=\"prism-video-element\"] track')].map(t => t.label).sort()")
+    assert labels == ["English", "French (Forced)"], labels
+    page.get_by_test_id("close-player-btn").click()
+    mctx.close()
+    print("[ok] mpv sidecars: the scanner filed .srt and .vtt next to the movie; mpv gets them as token URLs "
+          "(SRT served as WebVTT), shows a sidecar error without stopping, and HTML5 gets the same tracks")
+
+
 # ---- Background offline sync ---------------------------------------------------------------------
 
 # A phone shell's platform adapter with only what Settings -> Offline uses: the native sync,
@@ -714,6 +782,7 @@ SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
     ("offline_sync", section_offline_sync),
+    ("mpv_sidecars", section_mpv_sidecars),
 ]
 
 

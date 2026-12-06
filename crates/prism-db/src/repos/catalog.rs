@@ -92,6 +92,7 @@ pub struct MediaFileJoinedRow {
     pub language: Option<String>,
     pub is_default: bool,
     pub is_forced: bool,
+    pub is_sdh: bool,
     pub probe_data: serde_json::Value,
 }
 
@@ -526,6 +527,64 @@ pub async fn get_media_item(pool: &PgPool, item_id: Uuid) -> Result<Option<Media
     .map_err(|e| PrismError::Database(format!("get_media_item failed: {e}")))
 }
 
+/// The source's present videos, for matching sidecar subtitles to them.
+pub async fn list_source_videos(pool: &PgPool, source_id: Uuid) -> Result<Vec<SourceObjectRow>> {
+    sqlx::query_as::<_, SourceObjectRow>(
+        "SELECT * FROM source_objects WHERE source_id = $1 AND detected_kind = 'video' AND is_missing = FALSE",
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_source_videos failed: {e}")))
+}
+
+/// Files a sidecar subtitle object under every item that plays `video_object_id`, with the tags
+/// its file name carries. Re-running updates the tags. Returns how many rows were written.
+#[allow(clippy::too_many_arguments)]
+pub async fn attach_subtitle_file(
+    pool: &PgPool,
+    video_object_id: Uuid,
+    subtitle_object_id: Uuid,
+    language: Option<&str>,
+    is_forced: bool,
+    is_sdh: bool,
+    is_default: bool,
+) -> Result<u64> {
+    let items: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT item_id FROM media_files WHERE source_object_id = $1 AND role IN ('primary', 'version')",
+    )
+    .bind(video_object_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("subtitle item lookup failed: {e}")))?;
+    let mut written = 0;
+    for item_id in items {
+        written += sqlx::query(
+            r#"
+            INSERT INTO media_files (id, item_id, source_object_id, role, language, is_forced, is_sdh, is_default)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            ON CONFLICT (item_id, source_object_id) DO UPDATE
+               SET language = EXCLUDED.language, is_forced = EXCLUDED.is_forced,
+                   is_sdh = EXCLUDED.is_sdh, is_default = EXCLUDED.is_default
+             WHERE media_files.role = 'subtitle'
+            "#,
+        )
+        .bind(prism_core::new_id())
+        .bind(item_id)
+        .bind(subtitle_object_id)
+        .bind(MediaFileRole::Subtitle.as_str())
+        .bind(language)
+        .bind(is_forced)
+        .bind(is_sdh)
+        .bind(is_default)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("attach subtitle failed: {e}")))?
+        .rows_affected();
+    }
+    Ok(written)
+}
+
 pub async fn list_media_files_for_item(
     pool: &PgPool,
     item_id: Uuid,
@@ -536,13 +595,13 @@ pub async fn list_media_files_for_item(
                so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
                so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
                mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
-               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
+               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced, mf.is_sdh,
                mf.probe_data
         FROM media_files mf
         JOIN source_objects so ON so.id = mf.source_object_id
         JOIN sources s ON s.id = so.source_id
         WHERE mf.item_id = $1
-        ORDER BY mf.is_default DESC, mf.created_at ASC
+        ORDER BY (mf.role = 'subtitle'), mf.is_default DESC, mf.created_at ASC
         "#,
     )
     .bind(item_id)
@@ -561,7 +620,7 @@ pub async fn get_media_file_joined(
                so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
                so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
                mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
-               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
+               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced, mf.is_sdh,
                mf.probe_data
         FROM media_files mf
         JOIN source_objects so ON so.id = mf.source_object_id
@@ -586,7 +645,7 @@ pub async fn get_media_file_for_source_object(
                so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
                so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
                mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
-               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced,
+               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced, mf.is_sdh,
                mf.probe_data
         FROM media_files mf
         JOIN source_objects so ON so.id = mf.source_object_id

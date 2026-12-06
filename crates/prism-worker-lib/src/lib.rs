@@ -24,6 +24,7 @@ pub mod removal;
 pub mod routes;
 pub mod scanner;
 pub mod series;
+pub mod sidecar_subs;
 pub mod state;
 pub mod watch_party;
 pub mod worker_loop;

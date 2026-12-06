@@ -70,6 +70,14 @@ pub struct MpvTrackDto {
     pub selected: bool,
 }
 
+/// A subtitle file to add next to the video (the worker's sidecar URL, token included).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MpvSidecar {
+    pub url: String,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MpvEvent {
@@ -315,6 +323,8 @@ unsafe fn load_sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
 pub struct MpvEngine {
     handle: Arc<MpvHandle>,
     stopping: Arc<AtomicBool>,
+    /// Sidecars for the file being loaded; `sub-add` needs the file loaded first.
+    sidecars: Arc<Mutex<Vec<MpvSidecar>>>,
     event_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -397,22 +407,39 @@ impl MpvEngine {
         }
 
         let stopping = Arc::new(AtomicBool::new(false));
+        let sidecars = Arc::new(Mutex::new(Vec::new()));
         let pump_handle = Arc::clone(&handle);
         let pump_stopping = Arc::clone(&stopping);
+        let pump_sidecars = Arc::clone(&sidecars);
         let callback = Arc::new(on_event);
         let join = std::thread::Builder::new()
             .name("prism-mpv-events".into())
-            .spawn(move || event_loop(pump_handle, pump_stopping, callback))
+            .spawn(move || event_loop(pump_handle, pump_stopping, pump_sidecars, callback))
             .map_err(|e| format!("failed to spawn mpv event thread: {e}"))?;
 
         Ok(Self {
             handle,
             stopping,
+            sidecars,
             event_thread: Mutex::new(Some(join)),
         })
     }
 
     pub fn load(&self, url: &str, start_position_ms: Option<u64>) -> Result<(), String> {
+        self.load_with_subtitles(url, start_position_ms, Vec::new())
+    }
+
+    /// Loads `url` and, once mpv has opened it, adds each sidecar as a subtitle track (not
+    /// selected). A sidecar mpv can't read is reported as an `Error` event; playback goes on.
+    pub fn load_with_subtitles(
+        &self,
+        url: &str,
+        start_position_ms: Option<u64>,
+        subtitles: Vec<MpvSidecar>,
+    ) -> Result<(), String> {
+        if let Ok(mut pending) = self.sidecars.lock() {
+            *pending = subtitles;
+        }
         if let Some(ms) = start_position_ms
             && ms > 0
         {
@@ -493,9 +520,27 @@ impl Drop for MpvEngine {
     }
 }
 
+fn add_sidecars(handle: &MpvHandle, sidecars: &[MpvSidecar], callback: &dyn Fn(MpvEvent)) {
+    for sub in sidecars {
+        let title = sub.title.as_deref().unwrap_or("");
+        let lang = sub.lang.as_deref().unwrap_or("");
+        if let Err(err) = handle.run_cmd(&["sub-add", &sub.url, "auto", title, lang]) {
+            let name = if title.is_empty() {
+                "A subtitle"
+            } else {
+                title
+            };
+            callback(MpvEvent::Error {
+                message: format!("{name} didn't load: {err}"),
+            });
+        }
+    }
+}
+
 fn event_loop(
     handle: Arc<MpvHandle>,
     stopping: Arc<AtomicBool>,
+    sidecars: Arc<Mutex<Vec<MpvSidecar>>>,
     callback: Arc<dyn Fn(MpvEvent) + Send + Sync>,
 ) {
     let mut last_pos_emit: Option<Instant> = None;
@@ -511,6 +556,11 @@ fn event_loop(
             MPV_EVENT_NONE => continue,
             MPV_EVENT_SHUTDOWN => break,
             MPV_EVENT_FILE_LOADED => {
+                let pending = sidecars
+                    .lock()
+                    .map(|mut s| std::mem::take(&mut *s))
+                    .unwrap_or_default();
+                add_sidecars(&handle, &pending, callback.as_ref());
                 callback(MpvEvent::Tracks {
                     tracks: handle.read_tracks(),
                 });

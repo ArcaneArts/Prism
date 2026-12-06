@@ -406,7 +406,14 @@ pub async fn complete_upload(
         .as_ref()
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
+    // A sidecar subtitle joins the video it belongs to instead of becoming an item of its own.
+    let sidecar = detected_kind == DetectedKind::Subtitle
+        && crate::sidecar_subs::is_sidecar_subtitle(&filename);
     let mut created_item_ids = Vec::new();
+    if sidecar {
+        created_item_ids = crate::sidecar_subs::attach_uploaded(&state, &so_row).await?;
+        libs.clear();
+    }
     for lib in libs {
         let (item_id, _) =
             catalog_repo::ensure_pending_item_for_object(state.db.pool(), lib.id, &so_row).await?;
@@ -420,7 +427,7 @@ pub async fn complete_upload(
         created_item_ids.push(final_id);
     }
 
-    if pre_id_req.is_none() {
+    if pre_id_req.is_none() && !sidecar {
         let _ = jobs_repo::enqueue_job(
             state.db.pool(),
             JobType::ProbeObject,

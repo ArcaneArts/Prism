@@ -62,6 +62,8 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
     let mut newly_discovered = 0u64;
 
     let total = objects.len();
+    let mut videos = Vec::new();
+    let mut subtitles = Vec::new();
     for (n, obj) in objects.iter().enumerate() {
         if n % 50 == 0 {
             crate::activity::step(Some(&format!("Checking {} of {total} files", n + 1)));
@@ -103,6 +105,12 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
             });
         }
 
+        if detected_kind == DetectedKind::Subtitle
+            && crate::sidecar_subs::is_sidecar_subtitle(&filename)
+        {
+            subtitles.push(so_row.clone());
+        }
+
         // Immediately expose playable media items (video, audio, ebook) in every attached library!
         if matches!(
             detected_kind,
@@ -132,8 +140,14 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
                 )
                 .await?;
             }
+            if detected_kind == DetectedKind::Video {
+                videos.push(so_row);
+            }
         }
     }
+
+    // After every video has its item: file `.srt` / `.vtt` / `.ass` files next to them as tracks.
+    crate::sidecar_subs::attach(state, &videos, &subtitles).await?;
 
     sqlx::query("UPDATE sources SET last_scanned_at = NOW(), status = 'online', last_error = NULL WHERE id = $1")
         .bind(source_id)

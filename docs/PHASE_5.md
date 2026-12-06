@@ -138,7 +138,21 @@ Lower value, not picked: sidecar subtitle upload.
 - Not tried: the OS actually waking the job, on a phone, on real Wi-Fi and cellular. That's Part B.
 
 ### Cycle 5: libmpv engine
-_Pending._ Starts with sidecar subtitle pickup in the scanner (see the Cycle 0 note), so the HTML5 player, cast links and mpv all get `.srt` / `.vtt` files.
+**Delivered:**
+- Sidecar pickup (`sidecar_subs.rs`). After each scan, `.srt`, `.vtt`, `.ass` and `.ssa` files are filed as `media_files` rows with role `subtitle` under the item that plays the video they belong to. A subtitle belongs to a video in the same folder when its name starts with the video's name and the next character is `.`, `_`, ` ` or `-`: `Heat (1995).en.forced.srt`. Of several such videos, the longest name wins. A `Subs`, `Subtitles` or `Sub` folder belongs to the only video in the folder above it. The words after the video's name give the language (ISO 639-1, 639-2 or the English name; stored as the two-letter code) and the forced, SDH (`sdh`, `cc`, `hi`) and default flags. Rescans update the tags without adding rows. Image formats (`.sub`, `.sup`) are left alone.
+- An uploaded `.srt` / `.vtt` / `.ass` joins its video the same way instead of becoming an "unknown" item of its own.
+- Track labels come from the tags: "English", "French (Forced)", "English (SDH)", or the file name when the language isn't known. Playback sessions and cast links use the same labels. Subtitles sort after the playable files in an item's file list.
+- `GET /api/v1/subtitles/{id}` now decrypts a sidecar on encrypted S3 (it served ciphertext before; the cast route already decrypted). The HTML5 player and the Cast receiver get only SRT (converted to WebVTT) and WebVTT. ASS goes to mpv only.
+- mpv: `mpv_load` takes `subtitles` (URL, title, language). `MpvEngine` keeps them until mpv reports the file loaded, then adds each with `sub-add <url> auto <title> <lang>`, so they show in the subtitle select without being turned on. The URLs are the worker's subtitle URLs with the session token, the same ones the `<track>` elements use. A sidecar mpv can't read is reported as an `error` event, and `MpvStage` shows it above the controls while playback continues.
+- Track switching, speed and volume were already in the mpv engine from Phase 4 Cycle 9 (`mpv_set_audio_track`, `mpv_set_subtitle_track`, `mpv_set_rate`, `mpv_set_volume` and the `MpvStage` selects). This cycle tests them again with a sidecar in the track list.
+- mpv's picture inside the window: not tried. libmpv isn't installed on this Mac, and I didn't install it system-wide. The real loader error from `mpv_headless`: `Failed to load libmpv (libmpv.2.dylib: dlopen(libmpv.2.dylib, 0x0005): tried: 'libmpv.2.dylib' (no such file), … '/usr/lib/libmpv.2.dylib' (no such file, not in dyld cache); /opt/homebrew/lib/libmpv.2.dylib: dlopen(…) (no such file); /usr/local/lib/libmpv.2.dylib: dlopen(…) (no such file))`. The `NSView`-under-`WKWebView` path from Phase 4 stays on the deferred list.
+
+**Verification:**
+- `sidecar_subs` unit tests: same-folder names with language and flags, the longest video name winning, names that only share a prefix, `Subs/` under one video (and not under two), formats and labels.
+- `sidecar_subtitles_test.rs` (real Postgres): a scan files `Heat (1995).en.srt` and `.fr.forced.srt` but not `.sup`. The session lists "English" and "French (Forced)", and the SRT is served as WebVTT. A rescan adds nothing, and `Subs/English.vtt` attaches to the only video above it. A cast link carries the same labels. With Docker MinIO: an encrypted upload of `Nebula Drift (2024).eng.sdh.srt` joins the uploaded movie instead of becoming an item, shows as "English (SDH)", and `GET /api/v1/subtitles/{id}` returns the decrypted WebVTT.
+- `mpv_headless.rs`, with the C stand-in for libmpv: `sub-add` is refused until the file is loaded, as mpv does. The sidecar shows up as track 4 with its title, language and codec, not selected, and can be selected. A sidecar that fails gives its own `Broken didn't load: …` error. The real-libmpv test took its loader-error branch again (above).
+- `run_phase5_web_e2e.py` `mpv_sidecars`: a local movie with an `.en.srt` and a `.fr.forced.vtt`. With the mpv engine (bridge mocked, as in Phase 4), `mpv_load` gets both as token URLs with labels and languages, and the SRT URL serves WebVTT. A sidecar error shows on the stage. Switching to HTML5 gives the same two `<track>` elements. The Cast receiver section still passes.
+- Vitest: `createMpvPlayerEngine` forwards `subtitles` to the bridge. Clippy `-D warnings` on the workspace and the desktop crate.
 
 ### Cycle 6: Performance
 Batch the summary enrichment on Listen, Read and search; split the web bundle so the player, readers, Admin and TV load on demand. Before and after numbers from the probe and the build.
@@ -157,6 +171,8 @@ Everything in the Cycle 0 defect list.
 
 ## 4. Deferred to Part B (after hardware testing)
 - Everything in [PHASE_4.md §4](./PHASE_4.md#4-deferred-to-part-b-after-hardware-testing) that this phase doesn't replace.
+- mpv's picture inside the desktop window and a real libmpv run (Cycle 5): libmpv isn't installed on this Mac, and loading it fails with the `dlopen` error quoted in Cycle 5.
+- Background offline sync woken by the OS on a phone, on real Wi-Fi and cellular (Cycle 4).
 
 ---
 
@@ -166,7 +182,7 @@ Everything in the Cycle 0 defect list.
 - [x] **Cycle 2:** AirPlay from Listen, native route picker, Now Playing metadata, handoff.
 - [x] **Cycle 3:** native car playback on Android Auto and CarPlay.
 - [x] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
-- [ ] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
+- [x] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
 - [ ] **Cycle 6:** performance fixes with before/after numbers.
 - [ ] **Cycle 7:** UX fixes from the audit.
 - [ ] **Cycle 8:** search and seek-bar previews.

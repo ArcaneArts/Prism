@@ -56,7 +56,8 @@ describe("createMpvPlayerEngine", () => {
     const received: PlayerEngineEvent[] = [];
     engine.subscribe((evt) => received.push(evt));
 
-    await engine.load({ url: "http://127.0.0.1:9999/stream/abc", startPositionMs: 2500 });
+    const subtitles = [{ url: "http://w/api/v1/subtitles/s1?format=vtt&token=t", title: "English (Forced)", lang: "en" }];
+    await engine.load({ url: "http://127.0.0.1:9999/stream/abc", startPositionMs: 2500, subtitles });
     listener?.({ kind: "duration", duration_ms: 120_000 });
     listener?.({ kind: "position", position_ms: 2_600 });
     listener?.({ kind: "buffering", buffering: true });
@@ -69,7 +70,7 @@ describe("createMpvPlayerEngine", () => {
     await engine.destroy();
 
     expect(calls).toEqual([
-      ["load", { url: "http://127.0.0.1:9999/stream/abc", startPositionMs: 2500 }],
+      ["load", { url: "http://127.0.0.1:9999/stream/abc", startPositionMs: 2500, subtitles }],
       ["audio", 2],
       ["sub", 3],
       ["volume", 65],

@@ -102,7 +102,12 @@ pub async fn create_playback_session(
                 .unwrap_or_else(|| "vtt".into());
             SubtitleTrackDto {
                 id: sub.id,
-                label: sub.language.clone().unwrap_or_else(|| sub.filename.clone()),
+                label: crate::sidecar_subs::track_label(
+                    sub.language.as_deref(),
+                    sub.is_forced,
+                    sub.is_sdh,
+                    &sub.filename,
+                ),
                 language: sub.language.clone(),
                 format: ext.clone(),
                 url: if ext == "srt" {
@@ -376,11 +381,9 @@ pub async fn serve_subtitle(
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
     let driver = state.resolve_source_driver(&source).await?;
-    let rel_key = RelPath::parse(&file.storage_key)?;
-    let raw = match driver {
-        ResolvedDriver::Local(d) => d.read_range(&rel_key, 0..file.size_bytes as u64).await?,
-        ResolvedDriver::S3(d) => d.read_range(&rel_key, 0..file.size_bytes as u64).await?,
-    };
+    // Decrypts a sidecar on an encrypted S3 source, like the cast route does.
+    let raw =
+        crate::analysis::read_file_range(&state, &file, &driver, 0..file.size_bytes as u64).await?;
 
     if q.format.as_deref() == Some("vtt") && file.filename.to_ascii_lowercase().ends_with(".srt") {
         let srt = String::from_utf8_lossy(&raw);

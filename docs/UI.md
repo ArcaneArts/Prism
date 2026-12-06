@@ -253,6 +253,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   player sheet uses `tone="clear"`, `html.prism-native-video` clears the page behind it, and
   `MpvStage` floats a blurred control bar (play/pause, time, seek, audio, subtitles, speed,
   volume) over the picture.
+- Sidecar `.srt` / `.vtt` / `.ass` files reach mpv as subtitle tracks (`mpv_load`'s `subtitles`),
+  named like the HTML5 `<track>` labels ("English", "French (Forced)"). The `<video>` element gets
+  only SRT and WebVTT. If mpv can't read one, a small dismissible notice sits above the control
+  bar with mpv's message, and playback goes on.
 - When libmpv won't load, `MpvFallbackNotice` sits at the top of the stage with the loader's own
   message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
 

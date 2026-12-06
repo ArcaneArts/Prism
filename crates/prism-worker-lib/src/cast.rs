@@ -295,10 +295,19 @@ pub async fn create_link(
     let subtitle = item_subtitle(&state, &item).await;
     let subtitles = files
         .iter()
-        .filter(|f| f.role == "subtitle")
+        // The receiver reads WebVTT; SRT is converted, ASS isn't offered.
+        .filter(|f| {
+            let name = f.filename.to_ascii_lowercase();
+            f.role == "subtitle" && (name.ends_with(".srt") || name.ends_with(".vtt"))
+        })
         .map(|sub| SubtitleTrackDto {
             id: sub.id,
-            label: sub.language.clone().unwrap_or_else(|| sub.filename.clone()),
+            label: crate::sidecar_subs::track_label(
+                sub.language.as_deref(),
+                sub.is_forced,
+                sub.is_sdh,
+                &sub.filename,
+            ),
             language: sub.language.clone(),
             format: "vtt".into(),
             url: format!("{origin}/api/v1/cast/subtitles/{token}/{}", sub.id),

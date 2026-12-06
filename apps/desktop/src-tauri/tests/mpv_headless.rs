@@ -14,7 +14,7 @@ use base64::engine::general_purpose::STANDARD;
 use prism_core::CipherSuite;
 use prism_crypto::{PRISM_CRYPT_DEFAULT_CHUNK_SIZE, PrismCryptFileKey, encrypt_all};
 use prism_desktop_lib::loopback_decrypt::LoopbackDecryptorServer;
-use prism_desktop_lib::mpv_engine::{MpvEngine, MpvEvent, MpvRenderTarget};
+use prism_desktop_lib::mpv_engine::{MpvEngine, MpvEvent, MpvRenderTarget, MpvSidecar};
 use prism_protocol::S3DecryptionParamsDto;
 use uuid::Uuid;
 
@@ -294,6 +294,10 @@ typedef struct {
     int paused;
     int64_t aid;
     int64_t sid;
+    int extra_subs;
+    char sub_url[512];
+    char sub_title[128];
+    char sub_lang[16];
     double time_pos;
     double duration;
     int http_ok;
@@ -371,6 +375,16 @@ int mpv_command(void *p, const char **args) {
         c->loaded = 1;
         c->step = 1;
         pthread_cond_broadcast(&c->cv);
+    } else if (strcmp(args[0], "sub-add") == 0 && args[1]) {
+        /* Like mpv: no file loaded yet, no sub-add. A "bad:" URL fails to open. */
+        if (c->step < 2 || strncmp(args[1], "bad:", 4) == 0) {
+            pthread_mutex_unlock(&c->mu);
+            return -13;
+        }
+        c->extra_subs = 1;
+        snprintf(c->sub_url, sizeof(c->sub_url), "%s", args[1]);
+        snprintf(c->sub_title, sizeof(c->sub_title), "%s", args[3] ? args[3] : "");
+        snprintf(c->sub_lang, sizeof(c->sub_lang), "%s", (args[3] && args[4]) ? args[4] : "");
     } else if (strcmp(args[0], "seek") == 0 && args[1]) {
         c->time_pos = atof(args[1]);
         c->seeked = 1;
@@ -395,9 +409,9 @@ int mpv_set_property_string(void *p, const char *k, const char *v) {
 }
 
 int mpv_get_property(void *p, const char *k, int fmt, void *out) {
-    (void)p;
+    shim_ctx *c = (shim_ctx *)p;
     if (strcmp(k, "track-list/count") == 0 && fmt == 4) {
-        *(int64_t *)out = 3;
+        *(int64_t *)out = 3 + c->extra_subs;
         return 0;
     }
     return -1;
@@ -412,7 +426,13 @@ static char *dup_str(const char *s) {
 
 char *mpv_get_property_string(void *p, const char *k) {
     shim_ctx *c = (shim_ctx *)p;
-    if (strcmp(k, "track-list/count") == 0) return dup_str("3");
+    if (strcmp(k, "track-list/count") == 0) return dup_str(c->extra_subs ? "4" : "3");
+    if (c->extra_subs && strcmp(k, "track-list/3/id") == 0) return dup_str("4");
+    if (c->extra_subs && strcmp(k, "track-list/3/type") == 0) return dup_str("sub");
+    if (c->extra_subs && strcmp(k, "track-list/3/title") == 0) return dup_str(c->sub_title);
+    if (c->extra_subs && strcmp(k, "track-list/3/lang") == 0) return dup_str(c->sub_lang);
+    if (c->extra_subs && strcmp(k, "track-list/3/codec") == 0) return dup_str(strstr(c->sub_url, "format=vtt") ? "webvtt" : "subrip");
+    if (c->extra_subs && strcmp(k, "track-list/3/selected") == 0) return dup_str(c->sid == 4 ? "yes" : "no");
     if (strcmp(k, "track-list/0/id") == 0) return dup_str("1");
     if (strcmp(k, "track-list/0/type") == 0) return dup_str("video");
     if (strcmp(k, "track-list/0/codec") == 0) return dup_str("hevc");
@@ -565,8 +585,24 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
         })
         .expect("shim libmpv should open via dlopen");
 
+        // Two sidecars: one mpv adds once the file is loaded, one it can't open.
         engine
-            .load(&loopback_url, Some(500))
+            .load_with_subtitles(
+                &loopback_url,
+                Some(500),
+                vec![
+                    MpvSidecar {
+                        url: "http://127.0.0.1:9/api/v1/subtitles/abc?format=vtt&token=t".into(),
+                        title: Some("English (Forced)".into()),
+                        lang: Some("en".into()),
+                    },
+                    MpvSidecar {
+                        url: "bad:missing.srt".into(),
+                        title: Some("Broken".into()),
+                        lang: None,
+                    },
+                ],
+            )
             .expect("mpv load over loopback decryptor must succeed");
 
         assert!(
@@ -578,11 +614,30 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
         );
         assert!(
             wait_for_event(&events, Duration::from_secs(3), |e| {
-                matches!(e, MpvEvent::Tracks { tracks } if tracks.len() == 3)
+                matches!(e, MpvEvent::Tracks { tracks } if tracks.len() == 4)
             })
             .is_some(),
-            "expected 3 tracks"
+            "expected 3 tracks plus the sidecar"
         );
+        let sidecar = engine
+            .tracks()
+            .into_iter()
+            .find(|t| t.id == 4)
+            .expect("sidecar track");
+        assert_eq!(sidecar.track_type, "sub");
+        assert_eq!(sidecar.title.as_deref(), Some("English (Forced)"));
+        assert_eq!(sidecar.lang.as_deref(), Some("en"));
+        assert_eq!(sidecar.codec.as_deref(), Some("webvtt"));
+        assert!(!sidecar.selected, "a sidecar is added, not selected");
+        assert!(
+            wait_for_event(&events, Duration::from_secs(3), |e| {
+                matches!(e, MpvEvent::Error { message } if message.starts_with("Broken didn't load"))
+            })
+            .is_some(),
+            "expected the broken sidecar's own error"
+        );
+        let picked = engine.set_subtitle_track(Some(4)).unwrap();
+        assert!(picked.iter().any(|t| t.id == 4 && t.selected));
 
         let updated_audio = engine.set_audio_track(Some(2)).unwrap();
         assert!(updated_audio.iter().any(|t| t.id == 2 && t.selected));

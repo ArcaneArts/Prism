@@ -32,6 +32,8 @@ export function MpvStage({ engine }: { engine: PlayerEngine }) {
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
+  // mpv keeps playing after a non-fatal error (a sidecar it couldn't read): say what happened.
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(
     () =>
@@ -58,6 +60,7 @@ export function MpvStage({ engine }: { engine: PlayerEngine }) {
             setPaused(true);
             break;
           case "error":
+            setNotice(evt.message);
             break;
         }
       }),
@@ -94,6 +97,18 @@ export function MpvStage({ engine }: { engine: PlayerEngine }) {
       {buffering && (
         <div className="absolute inset-0 grid place-items-center pointer-events-none">
           <Loader2 className="size-10 animate-spin text-white/80" />
+        </div>
+      )}
+      {notice && (
+        <div
+          role="status"
+          className="prism-fade-in mx-4 flex items-start gap-2 self-start rounded-lg bg-black/70 px-3 py-2 text-xs text-white/85 backdrop-blur-md"
+          data-testid="mpv-notice"
+        >
+          <span className="min-w-0 break-words">{notice}</span>
+          <button type="button" className="shrink-0 text-white/60 hover:text-white" onClick={() => setNotice(null)} aria-label="Dismiss">
+            <X className="size-3.5" />
+          </button>
         </div>
       )}
       <div className="m-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-black/70 px-3 py-2 text-white backdrop-blur-md">

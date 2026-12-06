@@ -38,8 +38,16 @@ export type NativeMpvEventPayload =
   | { readonly kind: "eof" }
   | { readonly kind: "error"; readonly message: string };
 
+/** A sidecar subtitle file for mpv to add once the video is open. */
+export interface PlayerSidecarSubtitle {
+  /** Absolute URL mpv can fetch (the worker's subtitle URL with its token). */
+  readonly url: string;
+  readonly title?: string | null;
+  readonly lang?: string | null;
+}
+
 export interface NativeMpvBridge {
-  load(opts: { url: string; startPositionMs?: number }): Promise<void>;
+  load(opts: { url: string; startPositionMs?: number; subtitles?: readonly PlayerSidecarSubtitle[] }): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
   seek(positionMs: number): Promise<void>;
@@ -55,6 +63,8 @@ export interface PlayerEngineLoadOptions {
   readonly url: string;
   readonly startPositionMs: number;
   readonly decryption?: S3DecryptionParamsDto | null;
+  /** mpv only: sidecar subtitles to add as tracks (HTML5 uses `<track>` elements). */
+  readonly subtitles?: readonly PlayerSidecarSubtitle[];
 }
 
 export interface PlayerEngine {
@@ -130,6 +140,7 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge): PlayerEngine {
       await bridge.load({
         url: opts.url,
         startPositionMs: opts.startPositionMs > 0 ? opts.startPositionMs : undefined,
+        subtitles: opts.subtitles,
       });
     },
     play: () => bridge.play(),

@@ -170,10 +170,11 @@ function isNativeMpvEventPayload(val: unknown): val is NativeMpvEventPayload {
 
 function createTauriMpvBridge(tauri: TauriInternals): NativeMpvBridge {
   return {
-    load: ({ url, startPositionMs }) =>
+    load: ({ url, startPositionMs, subtitles }) =>
       tauri.invoke<void>("mpv_load", {
         url,
         startPositionMs: startPositionMs ?? null,
+        subtitles: subtitles?.map((s) => ({ url: s.url, title: s.title ?? null, lang: s.lang ?? null })) ?? null,
       }),
     play: () => tauri.invoke<void>("mpv_play"),
     pause: () => tauri.invoke<void>("mpv_pause"),

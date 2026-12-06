@@ -69,6 +69,24 @@ fields).
   decades on offer. The web grid loads more as it scrolls; the toolbar's choices are remembered
   per viewer.
 
+### Subtitle files next to videos
+
+A scan files `.srt`, `.vtt`, `.ass` and `.ssa` files as subtitles of the video they sit next to.
+Name them after the video, with the language and flags after it:
+
+```
+Movies/Heat (1995)/Heat (1995).mkv
+Movies/Heat (1995)/Heat (1995).en.srt           English
+Movies/Heat (1995)/Heat (1995).fr.forced.srt    French (Forced)
+Movies/Heat (1995)/Heat (1995).eng.sdh.srt      English (SDH)
+Movies/Arrival (2016)/Subs/English.srt          the only video in Arrival (2016)/
+```
+
+Languages can be two-letter codes, three-letter codes or English names. `forced`, `sdh` (or `cc`,
+`hi`) and `default` set the flags. An uploaded subtitle joins its video the same way when the
+video is already there. Subtitles on encrypted S3 are decrypted when served. Browsers and
+Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
+
 ## 4. People
 
 ### Admin user page (`/api/v1/admin/users/{id}…`, admins only)

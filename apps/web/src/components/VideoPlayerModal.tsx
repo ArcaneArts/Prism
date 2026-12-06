@@ -143,6 +143,12 @@ export function VideoPlayerModal({
             url,
             startPositionMs: effectiveStartMs,
             decryption: res.decryption,
+            // Sidecar .srt / .vtt files, through the same token URLs the <track> elements use.
+            subtitles: res.subtitles.map((sub) => ({
+              url: `${prismClient.absoluteUrl(sub.url)}${sub.url.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken ?? "")}`,
+              title: sub.label,
+              lang: sub.language,
+            })),
           });
           if (cancelled) {
             if (started.ok) void started.engine.destroy();
@@ -403,7 +409,8 @@ export function VideoPlayerModal({
             className={casting.castState.active ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
             data-testid="prism-video-element"
           >
-            {session?.subtitles.map((sub) => (
+            {/* Browsers read WebVTT (SRT is converted by the worker); ASS stays with mpv. */}
+            {session?.subtitles.filter((sub) => sub.format === "srt" || sub.format === "vtt").map((sub) => (
               <track
                 key={sub.id}
                 kind="subtitles"
