@@ -12,6 +12,7 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -124,7 +125,66 @@ class PrismNativePlugin : Plugin() {
 
     @PluginMethod
     fun wipeOfflineVault(call: PluginCall) = background(call, "OFFLINE_WIPE") {
-        call.resolve(JSObject().put("removedFiles", vault.wipe()))
+        val removed = vault.wipe()
+        OfflineSyncRunner.forget(context)
+        call.resolve(JSObject().put("removedFiles", removed))
+    }
+
+    // ---- Background offline sync (WorkManager) -----------------------------------------------
+
+    /**
+     * Saves this device's background sync settings and (re)schedules the job. `manifest` hands over
+     * what the web layer's vault manifest already records, so those files aren't fetched again.
+     */
+    @PluginMethod
+    fun configureOfflineSync(call: PluginCall) {
+        val deviceId = call.getString("deviceId") ?: return call.reject("deviceId is required", "INVALID_ARGUMENT")
+        val settings = OfflineSyncSettings(
+            enabled = call.getBoolean("enabled") ?: false,
+            deviceId = deviceId,
+            wifiOnly = call.getBoolean("wifiOnly") ?: true,
+            chargingOnly = call.getBoolean("chargingOnly") ?: false,
+        )
+        val handed = call.getArray("manifest")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                ManifestEntry(o.optString("mediaFileId"), o.optString("sourceObjectId"), o.optLong("bytes"))
+                    .takeIf { it.mediaFileId.isNotEmpty() && it.sourceObjectId.isNotEmpty() }
+            }
+        }.orEmpty()
+        background(call, "OFFLINE_SYNC_CONFIG") {
+            OfflineSyncRunner.manifest(context).adopt(handed) { vault.fileForSourceObjectId(it.sourceObjectId).isFile }
+            OfflineSyncRunner.configure(context, settings)
+            call.resolve(offlineSyncStatus())
+        }
+    }
+
+    @PluginMethod
+    fun getOfflineSyncStatus(call: PluginCall) = background(call, "OFFLINE_SYNC_STATUS") {
+        call.resolve(offlineSyncStatus())
+    }
+
+    /** Syncs now, in the foreground, reporting each file as `offlineSyncProgress`. */
+    @PluginMethod
+    fun runOfflineSync(call: PluginCall) = background(call, "OFFLINE_SYNC") {
+        val report = OfflineSyncRunner.run(context, onProgress = { title, index, total ->
+            notifyListeners("offlineSyncProgress", JSObject().put("title", title).put("index", index).put("total", total))
+        }) ?: return@background call.reject("Background sync isn't set up on this device yet", "OFFLINE_SYNC_UNCONFIGURED")
+        call.resolve(JSObject.fromJSONObject(report.toJson()))
+    }
+
+    private fun offlineSyncStatus(): JSObject {
+        val s = OfflineSyncRunner.settings(context)
+        val out = JSObject()
+            .put("enabled", s?.enabled ?: false)
+            .put("wifiOnly", s?.wifiOnly ?: true)
+            .put("chargingOnly", s?.chargingOnly ?: false)
+            .put("deviceId", s?.deviceId ?: JSONObject.NULL)
+            .put("held", JSONArray(OfflineSyncRunner.manifest(context).list().map {
+                JSONObject().put("mediaFileId", it.mediaFileId).put("sourceObjectId", it.sourceObjectId).put("bytes", it.bytes)
+            }))
+        out.put("last", OfflineSyncRunner.lastResult(context) ?: JSONObject.NULL)
+        return out
     }
 
     @PluginMethod

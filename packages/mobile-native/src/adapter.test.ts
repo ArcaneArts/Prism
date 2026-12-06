@@ -73,6 +73,19 @@ function recordingPlugin(): {
     async showRoutePicker() {
       record("showRoutePicker");
     },
+    async configureOfflineSync(args: unknown) {
+      record("configureOfflineSync", args);
+      return { enabled: true, wifiOnly: true, chargingOnly: false, deviceId: "dev-1", held: [], last: null };
+    },
+    async getOfflineSyncStatus() {
+      record("getOfflineSyncStatus");
+      return { enabled: false, wifiOnly: true, chargingOnly: false, deviceId: null, held: [], last: null };
+    },
+    async runOfflineSync() {
+      record("runOfflineSync");
+      routeListeners.at(-1)?.({ title: "Episode 1", index: 0, total: 2 });
+      return { downloaded: ["m1"], removed: [], failed: [], heldFiles: 1, heldBytes: 10, retry: false };
+    },
     async getAudioRoute() {
       record("getAudioRoute");
       return { name: "Living Room", airplay: true, external: true };
@@ -123,6 +136,25 @@ describe("createMobilePlatformAdapter", () => {
       "addListener",
       "removeListener",
     ]);
+  });
+
+  it("bridges native offline sync and drops the progress listener afterwards", async () => {
+    const { plugin, calls } = recordingPlugin();
+    const sync = createMobilePlatformAdapter(plugin).offlineSync!;
+    const manifest = [{ mediaFileId: "m0", sourceObjectId: "o0", bytes: 5 }];
+    const status = await sync.configure({ deviceId: "dev-1", enabled: true, wifiOnly: true, chargingOnly: false, manifest });
+    expect(status.deviceId).toBe("dev-1");
+    expect(calls[0]).toEqual({
+      method: "configureOfflineSync",
+      args: { deviceId: "dev-1", enabled: true, wifiOnly: true, chargingOnly: false, manifest },
+    });
+    const progress: unknown[] = [];
+    const report = await sync.runNow((p) => progress.push(p));
+    expect(report.downloaded).toEqual(["m1"]);
+    expect(progress).toEqual([{ title: "Episode 1", index: 0, total: 2 }]);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.map((c) => c.method).slice(1)).toEqual(["addListener", "runOfflineSync", "removeListener"]);
+    expect((await sync.status()).enabled).toBe(false);
   });
 
   it("reports the mobile runtime and namespaces secure storage keys", async () => {

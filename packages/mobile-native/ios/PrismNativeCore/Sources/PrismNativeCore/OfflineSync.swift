@@ -1,0 +1,354 @@
+import Foundation
+
+/// Background offline sync: makes the vault match the worker's plan
+/// (`GET /api/v1/offline/plan?device_id=`) without the app open, the same way the web layer's
+/// `reconcile` does (removals first, then downloads in plan order, then a holdings report).
+/// Foundation only: BGTaskScheduler runs it in the app, and `swift test` drives it on macOS.
+
+/// What the user chose in Settings → Offline for this device.
+public struct OfflineSyncSettings: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var deviceId: String
+    public var wifiOnly: Bool
+    public var chargingOnly: Bool
+
+    public init(enabled: Bool, deviceId: String, wifiOnly: Bool = true, chargingOnly: Bool = false) {
+        self.enabled = enabled
+        self.deviceId = deviceId
+        self.wifiOnly = wifiOnly
+        self.chargingOnly = chargingOnly
+    }
+}
+
+/// When the next background run may start. BGTaskScheduler can't wait for Wi-Fi, so `wifiOnly` is
+/// checked against the live network path when a run starts and between slices.
+public struct OfflineSyncSchedule: Equatable, Sendable {
+    public let requiresExternalPower: Bool
+    public let earliestBegin: Date
+
+    public static let interval: TimeInterval = 6 * 60 * 60
+
+    /// Nil when sync is off. After failed runs, backs off 1, 2, 4… minutes (at most six hours).
+    public static func next(_ settings: OfflineSyncSettings, now: Date, failedRuns: Int) -> OfflineSyncSchedule? {
+        guard settings.enabled else { return nil }
+        let wait = failedRuns > 0 ? backoff(attempt: failedRuns - 1) : interval
+        return OfflineSyncSchedule(requiresExternalPower: settings.chargingOnly, earliestBegin: now.addingTimeInterval(wait))
+    }
+
+    public static func backoff(attempt: Int) -> TimeInterval {
+        min(60 * pow(2, Double(min(max(0, attempt), 16))), interval)
+    }
+}
+
+/// One vault file and the plan entry it came from.
+public struct OfflineManifestEntry: Codable, Equatable, Sendable {
+    public let mediaFileId: String
+    public let sourceObjectId: String
+    public let bytes: Int64
+
+    public init(mediaFileId: String, sourceObjectId: String, bytes: Int64) {
+        self.mediaFileId = mediaFileId
+        self.sourceObjectId = sourceObjectId
+        self.bytes = bytes
+    }
+}
+
+/// Which media files the vault holds (the vault itself stores by source object). A JSON file next
+/// to the vault, so background runs and "Sync now" see the same thing.
+public final class OfflineManifest: @unchecked Sendable {
+    private let url: URL
+    private let lock = NSLock()
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    public func list() -> [OfflineManifestEntry] {
+        lock.withLock { read() }
+    }
+
+    public func put(_ entry: OfflineManifestEntry) throws {
+        try lock.withLock { try write(read().filter { $0.mediaFileId != entry.mediaFileId } + [entry]) }
+    }
+
+    public func remove(_ mediaFileId: String) throws {
+        try lock.withLock { try write(read().filter { $0.mediaFileId != mediaFileId }) }
+    }
+
+    /// Adds entries the app's web layer recorded before background sync existed.
+    public func adopt(_ entries: [OfflineManifestEntry], present: (OfflineManifestEntry) -> Bool) throws {
+        try lock.withLock {
+            let current = read()
+            let known = Set(current.map(\.mediaFileId))
+            let added = entries.filter { !known.contains($0.mediaFileId) && present($0) }
+            if !added.isEmpty { try write(current + added) }
+        }
+    }
+
+    private func read() -> [OfflineManifestEntry] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([OfflineManifestEntry].self, from: data)) ?? []
+    }
+
+    private func write(_ entries: [OfflineManifestEntry]) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(entries).write(to: url, options: .atomic)
+    }
+}
+
+public struct OfflineSyncFailure: Equatable, Sendable, Codable {
+    public let mediaFileId: String
+    public let title: String
+    public let error: String
+}
+
+public struct OfflineSyncReport: Equatable, Sendable, Codable {
+    public let downloaded: [String]
+    public let removed: [String]
+    public let failed: [OfflineSyncFailure]
+    public let heldFiles: Int
+    public let heldBytes: Int64
+    /// Why the run ended early ("stopped", "not signed in", "waiting for Wi-Fi"), or nil.
+    public let stoppedReason: String?
+    /// A download hit a network or server error; its partial download waits for the next run.
+    public let retry: Bool
+}
+
+/// A network or server problem worth retrying later (as opposed to "this file can't be stored").
+public struct TransientSyncError: Error, LocalizedError, Equatable {
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
+public final class OfflineSyncEngine: @unchecked Sendable {
+    public typealias SessionProvider = @Sendable () async throws -> CarSession?
+
+    private let session: SessionProvider
+    private let vault: OfflineVault
+    private let manifest: OfflineManifest
+    private let partialDir: URL
+    private let urlSession: URLSession
+    private let freeBytes: () -> Int64
+    private let sliceBytes: Int64
+
+    public init(
+        session: @escaping SessionProvider,
+        vault: OfflineVault,
+        manifest: OfflineManifest,
+        partialDir: URL,
+        urlSession: URLSession = .shared,
+        freeBytes: (() -> Int64)? = nil,
+        sliceBytes: Int64 = 4 << 20
+    ) {
+        self.session = session
+        self.vault = vault
+        self.manifest = manifest
+        self.partialDir = partialDir
+        self.urlSession = urlSession
+        self.freeBytes = freeBytes ?? {
+            let values = try? partialDir.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            return values?.volumeAvailableCapacityForImportantUsage ?? Int64.max
+        }
+        self.sliceBytes = max(1, sliceBytes)
+    }
+
+    private struct Stopped: Error { let reason: String }
+
+    struct PlannedFile {
+        let mediaFileId: String
+        let itemId: String
+        let title: String
+        let sizeBytes: Int64
+    }
+
+    /// One sync. `stopReason` is asked between files and slices ("waiting for Wi-Fi", the system
+    /// ending the task); a non-nil answer ends the run after the report. Throws
+    /// `TransientSyncError` when the plan or the report can't reach the worker.
+    public func run(
+        deviceId: String,
+        stopReason: @escaping () -> String? = { nil },
+        onProgress: @escaping (String, Int, Int) -> Void = { _, _, _ in }
+    ) async throws -> OfflineSyncReport {
+        guard let s = try await session() else { return report([], [], [], stopped: "not signed in", retry: false) }
+        if let reason = stopReason() { return report([], [], [], stopped: reason, retry: false) }
+        let plan = try await planFiles(s, deviceId: deviceId)
+        let wanted = Set(plan.map(\.mediaFileId))
+        var removed: [String] = []
+        var downloaded: [String] = []
+        var failed: [OfflineSyncFailure] = []
+        var retry = false
+        func finish(_ stopped: String?) async throws -> OfflineSyncReport {
+            try await sendReport(s, deviceId: deviceId)
+            return report(downloaded, removed, failed, stopped: stopped, retry: retry)
+        }
+        for entry in manifest.list() where !wanted.contains(entry.mediaFileId) {
+            if let reason = stopReason() { return try await finish(reason) }
+            try vault.remove(sourceObjectId: entry.sourceObjectId)
+            try manifest.remove(entry.mediaFileId)
+            removed.append(entry.mediaFileId)
+        }
+        let held = Set(manifest.list().map(\.mediaFileId))
+        var seen = Set<String>()
+        let todo = plan.filter { !held.contains($0.mediaFileId) && seen.insert($0.mediaFileId).inserted }
+        for (i, file) in todo.enumerated() {
+            if let reason = stopReason() { return try await finish(reason) }
+            onProgress(file.title, i, todo.count)
+            do {
+                try await download(file, stopReason: stopReason)
+                downloaded.append(file.mediaFileId)
+            } catch let stop as Stopped {
+                return try await finish(stop.reason)
+            } catch let e as TransientSyncError {
+                retry = true
+                failed.append(OfflineSyncFailure(mediaFileId: file.mediaFileId, title: file.title, error: e.message))
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                failed.append(OfflineSyncFailure(mediaFileId: file.mediaFileId, title: file.title, error: message))
+            }
+        }
+        return try await finish(nil)
+    }
+
+    private func report(_ downloaded: [String], _ removed: [String], _ failed: [OfflineSyncFailure], stopped: String?, retry: Bool) -> OfflineSyncReport {
+        let held = manifest.list()
+        return OfflineSyncReport(
+            downloaded: downloaded, removed: removed, failed: failed,
+            heldFiles: held.count, heldBytes: held.reduce(0) { $0 + $1.bytes }, stoppedReason: stopped, retry: retry)
+    }
+
+    private func planFiles(_ s: CarSession, deviceId: String) async throws -> [PlannedFile] {
+        var comps = URLComponents(url: s.baseURL.appendingPathComponent("api/v1/offline/plan"), resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "device_id", value: deviceId)]
+        let plan = try await call(s, method: "GET", url: comps.url!, body: nil)
+        let files = plan["files"] as? [[String: Any]] ?? []
+        return files.compactMap { f in
+            guard let m = f["media_file_id"] as? String, let i = f["item_id"] as? String else { return nil }
+            return PlannedFile(mediaFileId: m, itemId: i, title: f["title"] as? String ?? m, sizeBytes: (f["size_bytes"] as? NSNumber)?.int64Value ?? 0)
+        }
+    }
+
+    private func sendReport(_ s: CarSession, deviceId: String) async throws {
+        let files = manifest.list().map { ["media_file_id": $0.mediaFileId, "size_bytes": $0.bytes] as [String: Any] }
+        let path = "api/v1/offline/devices/\(deviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceId)/report"
+        _ = try await call(s, method: "POST", url: s.baseURL.appendingPathComponent(path), body: ["files": files])
+    }
+
+    private func download(_ file: PlannedFile, stopReason: () -> String?) async throws {
+        guard let s = try await session() else { throw TransientSyncError(message: "not signed in") }
+        let body: [String: Any] = [
+            "item_id": file.itemId,
+            "media_file_id": file.mediaFileId,
+            "start_position_ms": NSNull(),
+            "audio_stream_index": NSNull(),
+            "subtitle_stream_index": NSNull(),
+            "capabilities": CarPlaybackClient.capabilities,
+        ]
+        let res = try await call(s, method: "POST", url: s.baseURL.appendingPathComponent("api/v1/playback/session"), body: body)
+        guard res["delivery"] as? String == "s3_direct", let dec = res["decryption"] as? [String: Any],
+              let stream = (res["stream_url"] as? String).flatMap(URL.init(string:))
+        else {
+            throw PrismCryptError.io("\"\(file.title)\" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files")
+        }
+        let params = try PrismDecryptionParams(json: dec)
+        let partial = partialDir.appendingPathComponent(params.vaultFileName + ".enc.part")
+        let have = Int64((try? FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? NSNumber)?.int64Value ?? 0)
+        // Ciphertext waits in the partial file; the decrypted copy needs as much again.
+        let need = (Int64(params.ciphertextSize) - min(have, Int64(params.ciphertextSize))) + Int64(params.plaintextSize)
+        if need > freeBytes() { throw PrismCryptError.io("Not enough space on this device for \"\(file.title)\"") }
+        try await fetchCiphertext(stream, params: params, partial: partial, stopReason: stopReason)
+
+        let target = vault.fileURL(for: params)
+        let decrypting = target.appendingPathExtension("part")
+        try vault.ensureDirectory()
+        defer { try? FileManager.default.removeItem(at: decrypting) }
+        do {
+            let written = try PrismCrypt.decryptFile(fileKey: try params.fileKey(), input: partial, output: decrypting)
+            guard written == params.plaintextSize else {
+                throw PrismCryptError.invalidCiphertextSize("decrypted \(written) bytes, expected \(params.plaintextSize)")
+            }
+        } catch {
+            // Bad ciphertext won't get better by resuming: start over next time.
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: decrypting, to: target)
+        try vault.protect(target)
+        try? FileManager.default.removeItem(at: partial)
+        try manifest.put(OfflineManifestEntry(mediaFileId: file.mediaFileId, sourceObjectId: params.sourceObjectId, bytes: file.sizeBytes))
+    }
+
+    /// Appends ranged slices to `partial` from where it stopped, so a run cut short resumes.
+    private func fetchCiphertext(_ url: URL, params: PrismDecryptionParams, partial: URL, stopReason: () -> String?) async throws {
+        try FileManager.default.createDirectory(at: partialDir, withIntermediateDirectories: true)
+        let total = Int64(params.ciphertextSize)
+        if !FileManager.default.fileExists(atPath: partial.path) {
+            FileManager.default.createFile(atPath: partial.path, contents: nil)
+        }
+        let handle = try FileHandle(forWritingTo: partial)
+        defer { try? handle.close() }
+        var have = Int64(try handle.seekToEnd())
+        if have > total {
+            try handle.truncate(atOffset: 0)
+            have = 0
+        }
+        while have < total {
+            if let reason = stopReason() { throw Stopped(reason: reason) }
+            let end = min(total, have + sliceBytes) - 1
+            var req = URLRequest(url: url)
+            req.setValue("bytes=\(have)-\(end)", forHTTPHeaderField: "Range")
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+            req.timeoutInterval = 60
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await urlSession.prismData(for: req)
+            } catch {
+                throw TransientSyncError(message: (error as? LocalizedError)?.errorDescription ?? "the download was interrupted")
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            switch status {
+            case 206 where Int64(data.count) == end - have + 1:
+                break
+            case 200 where have == 0 && Int64(data.count) == total:
+                break
+            case 403, 500...:
+                throw TransientSyncError(message: "storage answered \(status)")
+            case 206, 200:
+                throw TransientSyncError(message: "storage sent \(data.count) bytes for bytes \(have)-\(end)")
+            default:
+                throw PrismCryptError.io("storage answered \(status)")
+            }
+            try handle.write(contentsOf: data)
+            have += Int64(data.count)
+        }
+        try handle.synchronize()
+    }
+
+    private func call(_ s: CarSession, method: String, url: URL, body: [String: Any]?) async throws -> [String: Any] {
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue("Bearer \(s.accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        req.timeoutInterval = 30
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await urlSession.prismData(for: req)
+        } catch {
+            throw TransientSyncError(message: (error as? LocalizedError)?.errorDescription ?? "Prism is unreachable")
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let json = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
+        if status == 401 { throw TransientSyncError(message: "Prism refused the background session") }
+        if status >= 500 { throw TransientSyncError(message: "Prism answered \(status)") }
+        guard (200 ..< 300).contains(status) else {
+            throw CarBrowseError.http(status: status, message: (json["message"] as? String) ?? "Prism answered \(status)")
+        }
+        return json
+    }
+}

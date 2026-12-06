@@ -23,7 +23,7 @@ One migration per cycle that needs one. Migrations 0001–0010 are never edited.
 | Migration | Area | Tables / columns |
 |---|---|---|
 | `0011_cast_receiver.sql` | Casting | `worker_config.cast_receiver_app_id`, `cast_links.direct` |
-| Cycle 4 | Offline sync | `offline_devices.wifi_only`, `offline_devices.charging_only` |
+| (none) | Offline sync | Cycle 4 needed no migration: Wi-Fi only and charging only are settings on the phone, not the worker. |
 | Cycle 9 | Listening | `user_item_prefs` (per user and item: playback speed, skip silence) |
 
 ---
@@ -120,7 +120,22 @@ Lower value, not picked: sidecar subtitle upload.
 - Not tried: a head unit, the Desktop Head Unit or the CarPlay Simulator (the entitlement isn't granted). That's Part B.
 
 ### Cycle 4: Background offline sync on phones
-_Pending._
+**Delivered:**
+- One sync engine per platform: `OfflineSyncEngine` in `PrismNativeCore` (Swift) and in the Android plugin (Kotlin). It does what "Sync now" did in the web layer. It fetches `GET /api/v1/offline/plan?device_id=`, removes files the plan dropped, downloads the rest in plan order and reports holdings with `POST …/report`. Each download opens a playback session for that one file. Ciphertext comes from S3 in ranged slices into a `.part` file, gets decrypted into the vault, and the file is recorded in a JSON manifest next to it.
+- Partial downloads resume. A run cut short keeps its ciphertext, and the next run asks for `bytes=<have>-`. A network or storage error is retried later. A file that can't be stored (not encrypted S3, or not enough free space for the ciphertext and the decrypted copy) fails with that reason and doesn't trigger a retry.
+- Android: a unique periodic WorkManager job (`prism-offline-sync`, every 6 hours) with constraints from the settings: unmetered network for Wi-Fi only, charging if chosen, and storage not low. Exponential backoff starts at 1 minute. The job stops when WorkManager stops it.
+- iOS: a `BGProcessingTask` (`art.arcane.prism.offline-sync`, registered in `AppDelegate`, listed in `BGTaskSchedulerPermittedIdentifiers`). It asks for network and, if chosen, external power. BGTaskScheduler can't wait for Wi-Fi, so "Only on Wi-Fi" is checked against the live `NWPathMonitor` path before each file and slice. A run on mobile data stops with "waiting for Wi-Fi" and tries again at the normal interval. Failed runs back off 1, 2, 4… minutes up to 6 hours. When the system ends the task, the run stops between slices and still reports. If the system refuses to schedule it, Settings shows why.
+- Both run with the companion session from Cycle 3 (now named "CarPlay and offline sync" / "Android Auto and offline sync" in the session list), so a background run never rotates the app's own token. Signing out wipes the vault, the manifest and the partial downloads.
+- Settings → Offline, on a phone, for this device: "Sync with the app closed" (off by default), then "Only on Wi-Fi" (on by default) and "Only while charging". The first row shows the last run ("Last synced 5 min ago", "Waiting for Wi-Fi", how many files didn't download). On phones, "Sync now" runs the same native engine. The web layer's vault manifest is handed over the first time, so files it already downloaded aren't fetched again.
+- The storage budget stays on the worker: the plan is already cut to it. The device also checks its own free space before each file.
+
+**Verification:**
+- Swift (`OfflineSyncTests`, a stand-in worker and S3): downloads in plan order with progress and a report, removes what the plan dropped, keeps the partial download through a storage outage and resumes it with the right `Range`, stops between slices and still reports, refuses files without room or not on encrypted S3 without retrying, treats an unreachable plan as transient, adopts only manifest entries the vault has, and the schedule and backoff.
+- Android JVM (`OfflineSyncTest`, stand-in worker on 127.0.0.1): the same engine cases and the WorkManager constraints that the settings map to. `assembleDebug` builds with WorkManager.
+- Live temp worker (`run_phase5_web_e2e.py`, `offline_sync`): a phone's offline device gets a playlist rule over two encrypted S3 tracks in Docker MinIO, plus a companion session. `OfflineSyncLiveTests` runs the Swift engine against it. The first run is cut off after 128 KiB, the second resumes the ranged MinIO download, and the vault files match the uploaded bytes. The worker's device row shows both files held. Pausing the rule removes them on the next run, and the report shows nothing held.
+- The same section loads Settings → Offline with a mocked phone platform. The switches send the right settings, and "Sync now" runs the native sync. Screenshots at phone and desktop widths, light and dark.
+- Vitest: the mobile adapter's `offlineSync` bridge, including removing the progress listener. The iOS Simulator build includes the BGTask identifier and the `processing` background mode in the app's Info.plist.
+- Not tried: the OS actually waking the job, on a phone, on real Wi-Fi and cellular. That's Part B.
 
 ### Cycle 5: libmpv engine
 _Pending._ Starts with sidecar subtitle pickup in the scanner (see the Cycle 0 note), so the HTML5 player, cast links and mpv all get `.srt` / `.vtt` files.
@@ -150,7 +165,7 @@ Everything in the Cycle 0 defect list.
 - [x] **Cycle 1:** custom Cast receiver decrypting on the device; configurable app ID.
 - [x] **Cycle 2:** AirPlay from Listen, native route picker, Now Playing metadata, handoff.
 - [x] **Cycle 3:** native car playback on Android Auto and CarPlay.
-- [ ] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
+- [x] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
 - [ ] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
 - [ ] **Cycle 6:** performance fixes with before/after numbers.
 - [ ] **Cycle 7:** UX fixes from the audit.

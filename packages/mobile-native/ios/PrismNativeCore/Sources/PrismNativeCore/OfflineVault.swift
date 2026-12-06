@@ -96,7 +96,7 @@ public final class OfflineVault: @unchecked Sendable {
         return (entries.count, bytes)
     }
 
-    private func ensureDirectory() throws {
+    func ensureDirectory() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var dir = directory
         var values = URLResourceValues()
@@ -104,7 +104,7 @@ public final class OfflineVault: @unchecked Sendable {
         try dir.setResourceValues(values)
     }
 
-    private func protect(_ file: URL) throws {
+    func protect(_ file: URL) throws {
         var url = file
         var values = URLResourceValues()
         values.isExcludedFromBackup = true

@@ -1,5 +1,6 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
+import type { NativeOfflineSyncReport, NativeOfflineSyncStatus, NativeVaultEntry } from "@prism/player";
 
 /** Commands delivered from the lock screen, notification shade, headset, or CarPlay/Android Auto. */
 export type RemoteCommandAction =
@@ -96,6 +97,20 @@ export interface BackgroundUploadStatus {
   error?: string | null;
 }
 
+export interface OfflineSyncOptions {
+  deviceId: string;
+  enabled: boolean;
+  wifiOnly: boolean;
+  chargingOnly: boolean;
+  manifest?: NativeVaultEntry[];
+}
+
+export interface OfflineSyncProgress {
+  title: string;
+  index: number;
+  total: number;
+}
+
 export interface PrismNativePlugin {
   /** Starts (idempotently) the native `127.0.0.1:<ephemeral>` PrismCrypt v1 range decryptor. */
   startLoopback(): Promise<{ port: number }>;
@@ -121,6 +136,11 @@ export interface PrismNativePlugin {
   /** Deletes every decrypted file in the vault (called on logout). */
   wipeOfflineVault(): Promise<{ removedFiles: number }>;
   offlineVaultUsage(): Promise<{ files: number; bytes: number }>;
+  /** Saves background sync settings and schedules (or cancels) the WorkManager / BGTaskScheduler job. */
+  configureOfflineSync(options: OfflineSyncOptions): Promise<NativeOfflineSyncStatus>;
+  getOfflineSyncStatus(): Promise<NativeOfflineSyncStatus>;
+  /** Syncs now in the foreground; progress arrives as `offlineSyncProgress`. */
+  runOfflineSync(): Promise<NativeOfflineSyncReport>;
 
   /** iOS Keychain (`SecItem*`) / Android Keystore-wrapped secure storage. */
   secureGet(options: { key: string }): Promise<{ value: string | null }>;
@@ -151,6 +171,10 @@ export interface PrismNativePlugin {
   addListener(
     eventName: "remoteCommand",
     listener: (event: RemoteCommandEvent) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "offlineSyncProgress",
+    listener: (event: OfflineSyncProgress) => void
   ): Promise<PluginListenerHandle>;
   addListener(eventName: "audioRouteChanged", listener: (event: AudioRoute) => void): Promise<PluginListenerHandle>;
   addListener(

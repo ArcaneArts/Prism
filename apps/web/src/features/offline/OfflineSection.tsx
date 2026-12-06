@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { OfflinePlanFileDto, OfflineRuleDto } from "@prism/api-client";
 import {
+  BatteryCharging,
   BookOpen,
   Download,
   Film,
@@ -16,6 +17,7 @@ import {
   Smartphone,
   Trash2,
   Tv,
+  Wifi,
 } from "lucide-react";
 import {
   Badge,
@@ -37,7 +39,7 @@ import { formatBytes } from "../../lib/format";
 import { queryKeys, useOfflineDevices, useOfflinePlan } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { DeviceDialog, RemoveDeviceDialog, RuleDialog } from "./OfflineDialogs";
-import { describeRule, localDeviceDefaults, localDeviceId, ruleIcon, useSyncNow } from "./offline";
+import { describeRule, localDeviceDefaults, localDeviceId, ruleIcon, useBackgroundSync, useSyncNow } from "./offline";
 
 function platformIcon(platform: string) {
   switch (platform.toLowerCase()) {
@@ -80,6 +82,20 @@ function skipLabel(reason: string): string {
   return reason;
 }
 
+/** The background switch's second line: off, the last run, or why the system won't schedule it. */
+function backgroundDetail(b: ReturnType<typeof useBackgroundSync>): string {
+  if (!b.enabled) return "Keeps this device's files current without opening Prism";
+  if (b.scheduleError) return `The system won't schedule it: ${b.scheduleError}`;
+  const last = b.last;
+  if (!last) return "Runs every few hours";
+  const when = ago(new Date(last.finishedAt).toISOString());
+  if (last.stoppedReason === "waiting for Wi-Fi") return `Waiting for Wi-Fi (checked ${when})`;
+  if (last.stoppedReason === "not signed in") return "Waiting for this device's sync session";
+  if (last.stoppedReason) return `Last run stopped early, ${when}`;
+  if (last.failed.length > 0) return `Last run ${when}: ${count(last.failed.length, "file")} didn't download`;
+  return `Last synced ${when}`;
+}
+
 /** Per-device offline rules, synced space, and the server's evaluated download plan. */
 export function OfflineSection() {
   const qc = useQueryClient();
@@ -100,7 +116,8 @@ export function OfflineSection() {
   const device = devices.find((d) => d.device_id === activeId) ?? null;
   const thisRegistered = devices.some((d) => d.device_id === thisId);
   const plan = useOfflinePlan(device?.device_id ?? null).data;
-  const sync = useSyncNow(device?.device_id ?? null);
+  const background = useBackgroundSync(thisRegistered ? thisId : null);
+  const sync = useSyncNow(device?.device_id ?? null, () => void background.refresh());
 
   const refresh = (deviceId: string) => {
     void qc.invalidateQueries({ queryKey: queryKeys.offlineDevices() });
@@ -256,8 +273,8 @@ export function OfflineSection() {
 
         {sync.progress && <p className="text-xs text-muted-foreground">{sync.progress}</p>}
         {sync.error && <p className="text-xs text-danger" data-testid="offline-sync-error">{sync.error}</p>}
-        {!sync.error && sync.result && sync.result.failed.length > 0 && (
-          <p className="text-xs text-warn" data-testid="offline-sync-warning">{sync.result.failed[0]!.error}</p>
+        {!sync.error && sync.warning && (
+          <p className="text-xs text-warn" data-testid="offline-sync-warning">{sync.warning}</p>
         )}
         {isThis && !sync.available && (
           <p className="text-xs text-muted-foreground">
@@ -265,6 +282,59 @@ export function OfflineSection() {
           </p>
         )}
       </Card>
+
+      {isThis && background.available && (
+        <List title="Background sync" data-testid="offline-background">
+          <ListRow
+            icon={RefreshCw}
+            title="Sync with the app closed"
+            detail={backgroundDetail(background)}
+            data-testid="offline-background-enabled"
+            trailing={
+              <Switch
+                checked={background.enabled}
+                disabled={background.saving}
+                aria-label="Sync with the app closed"
+                data-testid="offline-background-toggle"
+                onChange={(e) => void background.update({ enabled: e.target.checked })}
+              />
+            }
+          />
+          {background.enabled && (
+            <>
+              <ListRow
+                icon={Wifi}
+                title="Only on Wi-Fi"
+                detail={background.wifiOnly ? "Never uses mobile data" : "Also uses mobile data"}
+                data-testid="offline-background-wifi"
+                trailing={
+                  <Switch
+                    checked={background.wifiOnly}
+                    disabled={background.saving}
+                    aria-label="Only on Wi-Fi"
+                    data-testid="offline-background-wifi-toggle"
+                    onChange={(e) => void background.update({ wifiOnly: e.target.checked })}
+                  />
+                }
+              />
+              <ListRow
+                icon={BatteryCharging}
+                title="Only while charging"
+                data-testid="offline-background-charging"
+                trailing={
+                  <Switch
+                    checked={background.chargingOnly}
+                    disabled={background.saving}
+                    aria-label="Only while charging"
+                    data-testid="offline-background-charging-toggle"
+                    onChange={(e) => void background.update({ chargingOnly: e.target.checked })}
+                  />
+                }
+              />
+            </>
+          )}
+        </List>
+      )}
 
       <List
         title="Rules"

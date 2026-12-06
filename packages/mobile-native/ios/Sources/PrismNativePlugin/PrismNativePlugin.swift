@@ -18,6 +18,9 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "removeOfflineCopy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "wipeOfflineVault", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "offlineVaultUsage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "configureOfflineSync", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getOfflineSyncStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "runOfflineSync", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secureGet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secureSet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secureDelete", returnType: CAPPluginReturnPromise),
@@ -143,9 +146,61 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func wipeOfflineVault(_ call: CAPPluginCall) {
         do {
-            call.resolve(["removedFiles": try vault.wipe()])
+            let removed = try vault.wipe()
+            PrismOfflineSync.forget()
+            call.resolve(["removedFiles": removed])
         } catch {
             call.reject("Failed to wipe offline vault: \(error)", "OFFLINE_WIPE", error)
+        }
+    }
+
+    // MARK: - Background offline sync (BGTaskScheduler)
+
+    /// Saves this device's background sync settings and asks for the next run. `manifest` hands over
+    /// what the web layer's vault manifest already records, so those files aren't fetched again.
+    @objc func configureOfflineSync(_ call: CAPPluginCall) {
+        guard let deviceId = call.getString("deviceId"), !deviceId.isEmpty else {
+            return call.reject("deviceId is required", "INVALID_ARGUMENT")
+        }
+        let settings = OfflineSyncSettings(
+            enabled: call.getBool("enabled") ?? false, deviceId: deviceId,
+            wifiOnly: call.getBool("wifiOnly") ?? true, chargingOnly: call.getBool("chargingOnly") ?? false)
+        let handed: [OfflineManifestEntry] = (call.getArray("manifest") ?? []).compactMap { raw in
+            guard let o = raw as? [String: Any], let m = o["mediaFileId"] as? String, let src = o["sourceObjectId"] as? String,
+                  !m.isEmpty, !src.isEmpty else { return nil }
+            return OfflineManifestEntry(mediaFileId: m, sourceObjectId: src, bytes: (o["bytes"] as? NSNumber)?.int64Value ?? 0)
+        }
+        let vault = vault!
+        do {
+            try PrismOfflineSync.manifest().adopt(handed) {
+                FileManager.default.fileExists(atPath: vault.fileURL(forSourceObjectId: $0.sourceObjectId).path)
+            }
+        } catch {
+            return call.reject("Couldn't save the offline manifest: \(error)", "OFFLINE_SYNC_CONFIG", error)
+        }
+        PrismOfflineSync.configure(settings)
+        call.resolve(PrismOfflineSync.status())
+    }
+
+    @objc func getOfflineSyncStatus(_ call: CAPPluginCall) {
+        call.resolve(PrismOfflineSync.status())
+    }
+
+    /// Syncs now, in the foreground, reporting each file as `offlineSyncProgress`.
+    @objc func runOfflineSync(_ call: CAPPluginCall) {
+        Task {
+            do {
+                let report = try await PrismOfflineSync.run(onProgress: { [weak self] title, index, total in
+                    self?.notifyListeners("offlineSyncProgress", data: ["title": title, "index": index, "total": total])
+                })
+                guard let report else {
+                    return call.reject("Background sync isn't set up on this device yet", "OFFLINE_SYNC_UNCONFIGURED")
+                }
+                let json = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(report))) as? [String: Any] ?? [:]
+                call.resolve(json)
+            } catch {
+                call.reject((error as? LocalizedError)?.errorDescription ?? "\(error)", "OFFLINE_SYNC", error)
+            }
         }
     }
 

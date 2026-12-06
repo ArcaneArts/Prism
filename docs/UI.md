@@ -120,7 +120,7 @@ features import from there, not from the files inside.
 | `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog`, `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`) and `CastReceiverDialog` (the receiver URL to register and the Cast app ID), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
-| `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` |
+| `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` (`useSyncNow`, `useBackgroundSync` for the phone's native sync) |
 | `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useAirPlay` (WebKit or iOS route picker, the receiver's name, signed-URL swap and swap back; `airplay.ts` holds the parts without React), `useVideoMediaSession` (the video player on the Media Session), `useCasting` (Chromecast session on Prism's receiver or the Default Media Receiver, receiver status, subtitle tracks, progress sync and disconnect cleanup), `castSdk.ts`, `castTracks.ts` (text tracks and receiver messages) |
 | `castReceiver/` | The Cast receiver page: `receiver.ts` (CAF LOAD and ERROR hooks, fallback to the worker), `resolve.ts` (direct link lookup), `sw.ts` (service worker that decrypts ranges), `main.ts` |
 | `features/tv/` | `TvApp` and `TvAuthScreen` (10-foot layout for `?tv=1` and Android TV Leanback), `LinkDeviceDialog` (Settings → General and `?link_code=` QR deep link), `spatialNav.ts` and `useSpatialNav.ts` (2D D-pad focus), `tvMode.ts` |
@@ -212,6 +212,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   (`GET /api/v1/offline/plan`) and any items skipped for budget or profile limits. On desktop and
   mobile apps, `Sync now` reconciles the local decrypted vault with the plan and reports held
   files back; browsers edit rules without storing files locally.
+- On a phone, this device also gets a "Background sync" list: "Sync with the app closed", and,
+  once it's on, "Only on Wi-Fi" and "Only while charging". These are flat rows with trailing
+  switches, like the rules. The first row's second line shows the last run or why it waits.
+  "Sync now" on a phone runs the same native sync (`platform.offlineSync`).
 
 ### Casting
 

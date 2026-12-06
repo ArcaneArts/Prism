@@ -43,6 +43,18 @@ export function createMobilePlatformAdapter(
   return {
     ...routes,
     runtime: "mobile",
+    offlineSync: {
+      configure: (settings) => plugin.configureOfflineSync(settings),
+      status: () => plugin.getOfflineSyncStatus(),
+      async runNow(onProgress) {
+        const handle = onProgress ? plugin.addListener("offlineSyncProgress", onProgress) : null;
+        try {
+          return await plugin.runOfflineSync();
+        } finally {
+          void handle?.then((h) => h.remove());
+        }
+      },
+    },
     async getSecret(key) {
       const { value } = await plugin.secureGet({ key: SECRET_PREFIX + key });
       return value;

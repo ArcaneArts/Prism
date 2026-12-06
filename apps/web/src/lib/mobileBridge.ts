@@ -68,7 +68,7 @@ async function wireCarSession(): Promise<void> {
       () =>
         prismClient.createCompanionSession({
           device_id: `car-${localDeviceId()}`,
-          device_name: platform === "ios" ? "CarPlay" : "Android Auto",
+          device_name: platform === "ios" ? "CarPlay and offline sync" : "Android Auto and offline sync",
           platform,
         }),
       { baseUrl, userId: user.id, profileId: active_profile_id ?? null, deviceId: localDeviceId() },

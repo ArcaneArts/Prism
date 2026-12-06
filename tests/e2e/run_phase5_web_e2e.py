@@ -20,6 +20,10 @@ screenshots for review.
     the old one is revoked; turning AirPlay off goes back to a local blob: at the same position and
     revokes the link. The Media Session carries the title, artist, album and artwork, and its
     next-track button drives Listen.
+  * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
+    app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
+    a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
+    uploaded bytes and reports holdings. Pausing the rule removes the files on the next run.
 
 Google's Cast SDKs are never loaded: the sender mock is an init script and the receiver's
 gstatic script URL is routed to the shim.
@@ -556,9 +560,160 @@ def section_airplay(ctx):
     actx.close()
 
 
+# ---- Background offline sync ---------------------------------------------------------------------
+
+# A phone shell's platform adapter with only what Settings -> Offline uses: the native sync,
+# recording each call. Its last run finished five minutes ago.
+PHONE_SYNC_MOCK_SCRIPT = r"""
+(() => {
+  window.__syncCalls = [];
+  let status = { enabled: false, wifiOnly: true, chargingOnly: false, deviceId: null, held: [], last: null };
+  const last = () => ({ downloaded: ["a"], removed: [], failed: [], heldFiles: 2, heldBytes: 2048, retry: false,
+    finishedAt: Date.now() - 5 * 60 * 1000 });
+  window.__PRISM_PLATFORM__ = {
+    runtime: "mobile",
+    async getSecret() { return null; },
+    async setSecret() {},
+    async deleteSecret() {},
+    offlineSync: {
+      async configure(args) {
+        window.__syncCalls.push({ method: "configure", args });
+        const { manifest, ...settings } = args;
+        status = { ...status, ...settings, last: last() };
+        return status;
+      },
+      async status() {
+        window.__syncCalls.push({ method: "status", args: {} });
+        return status;
+      },
+      async runNow(onProgress) {
+        window.__syncCalls.push({ method: "runNow", args: {} });
+        onProgress && onProgress({ title: "Orbiting Home", index: 0, total: 1 });
+        return { downloaded: [], removed: [], heldFiles: 2, heldBytes: 2048, retry: false,
+          failed: [{ mediaFileId: "x", title: "Local file", error: "\"Local file\" isn't on encrypted S3" }] };
+      },
+    },
+  };
+})();
+"""
+
+
+def run_live_sync(ctx, token, device_id, expect):
+    """Runs PrismNativeCore's live sync test (the engine BGTaskScheduler runs) against this worker."""
+    out = ctx["tmp"] / f"live-sync-{expect}.json"
+    env = os.environ.copy()
+    env.update({
+        "PRISM_LIVE_WORKER_URL": ctx["base"], "PRISM_LIVE_ACCESS_TOKEN": token, "PRISM_LIVE_DEVICE_ID": device_id,
+        "PRISM_LIVE_DIR": str(ctx["tmp"] / "phone"), "PRISM_LIVE_EXPECT": expect, "PRISM_LIVE_RESULT": str(out),
+    })
+    proc = subprocess.run(
+        ["swift", "test", "--package-path", str(ROOT / "packages/mobile-native/ios/PrismNativeCore"),
+         "--filter", "OfflineSyncLiveTests"],
+        env=env, capture_output=True, text=True,
+    )
+    assert proc.returncode == 0 and out.exists(), (proc.stdout + proc.stderr)[-4000:]
+    return json.loads(out.read_text())
+
+
+def section_offline_sync(ctx):
+    api = ctx["api"]
+    album, artist, titles = ALBUM
+
+    def tracks():
+        return {t["title"]: t for t in api("GET", "/api/v1/listen/items?kind=track")}
+
+    if not all(t in tracks() for t in titles):
+        import_files(ctx["admin_page"], ctx["track_uploads"])
+        wait_until(lambda: all(t in tracks() for t in titles), 90, "encrypted tracks to be catalogued")
+    items = [tracks()[t] for t in titles]
+    playlist = api("POST", "/api/v1/playlists", {
+        "name": "Road Trip", "description": None, "kind": "manual", "visibility": None,
+        "smart_rules": None, "smart_sort": None, "smart_limit": None, "item_ids": [i["id"] for i in items],
+    })["playlist"]
+
+    # The phone's own session, as the app mints it for CarPlay and background sync.
+    device_id = "p5-phone"
+    companion = api("POST", "/api/v1/auth/companion", {
+        "device_id": f"car-{device_id}", "device_name": "CarPlay and offline sync", "platform": "ios",
+    })
+    api("PUT", f"/api/v1/offline/devices/{device_id}", {"device_name": "iPhone", "platform": "ios", "budget_bytes": None})
+    rule = api("POST", f"/api/v1/offline/devices/{device_id}/rules", {
+        "kind": "playlist", "target_id": playlist["id"], "item_count": 10, "enabled": True,
+    })["rules"][0]
+    plan = api("GET", f"/api/v1/offline/plan?device_id={device_id}")
+    planned = {f["media_file_id"]: f for f in plan["files"]}
+    assert len(planned) == len(titles), plan
+
+    # First run is cut off mid-file, the second resumes it and finishes.
+    got = run_live_sync(ctx, companion["access_token"], device_id, "download")
+    assert got["partialBytes"] > 0 and got["cutDownloaded"] == [], got
+    assert sorted(got["downloaded"]) == sorted(planned), got
+    assert got["heldBytes"] == sum(f["size_bytes"] for f in planned.values()), got
+    uploads = {f.name: f.read_bytes() for f in ctx["track_uploads"]}
+    for entry in got["vault"]:
+        plain = Path(entry["path"]).read_bytes()
+        assert plain in uploads.values(), f"{entry['mediaFileId']} didn't decrypt to an uploaded file"
+    device = next(d for d in api("GET", "/api/v1/offline/devices")["devices"] if d["device_id"] == device_id)
+    assert device["held_files"] == len(titles) and device["reported_at"], device
+    print(f"[ok] offline sync: {len(titles)} encrypted tracks downloaded from MinIO after a cut-off run "
+          f"({got['partialBytes']} bytes resumed), decrypted to the uploaded bytes, holdings reported")
+
+    # Pausing the rule empties the plan; the next run removes the files and reports nothing held.
+    api("PUT", f"/api/v1/offline/devices/{device_id}/rules/{rule['id']}", {
+        "kind": "playlist", "target_id": playlist["id"], "item_count": 10, "enabled": False,
+    })
+    gone = run_live_sync(ctx, companion["access_token"], device_id, "removed")
+    assert sorted(gone["removed"]) == sorted(planned) and gone["heldFiles"] == 0, gone
+    assert not any(Path(e["path"]).exists() for e in got["vault"]), "removed files are still in the vault"
+    device = next(d for d in api("GET", "/api/v1/offline/devices")["devices"] if d["device_id"] == device_id)
+    assert device["held_files"] == 0, device
+    print("[ok] offline sync: a paused rule removes the files and the report shows nothing held")
+
+    # Settings -> Offline on a phone: the background switches drive the native sync, and "Sync
+    # now" runs the native engine instead of the web layer's.
+    pctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
+    pctx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+        + f"localStorage.setItem('prism_offline_device_id', {json.dumps(device_id)});"
+        + PHONE_SYNC_MOCK_SCRIPT
+    )
+    page = pctx.new_page()
+    page.on("pageerror", lambda e: print(f"[phone:pageerror] {e}"))
+    page.goto(ctx["base"], wait_until="networkidle")
+    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    go(page, "settings", "offline")
+    calls = lambda: page.evaluate("() => window.__syncCalls")  # noqa: E731
+    page.get_by_test_id("offline-background").wait_for()
+    assert page.get_by_test_id("offline-background-wifi").count() == 0
+    page.get_by_test_id("offline-background-toggle").click()
+    page.get_by_test_id("offline-background-wifi").wait_for()
+    first = calls()[-1]
+    assert first["method"] == "configure" and first["args"]["enabled"] is True, first
+    assert first["args"]["deviceId"] == device_id and first["args"]["wifiOnly"] is True, first
+    assert first["args"]["chargingOnly"] is False and first["args"]["manifest"] == [], first
+    page.get_by_test_id("offline-background-charging-toggle").click()
+    wait_until(lambda: calls()[-1]["args"].get("chargingOnly") is True, 5, "charging only to be saved")
+    assert calls()[-1]["args"]["enabled"] is True and calls()[-1]["args"]["wifiOnly"] is True
+    detail = page.get_by_test_id("offline-background-enabled").inner_text()
+    assert "Last synced 5 min ago" in detail, detail
+    before = len(calls())
+    page.get_by_test_id("offline-sync-now").click()
+    wait_until(lambda: any(c["method"] == "runNow" for c in calls()[before:]), 5, "Sync now to run natively")
+    assert not any(c["method"] == "configure" for c in calls()[before:]), calls()[before:]
+    page.get_by_test_id("offline-sync-warning").wait_for()
+    assert "isn't on encrypted S3" in page.get_by_test_id("offline-sync-warning").inner_text()
+    shot(ctx, page, "offline-background", reveal=page.get_by_test_id("offline-background"))
+    pctx.close()
+    print("[ok] offline sync: Settings switches configure the phone's background sync; Sync now runs it natively")
+
+    api("DELETE", f"/api/v1/offline/devices/{device_id}")
+    api("DELETE", f"/api/v1/playlists/{playlist['id']}")
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
+    ("offline_sync", section_offline_sync),
 ]
 
 

@@ -304,7 +304,15 @@ downloads it. Devices report what they hold with `POST …/report`; Settings sho
 space it uses.
 
 The desktop app has no offline vault for plans to fill. Its vault holds only the encrypted S3
-files it already caches, so offline plans are for phones (background sync on phones is Part B).
+files it already caches, so offline plans are for phones.
+
+Phones can follow their plan with the app closed. Turn on Settings → Offline → "Sync with the
+app closed" on the phone. Android runs it with WorkManager about every 6 hours. iOS runs it as a
+background processing task when the system allows. It can be limited to Wi-Fi (the default) and
+to charging. Only encrypted S3 files are stored. Interrupted downloads resume on the next run.
+Background runs use the phone's companion session ("CarPlay and offline sync" or "Android Auto
+and offline sync" in the session list). Revoking that session stops them until the app is opened
+again.
 
 ## 12. Car browse tree
 

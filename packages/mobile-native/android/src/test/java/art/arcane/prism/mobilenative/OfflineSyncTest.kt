@@ -1,0 +1,258 @@
+package art.arcane.prism.mobilenative
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+
+/**
+ * Background offline sync against a stand-in worker and bucket on 127.0.0.1: removals first,
+ * downloads in plan order into the vault (decrypted, bit-exact), a resumed download after a cut
+ * connection, stopping when WorkManager says so, the space check and the holdings report.
+ */
+class OfflineSyncTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private class Req(val method: String, val path: String, val headers: Map<String, String>, val body: String)
+
+    private lateinit var server: ServerSocket
+    private lateinit var base: String
+    private val requests = CopyOnWriteArrayList<Req>()
+    private val reports = CopyOnWriteArrayList<JSONArray>()
+
+    private val key = ByteArray(32) { (it * 7 + 1).toByte() }
+    private val salt = ByteArray(32) { (it * 3 + 5).toByte() }
+    private val fileKey = PrismCrypt.FileKey(key, salt, PrismCrypt.DEFAULT_CHUNK_SIZE)
+    private val plain = mapOf("obj-1" to patternPlaintext(200_000), "obj-2" to ByteArray(90_000) { (it % 13).toByte() })
+    private val cipher = plain.mapValues { PrismCrypt.encryptAll(fileKey, it.value) }
+
+    @Volatile private var plan = listOf("m1" to "i1", "m2" to "i2", "m3" to "i3")
+    /** Bytes of the next full download of each object to send before dropping the connection. */
+    private val cutAt = HashMap<String, Int>()
+    @Volatile private var planStatus = 200
+
+    private fun handle(req: Req, out: java.io.OutputStream) {
+        fun send(status: Int, headers: Map<String, String>, body: ByteArray, declared: Int = body.size) {
+            val head = StringBuilder("HTTP/1.1 $status X\r\n")
+            (headers + mapOf("Content-Length" to declared.toString(), "Connection" to "close")).forEach { (k, v) -> head.append("$k: $v\r\n") }
+            head.append("\r\n")
+            out.write(head.toString().toByteArray())
+            out.write(body)
+            out.flush()
+        }
+        fun json(status: Int, o: Any) = send(status, mapOf("Content-Type" to "application/json"), o.toString().toByteArray())
+        val path = req.path.substringBefore('?')
+        when {
+            path == "/api/v1/offline/plan" -> {
+                if (planStatus != 200) return json(planStatus, JSONObject().put("message", "restarting"))
+                val files = JSONArray()
+                plan.forEach { (m, i) ->
+                    files.put(JSONObject().put("media_file_id", m).put("item_id", i).put("title", "Title $m").put("size_bytes", 1000).put("encrypted", m != "m3"))
+                }
+                json(200, JSONObject().put("device_id", "phone-1").put("files", files))
+            }
+            path == "/api/v1/playback/session" -> {
+                val item = JSONObject(req.body).getString("item_id")
+                val obj = mapOf("i1" to "obj-1", "i2" to "obj-2")[item]
+                val res = JSONObject().put("session_id", "s").put("media_file_id", "m").put("subtitles", JSONArray())
+                if (obj == null) {
+                    json(200, res.put("delivery", "worker_stream").put("stream_url", "/api/v1/stream/m3"))
+                } else {
+                    json(
+                        200,
+                        res.put("delivery", "s3_direct").put("stream_url", "$base/s3/$obj?sig=1").put(
+                            "decryption",
+                            JSONObject().put("source_object_id", obj).put("cipher_suite", "aes256_gcm_v1")
+                                .put("chunk_size_bytes", PrismCrypt.DEFAULT_CHUNK_SIZE)
+                                .put("plaintext_size_bytes", plain.getValue(obj).size).put("ciphertext_size_bytes", cipher.getValue(obj).size)
+                                .put("file_key_b64", Base64.getEncoder().encodeToString(key)).put("file_salt_b64", Base64.getEncoder().encodeToString(salt)),
+                        ),
+                    )
+                }
+            }
+            path.startsWith("/s3/") -> {
+                val obj = path.removePrefix("/s3/")
+                val bytes = cipher.getValue(obj)
+                val range = req.headers["range"]
+                if (range != null) {
+                    val from = range.removePrefix("bytes=").substringBefore('-').toInt()
+                    send(206, mapOf("Content-Range" to "bytes $from-${bytes.size - 1}/${bytes.size}"), bytes.copyOfRange(from, bytes.size))
+                } else {
+                    val cut = synchronized(cutAt) { cutAt.remove(obj) }
+                    if (cut != null) send(200, emptyMap(), bytes.copyOfRange(0, cut), declared = bytes.size)
+                    else send(200, emptyMap(), bytes)
+                }
+            }
+            path == "/api/v1/offline/devices/phone-1/report" -> {
+                reports += JSONObject(req.body).getJSONArray("files")
+                json(200, JSONObject())
+            }
+            else -> json(404, JSONObject().put("message", "no route"))
+        }
+    }
+
+    @Before
+    fun start() {
+        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        base = "http://127.0.0.1:${server.localPort}"
+        thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    sock.use { s ->
+                        val req = read(BufferedInputStream(s.getInputStream())) ?: return@use
+                        requests += req
+                        runCatching { handle(req, s.getOutputStream()) }
+                    }
+                }
+            }
+        }
+    }
+
+    @After
+    fun stop() = server.close()
+
+    private fun read(ins: InputStream): Req? {
+        val head = ByteArrayOutputStream()
+        while (!head.toString().endsWith("\r\n\r\n")) {
+            val b = ins.read()
+            if (b < 0) return null
+            head.write(b)
+        }
+        val lines = head.toString().trimEnd().split("\r\n")
+        val (method, path) = lines[0].split(" ").let { it[0] to it[1] }
+        val headers = lines.drop(1).associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
+        val len = headers["content-length"]?.toInt() ?: 0
+        val body = ByteArray(len).also { var off = 0; while (off < len) off += ins.read(it, off, len - off) }
+        return Req(method, path, headers, String(body))
+    }
+
+    private val session = { CarSession(base, "tok", "phone-1") }
+    private lateinit var vault: OfflineVault
+    private lateinit var manifest: OfflineManifest
+
+    private fun engine(free: Long = Long.MAX_VALUE) = OfflineSyncEngine(session, vault, manifest, tmp.root.resolve("partial"), freeBytes = { free })
+
+    @Before
+    fun folders() {
+        vault = OfflineVault(tmp.newFolder("vault"))
+        manifest = OfflineManifest(tmp.root.resolve("sync/manifest.json"))
+    }
+
+    private fun vaultBytes(obj: String) = vault.fileForSourceObjectId(obj).readBytes()
+
+    @Test fun downloadsThePlanInOrderAndReportsWhatItHolds() {
+        val report = engine().run("phone-1")
+        assertEquals(listOf("m1", "m2"), report.downloaded)
+        assertArrayEquals(plain["obj-1"], vaultBytes("obj-1"))
+        assertArrayEquals(plain["obj-2"], vaultBytes("obj-2"))
+        assertEquals(listOf("m3"), report.failed.map { it.mediaFileId })
+        assertTrue(report.failed.single().error.contains("isn't on encrypted S3"))
+        assertFalse(report.retry)
+        assertNull(report.stoppedReason)
+        assertEquals(2, report.heldFiles)
+        assertEquals(2000L, report.heldBytes)
+        val reported = reports.last()
+        assertEquals(setOf("m1", "m2"), (0 until reported.length()).map { reported.getJSONObject(it).getString("media_file_id") }.toSet())
+        val sessions = requests.filter { it.path == "/api/v1/playback/session" }.map { JSONObject(it.body).getString("media_file_id") }
+        assertEquals("plan order", listOf("m1", "m2", "m3"), sessions)
+
+        // Nothing changed: the second run fetches nothing.
+        requests.clear()
+        val again = engine().run("phone-1")
+        assertTrue(again.downloaded.isEmpty())
+        assertEquals(listOf("m3"), requests.filter { it.path == "/api/v1/playback/session" }.map { JSONObject(it.body).getString("media_file_id") })
+    }
+
+    @Test fun removesWhatThePlanDroppedBeforeDownloading() {
+        engine().run("phone-1")
+        plan = listOf("m2" to "i2")
+        val report = engine().run("phone-1")
+        assertEquals(listOf("m1"), report.removed)
+        assertFalse(vault.fileForSourceObjectId("obj-1").exists())
+        assertTrue(vault.fileForSourceObjectId("obj-2").exists())
+        assertEquals(listOf("m2"), manifest.list().map { it.mediaFileId })
+        assertEquals(1, reports.last().length())
+    }
+
+    @Test fun anInterruptedDownloadResumesWhereItStopped() {
+        plan = listOf("m1" to "i1")
+        synchronized(cutAt) { cutAt["obj-1"] = 100_000 }
+        val first = engine().run("phone-1")
+        assertTrue("a cut connection is worth a retry", first.retry)
+        assertTrue(first.downloaded.isEmpty())
+        val partial = tmp.root.resolve("partial/obj-1.bin.enc.part")
+        assertEquals(100_000L, partial.length())
+        assertFalse(vault.fileForSourceObjectId("obj-1").exists())
+
+        val second = engine().run("phone-1")
+        assertEquals(listOf("m1"), second.downloaded)
+        assertEquals("bytes=100000-", requests.last { it.path.startsWith("/s3/obj-1") }.headers["range"])
+        assertArrayEquals(plain["obj-1"], vaultBytes("obj-1"))
+        assertFalse("the ciphertext is gone once decrypted", partial.exists())
+    }
+
+    @Test fun stopsWhenAskedAndStillReports() {
+        var calls = 0
+        val report = engine().run("phone-1", shouldStop = { calls++ > 0 && manifest.list().isNotEmpty() })
+        assertEquals("stopped", report.stoppedReason)
+        assertEquals(listOf("m1"), report.downloaded)
+        assertEquals(1, reports.last().length())
+    }
+
+    @Test fun skipsFilesThatDontFitOnTheDevice() {
+        val report = engine(free = 1_000).run("phone-1")
+        assertTrue(report.downloaded.isEmpty())
+        assertTrue(report.failed.filter { it.mediaFileId != "m3" }.all { it.error.startsWith("Not enough space") })
+        assertTrue(requests.none { it.path.startsWith("/s3/") })
+    }
+
+    @Test fun anUnreachablePlanIsRetriedLater() {
+        planStatus = 503
+        try {
+            engine().run("phone-1")
+            throw AssertionError("expected a retry")
+        } catch (_: TransientSyncException) {
+        }
+        val signedOut = OfflineSyncEngine({ null }, vault, manifest, tmp.root.resolve("partial")).run("phone-1")
+        assertEquals("not signed in", signedOut.stoppedReason)
+    }
+
+    @Test fun adoptsTheWebLayersManifestOnlyForFilesThatExist() {
+        vault.directory.mkdirs()
+        vault.fileForSourceObjectId("obj-9").writeBytes(ByteArray(3))
+        manifest.adopt(listOf(ManifestEntry("m9", "obj-9", 3), ManifestEntry("m8", "obj-8", 3))) { vault.fileForSourceObjectId(it.sourceObjectId).isFile }
+        assertEquals(listOf("m9"), manifest.list().map { it.mediaFileId })
+        val s = OfflineSyncSettings(true, "phone-1", wifiOnly = false, chargingOnly = true)
+        assertEquals(s, OfflineSyncSettings.fromJson(s.toJson()))
+        assertNull(OfflineSyncSettings.fromJson("nope"))
+    }
+
+    @Test fun theScheduleFollowsTheSettings() {
+        assertNull("off means no job", OfflineSyncSchedule.of(OfflineSyncSettings(false, "phone-1")))
+        val wifi = OfflineSyncSchedule.of(OfflineSyncSettings(true, "phone-1"))!!
+        assertTrue(wifi.unmeteredOnly)
+        assertFalse(wifi.chargingOnly)
+        assertTrue(wifi.storageNotLow)
+        assertEquals(360L, wifi.intervalMinutes)
+        val any = OfflineSyncSchedule.of(OfflineSyncSettings(true, "phone-1", wifiOnly = false, chargingOnly = true))!!
+        assertFalse(any.unmeteredOnly)
+        assertTrue(any.chargingOnly)
+    }
+}

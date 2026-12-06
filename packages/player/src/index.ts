@@ -29,6 +29,51 @@ export interface AudioRouteInfo {
   external: boolean;
 }
 
+/** A file the native vault holds, keyed the way the web layer's vault manifest is. */
+export interface NativeVaultEntry {
+  mediaFileId: string;
+  sourceObjectId: string;
+  bytes: number;
+}
+
+/** One native sync run. `stoppedReason` says why it ended early ("waiting for Wi-Fi", "stopped"). */
+export interface NativeOfflineSyncReport {
+  downloaded: string[];
+  removed: string[];
+  failed: { mediaFileId: string; title: string; error: string }[];
+  heldFiles: number;
+  heldBytes: number;
+  stoppedReason?: string | null;
+  retry: boolean;
+}
+
+export interface NativeOfflineSyncStatus {
+  enabled: boolean;
+  wifiOnly: boolean;
+  chargingOnly: boolean;
+  deviceId: string | null;
+  held: NativeVaultEntry[];
+  /** The last run, background or "Sync now", with `finishedAt` in epoch ms. */
+  last: (NativeOfflineSyncReport & { finishedAt: number }) | null;
+  /** iOS: why the system refused the next background run, if it did. */
+  scheduleError?: string | null;
+}
+
+export interface NativeOfflineSyncSettings {
+  deviceId: string;
+  enabled: boolean;
+  wifiOnly: boolean;
+  chargingOnly: boolean;
+  /** What the web layer's vault manifest records, handed over once so nothing downloads twice. */
+  manifest?: NativeVaultEntry[];
+}
+
+export interface NativeOfflineSync {
+  configure(settings: NativeOfflineSyncSettings): Promise<NativeOfflineSyncStatus>;
+  status(): Promise<NativeOfflineSyncStatus>;
+  runNow(onProgress?: (p: { title: string; index: number; total: number }) => void): Promise<NativeOfflineSyncReport>;
+}
+
 export interface PlatformAdapter {
   readonly runtime: "web" | "desktop" | "mobile";
   getSecret(key: string): Promise<string | null>;
@@ -60,6 +105,8 @@ export interface PlatformAdapter {
   onAudioRouteChange?(listener: (route: AudioRouteInfo) => void): () => void;
   /** Optional desktop native libmpv bridge (Tauri runtime). */
   mpv?: NativeMpvBridge;
+  /** Phone shells: the native offline sync that also runs in the background (WorkManager / BGTaskScheduler). */
+  offlineSync?: NativeOfflineSync;
   /** Called on sign-out: wipe decrypted offline caches, cached file keys, and secure tokens. */
   onLogout?(): Promise<void>;
 }

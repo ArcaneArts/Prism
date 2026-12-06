@@ -1,7 +1,15 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { OfflineRuleDto, OfflineRuleKind } from "@prism/api-client";
-import { platformVault, syncDevice, type OfflineVaultAdapter, type SyncResult } from "@prism/player";
+import {
+  platformVault,
+  syncDevice,
+  type NativeOfflineSync,
+  type NativeOfflineSyncStatus,
+  type NativeVaultEntry,
+  type OfflineVaultAdapter,
+} from "@prism/player";
+import { errorText, toast } from "@prism/ui";
 import { BookMarked, Headphones, ListMusic, Podcast, Tv, type LucideIcon } from "lucide-react";
 import { queryKeys } from "../../lib/queries";
 import { prismClient, useAuthStore } from "../../lib/store";
@@ -68,9 +76,8 @@ export function localDeviceDefaults(): { device_name: string; platform: string }
 export function localVault(deviceId: string): OfflineVaultAdapter | null {
   const platform = window.__PRISM_PLATFORM__;
   if (!platform?.downloadOfflineDecrypted || !platform.removeOfflineCopy) return null;
-  const { workerId } = useAuthStore.getState();
   return platformVault({
-    manifestKey: `prism_offline_vault:${workerId ?? "worker"}:${deviceId}`,
+    manifestKey: vaultManifestKey(deviceId),
     store: localStorage,
     openSession: (f) =>
       prismClient.createPlaybackSession({
@@ -86,32 +93,133 @@ export function localVault(deviceId: string): OfflineVaultAdapter | null {
   });
 }
 
-/** Runs a sync of this device and refreshes the device list and plan afterwards. */
-export function useSyncNow(deviceId: string | null) {
+function vaultManifestKey(deviceId: string): string {
+  const { workerId } = useAuthStore.getState();
+  return `prism_offline_vault:${workerId ?? "worker"}:${deviceId}`;
+}
+
+/** What the web layer's vault recorded, handed to the native sync so nothing downloads twice. */
+function webVaultManifest(deviceId: string): NativeVaultEntry[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(vaultManifestKey(deviceId)) ?? "[]") as unknown;
+    return Array.isArray(v) ? (v as NativeVaultEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The phone's native sync (it also runs in the background), or null in browsers and on desktop. */
+function nativeSync(): NativeOfflineSync | null {
+  return window.__PRISM_PLATFORM__?.offlineSync ?? null;
+}
+
+type BackgroundSettings = Pick<NativeOfflineSyncStatus, "enabled" | "wifiOnly" | "chargingOnly">;
+
+/** Makes sure the native sync works for `deviceId`, keeping its settings if it already does. */
+async function configureNative(native: NativeOfflineSync, deviceId: string, patch: Partial<BackgroundSettings> = {}) {
+  const current = await native.status();
+  const mine = current.deviceId === deviceId;
+  if (mine && Object.keys(patch).length === 0) return current;
+  return native.configure({
+    deviceId,
+    enabled: patch.enabled ?? (mine && current.enabled),
+    wifiOnly: patch.wifiOnly ?? (mine ? current.wifiOnly : true),
+    chargingOnly: patch.chargingOnly ?? (mine ? current.chargingOnly : false),
+    manifest: webVaultManifest(deviceId),
+  });
+}
+
+/** Phones: the background sync switches for this device and what the last run did. */
+export function useBackgroundSync(deviceId: string | null) {
+  const native = nativeSync();
+  const [status, setStatus] = useState<NativeOfflineSyncStatus | null>(null);
+  const [saving, setSaving] = useState(false);
+  const refresh = useCallback(async () => {
+    if (!native || !deviceId) return;
+    try {
+      setStatus(await native.status());
+    } catch {
+      setStatus(null);
+    }
+  }, [native, deviceId]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  const update = async (patch: Partial<BackgroundSettings>) => {
+    if (!native || !deviceId) return;
+    setSaving(true);
+    try {
+      setStatus(await configureNative(native, deviceId, patch));
+    } catch (err) {
+      toast(errorText(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+  const mine = status?.deviceId === deviceId ? status : null;
+  return {
+    available: native !== null && deviceId !== null,
+    enabled: mine?.enabled ?? false,
+    wifiOnly: mine?.wifiOnly ?? true,
+    chargingOnly: mine?.chargingOnly ?? false,
+    last: mine?.last ?? null,
+    scheduleError: mine?.scheduleError ?? null,
+    saving,
+    update,
+    refresh,
+  };
+}
+
+/** Why a native run ended early, in words for the device card. */
+function stoppedText(reason: string): string {
+  if (reason === "not signed in") return "This device's sync session isn't linked yet. Try again in a moment.";
+  if (reason === "waiting for Wi-Fi") return "Waiting for Wi-Fi.";
+  return "Sync stopped before it finished.";
+}
+
+/**
+ * Runs a sync of this device and refreshes the device list and plan afterwards. On phones the
+ * native sync does the work, the same one that runs in the background.
+ */
+export function useSyncNow(deviceId: string | null, onFinished?: () => void) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
-  const [result, setResult] = useState<SyncResult | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const vault = deviceId ? localVault(deviceId) : null;
+  const native = nativeSync();
+  const vault = deviceId && !native ? localVault(deviceId) : null;
   const run = async () => {
-    if (!vault || !deviceId) return;
+    if (!deviceId || (!native && !vault)) return;
     setBusy(true);
     setError(null);
+    setWarning(null);
+    const downloading = (title: string, index: number, total: number) =>
+      setProgress(`Downloading ${title} (${index + 1} of ${total})`);
     try {
-      const r = await syncDevice(prismClient, deviceId, vault, {
-        onProgress: (p) =>
-          setProgress(p.phase === "downloading" && p.file ? `Downloading ${p.file.title} (${p.index + 1} of ${p.total})` : p.phase === "removing" ? "Removing old files" : null),
-      });
-      setResult(r);
+      if (native) {
+        await configureNative(native, deviceId);
+        const r = await native.runNow((p) => downloading(p.title, p.index, p.total));
+        if (r.stoppedReason) setError(stoppedText(r.stoppedReason));
+        else setWarning(r.failed[0]?.error ?? null);
+      } else if (vault) {
+        const r = await syncDevice(prismClient, deviceId, vault, {
+          onProgress: (p) =>
+            p.phase === "downloading" && p.file
+              ? downloading(p.file.title, p.index, p.total)
+              : setProgress(p.phase === "removing" ? "Removing old files" : null),
+        });
+        setWarning(r.failed[0]?.error ?? null);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sync failed");
     } finally {
       setBusy(false);
       setProgress(null);
+      onFinished?.();
       void qc.invalidateQueries({ queryKey: queryKeys.offlineDevices() });
       void qc.invalidateQueries({ queryKey: queryKeys.offlinePlan(deviceId) });
     }
   };
-  return { available: vault !== null, busy, progress, result, error, run };
+  return { available: native !== null || vault !== null, busy, progress, warning, error, run };
 }
