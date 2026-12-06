@@ -888,6 +888,149 @@
           }
         }
       },
+      "CarBrowseResponse": {
+        "type": "object",
+        "required": [
+          "node",
+          "title",
+          "children"
+        ],
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CarNodeDto"
+            }
+          },
+          "node": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CarNodeDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "browsable",
+          "playable"
+        ],
+        "properties": {
+          "artwork_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "browsable": {
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "description": "Pass back as `node` to browse into it."
+          },
+          "item_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "playable": {
+            "type": "boolean"
+          },
+          "progress_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "CastLinkResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "content_type",
+          "expires_at",
+          "title"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "poster_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute, token-scoped poster for the receiver's idle screen."
+          },
+          "start_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Absolute URL the receiver loads; carries its own short-lived token."
+          }
+        }
+      },
+      "CastReceiver": {
+        "type": "string",
+        "enum": [
+          "chromecast",
+          "airplay"
+        ]
+      },
       "ChangePasswordRequest": {
         "type": "object",
         "description": "`POST /api/v1/me/password`. Signs out every other device.",
@@ -1154,6 +1297,102 @@
           }
         }
       },
+      "ComicArchiveFormat": {
+        "type": "string",
+        "enum": [
+          "zip",
+          "rar",
+          "7z"
+        ]
+      },
+      "ComicManifestResponse": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "media_file_id",
+          "format",
+          "reading_direction",
+          "pages",
+          "delivery",
+          "page_url_template"
+        ],
+        "properties": {
+          "delivery": {
+            "type": "string",
+            "description": "`client_ranged`: the reader fetches pages itself with ranged reads (CBZ, including on\nencrypted S3). `worker`: pages come from `page_url_template` (RAR and 7z can't be\nread by range)."
+          },
+          "format": {
+            "$ref": "#/components/schemas/ComicArchiveFormat"
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "media_file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page_url_template": {
+            "type": "string",
+            "description": "`{index}` is replaced with the page index."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComicPageDto"
+            }
+          },
+          "progress_page": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Saved page, 0-based."
+          },
+          "reading_direction": {
+            "$ref": "#/components/schemas/ReadingDirection"
+          }
+        }
+      },
+      "ComicPageDto": {
+        "type": "object",
+        "required": [
+          "index",
+          "name",
+          "mime",
+          "is_cover",
+          "double_page"
+        ],
+        "properties": {
+          "double_page": {
+            "type": "boolean",
+            "description": "ComicInfo `DoublePage`: shown alone in spread view."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "is_cover": {
+            "type": "boolean",
+            "description": "ComicInfo `Type=\"FrontCover\"`, or the first page."
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Entry name inside the archive."
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "CompleteUploadPartDto": {
         "type": "object",
         "required": [
@@ -1239,6 +1478,30 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CreateCastLinkRequest": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "receiver"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "media_file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A specific version; the default version otherwise."
+          },
+          "receiver": {
+            "$ref": "#/components/schemas/CastReceiver"
           }
         }
       },
@@ -1828,6 +2091,163 @@
           "artwork",
           "sidecar",
           "unknown"
+        ]
+      },
+      "DeviceCodeApproveRequest": {
+        "type": "object",
+        "required": [
+          "user_code",
+          "approve"
+        ],
+        "properties": {
+          "approve": {
+            "type": "boolean",
+            "description": "`false` declines the request."
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Sign the device in on this profile (kids profiles keep their limits on the TV)."
+          },
+          "user_code": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceCodeLookupResponse": {
+        "type": "object",
+        "description": "What the approve page shows about the device asking to sign in.",
+        "required": [
+          "user_code",
+          "device_name",
+          "platform",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "user_code": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceCodePollRequest": {
+        "type": "object",
+        "required": [
+          "device_code"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceCodePollResponse": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "auth": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AuthResponse",
+                "description": "Present once, when `status` is `approved`. Later polls answer `expired`."
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceCodeStatus"
+          }
+        }
+      },
+      "DeviceCodeStartRequest": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "device_name",
+          "platform"
+        ],
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "description": "`android_tv`, `apple_tv`, `web_tv`, ..."
+          }
+        }
+      },
+      "DeviceCodeStartResponse": {
+        "type": "object",
+        "required": [
+          "device_code",
+          "user_code",
+          "verification_url",
+          "verification_url_complete",
+          "expires_in_secs",
+          "interval_secs"
+        ],
+        "properties": {
+          "device_code": {
+            "type": "string",
+            "description": "Secret the device polls with. Never shown on screen."
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "interval_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Poll no faster than this.",
+            "minimum": 0
+          },
+          "user_code": {
+            "type": "string",
+            "description": "Short code the person types on a signed-in device, e.g. `KJ4M-T7QX`."
+          },
+          "verification_url": {
+            "type": "string",
+            "description": "Page to open on a signed-in device (`{server}/link`)."
+          },
+          "verification_url_complete": {
+            "type": "string",
+            "description": "The same page with the code filled in, for the QR code."
+          }
+        }
+      },
+      "DeviceCodeStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "slow_down",
+          "approved",
+          "denied",
+          "expired"
         ]
       },
       "DriverKind": {
@@ -3274,6 +3694,44 @@
           }
         }
       },
+      "MetricsSettingsDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "path"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "description": "Path to scrape, relative to the worker (`/metrics`)."
+          }
+        }
+      },
+      "MetricsTokenResponse": {
+        "type": "object",
+        "description": "Returned once when metrics are turned on or the token is rotated; only its hash is stored.",
+        "required": [
+          "enabled",
+          "path"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "MovieBrowseResponse": {
         "type": "object",
         "description": "One page of Watch > Movies, sorted and filtered, with what the filters can offer.",
@@ -3417,6 +3875,280 @@
             "type": "boolean"
           }
         }
+      },
+      "OfflineDeviceDto": {
+        "type": "object",
+        "required": [
+          "device_id",
+          "device_name",
+          "platform",
+          "rules",
+          "held_files",
+          "held_bytes"
+        ],
+        "properties": {
+          "budget_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "held_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "held_files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "What the device last reported holding."
+          },
+          "platform": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "reported_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfflineRuleDto"
+            }
+          }
+        }
+      },
+      "OfflineDeviceListResponse": {
+        "type": "object",
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfflineDeviceDto"
+            }
+          }
+        }
+      },
+      "OfflineHeldFileDto": {
+        "type": "object",
+        "required": [
+          "media_file_id",
+          "size_bytes"
+        ],
+        "properties": {
+          "media_file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OfflinePlanFileDto": {
+        "type": "object",
+        "required": [
+          "media_file_id",
+          "item_id",
+          "title",
+          "item_kind",
+          "size_bytes",
+          "rule_id"
+        ],
+        "properties": {
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "media_file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "subtitle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Show and episode, album artist, author..."
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "OfflinePlanResponse": {
+        "type": "object",
+        "description": "Everything a device should hold right now, in priority order, already cut to the budget.",
+        "required": [
+          "device_id",
+          "total_bytes",
+          "files",
+          "skipped",
+          "generated_at"
+        ],
+        "properties": {
+          "budget_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfflinePlanFileDto"
+            }
+          },
+          "generated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfflinePlanSkipDto"
+            }
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OfflinePlanSkipDto": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "title",
+          "rule_id",
+          "reason"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string",
+            "description": "`budget` (would not fit), `restricted` (the profile may not play it), `no_file`."
+          },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "OfflineReportRequest": {
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfflineHeldFileDto"
+            }
+          }
+        }
+      },
+      "OfflineRuleDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "item_count",
+          "enabled",
+          "position"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OfflineRuleKind"
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "target_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Name of the show, playlist, bookshelf or podcast `target_id` points at."
+          }
+        }
+      },
+      "OfflineRuleKind": {
+        "type": "string",
+        "enum": [
+          "next_episodes",
+          "audiobook_in_progress",
+          "playlist",
+          "podcast_latest",
+          "bookshelf"
+        ]
       },
       "PdfRectDto": {
         "type": "object",
@@ -4192,6 +4924,13 @@
             }
           }
         }
+      },
+      "ReadingDirection": {
+        "type": "string",
+        "enum": [
+          "ltr",
+          "rtl"
+        ]
       },
       "ReadingGoalDto": {
         "type": "object",
@@ -5586,6 +6325,17 @@
           }
         }
       },
+      "UpdateMetricsSettingsRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "UpdatePlaylistRequest": {
         "type": "object",
         "properties": {
@@ -5857,6 +6607,60 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UpsertOfflineDeviceRequest": {
+        "type": "object",
+        "required": [
+          "device_name",
+          "platform"
+        ],
+        "properties": {
+          "budget_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes this device may fill; `None` means no limit beyond the device's free space."
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        }
+      },
+      "UpsertOfflineRuleRequest": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "item_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OfflineRuleKind"
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           }
         }
       },

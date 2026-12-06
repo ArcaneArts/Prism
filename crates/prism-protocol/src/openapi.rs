@@ -5,6 +5,7 @@ use crate::dto::*;
 use crate::events::ServerEvent;
 use crate::music::*;
 use crate::phase3::*;
+use crate::phase4::*;
 use crate::watch_party::*;
 
 #[derive(OpenApi)]
@@ -205,6 +206,37 @@ use crate::watch_party::*;
         IdentifySuggestionsResponse,
         AnalyzeFingerprintsRequest,
         AnalyzeFingerprintsResponse,
+        // Phase 4: device sign-in, metrics, offline sync, casting, car and comics
+        DeviceCodeStartRequest,
+        DeviceCodeStartResponse,
+        DeviceCodePollRequest,
+        DeviceCodeStatus,
+        DeviceCodePollResponse,
+        DeviceCodeLookupResponse,
+        DeviceCodeApproveRequest,
+        MetricsSettingsDto,
+        UpdateMetricsSettingsRequest,
+        MetricsTokenResponse,
+        OfflineRuleKind,
+        OfflineRuleDto,
+        OfflineDeviceDto,
+        OfflineDeviceListResponse,
+        UpsertOfflineDeviceRequest,
+        UpsertOfflineRuleRequest,
+        OfflinePlanFileDto,
+        OfflinePlanSkipDto,
+        OfflinePlanResponse,
+        OfflineHeldFileDto,
+        OfflineReportRequest,
+        CastReceiver,
+        CreateCastLinkRequest,
+        CastLinkResponse,
+        CarNodeDto,
+        CarBrowseResponse,
+        ComicArchiveFormat,
+        ReadingDirection,
+        ComicPageDto,
+        ComicManifestResponse,
     ))
 )]
 pub struct PrismApiDoc;
@@ -229,6 +261,11 @@ mod tests {
             "MediaMarkerDto",
             "ProfileDto",
             "IdentifySuggestionDto",
+            "DeviceCodePollResponse",
+            "OfflinePlanResponse",
+            "CastLinkResponse",
+            "CarBrowseResponse",
+            "ComicManifestResponse",
         ] {
             assert!(json.contains(name), "missing schema {name}");
         }

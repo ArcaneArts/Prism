@@ -265,6 +265,45 @@ export interface components {
             entries: components["schemas"]["BrowseEntryDto"][];
             prefix: string;
         };
+        CarBrowseResponse: {
+            children: components["schemas"]["CarNodeDto"][];
+            node: string;
+            title: string;
+        };
+        CarNodeDto: {
+            artwork_url?: string | null;
+            browsable: boolean;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            /** @description Pass back as `node` to browse into it. */
+            id: string;
+            /** Format: uuid */
+            item_id?: string | null;
+            playable: boolean;
+            /** Format: int64 */
+            progress_ms?: number | null;
+            subtitle?: string | null;
+            title: string;
+        };
+        CastLinkResponse: {
+            content_type: string;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Absolute, token-scoped poster for the receiver's idle screen. */
+            poster_url?: string | null;
+            /** Format: int64 */
+            start_ms?: number | null;
+            subtitle?: string | null;
+            title: string;
+            /** @description Absolute URL the receiver loads; carries its own short-lived token. */
+            url: string;
+        };
+        /** @enum {string} */
+        CastReceiver: "chromecast" | "airplay";
         /** @description `POST /api/v1/me/password`. Signs out every other device. */
         ChangePasswordRequest: {
             current_password: string;
@@ -349,6 +388,43 @@ export interface components {
             /** Format: int32 */
             position?: number | null;
         };
+        /** @enum {string} */
+        ComicArchiveFormat: "zip" | "rar" | "7z";
+        ComicManifestResponse: {
+            /**
+             * @description `client_ranged`: the reader fetches pages itself with ranged reads (CBZ, including on
+             *     encrypted S3). `worker`: pages come from `page_url_template` (RAR and 7z can't be
+             *     read by range).
+             */
+            delivery: string;
+            format: components["schemas"]["ComicArchiveFormat"];
+            /** Format: uuid */
+            item_id: string;
+            /** Format: uuid */
+            media_file_id: string;
+            /** @description `{index}` is replaced with the page index. */
+            page_url_template: string;
+            pages: components["schemas"]["ComicPageDto"][];
+            /**
+             * Format: int32
+             * @description Saved page, 0-based.
+             */
+            progress_page?: number | null;
+            reading_direction: components["schemas"]["ReadingDirection"];
+        };
+        ComicPageDto: {
+            /** @description ComicInfo `DoublePage`: shown alone in spread view. */
+            double_page: boolean;
+            /** Format: int32 */
+            index: number;
+            /** @description ComicInfo `Type="FrontCover"`, or the first page. */
+            is_cover: boolean;
+            mime: string;
+            /** @description Entry name inside the archive. */
+            name: string;
+            /** Format: int64 */
+            size_bytes?: number | null;
+        };
         CompleteUploadPartDto: {
             etag: string;
             /** Format: int32 */
@@ -367,6 +443,16 @@ export interface components {
             locator: components["schemas"]["AnnotationLocatorDto"];
             note_markdown?: string | null;
             selected_text?: string | null;
+        };
+        CreateCastLinkRequest: {
+            /** Format: uuid */
+            item_id: string;
+            /**
+             * Format: uuid
+             * @description A specific version; the default version otherwise.
+             */
+            media_file_id?: string | null;
+            receiver: components["schemas"]["CastReceiver"];
         };
         CreateLibraryRequest: {
             content_type: components["schemas"]["ContentType"];
@@ -507,6 +593,58 @@ export interface components {
         DeliveryMode: "s3_direct" | "worker_stream" | "worker_hls";
         /** @enum {string} */
         DetectedKind: "video" | "audio" | "ebook" | "subtitle" | "artwork" | "sidecar" | "unknown";
+        DeviceCodeApproveRequest: {
+            /** @description `false` declines the request. */
+            approve: boolean;
+            /**
+             * Format: uuid
+             * @description Sign the device in on this profile (kids profiles keep their limits on the TV).
+             */
+            profile_id?: string | null;
+            user_code: string;
+        };
+        /** @description What the approve page shows about the device asking to sign in. */
+        DeviceCodeLookupResponse: {
+            /** Format: date-time */
+            created_at: string;
+            device_name: string;
+            /** Format: date-time */
+            expires_at: string;
+            platform: string;
+            user_code: string;
+        };
+        DeviceCodePollRequest: {
+            device_code: string;
+        };
+        DeviceCodePollResponse: {
+            auth?: null | components["schemas"]["AuthResponse"];
+            status: components["schemas"]["DeviceCodeStatus"];
+        };
+        DeviceCodeStartRequest: {
+            device_id: string;
+            device_name: string;
+            /** @description `android_tv`, `apple_tv`, `web_tv`, ... */
+            platform: string;
+        };
+        DeviceCodeStartResponse: {
+            /** @description Secret the device polls with. Never shown on screen. */
+            device_code: string;
+            /** Format: int64 */
+            expires_in_secs: number;
+            /**
+             * Format: int64
+             * @description Poll no faster than this.
+             */
+            interval_secs: number;
+            /** @description Short code the person types on a signed-in device, e.g. `KJ4M-T7QX`. */
+            user_code: string;
+            /** @description Page to open on a signed-in device (`{server}/link`). */
+            verification_url: string;
+            /** @description The same page with the code filled in, for the QR code. */
+            verification_url_complete: string;
+        };
+        /** @enum {string} */
+        DeviceCodeStatus: "pending" | "slow_down" | "approved" | "denied" | "expired";
         /** @enum {string} */
         DriverKind: "local_fs" | "s3";
         EbookLocatorDto: {
@@ -884,6 +1022,17 @@ export interface components {
             /** Format: int64 */
             start_ms: number;
         };
+        MetricsSettingsDto: {
+            enabled: boolean;
+            /** @description Path to scrape, relative to the worker (`/metrics`). */
+            path: string;
+        };
+        /** @description Returned once when metrics are turned on or the token is rotated; only its hash is stored. */
+        MetricsTokenResponse: {
+            enabled: boolean;
+            path: string;
+            token?: string | null;
+        };
         /** @description One page of Watch > Movies, sorted and filtered, with what the filters can offer. */
         MovieBrowseResponse: {
             /** @description Decades among them (1990 for the 1990s), newest first. */
@@ -938,6 +1087,89 @@ export interface components {
             user: components["schemas"]["UserBriefDto"];
             via_relay: boolean;
         };
+        OfflineDeviceDto: {
+            /** Format: int64 */
+            budget_bytes?: number | null;
+            device_id: string;
+            device_name: string;
+            /** Format: int64 */
+            held_bytes: number;
+            /**
+             * Format: int64
+             * @description What the device last reported holding.
+             */
+            held_files: number;
+            platform: string;
+            /** Format: uuid */
+            profile_id?: string | null;
+            /** Format: date-time */
+            reported_at?: string | null;
+            rules: components["schemas"]["OfflineRuleDto"][];
+        };
+        OfflineDeviceListResponse: {
+            devices: components["schemas"]["OfflineDeviceDto"][];
+        };
+        OfflineHeldFileDto: {
+            /** Format: uuid */
+            media_file_id: string;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        OfflinePlanFileDto: {
+            content_type?: string | null;
+            /** Format: uuid */
+            item_id: string;
+            item_kind: components["schemas"]["ItemKind"];
+            /** Format: uuid */
+            media_file_id: string;
+            /** Format: uuid */
+            rule_id: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description Show and episode, album artist, author... */
+            subtitle?: string | null;
+            title: string;
+        };
+        /** @description Everything a device should hold right now, in priority order, already cut to the budget. */
+        OfflinePlanResponse: {
+            /** Format: int64 */
+            budget_bytes?: number | null;
+            device_id: string;
+            files: components["schemas"]["OfflinePlanFileDto"][];
+            /** Format: date-time */
+            generated_at: string;
+            skipped: components["schemas"]["OfflinePlanSkipDto"][];
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        OfflinePlanSkipDto: {
+            /** Format: uuid */
+            item_id: string;
+            /** @description `budget` (would not fit), `restricted` (the profile may not play it), `no_file`. */
+            reason: string;
+            /** Format: uuid */
+            rule_id: string;
+            title: string;
+        };
+        OfflineReportRequest: {
+            files: components["schemas"]["OfflineHeldFileDto"][];
+        };
+        OfflineRuleDto: {
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            item_count: number;
+            kind: components["schemas"]["OfflineRuleKind"];
+            /** Format: int32 */
+            position: number;
+            /** Format: uuid */
+            target_id?: string | null;
+            /** @description Name of the show, playlist, bookshelf or podcast `target_id` points at. */
+            target_name?: string | null;
+        };
+        /** @enum {string} */
+        OfflineRuleKind: "next_episodes" | "audiobook_in_progress" | "playlist" | "podcast_latest" | "bookshelf";
         PdfRectDto: {
             /** Format: float */
             height: number;
@@ -1154,6 +1386,8 @@ export interface components {
             recent_epubs: components["schemas"]["MediaItemSummaryDto"][];
             recent_pdfs: components["schemas"]["MediaItemSummaryDto"][];
         };
+        /** @enum {string} */
+        ReadingDirection: "ltr" | "rtl";
         ReadingGoalDto: {
             /** Format: int64 */
             current: number;
@@ -1551,6 +1785,9 @@ export interface components {
         UpdateLibrarySourcesRequest: {
             sources: components["schemas"]["LibrarySourceAttachmentDto"][];
         };
+        UpdateMetricsSettingsRequest: {
+            enabled: boolean;
+        };
         UpdatePlaylistRequest: {
             description?: string | null;
             name?: string | null;
@@ -1618,6 +1855,23 @@ export interface components {
             item_ids?: string[];
             name: string;
             overview?: string | null;
+        };
+        UpsertOfflineDeviceRequest: {
+            /**
+             * Format: int64
+             * @description Bytes this device may fill; `None` means no limit beyond the device's free space.
+             */
+            budget_bytes?: number | null;
+            device_name: string;
+            platform: string;
+        };
+        UpsertOfflineRuleRequest: {
+            enabled?: boolean | null;
+            /** Format: int32 */
+            item_count?: number | null;
+            kind: components["schemas"]["OfflineRuleKind"];
+            /** Format: uuid */
+            target_id?: string | null;
         };
         UpsertProfileRequest: {
             allow_unrated?: boolean | null;
