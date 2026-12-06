@@ -1,6 +1,7 @@
 /**
  * Browser casting bindings: Safari / WKWebView AirPlay (`webkitShowPlaybackTargetPicker`) and
- * Google's Cast Web Sender SDK (Default Media Receiver).
+ * Google's Cast Web Sender SDK. The sender launches Prism's own receiver when the worker has a
+ * receiver app ID configured, and Google's Default Media Receiver otherwise.
  */
 
 export interface WebKitMediaElement extends HTMLMediaElement {
@@ -23,24 +24,53 @@ export interface CastGenericMetadata {
   images?: CastImage[];
 }
 
+export interface CastTrack {
+  trackId: number;
+  type: string;
+  trackContentId?: string;
+  trackContentType?: string;
+  subtype?: string;
+  name?: string;
+  language?: string;
+}
+
 export interface CastMediaInfo {
   contentId: string;
   contentType: string;
   streamType?: string;
   metadata?: CastGenericMetadata;
   duration?: number;
+  tracks?: CastTrack[];
 }
 
 export interface CastLoadRequest {
   media: CastMediaInfo;
   autoplay: boolean;
   currentTime: number;
+  activeTrackIds?: number[];
 }
+
+export interface CastEditTracksInfoRequest {
+  activeTrackIds: number[];
+}
+
+export interface CastRemoteMedia {
+  editTracksInfo(
+    request: CastEditTracksInfoRequest,
+    onSuccess: () => void,
+    onError: (err: { code?: string; description?: string }) => void,
+  ): void;
+}
+
+export type CastMessageListener = (namespace: string, message: string) => void;
 
 export interface CastSession {
   getReceiverFriendlyName(): string;
   loadMedia(request: CastLoadRequest): Promise<unknown>;
   endSession(stopCasting: boolean): void;
+  getMediaSession(): CastRemoteMedia | null;
+  addMessageListener(namespace: string, listener: CastMessageListener): void;
+  removeMessageListener(namespace: string, listener: CastMessageListener): void;
 }
 
 export interface CastContext {
@@ -87,6 +117,10 @@ export interface ChromeCastNamespace {
     GenericMediaMetadata: new () => CastGenericMetadata;
     MediaInfo: new (contentId: string, contentType: string) => CastMediaInfo;
     LoadRequest: new (mediaInfo: CastMediaInfo) => CastLoadRequest;
+    Track: new (trackId: number, type: string) => CastTrack;
+    TrackType: { TEXT: string };
+    TextTrackType: { SUBTITLES: string };
+    EditTracksInfoRequest: new (activeTrackIds: number[]) => CastEditTracksInfoRequest;
   };
 }
 
@@ -99,34 +133,41 @@ declare global {
 }
 
 const CAST_SENDER_URL = "https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1";
-let configured = false;
+/** The app ID last passed to `setOptions`; `undefined` until the first call. */
+let configuredAppId: string | undefined;
 let loadingPromise: Promise<{ fw: CastFrameworkNamespace; cc: ChromeCastNamespace }> | null = null;
 
-function configureOnce(fw: CastFrameworkNamespace, cc: ChromeCastNamespace) {
-  if (configured) return;
-  configured = true;
+/** Points the Cast context at `appId`, or the Default Media Receiver when it is null. Calls
+ * `setOptions` again only when the receiver changes. */
+function configure(fw: CastFrameworkNamespace, cc: ChromeCastNamespace, appId: string | null) {
+  const receiver = appId ?? cc.media.DEFAULT_MEDIA_RECEIVER_APP_ID;
+  if (configuredAppId === receiver) return;
+  configuredAppId = receiver;
   fw.CastContext.getInstance().setOptions({
-    receiverApplicationId: cc.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+    receiverApplicationId: receiver,
     autoJoinPolicy: cc.AutoJoinPolicy.ORIGIN_SCOPED,
   });
 }
 
-/** Loads and configures the Cast Web Sender SDK when requested (or reuses an injected mock). */
-export function ensureCastFramework(): Promise<{ fw: CastFrameworkNamespace; cc: ChromeCastNamespace }> {
+/** Loads the Cast Web Sender SDK when requested (or reuses an injected mock) and points it at
+ * `appId` (Prism's receiver) or, when that is null, the Default Media Receiver. */
+export function ensureCastFramework(
+  appId: string | null = null,
+): Promise<{ fw: CastFrameworkNamespace; cc: ChromeCastNamespace }> {
   const existingFw = window.cast?.framework;
   const existingCc = window.chrome?.cast;
   if (existingFw && existingCc) {
-    configureOnce(existingFw, existingCc);
+    configure(existingFw, existingCc, appId);
     return Promise.resolve({ fw: existingFw, cc: existingCc });
   }
-  if (loadingPromise) return loadingPromise;
+  if (loadingPromise) return loadingPromise.then((sdk) => (configure(sdk.fw, sdk.cc, appId), sdk));
 
   loadingPromise = new Promise((resolve, reject) => {
     const finish = (ok: boolean) => {
       const fw = window.cast?.framework;
       const cc = window.chrome?.cast;
       if (ok && fw && cc) {
-        configureOnce(fw, cc);
+        configure(fw, cc, appId);
         resolve({ fw, cc });
       } else {
         loadingPromise = null;
@@ -162,6 +203,6 @@ export function ensureCastFramework(): Promise<{ fw: CastFrameworkNamespace; cc:
 
 /** Test / logout helper so fresh contexts re-run `setOptions`. */
 export function resetCastConfigurationForTests() {
-  configured = false;
+  configuredAppId = undefined;
   loadingPromise = null;
 }

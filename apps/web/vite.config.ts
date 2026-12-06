@@ -5,6 +5,15 @@ import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  build: {
+    rollupOptions: {
+      // The app, and Prism's Cast receiver page (served at /cast-receiver/).
+      input: {
+        main: path.resolve(__dirname, "index.html"),
+        castReceiver: path.resolve(__dirname, "cast-receiver/index.html"),
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

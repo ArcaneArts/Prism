@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Headless Playwright E2E for Prism Phase 5.
+
+One live prism-worker (embedded web UI, temp data dir, every online catalog pointed nowhere),
+Docker MinIO behind an encrypted S3 source, and headless Chromium. Each section is a function;
+`PRISM_P5_ONLY=cast_receiver` runs a subset while iterating, and `PRISM_P5_SHOTS=<dir>` saves
+screenshots for review.
+
+  * cast_receiver: an admin sets a Cast receiver app ID in Settings. A sender (Google's sender SDK
+    replaced by a mock) casts an encrypted S3 movie; it launches that app ID and asks for a direct
+    link. The worker's own `/cast-receiver/` page runs in a second browser (the "TV") on a fake
+    CAF framework shim: it plays the file straight from MinIO, decrypting PrismCrypt in its service
+    worker, while the dashboard's traffic counter for the library doesn't move (0 worker media
+    bytes). Its status reaches the sender's cast bar. A forced playback error falls back to the
+    worker stream (and the counter moves, which shows it counts). Stopping revokes the link.
+    Clearing the app ID goes back to the Default Media Receiver with no direct delivery.
+
+Google's Cast SDKs are never loaded: the sender mock is an init script and the receiver's
+gstatic script URL is routed to the shim.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# Service-worker requests (the receiver's ranged MinIO reads) only reach Playwright's
+# context-level request events with this set.
+os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
+
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors  # noqa: E402
+from run_phase4_web_e2e import Api, go, unauthed_get, wait_until  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+ADMIN_PASSWORD = "prism-p5-pass-123"
+MINIO_CONTAINER = "prism-test-minio-p5e2e"
+BUCKET = "prism-p5-e2e-bucket"
+CAF_RECEIVER_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"
+APP_ID = "1A2B3C4D"
+ENC_TITLE = "Aurora Run"
+
+
+def make_media(media_dir: Path, upload_dir: Path) -> Path:
+    """A local VP9/Opus WebM (so the library has a local source) and an encrypted-upload WebM.
+
+    Playwright's Chromium has no H.264, so the receiver plays VP9/Opus.
+    """
+    def webm(path: Path, seconds: int, freq: int):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=320x180:rate=24",
+            "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={seconds}",
+            "-c:v", "libvpx-vp9", "-b:v", "200k", "-deadline", "realtime", "-cpu-used", "8",
+            "-c:a", "libopus", "-b:a", "48k", str(path),
+        ], check=True)
+
+    webm(media_dir / "Movies" / "Comet Trail (2024)" / "Comet Trail (2024) {tmdb-77703}.webm", 8, 330)
+    upload = upload_dir / f"{ENC_TITLE} (2024) {{tmdb-77704}}.webm"
+    webm(upload, 20, 440)
+    return upload
+
+
+def shot(ctx, page, name, reveal=None, phone=True):
+    """Light and dark screenshots at desktop (and phone) width when PRISM_P5_SHOTS is set."""
+    out = os.environ.get("PRISM_P5_SHOTS")
+    if not out:
+        return
+    Path(out).mkdir(parents=True, exist_ok=True)
+    size = page.viewport_size
+    devices = [("desktop", size)] + ([("phone", {"width": 390, "height": 844})] if phone else [])
+    for device, viewport in devices:
+        page.set_viewport_size(viewport)
+        if reveal is not None:
+            reveal.scroll_into_view_if_needed()
+        for scheme in ("light", "dark"):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(Path(out) / f"p5-{device}-{name}-{scheme}.png"))
+    page.set_viewport_size(size)
+    page.emulate_media(color_scheme="light")
+    page.wait_for_timeout(300)
+
+
+def movie_by_title(api, title):
+    return next((m for m in api("GET", "/api/v1/watch/movies")["items"] if m["title"] == title), None)
+
+
+def library_bytes(api, library_id) -> int:
+    summary = api("GET", "/api/v1/admin/dashboard?range=24h")
+    return sum(s["bytes"] for s in summary["traffic_by_library"] if s["id"] == library_id)
+
+
+# ---- Cast receiver -----------------------------------------------------------------------------
+
+# Google's Cast Web Sender SDK, mocked: records setOptions and LOAD requests, and lets the test
+# deliver custom-namespace messages from the receiver to the sender.
+SENDER_MOCK_SCRIPT = r"""
+(() => {
+  const state = {
+    options: [], session: null, loaded: [], player: null, listeners: {}, ctxListeners: {},
+    messageListeners: {}, activeTracks: null,
+  };
+  window.__CAST_MOCK__ = state;
+  const emit = (bag, type, ev) => { for (const fn of (bag[type] || [])) fn(ev || {}); };
+
+  class RemotePlayer {
+    constructor() { this.isConnected = true; this.isPaused = false; this.currentTime = 0; this.duration = 20; state.player = this; }
+  }
+  class RemotePlayerController {
+    constructor(player) { this.player = player; }
+    playOrPause() { this.player.isPaused = !this.player.isPaused; emit(state.listeners, 'isPausedChanged'); }
+    seek() { emit(state.listeners, 'currentTimeChanged'); }
+    addEventListener(t, fn) { (state.listeners[t] = state.listeners[t] || []).push(fn); }
+    removeEventListener(t, fn) { state.listeners[t] = (state.listeners[t] || []).filter((x) => x !== fn); }
+  }
+  const ctx = {
+    setOptions(opts) { state.options.push(opts); },
+    async requestSession() {
+      state.session = {
+        getReceiverFriendlyName: () => 'Living Room TV',
+        async loadMedia(req) { state.loaded.push(JSON.parse(JSON.stringify(req))); },
+        endSession() {
+          state.session = null;
+          if (state.player) state.player.isConnected = false;
+          emit(state.ctxListeners, 'sessionStateChanged', { sessionState: 'SESSION_ENDED' });
+        },
+        getMediaSession() {
+          return { editTracksInfo(req, ok) { state.activeTracks = req.activeTrackIds; ok(); } };
+        },
+        addMessageListener(ns, fn) { (state.messageListeners[ns] = state.messageListeners[ns] || []).push(fn); },
+        removeMessageListener(ns, fn) { state.messageListeners[ns] = (state.messageListeners[ns] || []).filter((x) => x !== fn); },
+      };
+    },
+    getCurrentSession() { return state.session; },
+    addEventListener(t, fn) { (state.ctxListeners[t] = state.ctxListeners[t] || []).push(fn); },
+    removeEventListener(t, fn) { state.ctxListeners[t] = (state.ctxListeners[t] || []).filter((x) => x !== fn); },
+  };
+  window.__CAST_DELIVER__ = (ns, message) => { for (const fn of (state.messageListeners[ns] || [])) fn(ns, message); };
+
+  window.chrome = window.chrome || {};
+  window.chrome.cast = {
+    AutoJoinPolicy: { ORIGIN_SCOPED: 'origin_scoped' },
+    Image: class { constructor(url) { this.url = url; } },
+    media: {
+      DEFAULT_MEDIA_RECEIVER_APP_ID: 'CC1AD845',
+      GenericMediaMetadata: class {},
+      MediaInfo: class { constructor(contentId, contentType) { this.contentId = contentId; this.contentType = contentType; } },
+      LoadRequest: class { constructor(media) { this.media = media; this.autoplay = true; this.currentTime = 0; } },
+      Track: class { constructor(trackId, type) { this.trackId = trackId; this.type = type; } },
+      TrackType: { TEXT: 'TEXT' },
+      TextTrackType: { SUBTITLES: 'SUBTITLES' },
+      EditTracksInfoRequest: class { constructor(ids) { this.activeTrackIds = ids; } },
+    },
+  };
+  window.cast = {
+    framework: {
+      CastContext: { getInstance: () => ctx },
+      CastContextEventType: { SESSION_STATE_CHANGED: 'sessionStateChanged' },
+      SessionState: { SESSION_ENDED: 'SESSION_ENDED' },
+      RemotePlayer,
+      RemotePlayerController,
+      RemotePlayerEventType: {
+        IS_CONNECTED_CHANGED: 'isConnectedChanged', IS_PAUSED_CHANGED: 'isPausedChanged',
+        CURRENT_TIME_CHANGED: 'currentTimeChanged', DURATION_CHANGED: 'durationChanged',
+      },
+    },
+  };
+})();
+"""
+
+# Google's CAF receiver framework, faked: a player manager that runs Prism's LOAD interceptor and
+# plays the result in a <video>, an ERROR hook, and a context that records custom messages.
+CAF_SHIM_SCRIPT = r"""
+(() => {
+  const sent = [];
+  let loadInterceptor = null;
+  const errorHandlers = [];
+  window.__RX_SENT__ = sent;
+  const video = () => {
+    let v = document.getElementById('rx-video');
+    if (!v) {
+      v = document.createElement('video');
+      v.id = 'rx-video';
+      v.muted = true;
+      v.playsInline = true;
+      v.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000';
+      document.body.prepend(v);
+    }
+    return v;
+  };
+  const player = {
+    setMessageInterceptor(type, fn) { if (type === 'LOAD') loadInterceptor = fn; },
+    addEventListener(type, fn) { if (type === 'ERROR') errorHandlers.push(fn); },
+    async load(req) {
+      const out = loadInterceptor ? await loadInterceptor(req) : req;
+      if (!out) return;
+      const v = video();
+      v.src = out.media.contentUrl || out.media.contentId;
+      await v.play().catch((e) => console.warn('rx play', String(e)));
+    },
+  };
+  const ctx = {
+    getPlayerManager: () => player,
+    start(opts) { window.__RX_STARTED__ = opts; },
+    sendCustomMessage(ns, senderId, msg) { sent.push({ ns, msg }); },
+  };
+  window.__RX_LOAD__ = (req) => player.load(req);
+  window.__RX_FAIL__ = (code) => errorHandlers.forEach((fn) => fn({ detailedErrorCode: code }));
+  window.cast = {
+    framework: {
+      CastReceiverContext: { getInstance: () => ctx },
+      messages: { MessageType: { LOAD: 'LOAD' } },
+      events: { EventType: { ERROR: 'ERROR', PLAYING: 'PLAYING' } },
+      system: { MessageType: { JSON: 'JSON' } },
+    },
+  };
+})();
+"""
+
+
+def ensure_encrypted_movie(ctx):
+    api, page = ctx["api"], ctx["admin_page"]
+    found = movie_by_title(api, ENC_TITLE)
+    if found:
+        return found
+    upload = ctx["video_upload"]
+    go(page, "settings", "import")
+    page.get_by_test_id("import-file-input").set_input_files([str(upload)])
+    page.wait_for_timeout(800)
+    if page.get_by_test_id(f"import-resolve-{upload.name}").count() > 0:
+        page.get_by_test_id(f"import-row-{upload.name}").get_by_label("Upload anyway").check()
+    page.get_by_test_id("start-import-upload-btn").click()
+    page.get_by_test_id(f"import-done-{upload.name}").wait_for(timeout=30_000)
+    return wait_until(lambda: movie_by_title(api, ENC_TITLE), 60, "encrypted movie to be catalogued")
+
+
+def set_app_id(page, value):
+    go(page, "admin", "settings")
+    page.get_by_test_id("admin-edit-cast").click()
+    dialog = page.get_by_test_id("cast-receiver-dialog")
+    dialog.wait_for()
+    if value:
+        page.get_by_test_id("cast-receiver-app-id").fill(value)
+        page.get_by_test_id("cast-receiver-save").click()
+    else:
+        page.get_by_test_id("cast-receiver-clear").click()
+    dialog.wait_for(state="detached")
+
+
+def section_cast_receiver(ctx):
+    api, page, base = ctx["api"], ctx["admin_page"], ctx["base"]
+    assert api("GET", "/api/v1/cast/config")["receiver_app_id"] is None
+
+    # A bad app ID is refused in the dialog with the worker's message; a good one is saved.
+    go(page, "admin", "settings")
+    page.get_by_test_id("cast-receiver-state").wait_for()
+    assert page.get_by_test_id("cast-receiver-state").inner_text() == "Default"
+    page.get_by_test_id("admin-edit-cast").click()
+    page.get_by_test_id("cast-receiver-dialog").wait_for()
+    assert page.get_by_test_id("cast-receiver-url").input_value() == f"{base}/cast-receiver/"
+    page.get_by_test_id("cast-receiver-app-id").fill("NOPE")
+    page.get_by_test_id("cast-receiver-save").click()
+    page.get_by_text("A Cast app ID is 8 hexadecimal characters").wait_for(timeout=5000)
+    page.get_by_test_id("cast-receiver-app-id").fill(APP_ID.lower())
+    shot(ctx, page, "cast-receiver-dialog", phone=True)
+    page.get_by_test_id("cast-receiver-save").click()
+    page.get_by_test_id("cast-receiver-dialog").wait_for(state="detached")
+    wait_until(lambda: page.get_by_test_id("cast-receiver-state").inner_text() == APP_ID, 5, "app ID badge")
+    cfg = api("GET", "/api/v1/cast/config")
+    assert cfg == {"receiver_app_id": APP_ID, "source": "setting", "receiver_path": "/cast-receiver/"}, cfg
+    print("[ok] Admin: app ID validated, saved and shown with the receiver URL")
+
+    ensure_encrypted_movie(ctx)
+
+    # The sender: a signed-in browser with the mocked sender SDK.
+    sctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
+    sctx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+        + SENDER_MOCK_SCRIPT
+    )
+    spage = sctx.new_page()
+    spage.on("console", lambda m: print(f"[sender:{m.type}] {m.text}") if m.type == "error" else None)
+    spage.goto(base, wait_until="networkidle")
+    spage.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    go(spage, "watch", "movies")
+    spage.get_by_test_id(f"media-card-{ENC_TITLE}").click(position={"x": 20, "y": 20})
+    spage.get_by_test_id("detail-play-btn").click()
+    spage.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+    spage.get_by_test_id("chromecast-btn").click()
+    spage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
+    mock = spage.evaluate("() => window.__CAST_MOCK__")
+    assert mock["options"][-1]["receiverApplicationId"] == APP_ID, mock["options"]
+    load = mock["loaded"][-1]
+    cast_url = load["media"]["contentId"]
+    assert "/api/v1/cast/stream/" in cast_url, cast_url
+    token = cast_url.rsplit("/", 1)[1]
+    status, body = unauthed_get(f"{base}/api/v1/cast/direct/{token}")
+    direct = json.loads(body)
+    assert status == 200 and direct["decryption"] and f"127.0.0.1:{ctx['minio_port']}" in direct["url"], (status, body[:200])
+    print("[ok] Sender: launched app " + APP_ID + " and got a direct link for the encrypted S3 file")
+
+    # The TV: the worker's receiver page on the fake CAF framework.
+    rctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 720})
+    rec = {"minio": [], "worker_media": []}
+
+    def on_request(req):
+        if f"127.0.0.1:{ctx['minio_port']}" in req.url:
+            rec["minio"].append((req.method, req.headers.get("range", "")))
+        if any(f"{base}{p}" in req.url for p in ("/api/v1/cast/stream/", "/api/v1/cast/hls/", "/api/v1/stream/")):
+            rec["worker_media"].append(req.url)
+
+    rctx.on("request", on_request)
+    rctx.route(CAF_RECEIVER_URL, lambda route: route.fulfill(status=200, content_type="text/javascript", body=CAF_SHIM_SCRIPT))
+    rpage = rctx.new_page()
+    rpage.on("console", lambda m: print(f"[tv:{m.type}] {m.text}") if m.type in ("error", "warning") else None)
+    rpage.on("pageerror", lambda e: print(f"[tv:pageerror] {e}"))
+    rpage.goto(f"{base}/cast-receiver/", wait_until="networkidle")
+    rpage.wait_for_function("() => document.getElementById('prism-receiver-status')?.textContent === 'Ready to cast'", timeout=10_000)
+    started = rpage.evaluate("() => window.__RX_STARTED__")
+    assert started == {"customNamespaces": {"urn:x-cast:art.arcane.prism": "JSON"}}, started
+
+    before = library_bytes(api, ctx["library"]["id"])
+    rpage.evaluate("(req) => window.__RX_LOAD__(req)", {"media": {"contentId": cast_url, "contentType": load["media"]["contentType"]}})
+    rpage.wait_for_function(
+        "() => document.getElementById('prism-receiver-status')?.dataset.mode === 'direct-encrypted'", timeout=20_000
+    )
+    rpage.wait_for_function("() => (document.getElementById('rx-video')?.currentTime ?? 0) > 1.5", timeout=30_000)
+    src = rpage.evaluate("() => document.getElementById('rx-video').src")
+    assert "/cast-receiver/media/" in src, f"expected the service-worker stream, got {src[:120]}"
+    ranged = [r for m, r in rec["minio"] if m == "GET" and r.startswith("bytes=")]
+    assert ranged, f"the receiver made no ranged MinIO reads: {rec['minio'][:5]}"
+    assert rec["worker_media"] == [], rec["worker_media"]
+    after = library_bytes(api, ctx["library"]["id"])
+    assert after == before, f"worker served {after - before} media bytes during the direct cast"
+    print(f"[ok] TV: played straight from MinIO ({len(ranged)} ranged reads), decrypted in the service worker; "
+          f"library traffic {before} -> {after} bytes")
+    rpage.screenshot(path=str(ctx["tmp"] / "tv.png"))
+    if os.environ.get("PRISM_P5_SHOTS"):
+        rpage.screenshot(path=str(Path(os.environ["PRISM_P5_SHOTS"]) / "p5-tv-cast-receiver-direct.png"))
+
+    # The receiver's status reaches the sender's cast bar.
+    def relay():
+        for m in rpage.evaluate("() => window.__RX_SENT__.splice(0)"):
+            spage.evaluate("([ns, msg]) => window.__CAST_DELIVER__(ns, JSON.stringify(msg))", [m["ns"], m["msg"]])
+
+    relay()
+    status_el = spage.get_by_test_id("cast-receiver-status")
+    status_el.wait_for(timeout=5000)
+    assert status_el.get_attribute("data-mode") == "direct-encrypted"
+    assert "Decrypting on the TV" in status_el.inner_text(), status_el.inner_text()
+    shot(ctx, spage, "cast-receiver-status", reveal=spage.get_by_test_id("cast-active-bar"))
+
+    # A playback error on the direct copy falls back once to the worker stream, and the counter
+    # now moves: it does count worker bytes.
+    rpage.evaluate("() => window.__RX_FAIL__(104)")
+    rpage.wait_for_function("() => document.getElementById('rx-video')?.src?.includes('/api/v1/cast/stream/')", timeout=10_000)
+    rpage.wait_for_function("() => (document.getElementById('rx-video')?.currentTime ?? 0) > 1", timeout=30_000)
+    relay()
+    wait_until(lambda: status_el.get_attribute("data-mode") == "worker", 5, "sender to show the fallback")
+    assert "failed to play (CAF 104)" in status_el.inner_text(), status_el.inner_text()
+    wait_until(lambda: library_bytes(api, ctx["library"]["id"]) > after, 10, "worker bytes after the fallback")
+    print("[ok] Fallback: CAF error switched the TV to the worker stream; the sender says why; the counter moved")
+
+    # Stopping the cast revokes the link: the direct endpoint stops answering.
+    spage.get_by_test_id("cast-disconnect-btn").click()
+    spage.get_by_test_id("cast-active-bar").wait_for(state="detached", timeout=5000)
+    wait_until(lambda: unauthed_get(f"{base}/api/v1/cast/direct/{token}")[0] == 401, 10, "direct endpoint revoked")
+    print("[ok] Stop revoked the link (direct endpoint 401)")
+
+    # Clearing the app ID goes back to the Default Media Receiver and plain worker links.
+    set_app_id(page, None)
+    wait_until(lambda: page.get_by_test_id("cast-receiver-state").inner_text() == "Default", 5, "Default badge")
+    spage.get_by_test_id("chromecast-btn").click()
+    spage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
+    mock = spage.evaluate("() => window.__CAST_MOCK__")
+    assert mock["options"][-1]["receiverApplicationId"] == "CC1AD845", mock["options"]
+    token2 = mock["loaded"][-1]["media"]["contentId"].rsplit("/", 1)[1]
+    assert unauthed_get(f"{base}/api/v1/cast/direct/{token2}")[0] == 404
+    assert spage.get_by_test_id("cast-receiver-status").count() == 0
+    spage.get_by_test_id("cast-disconnect-btn").click()
+    print("[ok] No app ID: Default Media Receiver, no direct delivery, no receiver status")
+    sctx.close()
+    rctx.close()
+
+
+SECTIONS = [
+    ("cast_receiver", section_cast_receiver),
+]
+
+
+# ---- Harness -----------------------------------------------------------------------------------
+
+
+def main():
+    worker_bin = ROOT / "target" / "debug" / "prism-worker"
+    if not worker_bin.exists():
+        raise SystemExit("build the worker first: cargo build --bin prism-worker")
+    only = {s for s in os.environ.get("PRISM_P5_ONLY", "").split(",") if s}
+    test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
+    if test_data_root:
+        Path(test_data_root).mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p5-e2e-", dir=test_data_root))
+    data_dir = tmp_dir / "worker-data"
+    media_dir = tmp_dir / "media"
+    upload_dir = tmp_dir / "to-upload"
+    upload_dir.mkdir(parents=True)
+    worker_log = tmp_dir / "worker.log"
+    worker_proc = None
+    log_fh = None
+    ok = False
+    try:
+        video_upload = make_media(media_dir, upload_dir)
+
+        minio_port = pick_free_port()
+        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([
+            "docker", "run", "-d", "--name", MINIO_CONTAINER, "-p", f"{minio_port}:9000",
+            "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
+            "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
+        ], check=True, stdout=subprocess.DEVNULL)
+        wait_until(
+            lambda: sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", BUCKET, "prismminio", "prismminiosecret") or True,
+            60, "MinIO to accept the bucket", interval_s=0.5,
+        )
+
+        port = pick_free_port()
+        env = os.environ.copy()
+        env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
+        env["PRISM_DATA_DIR"] = str(data_dir)
+        env.pop("PRISM_CAST_APP_ID", None)
+        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE"):
+            env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
+        log_fh = open(worker_log, "wb")
+        worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(120):
+            try:
+                with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            raise RuntimeError("prism-worker failed to start")
+
+        api = Api(base)
+        auth = api("POST", "/api/v1/auth/bootstrap", {
+            "setup_token": None, "username": "admin", "display_name": "Admin",
+            "password": ADMIN_PASSWORD, "worker_display_name": "Phase 5 E2E",
+        })
+        api.token = auth["access_token"]
+        local_src = api("POST", "/api/v1/admin/sources", {
+            "name": "Local Media", "driver_kind": "local_fs", "storage_connection_id": None, "encrypt_s3": False,
+            "s3_filename_mode": "plaintext", "root_path_or_prefix": str(media_dir), "access_mode": "read_only",
+            "watch_enabled": False,
+        })
+        conn = api("POST", "/api/v1/admin/storage-connections", {
+            "name": "MinIO P5", "endpoint_url": f"http://127.0.0.1:{minio_port}", "presign_public_endpoint_url": None,
+            "region": "us-east-1", "bucket": BUCKET, "path_style": True,
+            "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
+        })
+        s3_src = api("POST", "/api/v1/admin/sources", {
+            "name": "Encrypted S3", "driver_kind": "s3", "storage_connection_id": conn["id"], "encrypt_s3": True,
+            "s3_filename_mode": "object_id", "root_path_or_prefix": "imports", "access_mode": "read_write",
+            "watch_enabled": False,
+        })
+        library = api("POST", "/api/v1/admin/libraries", {
+            "name": "Phase 5 Library", "content_type": "mixed", "description": None,
+            "default_upload_source_id": s3_src["id"], "default_upload_subpath": None,
+            "sources": [
+                {"source_id": local_src["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False},
+                {"source_id": s3_src["id"], "priority": 1, "include_globs": [], "exclude_globs": [], "allow_uploads": True},
+            ],
+        })
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            bctx = browser.new_context(viewport={"width": 1400, "height": 900})
+            page = bctx.new_page()
+            page.on("console", lambda m: print(f"[admin:{m.type}] {m.text}") if m.type == "error" else None)
+            page.goto(base, wait_until="networkidle")
+            page.get_by_test_id("auth-username").fill("admin")
+            page.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+            page.get_by_test_id("auth-submit").click()
+            page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+            session = page.evaluate("() => JSON.parse(localStorage.getItem('prism_session_v1'))")
+
+            ctx = {
+                "base": base, "api": api, "browser": browser, "admin_page": page, "tmp": tmp_dir,
+                "session": session, "minio_port": minio_port, "library": library, "media_dir": media_dir,
+                "video_upload": video_upload,
+            }
+            for name, fn in SECTIONS:
+                if only and name not in only:
+                    continue
+                print(f"=== {name} ===")
+                fn(ctx)
+            browser.close()
+        ok = True
+        print("PHASE 5 PLAYWRIGHT E2E PASSED ALL CHECKS!")
+    finally:
+        if worker_proc:
+            worker_proc.send_signal(signal.SIGTERM)
+            try:
+                worker_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+        if log_fh:
+            log_fh.close()
+        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not ok and worker_log.exists():
+            print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        print("[cleanup] Phase 5 E2E worker and temp files cleaned up")
+
+
+if __name__ == "__main__":
+    main()

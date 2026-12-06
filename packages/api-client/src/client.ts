@@ -147,6 +147,10 @@ export type OfflineHeldFileDto = Schemas["OfflineHeldFileDto"];
 export type CastReceiver = Schemas["CastReceiver"];
 export type CreateCastLinkRequest = Schemas["CreateCastLinkRequest"];
 export type CastLinkResponse = Schemas["CastLinkResponse"];
+export type SubtitleTrackDto = Schemas["SubtitleTrackDto"];
+export type CastDirectResponse = Schemas["CastDirectResponse"];
+export type CastConfigResponse = Schemas["CastConfigResponse"];
+export type UpdateCastSettingsRequest = Schemas["UpdateCastSettingsRequest"];
 export type DeviceCodeStartRequest = Schemas["DeviceCodeStartRequest"];
 export type DeviceCodeStartResponse = Schemas["DeviceCodeStartResponse"];
 export type DeviceCodePollRequest = Schemas["DeviceCodePollRequest"];
@@ -849,6 +853,12 @@ export class PrismClient {
   }
   revokeCastLink(linkId: string): Promise<void> {
     return this.request("DELETE", `/api/v1/cast/links/${linkId}`);
+  }
+  getCastConfig(): Promise<CastConfigResponse> {
+    return this.request("GET", "/api/v1/cast/config");
+  }
+  updateCastSettings(req: UpdateCastSettingsRequest): Promise<CastConfigResponse> {
+    return this.request("PUT", "/api/v1/admin/settings/cast", req);
   }
   startDeviceCode(req: DeviceCodeStartRequest): Promise<DeviceCodeStartResponse> {
     return this.request("POST", "/api/v1/auth/device/start", req);

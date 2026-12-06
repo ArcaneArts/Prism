@@ -226,6 +226,10 @@ pub struct CreateCastLinkRequest {
     /// A specific version; the default version otherwise.
     pub media_file_id: Option<Uuid>,
     pub receiver: CastReceiver,
+    /// The sender is talking to Prism's own Cast receiver (a configured app ID), which can fetch
+    /// the file from S3 and decrypt it on the device. Ignored for AirPlay.
+    #[serde(default)]
+    pub custom_receiver: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -241,6 +245,42 @@ pub struct CastLinkResponse {
     pub poster_url: Option<String>,
     pub duration_ms: Option<i64>,
     pub start_ms: Option<i64>,
+    /// The receiver may ask `GET /api/v1/cast/direct/{token}` for the file's S3 URL (and key) and
+    /// play it without worker bytes; `url` stays the fallback.
+    #[serde(default)]
+    pub direct: bool,
+    /// The item's sidecar subtitles as absolute, token-scoped WebVTT URLs.
+    #[serde(default)]
+    pub subtitles: Vec<crate::dto::SubtitleTrackDto>,
+}
+
+/// `GET /api/v1/cast/direct/{token}`: what Prism's Cast receiver needs to play a link's file
+/// straight from S3. Only for links made with `custom_receiver` whose file is on S3.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CastDirectResponse {
+    /// Presigned S3 GET URL; expires no later than the link.
+    pub url: String,
+    pub content_type: String,
+    /// PrismCrypt parameters and the file's key when the object is encrypted.
+    pub decryption: Option<crate::dto::S3DecryptionParamsDto>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// `GET /api/v1/cast/config`: which Cast receiver senders should launch.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CastConfigResponse {
+    /// The custom receiver's app ID, or `None` for Google's Default Media Receiver.
+    pub receiver_app_id: Option<String>,
+    /// `setting` (Admin → Server), `env` (`PRISM_CAST_APP_ID`) or `default`.
+    pub source: String,
+    /// Path of the receiver page this worker serves, to register as the app's URL.
+    pub receiver_path: String,
+}
+
+/// `PUT /api/v1/admin/settings/cast`. An empty or missing ID clears the setting.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateCastSettingsRequest {
+    pub receiver_app_id: Option<String>,
 }
 
 // ---- Car (Android Auto, CarPlay) ---------------------------------------------------------------

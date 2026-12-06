@@ -1,6 +1,7 @@
 import { Airplay, Cast, Pause, Play, Tv, X } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
-import { Button, Card, cn } from "@prism/ui";
+import { Button, Card, Select, cn } from "@prism/ui";
+import { receiverStatusText } from "./castTracks";
 import type { CastingController } from "./useCasting";
 
 /** AirPlay (on WebKit) and Chromecast buttons for the video and audio players. */
@@ -49,7 +50,7 @@ export function CastActiveBar({
   title: string;
   className?: string;
 }) {
-  const { castState, toggleCastPlayPause, seekCastSec, stopChromecast } = casting;
+  const { castState, toggleCastPlayPause, seekCastSec, stopChromecast, setCastSubtitle } = casting;
   if (!castState.active) return null;
   const maxSec = Math.max(1, Math.round(castState.durationSec || 1));
   const posSec = Math.min(maxSec, Math.max(0, Math.round(castState.positionSec)));
@@ -73,6 +74,20 @@ export function CastActiveBar({
           Stop
         </Button>
       </div>
+
+      {castState.receiverStatus && (
+        <p
+          className={cn(
+            "text-xs",
+            castState.receiverStatus.mode === "error" ? "text-danger" : "text-muted-foreground",
+          )}
+          role={castState.receiverStatus.mode === "error" ? "alert" : "status"}
+          data-testid="cast-receiver-status"
+          data-mode={castState.receiverStatus.mode}
+        >
+          {receiverStatusText(castState.receiverStatus)}
+        </p>
+      )}
 
       <div className="flex items-center gap-3">
         <Button
@@ -100,6 +115,23 @@ export function CastActiveBar({
             <span>{formatDurationMs(Math.round(castState.durationSec * 1000))}</span>
           </div>
         </div>
+        {castState.subtitles.length > 0 && (
+          <Select
+            compact
+            aria-label="Subtitles on the TV"
+            className="w-auto shrink-0"
+            value={String(castState.activeSubtitle ?? "off")}
+            onChange={(e) => setCastSubtitle(e.target.value === "off" ? null : Number(e.target.value))}
+            data-testid="cast-subtitle-select"
+          >
+            <option value="off">Subtitles off</option>
+            {castState.subtitles.map((t) => (
+              <option key={t.trackId} value={t.trackId}>
+                {t.label}
+              </option>
+            ))}
+          </Select>
+        )}
       </div>
     </Card>
   );

@@ -11,7 +11,7 @@
 1. **Everything in [`PHASE_3.md` §1](./PHASE_3.md#1-core-architectural-invariants-carried-over--extended) still holds:** real PostgreSQL everywhere, server-side kids-profile limits, direct encrypted S3 with 0 worker media bytes, non-destructive analysis, and headless, offline tests that clean up after themselves.
 2. **Kids-profile limits reach every new surface.** Offline plans, cast links, the car browse tree and TV clients go through the same SQL rating checks as the catalog.
 3. **Documented exceptions to 0 worker media bytes:**
-   - Casting: receivers can't send headers or run PrismCrypt, so a cast plays a short-lived signed worker URL (decrypted or transcoded on the worker).
+   - Casting without Prism's receiver: AirPlay and Google's Default Media Receiver can't send headers or run PrismCrypt, so a cast plays a short-lived signed worker URL (decrypted or transcoded on the worker). With a Cast receiver app ID configured ([PHASE_5.md](./PHASE_5.md) Cycle 1), Chromecasts run Prism's receiver, which reads encrypted S3 files straight from the bucket and decrypts them on the device; only transcodes and its fallback use the worker.
    - CBR / CB7 comics on encrypted S3: RAR and 7z archives are often solid, so their pages are extracted by the worker. CBZ stays direct.
 4. **The master key never leaves the machine in the clear.** Backups and escrow files are sealed with a passphrase (Argon2id + PrismCrypt v1).
 5. **No fake gates.** Features that depend on something outside Prism (libmpv, a Cast receiver, AirPlay) try the real operation and show its real error.
@@ -202,7 +202,7 @@
 
 ## 4. Deferred to Part B (after hardware testing)
 - Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing.
-- A custom Cast receiver that decrypts PrismCrypt on the device, so casting from encrypted S3 needs no worker bytes.
+- ~~A custom Cast receiver that decrypts PrismCrypt on the device.~~ Built in [PHASE_5.md](./PHASE_5.md) Cycle 1; it needs a registered Cast app ID and a real Chromecast to try.
 - Background offline sync on phones (BGTaskScheduler, WorkManager) with real network conditions.
 - CarPlay needs Apple to grant the `com.apple.developer.carplay-audio` entitlement for the app ID before the scene can run on a head unit or in the CarPlay Simulator. Android Auto needs the Desktop Head Unit (not installed here) or a car. Both hand playback to the app's web player, so the app has to be running; starting playback from the car with the app closed comes after head-unit testing.
 - The mpv picture inside the desktop window, and the headless HEVC / AV1 / MKV run against a real libmpv (`brew install mpv`, or `PRISM_TEST_LIBMPV_PATH`). Sidecar subtitle files aren't handed to mpv yet; embedded tracks are.

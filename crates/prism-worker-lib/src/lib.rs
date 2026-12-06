@@ -538,6 +538,13 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/cast/stream/{token}", get(cast::stream))
         .route("/api/v1/cast/hls/{token}/{filename}", get(cast::hls_asset))
         .route("/api/v1/cast/poster/{token}", get(cast::poster))
+        .route("/api/v1/cast/direct/{token}", get(cast::direct))
+        .route(
+            "/api/v1/cast/subtitles/{token}/{file_id}",
+            get(cast::subtitle),
+        )
+        .route("/api/v1/cast/config", get(cast::get_config))
+        .route("/api/v1/admin/settings/cast", put(cast::update_settings))
         // Counts every route above by its template; the static-web fallback isn't counted.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

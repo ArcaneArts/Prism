@@ -334,3 +334,128 @@ async fn cast_links_enforce_scope_expiry_revocation_and_kids_limits() {
 
     h.worker.shutdown().await;
 }
+
+/// Seeds an SRT sidecar on `item` and returns its media file ID.
+async fn seed_subtitle(
+    pool: &PgPool,
+    item: Uuid,
+    source: Uuid,
+    media_dir: &std::path::Path,
+    srt: &str,
+) -> Uuid {
+    let obj = Uuid::now_v7();
+    let rel = format!("{obj}.en.srt");
+    std::fs::write(media_dir.join(&rel), srt).unwrap();
+    sqlx::query(
+        "INSERT INTO source_objects (id, source_id, relative_path, storage_key, filename, size_bytes, processing_state)
+         VALUES ($1, $2, $3, $3, $3, $4, 'ready')",
+    )
+    .bind(obj)
+    .bind(source)
+    .bind(&rel)
+    .bind(srt.len() as i64)
+    .execute(pool)
+    .await
+    .unwrap();
+    let file = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO media_files (id, item_id, source_object_id, role, language, is_default)
+         VALUES ($1, $2, $3, 'subtitle', 'en', true)",
+    )
+    .bind(file)
+    .bind(item)
+    .bind(obj)
+    .execute(pool)
+    .await
+    .unwrap();
+    file
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cast_links_carry_token_scoped_webvtt_subtitles() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let pool = h.worker.state.db.pool().clone();
+    let payload: Vec<u8> = (0..2048).map(|i| (i % 251) as u8).collect();
+    let (movie, _) = seed_movie(
+        &pool,
+        h.library.id,
+        h.source.id,
+        media.path(),
+        "Subtitled",
+        "PG",
+        &payload,
+    )
+    .await;
+    let (other, _) = seed_movie(
+        &pool,
+        h.library.id,
+        h.source.id,
+        media.path(),
+        "Other",
+        "PG",
+        &payload,
+    )
+    .await;
+    let srt = "1\r\n00:00:01,000 --> 00:00:02,500\r\nHello there\r\n";
+    let sub = seed_subtitle(&pool, movie, h.source.id, media.path(), srt).await;
+    let other_sub = seed_subtitle(&pool, other, h.source.id, media.path(), srt).await;
+
+    let link: CastLinkResponse = h
+        .http
+        .post(format!("{}/api/v1/cast/links", h.base))
+        .bearer_auth(&h.token)
+        .json(&json!({"item_id": movie, "receiver": "chromecast"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(link.subtitles.len(), 1, "{:?}", link.subtitles);
+    let track = &link.subtitles[0];
+    assert_eq!(track.id, sub);
+    assert_eq!(track.format, "vtt");
+    assert_eq!(track.language.as_deref(), Some("en"));
+    assert!(track.is_default);
+    assert!(
+        track.url.starts_with(&h.base) && track.url.contains("/api/v1/cast/subtitles/"),
+        "{}",
+        track.url
+    );
+
+    // No bearer header: the token in the path is the credential, and SRT comes back as WebVTT.
+    let res = reqwest::get(&track.url).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()[header::CONTENT_TYPE],
+        "text/vtt; charset=utf-8"
+    );
+    let vtt = res.text().await.unwrap();
+    assert!(vtt.starts_with("WEBVTT\n\n"), "{vtt}");
+    assert!(vtt.contains("00:00:01.000 --> 00:00:02.500"), "{vtt}");
+    assert!(vtt.contains("Hello there"), "{vtt}");
+
+    // Another item's subtitle isn't reachable with this link.
+    let foreign = track.url.replace(&sub.to_string(), &other_sub.to_string());
+    assert_eq!(
+        reqwest::get(&foreign).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Revoking the link ends subtitle access too.
+    h.http
+        .delete(format!("{}/api/v1/cast/links/{}", h.base, link.id))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        reqwest::get(&track.url).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+}

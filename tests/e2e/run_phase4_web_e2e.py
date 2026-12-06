@@ -618,6 +618,9 @@ CAST_MOCK_SCRIPT = r"""
           if (state.player) state.player.isConnected = false;
           emit(state.ctxListeners, 'sessionStateChanged', { sessionState: 'SESSION_ENDED' });
         },
+        getMediaSession() { return null; },
+        addMessageListener() {},
+        removeMessageListener() {},
       };
     },
     getCurrentSession() { return state.session; },

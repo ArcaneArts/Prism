@@ -425,7 +425,7 @@ pub(crate) async fn load_file_key(
     PrismCryptFileKey::from_parts(key_arr, salt_arr, key_row.chunk_size_bytes as u32)
 }
 
-fn srt_to_vtt(srt: &str) -> String {
+pub(crate) fn srt_to_vtt(srt: &str) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for line in srt.lines() {
         let trimmed = line.trim_end_matches('\r');

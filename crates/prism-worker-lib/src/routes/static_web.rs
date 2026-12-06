@@ -16,8 +16,13 @@ pub async fn serve_embedded_web(uri: Uri) -> Response {
             .unwrap();
     }
 
+    // A folder path serves its own index.html (the Cast receiver lives at `/cast-receiver/`).
+    let folder_index;
     let candidate = if raw_path.is_empty() {
         "index.html"
+    } else if raw_path.ends_with('/') {
+        folder_index = format!("{raw_path}index.html");
+        folder_index.as_str()
     } else {
         raw_path
     };

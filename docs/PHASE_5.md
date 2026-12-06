@@ -16,15 +16,15 @@
 
 ---
 
-## 2. Data Model (`0011_phase5.sql`)
+## 2. Data Model
 
-| Area | Tables / columns |
-|---|---|
-| Casting | `worker_config.cast_receiver_app_id` |
-| Offline sync | `offline_devices.wifi_only`, `offline_devices.charging_only` |
-| Listening | `user_item_prefs` (per user and item: playback speed, skip silence) |
+One migration per cycle that needs one. Migrations 0001–0010 are never edited.
 
-Migrations 0001–0010 are never edited.
+| Migration | Area | Tables / columns |
+|---|---|---|
+| `0011_cast_receiver.sql` | Casting | `worker_config.cast_receiver_app_id`, `cast_links.direct` |
+| Cycle 4 | Offline sync | `offline_devices.wifi_only`, `offline_devices.charging_only` |
+| Cycle 9 | Listening | `user_item_prefs` (per user and item: playback speed, skip silence) |
 
 ---
 
@@ -67,10 +67,25 @@ Migrations 0001–0010 are never edited.
 3. **Up Next.** When an episode ends (or its credits start), a countdown offers the next episode, with Cancel and Play now.
 4. **Per-book speed and skip silence.** Speed is one global setting today; `audiobook_details.default_playback_rate` exists but nothing sets it. Skip silence doesn't exist.
 
-Lower value, not picked: sidecar subtitle upload (the worker already picks up `.srt` and `.vtt` files next to a video).
+Lower value, not picked: sidecar subtitle upload.
+
+**Found in Cycle 1:** the scanner never files `.srt` / `.vtt` files next to a video as the item's subtitles. `DetectedKind::Subtitle` exists, but only primary files get a `media_files` row, so the subtitle lists in playback sessions and cast links are always empty on scanned libraries. Cycle 5 adds sidecar pickup before handing sidecars to mpv.
 
 ### Cycle 1: Custom Chromecast receiver
-_Pending._
+**Delivered:**
+- `0011_cast_receiver.sql`. The receiver app ID is a worker setting (`PUT /api/v1/admin/settings/cast`, 8 hex characters) or `PRISM_CAST_APP_ID`; the setting wins. `GET /api/v1/cast/config` tells senders which receiver to launch. Unset means the Default Media Receiver and the Phase 4 behavior.
+- `POST /api/v1/cast/links` takes `custom_receiver`. The link is `direct` when it's for Prism's receiver, the file is on S3 and it plays on a Chromecast as it is. `GET /api/v1/cast/direct/{token}` gives a direct link's presigned S3 URL, plus the file's key and PrismCrypt parameters when it's encrypted. The URL expires with the link or within two hours. Any other link gets `404`; an expired, revoked or kids-blocked one gets `401`.
+- Cast links carry the item's sidecar subtitles as token-scoped WebVTT URLs (`/api/v1/cast/subtitles/{token}/{file_id}`, SRT converted).
+- The receiver page at `/cast-receiver/` (built with the web app; a folder path now serves its `index.html`). Its LOAD hook asks for the direct link. It then plays the S3 URL, or for encrypted files a service-worker URL that decrypts the ranges the player asks for. `rangeServe` in `@prism/player` maps a byte range to PrismCrypt chunks, and `ReaderTransport` keeps a bounded chunk cache, so a long film doesn't fill the TV's memory. If the service worker isn't available, the receiver decrypts the whole file to a blob instead. On any lookup or decrypt error it plays the worker stream. On a CAF playback error it retries once from the worker. It reports each step to the sender over `urn:x-cast:art.arcane.prism`.
+- Sender: `Cast` launches the configured app ID (re-pointing the Cast context when it changes), asks for a direct link only then, listens for the receiver's status and shows it in `CastActiveBar`, sends subtitles as text tracks with a subtitle select (`editTracksInfo`), shows Cast SDK errors by their description, and revokes the link if loading fails.
+- Admin → Server → Integrations → Chromecast receiver: the receiver URL to register, with Copy, and the app ID (validated by the worker; Clear when it's set here, a note when the env var sets it).
+- Audio tracks aren't sent: CAF switches audio only between the renditions of an HLS or DASH stream, and Prism's direct files are single progressive files.
+
+**Verification:**
+- `cast_receiver_test.rs` (MinIO): the app ID setting and env fallback, which links are direct (Prism's receiver on S3 only; never the Default Media Receiver, AirPlay or local files), the presigned URL and key for an encrypted file decrypting bit-exact, and `401` after revocation. `cast_test.rs`: subtitles come back as WebVTT with only the token, another item's subtitle is `404`, and revocation ends them.
+- Vitest: `receiver.test.ts` drives the receiver with a stubbed `cast.framework` (LOAD rewrites, the service-worker path, the worker fallback, the one retry after a CAF error, status messages); `resolve.test.ts`, `rangeServe.test.ts`, `castTracks.test.ts` and `castSdk.test.ts` (Default Media Receiver without an app ID, re-pointing when it changes).
+- `run_phase5_web_e2e.py` `cast_receiver`: the admin sets the app ID in the dialog (a bad one shows the worker's error). The sender (mocked sender SDK) launches it and gets a direct link. The worker's `/cast-receiver/` page runs in a second browser on a fake CAF shim (Google's SDK never loads) and plays the encrypted MinIO movie through its service worker. Ranged MinIO reads happen, the TV makes no worker media requests, and the dashboard's traffic for the library stays the same. The status shows in the sender's cast bar. A forced CAF error switches the TV to the worker stream, and the counter then moves, which shows it counts. Stop revokes the link. Clearing the app ID goes back to the Default Media Receiver with no direct delivery.
+- Screenshots: the dialog and the cast bar with the receiver status (desktop and phone, light and dark) and the receiver page playing.
 
 ### Cycle 2: AirPlay
 _Pending._
@@ -82,7 +97,7 @@ _Pending._
 _Pending._
 
 ### Cycle 5: libmpv engine
-_Pending._
+_Pending._ Starts with sidecar subtitle pickup in the scanner (see the Cycle 0 note), so the HTML5 player, cast links and mpv all get `.srt` / `.vtt` files.
 
 ### Cycle 6: Performance
 Batch the summary enrichment on Listen, Read and search; split the web bundle so the player, readers, Admin and TV load on demand. Before and after numbers from the probe and the build.
@@ -106,7 +121,7 @@ Everything in the Cycle 0 defect list.
 
 ## 5. Completion Checklist
 - [x] **Cycle 0:** audit (four widths, both schemes, timing probe, bundle size) and this plan.
-- [ ] **Cycle 1:** custom Cast receiver decrypting on the device; configurable app ID.
+- [x] **Cycle 1:** custom Cast receiver decrypting on the device; configurable app ID.
 - [ ] **Cycle 2:** AirPlay from Listen, native route picker, Now Playing metadata, handoff.
 - [ ] **Cycle 3:** native car playback on Android Auto and CarPlay.
 - [ ] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.

@@ -56,10 +56,16 @@ export class EncryptedS3RangeReader {
   public fetchedBytesTotal = 0;
   public fetchCount = 0;
 
+  /**
+   * `maxCachedChunks` bounds the decrypted chunks kept in memory (oldest first out, never the
+   * ones the current read needs). Unbounded by default, which suits books; a streaming movie
+   * sets it.
+   */
   constructor(
     public readonly presignedUrl: string,
     public readonly params: S3DecryptionParamsDto,
-    private readonly fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init)
+    private readonly fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init),
+    private readonly options: { maxCachedChunks?: number } = {}
   ) {
     this.keyBytes = base64ToBytes(params.file_key_b64);
     this.saltBytes = base64ToBytes(params.file_salt_b64);
@@ -177,7 +183,23 @@ export class EncryptedS3RangeReader {
       writePos += sliceEnd - sliceStart;
     }
 
+    this.evict(plan.firstChunk, plan.lastChunk);
     return out;
+  }
+
+  /** Number of decrypted chunks held in memory. */
+  get cachedChunks(): number {
+    return this.chunkCache.size;
+  }
+
+  private evict(keepFirst: number, keepLast: number): void {
+    const max = this.options.maxCachedChunks;
+    if (max === undefined) return;
+    for (const idx of this.chunkCache.keys()) {
+      if (this.chunkCache.size <= max) break;
+      if (idx >= keepFirst && idx <= keepLast) continue;
+      this.chunkCache.delete(idx);
+    }
   }
 }
 

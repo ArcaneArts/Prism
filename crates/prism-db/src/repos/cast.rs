@@ -1,5 +1,6 @@
 //! Cast links: short-lived, single-file signed URLs for Chromecast and AirPlay receivers, which
-//! can neither send a bearer header nor decrypt PrismCrypt on the receiver.
+//! can't send a bearer header. A link made for Prism's own Cast receiver (`direct`) may also hand
+//! that receiver the file's S3 URL and key, so it decrypts on the device.
 
 use chrono::{DateTime, Utc};
 use prism_core::Result;
@@ -17,6 +18,7 @@ pub struct CastLinkRow {
     pub item_id: Uuid,
     pub media_file_id: Uuid,
     pub receiver: String,
+    pub direct: bool,
     pub expires_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -33,11 +35,12 @@ pub async fn insert_cast_link(
     item_id: Uuid,
     media_file_id: Uuid,
     receiver: &str,
+    direct: bool,
     expires_at: DateTime<Utc>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO cast_links (id, token_hash, user_id, session_id, profile_id, item_id, media_file_id, receiver, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO cast_links (id, token_hash, user_id, session_id, profile_id, item_id, media_file_id, receiver, direct, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(token_hash)
@@ -47,6 +50,7 @@ pub async fn insert_cast_link(
     .bind(item_id)
     .bind(media_file_id)
     .bind(receiver)
+    .bind(direct)
     .bind(expires_at)
     .execute(pool)
     .await
@@ -76,7 +80,7 @@ pub async fn lookup_active_cast_link(
 ) -> Result<Option<CastLinkRow>> {
     sqlx::query_as::<_, CastLinkRow>(
         "SELECT cl.id, cl.user_id, cl.session_id, cl.profile_id, cl.item_id, cl.media_file_id,
-                cl.receiver, cl.expires_at, cl.revoked_at, cl.created_at
+                cl.receiver, cl.direct, cl.expires_at, cl.revoked_at, cl.created_at
          FROM cast_links cl
          JOIN users u ON u.id = cl.user_id
          LEFT JOIN sessions s ON s.id = cl.session_id

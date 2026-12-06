@@ -73,6 +73,7 @@ export const queryKeys = {
     providers: () => ["admin-providers"] as const,
     relay: () => ["admin-relay"] as const,
     metrics: () => ["admin-metrics"] as const,
+    cast: () => ["admin-cast"] as const,
     users: () => ["admin-users"] as const,
     /** Under `users()`, so refreshing the list refreshes every user page too. */
     user: (id: string) => ["admin-users", id] as const,
@@ -501,6 +502,13 @@ export function useOfflinePlan(deviceId: string | null) {
     queryKey: queryKeys.offlinePlan(deviceId),
     queryFn: () => prismClient.getOfflinePlan(deviceId!),
     enabled: Boolean(deviceId),
+  });
+}
+
+export function useCastConfig() {
+  return useQuery({
+    queryKey: queryKeys.admin.cast(),
+    queryFn: () => prismClient.getCastConfig(),
   });
 }
 

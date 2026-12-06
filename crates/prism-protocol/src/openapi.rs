@@ -231,6 +231,9 @@ use crate::watch_party::*;
         CastReceiver,
         CreateCastLinkRequest,
         CastLinkResponse,
+        CastDirectResponse,
+        CastConfigResponse,
+        UpdateCastSettingsRequest,
         CarNodeDto,
         CarBrowseResponse,
         ComicArchiveFormat,
@@ -264,6 +267,8 @@ mod tests {
             "DeviceCodePollResponse",
             "OfflinePlanResponse",
             "CastLinkResponse",
+            "CastDirectResponse",
+            "CastConfigResponse",
             "CarBrowseResponse",
             "ComicManifestResponse",
         ] {

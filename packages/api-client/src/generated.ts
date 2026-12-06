@@ -286,8 +286,34 @@ export interface components {
             subtitle?: string | null;
             title: string;
         };
+        /** @description `GET /api/v1/cast/config`: which Cast receiver senders should launch. */
+        CastConfigResponse: {
+            /** @description The custom receiver's app ID, or `None` for Google's Default Media Receiver. */
+            receiver_app_id?: string | null;
+            /** @description Path of the receiver page this worker serves, to register as the app's URL. */
+            receiver_path: string;
+            /** @description `setting` (Admin → Server), `env` (`PRISM_CAST_APP_ID`) or `default`. */
+            source: string;
+        };
+        /**
+         * @description `GET /api/v1/cast/direct/{token}`: what Prism's Cast receiver needs to play a link's file
+         *     straight from S3. Only for links made with `custom_receiver` whose file is on S3.
+         */
+        CastDirectResponse: {
+            content_type: string;
+            decryption?: null | components["schemas"]["S3DecryptionParamsDto"];
+            /** Format: date-time */
+            expires_at: string;
+            /** @description Presigned S3 GET URL; expires no later than the link. */
+            url: string;
+        };
         CastLinkResponse: {
             content_type: string;
+            /**
+             * @description The receiver may ask `GET /api/v1/cast/direct/{token}` for the file's S3 URL (and key) and
+             *     play it without worker bytes; `url` stays the fallback.
+             */
+            direct?: boolean;
             /** Format: int64 */
             duration_ms?: number | null;
             /** Format: date-time */
@@ -299,6 +325,8 @@ export interface components {
             /** Format: int64 */
             start_ms?: number | null;
             subtitle?: string | null;
+            /** @description The item's sidecar subtitles as absolute, token-scoped WebVTT URLs. */
+            subtitles?: components["schemas"]["SubtitleTrackDto"][];
             title: string;
             /** @description Absolute URL the receiver loads; carries its own short-lived token. */
             url: string;
@@ -446,6 +474,11 @@ export interface components {
             selected_text?: string | null;
         };
         CreateCastLinkRequest: {
+            /**
+             * @description The sender is talking to Prism's own Cast receiver (a configured app ID), which can fetch
+             *     the file from S3 and decrypt it on the device. Ignored for AirPlay.
+             */
+            custom_receiver?: boolean;
             /** Format: uuid */
             item_id: string;
             /**
@@ -1760,6 +1793,10 @@ export interface components {
             avatar_artifact_id?: string | null;
             color?: string | null;
             display_name?: string | null;
+        };
+        /** @description `PUT /api/v1/admin/settings/cast`. An empty or missing ID clears the setting. */
+        UpdateCastSettingsRequest: {
+            receiver_app_id?: string | null;
         };
         /** @description `PATCH /api/v1/collections/{id}`: changes what's given; `null` clears a field. */
         UpdateCollectionRequest: {

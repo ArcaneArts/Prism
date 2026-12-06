@@ -12,6 +12,8 @@
 //! - Expires after 4 hours (`CAST_TTL_SECS`), revocable immediately via `DELETE /api/v1/cast/links/{id}`,
 //!   and invalidated automatically if the originating session signs out or the user/profile loses access.
 
+use std::time::Duration;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -24,19 +26,23 @@ use prism_db::repos::{
     storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
-    CastLinkResponse, CastReceiver, ClientCapabilitiesDto, CreateCastLinkRequest,
+    CastConfigResponse, CastDirectResponse, CastLinkResponse, CastReceiver, ClientCapabilitiesDto,
+    CreateCastLinkRequest, S3DecryptionParamsDto, SubtitleTrackDto, UpdateCastSettingsRequest,
 };
-use prism_storage::{EncryptedS3Driver, StorageDriver};
+use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
 use prism_transcode::{MediaStreamProfile, PlaybackDecision, TranscodeRequest, decide_playback};
 use uuid::Uuid;
 
-use crate::auth::AuthUser;
+use crate::auth::{AdminUser, AuthUser};
 use crate::error::AppResult;
 use crate::routes::catalog::{ensure_item_allowed, guess_mime_from_filename, parse_range_header};
-use crate::routes::playback::{load_file_key, pick_playable_file};
+use crate::routes::playback::{load_file_key, pick_playable_file, srt_to_vtt};
 use crate::state::{ResolvedDriver, WorkerState};
 
 const CAST_TTL_SECS: i64 = 4 * 3600;
+/// Where the worker serves Prism's Cast receiver page (register `<origin>/cast-receiver/` as the
+/// app's receiver URL in the Google Cast console).
+pub const RECEIVER_PATH: &str = "/cast-receiver/";
 
 fn receiver_str(r: CastReceiver) -> &'static str {
     match r {
@@ -182,7 +188,11 @@ pub async fn create_link(
     } else {
         DriverKind::LocalFs
     };
-    let caps = receiver_capabilities(req.receiver, restrictions.max_bitrate_bps);
+    let custom = req.custom_receiver && req.receiver == CastReceiver::Chromecast;
+    let mut caps = receiver_capabilities(req.receiver, restrictions.max_bitrate_bps);
+    // Prism's receiver decrypts PrismCrypt itself, so encrypted S3 files that play as-is go
+    // straight from the bucket to the device.
+    caps.supports_s3_direct_decrypt = custom;
     let profile = MediaStreamProfile {
         driver_kind,
         is_encrypted_s3: primary_file.is_encrypted_s3,
@@ -193,6 +203,9 @@ pub async fn create_link(
         filename: primary_file.filename.clone(),
     };
     let decision = decide_playback(&profile, &caps);
+    let direct = custom
+        && driver_kind == DriverKind::S3
+        && matches!(decision, PlaybackDecision::DirectS3 { .. });
 
     let link_id = Uuid::now_v7();
     let token = prism_crypto::generate_opaque_token();
@@ -271,6 +284,7 @@ pub async fn create_link(
         item.id,
         primary_file.id,
         receiver_str(req.receiver),
+        direct,
         expires_at,
     )
     .await?;
@@ -279,6 +293,19 @@ pub async fn create_link(
         .poster_artifact_id
         .map(|_| format!("{origin}/api/v1/cast/poster/{token}"));
     let subtitle = item_subtitle(&state, &item).await;
+    let subtitles = files
+        .iter()
+        .filter(|f| f.role == "subtitle")
+        .map(|sub| SubtitleTrackDto {
+            id: sub.id,
+            label: sub.language.clone().unwrap_or_else(|| sub.filename.clone()),
+            language: sub.language.clone(),
+            format: "vtt".into(),
+            url: format!("{origin}/api/v1/cast/subtitles/{token}/{}", sub.id),
+            is_default: sub.is_default,
+            is_forced: sub.is_forced,
+        })
+        .collect();
 
     Ok((
         StatusCode::CREATED,
@@ -292,8 +319,145 @@ pub async fn create_link(
             poster_url,
             duration_ms: item.duration_ms,
             start_ms,
+            direct,
+            subtitles,
         }),
     ))
+}
+
+/// `GET /api/v1/cast/direct/{token}`: a presigned S3 URL (and the key, when encrypted) for a
+/// `direct` link's file, so Prism's Cast receiver plays it with no worker media bytes. The URL
+/// expires with the link (or in two hours, whichever comes first).
+pub async fn direct(
+    State(state): State<WorkerState>,
+    Path(token): Path<String>,
+) -> AppResult<Json<CastDirectResponse>> {
+    let (link, _item) = resolve_valid_link(&state, &token).await?;
+    if !link.direct {
+        return Err(PrismError::NotFound(
+            "this cast link has no direct S3 delivery; play its stream URL".into(),
+        )
+        .into());
+    }
+    let pool = state.db.pool();
+    let file = catalog_repo::get_media_file_joined(pool, link.media_file_id)
+        .await?
+        .filter(|f| f.item_id == link.item_id)
+        .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+    let source = storage_repo::get_source(pool, file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let ResolvedDriver::S3(s3) = state.resolve_source_driver(&source).await? else {
+        return Err(PrismError::NotFound("the cast file is no longer on S3".into()).into());
+    };
+    let left = (link.expires_at - Utc::now()).num_seconds().clamp(60, 7200) as u64;
+    let ttl = Duration::from_secs(left);
+    let expires_at = Utc::now() + ChronoDuration::seconds(left as i64);
+    let rel_key = RelPath::parse(&file.storage_key)?;
+    let content_type = guess_mime_from_filename(&file.filename).to_string();
+    if file.is_encrypted_s3 {
+        let fk = load_file_key(&state, file.source_object_id).await?;
+        let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
+        let p = EncryptedS3Driver::new(s3)
+            .presign_direct_encrypted(file.source_object_id, &rel_key, &fk, ct_size, ttl)
+            .await?;
+        return Ok(Json(CastDirectResponse {
+            url: p.url.to_string(),
+            content_type,
+            decryption: Some(S3DecryptionParamsDto {
+                source_object_id: p.source_object_id,
+                cipher_suite: p.cipher_suite,
+                chunk_size_bytes: p.chunk_size_bytes,
+                plaintext_size_bytes: p.plaintext_size_bytes,
+                ciphertext_size_bytes: p.ciphertext_size_bytes,
+                file_salt_b64: p.file_salt_b64,
+                file_key_b64: p.file_key_b64,
+            }),
+            expires_at,
+        }));
+    }
+    let url = s3
+        .presign_get(
+            &rel_key,
+            ttl,
+            PresignHeaders {
+                content_type: Some(content_type.clone()),
+                content_disposition: None,
+            },
+        )
+        .await?
+        .ok_or_else(|| PrismError::Storage("failed to presign S3 GET".into()))?;
+    Ok(Json(CastDirectResponse {
+        url: url.to_string(),
+        content_type,
+        decryption: None,
+        expires_at,
+    }))
+}
+
+// ---- Receiver configuration --------------------------------------------------------------------
+
+/// Normalizes a Cast app ID (8 hex digits, as the Cast console issues them). Empty means none.
+fn normalize_app_id(raw: Option<&str>) -> Result<Option<String>, PrismError> {
+    let Some(id) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if id.len() != 8 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(PrismError::BadRequest(
+            "A Cast app ID is 8 hexadecimal characters, like 1A2B3C4D.".into(),
+        ));
+    }
+    Ok(Some(id.to_ascii_uppercase()))
+}
+
+/// The Admin → Server setting wins, then `PRISM_CAST_APP_ID`, then Google's Default Media
+/// Receiver. A malformed env value is ignored.
+fn effective_app_id(stored: Option<String>, env: Option<&str>) -> (Option<String>, &'static str) {
+    let env = env.and_then(|v| normalize_app_id(Some(v)).ok().flatten());
+    match (stored, env) {
+        (Some(id), _) => (Some(id), "setting"),
+        (None, Some(id)) => (Some(id), "env"),
+        (None, None) => (None, "default"),
+    }
+}
+
+async fn cast_config(state: &WorkerState) -> AppResult<CastConfigResponse> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT cast_receiver_app_id FROM worker_config LIMIT 1")
+            .fetch_optional(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("read cast settings failed: {e}")))?
+            .flatten();
+    let (receiver_app_id, source) =
+        effective_app_id(stored, state.config.cast_receiver_app_id.as_deref());
+    Ok(CastConfigResponse {
+        receiver_app_id,
+        source: source.into(),
+        receiver_path: RECEIVER_PATH.into(),
+    })
+}
+
+/// `GET /api/v1/cast/config`: the receiver app senders launch.
+pub async fn get_config(
+    State(state): State<WorkerState>,
+    _auth: AuthUser,
+) -> AppResult<Json<CastConfigResponse>> {
+    Ok(Json(cast_config(&state).await?))
+}
+
+/// `PUT /api/v1/admin/settings/cast`: sets or clears the receiver app ID.
+pub async fn update_settings(
+    State(state): State<WorkerState>,
+    _admin: AdminUser,
+    Json(req): Json<UpdateCastSettingsRequest>,
+) -> AppResult<Json<CastConfigResponse>> {
+    let id = normalize_app_id(req.receiver_app_id.as_deref())?;
+    sqlx::query("UPDATE worker_config SET cast_receiver_app_id = $1")
+        .bind(id)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("save cast settings failed: {e}")))?;
+    Ok(Json(cast_config(&state).await?))
 }
 
 /// `DELETE /api/v1/cast/links/{link_id}`: revokes a cast link and stops any HLS transcode for it.
@@ -439,6 +603,38 @@ pub async fn hls_asset(
     Ok(res)
 }
 
+/// `GET /api/v1/cast/subtitles/{token}/{file_id}`: one of the link's item's sidecar subtitles as
+/// WebVTT (SRT is converted), for the receiver's text tracks.
+pub async fn subtitle(
+    State(state): State<WorkerState>,
+    Path((token, file_id)): Path<(String, Uuid)>,
+) -> AppResult<Response> {
+    let (link, _item) = resolve_valid_link(&state, &token).await?;
+    let pool = state.db.pool();
+    let file = catalog_repo::get_media_file_joined(pool, file_id)
+        .await?
+        .filter(|f| f.item_id == link.item_id && f.role == "subtitle")
+        .ok_or_else(|| PrismError::NotFound("subtitle not found".into()))?;
+    let source = storage_repo::get_source(pool, file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let driver = state.resolve_source_driver(&source).await?;
+    let raw =
+        crate::analysis::read_file_range(&state, &file, &driver, 0..file.size_bytes as u64).await?;
+    let text = String::from_utf8_lossy(&raw);
+    let vtt = if file.filename.to_ascii_lowercase().ends_with(".srt") {
+        srt_to_vtt(&text)
+    } else {
+        text.into_owned()
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(vtt))
+        .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into())
+}
+
 /// `GET /api/v1/cast/poster/{token}`: token-scoped poster artwork for the cast receiver UI.
 pub async fn poster(
     State(state): State<WorkerState>,
@@ -466,4 +662,35 @@ pub async fn poster(
         kind: "artwork",
     });
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{effective_app_id, normalize_app_id};
+
+    #[test]
+    fn app_ids_are_eight_hex_digits() {
+        assert_eq!(normalize_app_id(None).unwrap(), None);
+        assert_eq!(normalize_app_id(Some("  ")).unwrap(), None);
+        assert_eq!(
+            normalize_app_id(Some(" 1a2b3c4d ")).unwrap().as_deref(),
+            Some("1A2B3C4D")
+        );
+        assert!(normalize_app_id(Some("1A2B3C4")).is_err());
+        assert!(normalize_app_id(Some("1A2B3C4G")).is_err());
+    }
+
+    #[test]
+    fn the_setting_beats_the_env_var() {
+        assert_eq!(effective_app_id(None, None), (None, "default"));
+        assert_eq!(
+            effective_app_id(None, Some("abcdef12")),
+            (Some("ABCDEF12".into()), "env")
+        );
+        assert_eq!(effective_app_id(None, Some("nope")), (None, "default"));
+        assert_eq!(
+            effective_app_id(Some("11112222".into()), Some("ABCDEF12")),
+            (Some("11112222".into()), "setting")
+        );
+    }
 }

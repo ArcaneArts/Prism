@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Badge, Button, List, ListRow } from "@prism/ui";
-import { useMetricsSettings, useProviderSettings, useRelaySettings } from "../../../lib/queries";
+import { useCastConfig, useMetricsSettings, useProviderSettings, useRelaySettings } from "../../../lib/queries";
+import { CastReceiverDialog } from "./CastReceiverDialog";
 import { MetricsDialog } from "./MetricsDialog";
 import { RelayDialog } from "./RelayDialog";
 import { TmdbDialog } from "./TmdbDialog";
@@ -9,7 +10,8 @@ export function IntegrationsList() {
   const provider = useProviderSettings().data;
   const relay = useRelaySettings().data;
   const metrics = useMetricsSettings().data;
-  const [editing, setEditing] = useState<"tmdb" | "relay" | "metrics" | null>(null);
+  const cast = useCastConfig().data;
+  const [editing, setEditing] = useState<"tmdb" | "relay" | "metrics" | "cast" | null>(null);
   const close = () => setEditing(null);
   return (
     <>
@@ -54,10 +56,29 @@ export function IntegrationsList() {
             </>
           }
         />
+        <ListRow
+          title="Chromecast receiver"
+          detail={
+            cast?.receiver_app_id
+              ? "Prism's receiver plays S3 media straight from the bucket and decrypts it on the TV"
+              : "Google's Default Media Receiver, streaming through this server"
+          }
+          trailing={
+            <>
+              <Badge variant={cast?.receiver_app_id ? "default" : "outline"} data-testid="cast-receiver-state">
+                {cast?.receiver_app_id ?? "Default"}
+              </Badge>
+              <Button size="sm" variant="outline" onClick={() => setEditing("cast")} data-testid="admin-edit-cast">
+                Configure
+              </Button>
+            </>
+          }
+        />
       </List>
       {editing === "tmdb" && <TmdbDialog onClose={close} />}
       {editing === "metrics" && <MetricsDialog onClose={close} />}
       {editing === "relay" && <RelayDialog onClose={close} />}
+      {editing === "cast" && <CastReceiverDialog onClose={close} />}
     </>
   );
 }

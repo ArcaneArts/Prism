@@ -117,11 +117,12 @@ features import from there, not from the files inside.
 | `features/read/readers/` | `BookReader` (picks EPUB, PDF or comic), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`); `comic/` (`ComicReader`, `useComic`, `comicViews`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
-| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog` and `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
+| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog`, `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`) and `CastReceiverDialog` (the receiver URL to register and the Cast app ID), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
 | `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` |
-| `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useCasting` (AirPlay picker + wireless signed-URL swap, Chromecast Default Media Receiver session, progress sync and disconnect cleanup), `castSdk.ts` |
+| `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useCasting` (AirPlay picker + wireless signed-URL swap, Chromecast session on Prism's receiver or the Default Media Receiver, receiver status, subtitle tracks, progress sync and disconnect cleanup), `castSdk.ts`, `castTracks.ts` (text tracks and receiver messages) |
+| `castReceiver/` | The Cast receiver page: `receiver.ts` (CAF LOAD and ERROR hooks, fallback to the worker), `resolve.ts` (direct link lookup), `sw.ts` (service worker that decrypts ranges), `main.ts` |
 | `features/tv/` | `TvApp` and `TvAuthScreen` (10-foot layout for `?tv=1` and Android TV Leanback), `LinkDeviceDialog` (Settings → General and `?link_code=` QR deep link), `spatialNav.ts` and `useSpatialNav.ts` (2D D-pad focus), `tvMode.ts` |
 | `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
@@ -214,13 +215,23 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 ### Casting
 
-- Both `VideoPlayerModal` and `NowPlayingSheet` show `Cast` (Google Cast Web Sender SDK, Default
-  Media Receiver) and, when the WebKit media element exposes `webkitShowPlaybackTargetPicker`
+- Both `VideoPlayerModal` and `NowPlayingSheet` show `Cast` (Google Cast Web Sender SDK) and, when the WebKit media element exposes `webkitShowPlaybackTargetPicker`
   (Safari and the macOS Tauri app with `allowsAirPlayForMediaPlayback`), `AirPlay`.
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
   playback position back to the local player.
+- `Cast` launches the receiver app ID from `GET /api/v1/cast/config`: Prism's receiver when an
+  admin set one, else Google's Default Media Receiver. With Prism's receiver, `CastActiveBar` shows
+  a line under the title with what the TV is doing ("Decrypting on the TV, straight from
+  storage", "Streaming through your Prism server" plus the reason it fell back, or the playback
+  error in the danger color). The receiver sends it over the `urn:x-cast:art.arcane.prism`
+  namespace.
+- When the item has sidecar subtitles, they go to the receiver as WebVTT text tracks (a forced
+  track, else the default one, starts on), and `CastActiveBar` has a subtitle select.
+- The receiver page (`apps/web/cast-receiver/`, `src/castReceiver/`) is Google's
+  `cast-media-player` with a status pill in the lower left. It has no other UI; the TV remote and
+  the sender control it.
 
 ### Desktop player engine
 

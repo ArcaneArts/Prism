@@ -24,6 +24,9 @@ pub struct WorkerRuntimeConfig {
     pub deezer_api_base_url: Option<String>,
     pub itunes_api_base_url: Option<String>,
     pub tvmaze_api_base_url: Option<String>,
+    /// Cast receiver app ID used when Admin → Server has none (`PRISM_CAST_APP_ID`).
+    #[serde(default)]
+    pub cast_receiver_app_id: Option<String>,
 }
 
 impl Default for WorkerRuntimeConfig {
@@ -44,6 +47,7 @@ impl Default for WorkerRuntimeConfig {
             deezer_api_base_url: None,
             itunes_api_base_url: None,
             tvmaze_api_base_url: None,
+            cast_receiver_app_id: None,
         }
     }
 }

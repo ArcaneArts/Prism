@@ -170,7 +170,7 @@ the file can't be opened, and without the master key encrypted S3 files can't be
 ## 7. Prometheus metrics
 
 `GET /metrics` serves OpenMetrics text for Prometheus. It is off until an admin turns it on in
-Admin → Settings → Integrations → Prometheus metrics (`PUT /api/v1/admin/settings/metrics`).
+Admin → Server → Integrations → Prometheus metrics (`PUT /api/v1/admin/settings/metrics`).
 Turning it on mints a scrape token and shows it once; only its BLAKE3 hash is stored
 (`worker_config.metrics_token_hash`). "New token" (`POST /api/v1/admin/settings/metrics/token`)
 retires the old one. Off: 404. On, without the token: 401.
@@ -226,15 +226,46 @@ Read takes `.cbz`, `.cbr` and `.cb7` files as books, from a folder or through Im
   rebuilding the RAR compression algorithm; Prism only extracts. 7z uses `sevenz-rust2`
   (Apache-2.0).
 
-## 9. Casting (exception to 0 worker media bytes)
+## 9. Casting
 
-Chromecast (Default Media Receiver) and AirPlay receivers cannot attach `Authorization: Bearer`
-headers or run client-side PrismCrypt decryption. `POST /api/v1/cast/links` mints a 4-hour token
-(only its BLAKE3 hash is stored in `cast_links`) scoped to a single `media_file_id` and serves it
-from `/api/v1/cast/stream/{token}` (or `/api/v1/cast/hls/{token}/index.m3u8` when container/codec
-transcoding is needed). Encrypted S3 files are decrypted on the worker for the duration of the
-cast. Closing the cast, calling `DELETE /api/v1/cast/links/{id}`, signing out the session, or
-tightening a kids profile's rating limit invalidates the URL immediately (`401`).
+`POST /api/v1/cast/links` mints a 4-hour token (only its BLAKE3 hash is stored in `cast_links`)
+scoped to a single `media_file_id`. Receivers use only that token: no bearer header.
+
+- `/api/v1/cast/stream/{token}` serves the file with `Range` support, or
+  `/api/v1/cast/hls/{token}/index.m3u8` when the receiver needs a transcode.
+- `/api/v1/cast/poster/{token}` serves the artwork, and `/api/v1/cast/subtitles/{token}/{file_id}`
+  serves each of the item's sidecar subtitles as WebVTT (SRT is converted).
+- Closing the cast, `DELETE /api/v1/cast/links/{id}`, signing out the session or tightening a kids
+  profile's rating limit ends the link at once (`401` everywhere).
+
+**Google's Default Media Receiver and AirPlay** (an exception to 0 worker media bytes): these
+receivers can't send headers or run PrismCrypt, so they play the worker URL, and the worker
+decrypts encrypted S3 files for the length of the cast.
+
+**Prism's Cast receiver.** The worker serves a Cast receiver page at `/cast-receiver/`. When a
+receiver app ID is set, senders launch it and ask for a `direct` link. A link is `direct` when the
+file is on S3 and plays on a Chromecast as it is. The receiver then calls
+`GET /api/v1/cast/direct/{token}`, which returns a presigned S3 URL (and the file's key, when
+it's encrypted) that expires with the link, or within two hours. The receiver reads the bucket
+itself and decrypts PrismCrypt in a service worker, range by range, so the worker sends no media
+bytes. If that fails, it downloads and decrypts the whole file instead. If it still can't play the
+file, it switches to the worker stream once. The sender's cast controls show which of these it's
+doing and why it fell back. Local files and transcodes always use the worker stream. The bucket's
+CORS rules need to allow the worker's origin, as they already do for direct play in the browser.
+
+**Setting the app ID.** Admin → Server → Integrations → Chromecast receiver takes the 8-character
+app ID (`PUT /api/v1/admin/settings/cast`). `PRISM_CAST_APP_ID` sets it from the environment; the
+Admin setting wins when both are set. With neither, casts use the Default Media Receiver as before.
+`GET /api/v1/cast/config` tells senders which one to launch.
+
+To get an app ID (not done in this repo):
+1. In the [Google Cast SDK Developer Console](https://cast.google.com/publish), add a **Custom
+   Receiver** application.
+2. Give it the receiver URL the dialog shows (`https://<your worker>/cast-receiver/`). Published
+   receivers must be served over HTTPS at an address the Chromecast can reach.
+3. Until the app is published, register each Chromecast's serial number in the console as a test
+   device.
+4. Paste the app ID into the dialog, or set `PRISM_CAST_APP_ID`.
 
 ## 10. TV sign-in with a code
 
@@ -297,7 +328,9 @@ web player, so the app has to be running.
   handed out as direct S3. `run_phase4_web_e2e.py` reads them in the browser.
 - `crates/prism-worker-lib/tests/device_auth_test.rs` (expiry, rate limit, slow-down, one-time
   approval by the right user, profile pinning), `offline_test.rs` (every rule kind, kids limits,
-  the budget, reports), `cast_test.rs` (expiry, scope, revocation, sign-out, kids limits) and
+  the budget, reports), `cast_test.rs` (expiry, scope, revocation, sign-out, kids limits, token-scoped subtitles),
+  `cast_receiver_test.rs` (the app ID setting, which links are direct, the presigned URL and key
+  for encrypted MinIO files, revocation) and
   `car_test.rs` (every branch, ordering, downloads per device, kids limits, 404 and 401).
 - `tests/e2e/run_phase4_acceptance.sh` runs the Phase 3 acceptance, then every Phase 4 check
   (Rust, Vitest, desktop, Android, iOS, tvOS and `run_phase4_web_e2e.py`), then the cleanup

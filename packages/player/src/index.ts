@@ -7,6 +7,7 @@ export * from "./loudness";
 export * from "./offlineSync";
 export * from "./playerEngine";
 export * from "./prismcrypt";
+export * from "./rangeServe";
 export * from "./readerTransport";
 export * from "./watchParty";
 

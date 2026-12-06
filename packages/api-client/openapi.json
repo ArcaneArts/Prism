@@ -978,6 +978,64 @@
           }
         }
       },
+      "CastConfigResponse": {
+        "type": "object",
+        "description": "`GET /api/v1/cast/config`: which Cast receiver senders should launch.",
+        "required": [
+          "source",
+          "receiver_path"
+        ],
+        "properties": {
+          "receiver_app_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The custom receiver's app ID, or `None` for Google's Default Media Receiver."
+          },
+          "receiver_path": {
+            "type": "string",
+            "description": "Path of the receiver page this worker serves, to register as the app's URL."
+          },
+          "source": {
+            "type": "string",
+            "description": "`setting` (Admin → Server), `env` (`PRISM_CAST_APP_ID`) or `default`."
+          }
+        }
+      },
+      "CastDirectResponse": {
+        "type": "object",
+        "description": "`GET /api/v1/cast/direct/{token}`: what Prism's Cast receiver needs to play a link's file\nstraight from S3. Only for links made with `custom_receiver` whose file is on S3.",
+        "required": [
+          "url",
+          "content_type",
+          "expires_at"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "decryption": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3DecryptionParamsDto",
+                "description": "PrismCrypt parameters and the file's key when the object is encrypted."
+              }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "url": {
+            "type": "string",
+            "description": "Presigned S3 GET URL; expires no later than the link."
+          }
+        }
+      },
       "CastLinkResponse": {
         "type": "object",
         "required": [
@@ -990,6 +1048,10 @@
         "properties": {
           "content_type": {
             "type": "string"
+          },
+          "direct": {
+            "type": "boolean",
+            "description": "The receiver may ask `GET /api/v1/cast/direct/{token}` for the file's S3 URL (and key) and\nplay it without worker bytes; `url` stays the fallback."
           },
           "duration_ms": {
             "type": [
@@ -1025,6 +1087,13 @@
               "string",
               "null"
             ]
+          },
+          "subtitles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SubtitleTrackDto"
+            },
+            "description": "The item's sidecar subtitles as absolute, token-scoped WebVTT URLs."
           },
           "title": {
             "type": "string"
@@ -1499,6 +1568,10 @@
           "receiver"
         ],
         "properties": {
+          "custom_receiver": {
+            "type": "boolean",
+            "description": "The sender is talking to Prism's own Cast receiver (a configured app ID), which can fetch\nthe file from S3 and decrypt it on the device. Ignored for AirPlay."
+          },
           "item_id": {
             "type": "string",
             "format": "uuid"
@@ -6198,6 +6271,18 @@
             ]
           },
           "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateCastSettingsRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/admin/settings/cast`. An empty or missing ID clears the setting.",
+        "properties": {
+          "receiver_app_id": {
             "type": [
               "string",
               "null"

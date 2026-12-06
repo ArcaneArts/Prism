@@ -5,10 +5,20 @@ import {
   ensureCastFramework,
   hasWebKitAirPlay,
   type CastContext,
+  type CastMessageListener,
+  type CastSession,
+  type ChromeCastNamespace,
   type RemotePlayer,
   type RemotePlayerController,
   type WebKitMediaElement,
 } from "./castSdk";
+import {
+  PRISM_CAST_NAMESPACE,
+  buildCastTracks,
+  parseReceiverMessage,
+  type CastSubtitleChoice,
+  type ReceiverStatus,
+} from "./castTracks";
 
 export interface CastState {
   active: boolean;
@@ -17,6 +27,12 @@ export interface CastState {
   paused: boolean;
   positionSec: number;
   durationSec: number;
+  /** True when the session runs Prism's own receiver (an app ID is configured). */
+  customReceiver: boolean;
+  /** The last status Prism's receiver reported; null on the Default Media Receiver. */
+  receiverStatus: ReceiverStatus | null;
+  subtitles: CastSubtitleChoice[];
+  activeSubtitle: number | null;
 }
 
 const IDLE_CAST: CastState = {
@@ -26,7 +42,21 @@ const IDLE_CAST: CastState = {
   paused: false,
   positionSec: 0,
   durationSec: 0,
+  customReceiver: false,
+  receiverStatus: null,
+  subtitles: [],
+  activeSubtitle: null,
 };
+
+/** The Cast SDK rejects with `chrome.cast.Error` objects ({ code, description }), not Errors. */
+function castErrorText(err: unknown): string {
+  if (err && typeof err === "object" && "code" in err && !(err instanceof Error)) {
+    const e = err as { code?: string; description?: string | null };
+    if (e.code === "cancel") return "Casting was cancelled.";
+    return `Cast failed: ${e.description || e.code}`;
+  }
+  return errorText(err);
+}
 
 function isLocalOnlyUrl(src: string): boolean {
   return src.startsWith("blob:") || src.startsWith("http://127.0.0.1:") || src.startsWith("http://localhost:");
@@ -51,7 +81,12 @@ export function useCasting(opts: {
   const airplayLinkRef = useRef<string | null>(null);
   const previousLocalSrcRef = useRef<string | null>(null);
   const castLinkIdRef = useRef<string | null>(null);
-  const remoteRef = useRef<{ player: RemotePlayer; controller: RemotePlayerController } | null>(null);
+  const remoteRef = useRef<{
+    player: RemotePlayer;
+    controller: RemotePlayerController;
+    session: CastSession;
+    cc: ChromeCastNamespace;
+  } | null>(null);
   const cleanupCastRef = useRef<(() => void) | null>(null);
   const lastCastPosMsRef = useRef<number>(0);
 
@@ -149,17 +184,29 @@ export function useCasting(opts: {
   const startChromecast = useCallback(async () => {
     if (!itemId) return;
     setCastState((s) => ({ ...s, busy: true }));
+    let session: CastSession | null = null;
+    let onMessage: CastMessageListener | null = null;
     try {
-      const { fw, cc } = await ensureCastFramework();
+      const config = await prismClient.getCastConfig();
+      const appId = config.receiver_app_id ?? null;
+      const { fw, cc } = await ensureCastFramework(appId);
       const ctx: CastContext = fw.CastContext.getInstance();
       if (!ctx.getCurrentSession()) {
         await ctx.requestSession();
       }
-      const session = ctx.getCurrentSession();
+      session = ctx.getCurrentSession();
       if (!session) {
         setCastState(IDLE_CAST);
         return;
       }
+      const castSession = session;
+      // Prism's receiver says where it reads the media from (and why it fell back); listen before
+      // LOAD so the first status isn't missed.
+      onMessage = (_ns, raw) => {
+        const status = parseReceiverMessage(raw);
+        if (status) setCastState((prev) => ({ ...prev, receiverStatus: status }));
+      };
+      if (appId) castSession.addMessageListener(PRISM_CAST_NAMESPACE, onMessage);
 
       const startMs = getLocalPosRef.current();
       mediaEl?.pause();
@@ -168,6 +215,7 @@ export function useCasting(opts: {
         item_id: itemId,
         media_file_id: mediaFileId ?? null,
         receiver: "chromecast",
+        custom_receiver: Boolean(appId),
       });
       castLinkIdRef.current = link.id;
 
@@ -178,29 +226,36 @@ export function useCasting(opts: {
       if (link.poster_url) meta.images = [new cc.Image(link.poster_url)];
       mediaInfo.metadata = meta;
       if (link.duration_ms) mediaInfo.duration = link.duration_ms / 1000;
+      const subs = buildCastTracks(link.subtitles ?? [], cc);
+      if (subs.tracks.length > 0) mediaInfo.tracks = subs.tracks;
 
       const loadReq = new cc.media.LoadRequest(mediaInfo);
       loadReq.autoplay = true;
       const effectiveStartMs = startMs > 0 ? startMs : (link.start_ms ?? 0);
       loadReq.currentTime = effectiveStartMs / 1000;
-      await session.loadMedia(loadReq);
+      if (subs.activeTrackId !== null) loadReq.activeTrackIds = [subs.activeTrackId];
+      await castSession.loadMedia(loadReq);
 
       const player = new fw.RemotePlayer();
       const controller = new fw.RemotePlayerController(player);
-      remoteRef.current = { player, controller };
-      const receiverName = session.getReceiverFriendlyName() || "Chromecast";
+      remoteRef.current = { player, controller, session: castSession, cc };
+      const receiverName = castSession.getReceiverFriendlyName() || "Chromecast";
       const initialDur = player.duration > 0 ? player.duration : (link.duration_ms ?? 0) / 1000;
       const initialPos = player.currentTime > 0 ? player.currentTime : loadReq.currentTime;
       lastCastPosMsRef.current = Math.round(initialPos * 1000);
 
-      setCastState({
+      setCastState((prev) => ({
         active: true,
         busy: false,
         receiverName,
         paused: Boolean(player.isPaused),
         positionSec: initialPos,
         durationSec: initialDur,
-      });
+        customReceiver: Boolean(appId),
+        receiverStatus: prev.receiverStatus,
+        subtitles: subs.choices,
+        activeSubtitle: subs.activeTrackId,
+      }));
 
       const syncFromRemote = () => {
         if (!player.isConnected) {
@@ -243,8 +298,10 @@ export function useCasting(opts: {
         pushProgress(player.currentTime, dur);
       }, 5000);
 
+      const listener = onMessage;
       cleanupCastRef.current = () => {
         window.clearInterval(timer);
+        if (appId) castSession.removeMessageListener(PRISM_CAST_NAMESPACE, listener);
         controller.removeEventListener(fw.RemotePlayerEventType.CURRENT_TIME_CHANGED, syncFromRemote);
         controller.removeEventListener(fw.RemotePlayerEventType.DURATION_CHANGED, syncFromRemote);
         controller.removeEventListener(fw.RemotePlayerEventType.IS_PAUSED_CHANGED, onPausedChanged);
@@ -252,8 +309,12 @@ export function useCasting(opts: {
         ctx.removeEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
       };
     } catch (err) {
+      if (session && onMessage) session.removeMessageListener(PRISM_CAST_NAMESPACE, onMessage);
+      const linkId = castLinkIdRef.current;
+      castLinkIdRef.current = null;
+      if (linkId) void prismClient.revokeCastLink(linkId).catch(() => {});
       setCastState(IDLE_CAST);
-      toast(errorText(err), "error");
+      toast(castErrorText(err), "error");
     }
   }, [itemId, mediaFileId, mediaEl, pushProgress, teardownCast]);
 
@@ -283,6 +344,18 @@ export function useCasting(opts: {
     [castState.durationSec, pushProgress],
   );
 
+  const setCastSubtitle = useCallback((trackId: number | null) => {
+    const rem = remoteRef.current;
+    const media = rem?.session.getMediaSession();
+    if (!rem || !media) return;
+    const ids = trackId === null ? [] : [trackId];
+    media.editTracksInfo(
+      new rem.cc.media.EditTracksInfoRequest(ids),
+      () => setCastState((prev) => ({ ...prev, activeSubtitle: trackId })),
+      (err) => toast(`The TV didn't switch subtitles: ${err.description ?? err.code ?? "unknown error"}`, "error"),
+    );
+  }, []);
+
   return {
     airplaySupported,
     airplayActive,
@@ -292,6 +365,7 @@ export function useCasting(opts: {
     stopChromecast,
     toggleCastPlayPause,
     seekCastSec,
+    setCastSubtitle,
   };
 }
 
