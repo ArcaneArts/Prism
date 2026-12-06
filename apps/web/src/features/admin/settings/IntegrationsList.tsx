@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { Badge, Button, List, ListRow } from "@prism/ui";
-import { useProviderSettings, useRelaySettings } from "../../../lib/queries";
+import { useMetricsSettings, useProviderSettings, useRelaySettings } from "../../../lib/queries";
+import { MetricsDialog } from "./MetricsDialog";
 import { RelayDialog } from "./RelayDialog";
 import { TmdbDialog } from "./TmdbDialog";
 
 export function IntegrationsList() {
   const provider = useProviderSettings().data;
   const relay = useRelaySettings().data;
-  const [editing, setEditing] = useState<"tmdb" | "relay" | null>(null);
+  const metrics = useMetricsSettings().data;
+  const [editing, setEditing] = useState<"tmdb" | "relay" | "metrics" | null>(null);
   const close = () => setEditing(null);
   return (
     <>
@@ -38,8 +40,23 @@ export function IntegrationsList() {
             </>
           }
         />
+        <ListRow
+          title="Prometheus metrics"
+          detail="Requests, bytes served, jobs, transcodes and storage at /metrics"
+          trailing={
+            <>
+              <Badge variant={metrics?.enabled ? "default" : "outline"} data-testid="metrics-state">
+                {metrics?.enabled ? "On" : "Off"}
+              </Badge>
+              <Button size="sm" variant="outline" onClick={() => setEditing("metrics")} data-testid="admin-edit-metrics">
+                Configure
+              </Button>
+            </>
+          }
+        />
       </List>
       {editing === "tmdb" && <TmdbDialog onClose={close} />}
+      {editing === "metrics" && <MetricsDialog onClose={close} />}
       {editing === "relay" && <RelayDialog onClose={close} />}
     </>
   );

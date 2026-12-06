@@ -128,6 +128,8 @@ export type IdentifySuggestionsResponse = Schemas["IdentifySuggestionsResponse"]
 export type AnalyzeFingerprintsResponse = Schemas["AnalyzeFingerprintsResponse"];
 export type MediaMarkerDto = Schemas["MediaMarkerDto"];
 export type SetMarkerRequest = Schemas["SetMarkerRequest"];
+export type MetricsSettingsDto = Schemas["MetricsSettingsDto"];
+export type MetricsTokenResponse = Schemas["MetricsTokenResponse"];
 export type AnnotationKind = Schemas["AnnotationKind"];
 export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
 export type PdfRectDto = Schemas["PdfRectDto"];
@@ -782,6 +784,16 @@ export class PrismClient {
   }
   updateProviderSettings(req: ProviderSettingsDto): Promise<ProviderSettingsDto> {
     return this.request("PUT", "/api/v1/admin/settings/providers", req);
+  }
+  getMetricsSettings(): Promise<MetricsSettingsDto> {
+    return this.request("GET", "/api/v1/admin/settings/metrics");
+  }
+  /** Turning metrics on returns the scrape token once; the server keeps only its hash. */
+  updateMetricsSettings(enabled: boolean): Promise<MetricsTokenResponse> {
+    return this.request("PUT", "/api/v1/admin/settings/metrics", { enabled });
+  }
+  rotateMetricsToken(): Promise<MetricsTokenResponse> {
+    return this.request("POST", "/api/v1/admin/settings/metrics/token");
   }
   getRelaySettings(): Promise<RelaySettingsDto> {
     return this.request("GET", "/api/v1/admin/settings/relay");

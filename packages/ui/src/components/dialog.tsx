@@ -97,7 +97,7 @@ export function Dialog({
           {error}
         </p>
       )}
-      {footer && <div className="flex justify-end gap-2 border-t border-border px-5 py-3">{footer}</div>}
+      {footer && <div className="flex justify-end gap-2 px-5 pb-4 pt-2">{footer}</div>}
     </>
   );
 

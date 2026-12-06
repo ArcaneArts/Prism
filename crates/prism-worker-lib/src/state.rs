@@ -45,6 +45,8 @@ pub struct WorkerState {
     pub traffic: Arc<crate::dashboard::TrafficMeter>,
     /// Playback sessions opened and heartbeats received, for "now playing".
     pub live: Arc<crate::dashboard::LivePlayback>,
+    /// Prometheus counters (see [`crate::metrics`]).
+    pub metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl WorkerState {
@@ -89,6 +91,7 @@ impl WorkerState {
 
         let (events, _) = broadcast::channel(512);
         let transcoder = Arc::new(TranscodeManager::new(transcode_dir.clone()));
+        let metrics = crate::metrics::Metrics::new();
 
         Ok(Self {
             db,
@@ -104,8 +107,9 @@ impl WorkerState {
             watch_parties: Arc::new(crate::watch_party::WatchPartyHub::default()),
             jobs_paused: Arc::new(AtomicBool::new(false)),
             activity: crate::activity::Activity::new(),
-            traffic: crate::dashboard::TrafficMeter::new(),
+            traffic: crate::dashboard::TrafficMeter::with_metrics(metrics.clone()),
             live: crate::dashboard::LivePlayback::new(),
+            metrics,
         })
     }
 

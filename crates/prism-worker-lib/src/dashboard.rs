@@ -59,6 +59,8 @@ const REPORT_EVERY: u64 = 4 * 1024 * 1024;
 #[derive(Default)]
 pub struct TrafficMeter {
     pending: Mutex<HashMap<TrafficKey, (i64, i64)>>,
+    /// Prometheus gets the same bytes as they're counted.
+    metrics: Option<Arc<crate::metrics::Metrics>>,
 }
 
 fn hour_of(t: DateTime<Utc>) -> DateTime<Utc> {
@@ -70,9 +72,19 @@ impl TrafficMeter {
         Arc::new(Self::default())
     }
 
+    pub fn with_metrics(metrics: Arc<crate::metrics::Metrics>) -> Arc<Self> {
+        Arc::new(Self {
+            metrics: Some(metrics),
+            ..Self::default()
+        })
+    }
+
     fn add(&self, tag: &TrafficTag, via_relay: bool, bytes: u64, requests: i64) {
         if bytes == 0 && requests == 0 {
             return;
+        }
+        if let Some(m) = &self.metrics {
+            m.record_bytes(tag.kind, via_relay, bytes);
         }
         let key = TrafficKey {
             bucket: hour_of(Utc::now()),

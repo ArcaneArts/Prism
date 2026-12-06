@@ -44,7 +44,7 @@
 - Round trip: back up a worker holding an encrypted MinIO file, restore into a new data dir, sign in and decrypt the file bit-exact.
 
 ### Cycle 3: Prometheus `/metrics`
-- Off by default. Settings → Server → Metrics turns it on and shows a scrape token once; scrapes need `Authorization: Bearer <token>` (401 otherwise, 404 while off).
+- Off by default. Admin → Settings → Integrations → Prometheus metrics turns it on and shows a scrape token once; scrapes need `Authorization: Bearer <token>` (401 otherwise, 404 while off).
 - HTTP request counts by route template and a latency histogram, bytes served by kind and relay, jobs by type and result, queue depth, live transcodes, Watch Party rooms, DB pool, library storage and build info.
 - `docs/SERVER_ADMIN.md` has a sample Prometheus scrape config.
 
@@ -96,7 +96,7 @@
 ## 5. Part A Completion Checklist
 - [x] **Cycle 1:** PHASE_4.md, migration 0010, Phase 4 DTOs, OpenAPI/TS regenerated.
 - [x] **Cycle 2:** `prism-cli` backup / restore / keys / inspect / offline scan / API commands; MinIO round trip.
-- [ ] **Cycle 3:** `/metrics` with admin toggle, scrape token and sample config.
+- [x] **Cycle 3:** `/metrics` with admin toggle, scrape token and sample config.
 - [ ] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
 - [ ] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
 - [ ] **Cycle 6:** Signed cast links, AirPlay and Chromecast.

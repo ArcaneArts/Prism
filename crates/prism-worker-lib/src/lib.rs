@@ -11,6 +11,7 @@ pub mod identifier;
 pub mod ingest;
 pub mod job_gate;
 pub mod markers;
+pub mod metrics;
 pub mod online_match;
 pub mod reidentify;
 pub mod relay_client;
@@ -492,6 +493,20 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/admin/health",
             delete(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }).get(|| async { "ok" }),
         )
+        .route(
+            "/api/v1/admin/settings/metrics",
+            get(metrics::get_settings).put(metrics::update_settings),
+        )
+        .route(
+            "/api/v1/admin/settings/metrics/token",
+            post(metrics::rotate_token),
+        )
+        .route(metrics::METRICS_PATH, get(metrics::scrape))
+        // Counts every route above by its template; the static-web fallback isn't counted.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            metrics::track,
+        ))
         .fallback(routes::static_web::serve_embedded_web)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

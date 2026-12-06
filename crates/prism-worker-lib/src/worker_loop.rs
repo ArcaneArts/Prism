@@ -148,6 +148,14 @@ async fn finish_job(
     result: Option<prism_core::Result<()>>,
 ) {
     let pool = state.db.pool();
+    let outcome = match &result {
+        None => "requeued",
+        Some(Ok(())) => "succeeded",
+        Some(Err(PrismError::NeedsCloudDownload(_))) => "cloud",
+        Some(Err(_)) if retry_delay_secs(job.attempts).is_some() => "retry",
+        Some(Err(_)) => "failed",
+    };
+    state.metrics.record_job(&job.job_type, outcome);
     match result {
         None => {
             let _ = jobs_repo::requeue_job(pool, job.id).await;

@@ -165,12 +165,50 @@ passphrase, so a wrong passphrase or a flipped byte fails with "wrong passphrase
 damaged" and nothing is written. Keep the passphrase somewhere other than the backup: without it
 the file can't be opened, and without the master key encrypted S3 files can't be read.
 
-## 7. Tests
+## 7. Prometheus metrics
+
+`GET /metrics` serves OpenMetrics text for Prometheus. It is off until an admin turns it on in
+Admin → Settings → Integrations → Prometheus metrics (`PUT /api/v1/admin/settings/metrics`).
+Turning it on mints a scrape token and shows it once; only its BLAKE3 hash is stored
+(`worker_config.metrics_token_hash`). "New token" (`POST /api/v1/admin/settings/metrics/token`)
+retires the old one. Off: 404. On, without the token: 401.
+
+| Metric | What it counts |
+|---|---|
+| `prism_http_requests_total{method,route,status}` | Requests by route template (`/api/v1/items/{id}`, never the raw path) |
+| `prism_http_request_duration_seconds{method,route}` | Latency histogram, 5 ms to ~10 s |
+| `prism_bytes_served_total{kind,via_relay}` | Bytes sent: `stream`, `download`, `transcode`, `artwork`; relay apart |
+| `prism_jobs_finished_total{job_type,result}` | `succeeded`, `failed`, `retry`, `requeued`, `cloud` |
+| `prism_jobs{job_type,state}`, `prism_job_queue_depth` | Queued, running and failed jobs right now |
+| `prism_transcodes_active`, `prism_watch_party_rooms` | Live transcodes and open Watch Together rooms |
+| `prism_db_pool_connections`, `prism_db_pool_idle_connections` | The worker's PostgreSQL pool |
+| `prism_library_bytes{library,library_id}`, `prism_library_files` | Storage per library (recomputed at most once a minute) |
+| `prism_build_info{version}` | Always 1 |
+
+Counters start at zero when the worker starts and count whether or not scraping is on; static
+web files (the fallback route) aren't counted. A scrape config (the dialog shows one filled in):
+
+```yaml
+scrape_configs:
+  - job_name: prism
+    scheme: http
+    metrics_path: /metrics
+    authorization:
+      credentials: <scrape token>
+    static_configs:
+      - targets: ["192.168.1.20:8420"]
+```
+
+## 8. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
   `dashboard_test.rs` (bytes counted on stream, download and relay; a real transcode in now
   playing with its bitrate; summary buckets; stop).
+- `crates/prism-worker-lib/tests/metrics_test.rs`: 404 while off, member 403s, 401 without
+  or with a wrong token, counters by route template (no ids in labels), stream bytes, finished
+  jobs, scrape-time gauges, token rotation and turning off. `run_phase4_web_e2e.py` does the
+  same from the Settings dialog.
 - `crates/prism-cli/tests/roundtrip_test.rs`: back up a live worker holding an encrypted MinIO
   file, check the key and dump aren't readable in the file, verify, reject a wrong passphrase
   (library and binary), restore into a new folder, sign in and decrypt the file bit-exact, then
