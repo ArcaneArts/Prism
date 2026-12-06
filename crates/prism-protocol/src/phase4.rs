@@ -173,6 +173,9 @@ pub struct OfflinePlanFileDto {
     pub size_bytes: i64,
     pub rule_id: Uuid,
     pub content_type: Option<String>,
+    /// On encrypted S3: the device gets this file's key from a playback session when it
+    /// downloads it, and decrypts into its own vault.
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -193,6 +196,8 @@ pub struct OfflinePlanResponse {
     pub files: Vec<OfflinePlanFileDto>,
     pub skipped: Vec<OfflinePlanSkipDto>,
     pub generated_at: DateTime<Utc>,
+    /// How keys reach the device. Always `playback_session_per_file`: the plan carries no keys.
+    pub keys_policy: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

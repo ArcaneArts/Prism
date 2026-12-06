@@ -3,6 +3,7 @@ pub mod collections;
 pub mod fingerprints;
 pub mod jobs;
 pub mod markers;
+pub mod offline;
 pub mod phase2;
 pub mod playlists;
 pub mod profiles;

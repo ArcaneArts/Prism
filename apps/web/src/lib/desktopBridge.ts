@@ -82,6 +82,7 @@ export function initDesktopBridge(): void {
         presignedUrl,
         decryption,
       }),
+    removeOfflineCopy: (sourceObjectId) => tauri.invoke<void>("remove_offline_copy", { sourceObjectId }),
     pickLocalFolder: () => tauri.invoke<string | null>("pick_local_folder"),
     updateNowPlaying: (title, artist, playing) =>
       tauri.invoke<void>("update_now_playing", { title, artist, playing }),

@@ -132,6 +132,15 @@ export type MetricsSettingsDto = Schemas["MetricsSettingsDto"];
 export type MetricsTokenResponse = Schemas["MetricsTokenResponse"];
 export type ComicManifestResponse = Schemas["ComicManifestResponse"];
 export type ComicPageDto = Schemas["ComicPageDto"];
+export type OfflineRuleKind = Schemas["OfflineRuleKind"];
+export type OfflineRuleDto = Schemas["OfflineRuleDto"];
+export type OfflineDeviceDto = Schemas["OfflineDeviceDto"];
+export type OfflineDeviceListResponse = Schemas["OfflineDeviceListResponse"];
+export type UpsertOfflineDeviceRequest = Schemas["UpsertOfflineDeviceRequest"];
+export type UpsertOfflineRuleRequest = Schemas["UpsertOfflineRuleRequest"];
+export type OfflinePlanFileDto = Schemas["OfflinePlanFileDto"];
+export type OfflinePlanResponse = Schemas["OfflinePlanResponse"];
+export type OfflineHeldFileDto = Schemas["OfflineHeldFileDto"];
 export type AnnotationKind = Schemas["AnnotationKind"];
 export type AnnotationLocatorDto = Schemas["AnnotationLocatorDto"];
 export type PdfRectDto = Schemas["PdfRectDto"];
@@ -786,6 +795,32 @@ export class PrismClient {
   }
   updateProviderSettings(req: ProviderSettingsDto): Promise<ProviderSettingsDto> {
     return this.request("PUT", "/api/v1/admin/settings/providers", req);
+  }
+  listOfflineDevices(): Promise<OfflineDeviceListResponse> {
+    return this.request("GET", "/api/v1/offline/devices");
+  }
+  /** Registers a device (with the active profile) or renames it and changes its budget. */
+  upsertOfflineDevice(deviceId: string, req: UpsertOfflineDeviceRequest): Promise<OfflineDeviceDto> {
+    return this.request("PUT", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}`, req);
+  }
+  deleteOfflineDevice(deviceId: string): Promise<void> {
+    return this.request("DELETE", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}`);
+  }
+  createOfflineRule(deviceId: string, req: UpsertOfflineRuleRequest): Promise<OfflineDeviceDto> {
+    return this.request("POST", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/rules`, req);
+  }
+  updateOfflineRule(deviceId: string, ruleId: string, req: UpsertOfflineRuleRequest): Promise<OfflineDeviceDto> {
+    return this.request("PUT", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/rules/${ruleId}`, req);
+  }
+  deleteOfflineRule(deviceId: string, ruleId: string): Promise<OfflineDeviceDto> {
+    return this.request("DELETE", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/rules/${ruleId}`);
+  }
+  /** What the device should hold now, in order and cut to its budget. */
+  getOfflinePlan(deviceId: string): Promise<OfflinePlanResponse> {
+    return this.request("GET", `/api/v1/offline/plan?device_id=${encodeURIComponent(deviceId)}`);
+  }
+  reportOfflineFiles(deviceId: string, files: OfflineHeldFileDto[]): Promise<OfflineDeviceDto> {
+    return this.request("POST", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/report`, { files });
   }
   /** A comic's pages, reading direction, how to fetch pages and the saved page. */
   getComicManifest(itemId: string): Promise<ComicManifestResponse> {

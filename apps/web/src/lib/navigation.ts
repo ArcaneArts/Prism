@@ -3,6 +3,7 @@ import {
   BookOpen,
   Clapperboard,
   Compass,
+  Download,
   Film,
   Headphones,
   Home,
@@ -95,6 +96,7 @@ export const MODES: ModeDef[] = [
     accent: PRISM,
     sections: [
       { id: "general", label: "General", icon: SlidersHorizontal },
+      { id: "offline", label: "Offline", icon: Download },
       { id: "watch", label: "Watch", icon: Film },
       { id: "listen", label: "Listen", icon: Headphones },
       { id: "read", label: "Read", icon: BookOpen },

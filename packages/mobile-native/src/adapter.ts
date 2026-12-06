@@ -47,6 +47,9 @@ export function createMobilePlatformAdapter(plugin: PrismNativePlugin): Platform
       const { path } = await plugin.downloadOfflineDecrypted({ presignedUrl, decryption });
       return path;
     },
+    async removeOfflineCopy(sourceObjectId) {
+      await plugin.removeOfflineCopy({ sourceObjectId });
+    },
     async updateNowPlaying(title, artist, playing, extras) {
       await plugin.updateNowPlaying({
         title,

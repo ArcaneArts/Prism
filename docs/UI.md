@@ -16,10 +16,10 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
   other profiles; hidden when there are none), Settings, Manage profiles (main profile only) and
   Sign out.
-- Settings: General (account and profiles), one page each for Watch, Listen and Read (empty
-  until they have options), and Import (Pending above Upload; main profile only, so a kids or
-  parental profile never sees it). Content comes in through sources and libraries; there's no
-  separate Import mode.
+- Settings: General (account and profiles), Offline (per-device auto-sync rules, space budget and
+  planned files), one page each for Watch, Listen and Read (empty until they have options), and
+  Import (Pending above Upload; main profile only, so a kids or parental profile never sees it).
+  Content comes in through sources and libraries; there's no separate Import mode.
 - Admin: Server (settings), Libraries and Users. Libraries is a grid of wide cards, one per
   library: its picture over a blur of itself in the library's color, its size, item count and
   pending count, what it holds by kind, and its storage with each location's size. A card opens
@@ -120,7 +120,8 @@ features import from there, not from the files inside.
 | `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog` and `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
-| `features/settings/` | `SettingsTab` (General, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
+| `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` |
+| `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
@@ -197,6 +198,17 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - The next two views and the previous one load ahead. The bar's badge says where pages come
   from: Worker Stream, Direct S3 or Direct Encrypted S3 (ranged zip), or Worker Pages for CBR
   and CB7.
+
+### Offline rules
+
+- Settings → Offline lists the account's registered offline devices (or just the active
+  sub-profile's devices). Each device has a space budget (optional GB cap) and ordered rules:
+  next episodes of shows in progress (or one show), audiobooks in progress, latest podcast
+  episodes, a playlist, or a bookshelf.
+- The page shows synced files and bytes alongside the worker's evaluated plan
+  (`GET /api/v1/offline/plan`) and any items skipped for budget or profile limits. On desktop and
+  mobile apps, `Sync now` reconciles the local decrypted vault with the plan and reports held
+  files back; browsers edit rules without storing files locally.
 
 ### Import activity, collections, people and the dashboard
 

@@ -38,8 +38,16 @@ async fn get_desktop_status(
 }
 
 async fn desktop_status(app: &AppHandle, state: &DesktopAppState) -> DesktopDaemonStatus {
-    let worker_url = state.worker_url.read().map(|s| s.clone()).unwrap_or_default();
-    let loopback_url = state.loopback_url.read().map(|s| s.clone()).unwrap_or_default();
+    let worker_url = state
+        .worker_url
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let loopback_url = state
+        .loopback_url
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default();
     let daemon_guard = state.worker_daemon.lock().await;
     let (worker_running, jobs_paused, jobs) = match daemon_guard.as_ref() {
         Some(d) => (true, d.is_jobs_paused(), d.job_summary().await),
@@ -59,13 +67,17 @@ async fn desktop_status(app: &AppHandle, state: &DesktopAppState) -> DesktopDaem
 #[tauri::command]
 async fn rescan_all_sources(state: State<'_, DesktopAppState>) -> Result<usize, String> {
     let guard = state.worker_daemon.lock().await;
-    let Some(d) = guard.as_ref() else { return Err("the worker is not running".into()) };
+    let Some(d) = guard.as_ref() else {
+        return Err("the worker is not running".into());
+    };
     d.rescan_all_sources().await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn restart_worker(state: State<'_, DesktopAppState>) -> Result<String, String> {
-    restart_worker_daemon(&state).await.map_err(|e| e.to_string())
+    restart_worker_daemon(&state)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -100,7 +112,10 @@ fn open_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(opener).arg(path).spawn().map(|_| ())
+    std::process::Command::new(opener)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
 }
 
 #[tauri::command]
@@ -134,6 +149,21 @@ async fn download_offline_decrypted(
         .await
         .map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn remove_offline_copy(
+    state: State<'_, DesktopAppState>,
+    source_object_id: uuid::Uuid,
+) -> Result<(), String> {
+    let guard = state.loopback.lock().await;
+    let Some(server) = guard.as_ref() else {
+        return Err("loopback decryptor server is not running".into());
+    };
+    server
+        .remove_offline_copy(source_object_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -195,7 +225,9 @@ struct TrayItems {
 }
 
 fn jobs_line(status: &DesktopDaemonStatus) -> String {
-    let Some(j) = &status.jobs else { return "Jobs: unavailable".into() };
+    let Some(j) = &status.jobs else {
+        return "Jobs: unavailable".into();
+    };
     let mut parts = Vec::new();
     if j.running > 0 {
         parts.push(format!("{} running", j.running));
@@ -209,17 +241,30 @@ fn jobs_line(status: &DesktopDaemonStatus) -> String {
     if j.failed_last_hour > 0 {
         parts.push(format!("{} failed (last hour)", j.failed_last_hour));
     }
-    let body = if parts.is_empty() { "idle".to_string() } else { parts.join(" · ") };
-    if status.jobs_paused { format!("Jobs (paused): {body}") } else { format!("Jobs: {body}") }
+    let body = if parts.is_empty() {
+        "idle".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    if status.jobs_paused {
+        format!("Jobs (paused): {body}")
+    } else {
+        format!("Jobs: {body}")
+    }
 }
 
 /// Updates the tray's status lines and check marks from the worker.
 async fn refresh_tray(app: &AppHandle) {
-    let Some(items) = app.try_state::<TrayItems>() else { return };
+    let Some(items) = app.try_state::<TrayItems>() else {
+        return;
+    };
     let state = app.state::<DesktopAppState>();
     let status = desktop_status(app, &state).await;
     let worker_line = if status.worker_running {
-        format!("Worker running · {}", status.worker_url.trim_start_matches("http://"))
+        format!(
+            "Worker running · {}",
+            status.worker_url.trim_start_matches("http://")
+        )
     } else {
         "Worker stopped".to_string()
     };
@@ -234,7 +279,11 @@ async fn refresh_tray(app: &AppHandle) {
 fn set_dock_visible(app: &AppHandle, visible: bool) {
     #[cfg(target_os = "macos")]
     {
-        let policy = if visible { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory };
+        let policy = if visible {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
         let _ = app.set_activation_policy(policy);
     }
     #[cfg(not(target_os = "macos"))]
@@ -254,13 +303,17 @@ fn show_main_window(app: &AppHandle) {
 fn show_tab(app: &AppHandle, tab: &str) {
     show_main_window(app);
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('prism:navigate', {{ detail: {tab:?} }}))"));
+        let _ = w.eval(format!(
+            "window.dispatchEvent(new CustomEvent('prism:navigate', {{ detail: {tab:?} }}))"
+        ));
     }
 }
 
 /// Stops the worker (and its embedded PostgreSQL) and the loopback decryptor.
 fn shutdown_services(app: &AppHandle) {
-    let Some(state) = app.try_state::<DesktopAppState>() else { return };
+    let Some(state) = app.try_state::<DesktopAppState>() else {
+        return;
+    };
     let daemon_arc = state.worker_daemon.clone();
     let loopback_arc = state.loopback.clone();
     tauri::async_runtime::block_on(async {
@@ -280,11 +333,31 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Prism", true, None::<&str>)?;
     let admin = MenuItem::with_id(app, "admin", "Worker Admin…", true, None::<&str>)?;
     let pending = MenuItem::with_id(app, "pending", "Pending Files…", true, None::<&str>)?;
-    let pause = CheckMenuItem::with_id(app, "toggle_jobs", "Pause Background Jobs", true, false, None::<&str>)?;
+    let pause = CheckMenuItem::with_id(
+        app,
+        "toggle_jobs",
+        "Pause Background Jobs",
+        true,
+        false,
+        None::<&str>,
+    )?;
     let rescan = MenuItem::with_id(app, "rescan", "Rescan All Sources", true, None::<&str>)?;
     let restart = MenuItem::with_id(app, "restart", "Restart Worker", true, None::<&str>)?;
-    let data = MenuItem::with_id(app, "open_data", "Open Worker Data Folder", true, None::<&str>)?;
-    let autostart = CheckMenuItem::with_id(app, "autostart", "Start at Login", true, false, None::<&str>)?;
+    let data = MenuItem::with_id(
+        app,
+        "open_data",
+        "Open Worker Data Folder",
+        true,
+        None::<&str>,
+    )?;
+    let autostart = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "Start at Login",
+        true,
+        false,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Prism", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -358,7 +431,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 "autostart" => {
                     let mgr = app.autolaunch();
-                    let _ = if mgr.is_enabled().unwrap_or(false) { mgr.disable() } else { mgr.enable() };
+                    let _ = if mgr.is_enabled().unwrap_or(false) {
+                        mgr.disable()
+                    } else {
+                        mgr.enable()
+                    };
                     tauri::async_runtime::spawn(async move { refresh_tray(&app).await });
                 }
                 "quit" => app.exit(0),
@@ -366,7 +443,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } = event {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
                 show_main_window(tray.app_handle());
             }
         });
@@ -374,7 +455,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
-    app.manage(TrayItems { status, jobs, pause, autostart });
+    app.manage(TrayItems {
+        status,
+        jobs,
+        pause,
+        autostart,
+    });
     Ok(())
 }
 
@@ -384,7 +470,7 @@ fn exit_on_termination_signals(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         #[cfg(unix)]
         {
-            use tokio::signal::unix::{signal, SignalKind};
+            use tokio::signal::unix::{SignalKind, signal};
             let mut term = signal(SignalKind::terminate()).ok();
             let mut hup = signal(SignalKind::hangup()).ok();
             tokio::select! {
@@ -405,14 +491,16 @@ fn exit_on_termination_signals(app: AppHandle) {
 pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "prism_desktop=info,prism_desktop_lib=info,prism_worker_lib=info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                "prism_desktop=info,prism_desktop_lib=info,prism_worker_lib=info".into()
+            }),
         )
         .try_init();
 
     // `--tray` (login item) or PRISM_DESKTOP_TRAY=1: start in the tray without opening the window.
     let start_in_tray = std::env::args().any(|a| a == "--tray")
-        || std::env::var("PRISM_DESKTOP_TRAY").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        || std::env::var("PRISM_DESKTOP_TRAY")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let data_dir = std::env::var("PRISM_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| default_desktop_data_dir());
@@ -493,6 +581,7 @@ pub fn run() {
             get_desktop_status,
             register_encrypted_stream,
             download_offline_decrypted,
+            remove_offline_copy,
             pick_local_folder,
             toggle_autostart,
             toggle_jobs_paused,

@@ -3,6 +3,7 @@ import type { S3DecryptionParamsDto } from "@prism/api-client";
 export * from "./audioQueue";
 export * from "./comicArchive";
 export * from "./loudness";
+export * from "./offlineSync";
 export * from "./prismcrypt";
 export * from "./readerTransport";
 export * from "./watchParty";
@@ -32,6 +33,8 @@ export interface PlatformAdapter {
     presignedUrl: string,
     params: S3DecryptionParamsDto
   ): Promise<string>;
+  /** Deletes one decrypted file from the offline vault (by source object). */
+  removeOfflineCopy?(sourceObjectId: string): Promise<void>;
   pickLocalFolder?(): Promise<string | null>;
   updateNowPlaying?(
     title: string,

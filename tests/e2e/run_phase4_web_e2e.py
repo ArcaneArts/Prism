@@ -12,6 +12,9 @@ function; `PRISM_P4_ONLY=metrics,comics` runs a subset while iterating.
     count; the reader turns pages, shows spreads (double pages alone) and right-to-left manga;
     progress follows the reader into a second browser context; a CBZ uploaded through Import
     All to encrypted S3 reads straight from MinIO with 0 worker media requests.
+  * offline: Settings -> Offline registers a device, adds a bookshelf rule, evaluates the plan,
+    applies a storage budget (showing skipped files), and runs Sync now through the platform vault
+    adapter to download and report encrypted S3 files.
 """
 
 import importlib.util
@@ -380,9 +383,129 @@ def section_comics(ctx):
     print(f"[ok] Encrypted S3 CBZ (Import All) read from MinIO by range ({len(ranged)} ranged GETs, 0 worker media requests)")
 
 
+def ensure_encrypted_comic(ctx):
+    """Ensures the encrypted S3 comic exists even when running PRISM_P4_ONLY=offline."""
+    api, page = ctx["api"], ctx["admin_page"]
+    vault = "Vault Rangers #9: Cipher Night"
+    found = book_by_title(api, vault)
+    if found:
+        return found
+    upload = ctx["comic_upload"]
+    go(page, "settings", "import")
+    page.get_by_test_id("import-file-input").set_input_files([str(upload)])
+    page.get_by_test_id(f"import-resolve-{upload.name}").wait_for(timeout=10_000)
+    page.get_by_test_id(f"import-row-{upload.name}").get_by_label("Upload anyway").check()
+    page.get_by_test_id("start-import-upload-btn").click()
+    page.get_by_test_id(f"import-done-{upload.name}").wait_for(timeout=30_000)
+    return wait_until(lambda: book_by_title(api, vault), 60, "encrypted comic to be catalogued")
+
+
+def section_offline(ctx):
+    api, page = ctx["api"], ctx["admin_page"]
+    rangers = "Starfall Rangers #1: First Light"
+    wait_until(lambda: book_by_title(api, rangers), 60, "local comic scanned")
+    local_book = book_by_title(api, rangers)
+    vault_book = ensure_encrypted_comic(ctx)
+
+    shelf = api("POST", "/api/v1/bookshelves", {"name": "Commute Reads"})
+    api("POST", f"/api/v1/bookshelves/{shelf['id']}/items", {"item_id": vault_book["id"]})
+    api("POST", f"/api/v1/bookshelves/{shelf['id']}/items", {"item_id": local_book["id"]})
+
+    # Browser rules management: register device, add bookshelf rule, check planned files + budget skip.
+    go(page, "settings", "offline")
+    page.get_by_test_id("offline-empty").wait_for(timeout=10_000)
+    page.get_by_test_id("offline-register-this").click()
+    page.get_by_test_id("offline-device-card").wait_for(timeout=10_000)
+    assert "0 files synced" in page.get_by_test_id("offline-space-summary").inner_text()
+
+    page.get_by_test_id("offline-add-rule").click()
+    page.get_by_test_id("offline-rule-dialog").wait_for()
+    page.get_by_test_id("offline-rule-kind").select_option("bookshelf")
+    page.get_by_test_id("offline-rule-target").select_option(shelf["id"])
+    page.get_by_test_id("offline-rule-count").fill("5")
+    page.get_by_test_id("offline-rule-save").click()
+    page.get_by_test_id("offline-rule-dialog").wait_for(state="detached")
+
+    page.get_by_test_id("offline-plan-list").wait_for(timeout=10_000)
+    plan_text = page.get_by_test_id("offline-plan-list").inner_text()
+    assert vault_book["title"] in plan_text and "Encrypted S3" in plan_text, plan_text
+    assert local_book["title"] in plan_text, plan_text
+    assert "2 files planned" in page.get_by_test_id("offline-space-summary").inner_text()
+    shot(ctx, page, "offline-rules")
+
+    # Apply a tiny budget (0.000001 GB ~ 1 KB) so both comics exceed the limit and move to Skipped.
+    page.get_by_test_id("offline-edit-device").click()
+    page.get_by_test_id("offline-device-budget").fill("0.000001")
+    page.get_by_test_id("offline-device-save").click()
+    page.get_by_test_id("offline-device-dialog").wait_for(state="detached")
+    page.get_by_test_id("offline-plan-skipped").wait_for(timeout=10_000)
+    assert "Over space limit" in page.get_by_test_id("offline-plan-skipped").inner_text()
+    shot(ctx, page, "offline-budget-skipped")
+
+    # Clear the budget again.
+    page.get_by_test_id("offline-edit-device").click()
+    page.get_by_test_id("offline-device-budget").fill("")
+    page.get_by_test_id("offline-device-save").click()
+    page.get_by_test_id("offline-device-dialog").wait_for(state="detached")
+    page.get_by_test_id("offline-plan-list").wait_for(timeout=10_000)
+    print("[ok] Offline UI: registered device, added bookshelf rule, verified planned files and budget skip")
+
+    # Desktop/mobile vault sync flow in a second context with a platform vault adapter.
+    enc_shelf = api("POST", "/api/v1/bookshelves", {"name": "Encrypted Only"})
+    api("POST", f"/api/v1/bookshelves/{enc_shelf['id']}/items", {"item_id": vault_book["id"]})
+    dctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
+    dctx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+        "localStorage.setItem('prism_offline_device_id', 'desktop-e2e-vault');"
+        "window.__VAULT_CALLS__ = [];"
+        "window.__PRISM_PLATFORM__ = {"
+        "  runtime: 'desktop',"
+        "  getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},"
+        "  downloadOfflineDecrypted: async (url, dec) => { window.__VAULT_CALLS__.push(['dl', dec.source_object_id, url]); return '/vault/' + dec.source_object_id; },"
+        "  removeOfflineCopy: async (id) => { window.__VAULT_CALLS__.push(['rm', id]); }"
+        "};"
+    )
+    dpage = dctx.new_page()
+    dpage.goto(ctx["base"], wait_until="networkidle")
+    dpage.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    go(dpage, "settings", "offline")
+    dpage.get_by_test_id("offline-register-this").click()
+    dpage.wait_for_function(
+        "() => document.querySelector('[data-testid=\"offline-device-title\"]')?.textContent?.includes('This')"
+    )
+    dpage.get_by_test_id("offline-add-rule").click()
+    dpage.get_by_test_id("offline-rule-kind").select_option("bookshelf")
+    dpage.get_by_test_id("offline-rule-target").select_option(enc_shelf["id"])
+    dpage.get_by_test_id("offline-rule-save").click()
+    dpage.get_by_test_id("offline-rule-dialog").wait_for(state="detached")
+    dpage.get_by_test_id("offline-plan-list").wait_for(timeout=10_000)
+
+    dpage.get_by_test_id("offline-sync-now").click()
+    dpage.wait_for_function(
+        "() => document.querySelector('[data-testid=\"offline-space-summary\"]')?.textContent?.includes('1 file synced')",
+        timeout=15_000,
+    )
+    vault_calls = dpage.evaluate("() => window.__VAULT_CALLS__")
+    assert len(vault_calls) == 1 and vault_calls[0][0] == "dl", vault_calls
+
+    # Pause the rule and sync again -> vault removes the file and reports 0 synced.
+    dpage.locator('[data-testid^="offline-rule-toggle-"]').first.click()
+    dpage.wait_for_function("() => !document.querySelector('[data-testid=\"offline-plan-list\"]')", timeout=10_000)
+    dpage.get_by_test_id("offline-sync-now").click()
+    dpage.wait_for_function(
+        "() => document.querySelector('[data-testid=\"offline-space-summary\"]')?.textContent?.includes('0 files synced')",
+        timeout=15_000,
+    )
+    vault_calls = dpage.evaluate("() => window.__VAULT_CALLS__")
+    assert len(vault_calls) == 2 and vault_calls[1][0] == "rm", vault_calls
+    dctx.close()
+    print("[ok] Offline vault sync: Sync now downloaded encrypted S3 book via playback session and removed it when paused")
+
+
 SECTIONS = [
     ("metrics", section_metrics),
     ("comics", section_comics),
+    ("offline", section_offline),
 ]
 
 

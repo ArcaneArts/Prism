@@ -75,9 +75,16 @@
 - Fixtures: `tests/fixtures/generate_comic_fixtures.py`.
 
 ### Cycle 5: Offline auto-sync rules
-- Rules per device: next episodes, audiobooks in progress, a playlist, latest podcast episodes, a bookshelf; each with a count, an order and an on/off switch, and a storage budget for the device.
-- `GET /api/v1/offline/plan?device_id=` returns what the device should hold, in priority order, cut to the budget and filtered by the active profile's limits.
-- `@prism/player` `reconcile()` diffs the plan with the device's vault (removals first, then downloads), against a vault adapter; the desktop vault is the first adapter.
+**Delivered:**
+- `prism-db::repos::offline` + `prism-worker-lib::offline`: per-user, per-profile and per-device offline devices (`GET / PUT / DELETE /api/v1/offline/devices/...`), rules (`POST / PUT / DELETE .../rules/...`), held-file reports (`POST .../report`) and plan evaluation (`GET /api/v1/offline/plan?device_id=`).
+- Rule kinds: `next_episodes` (shows in progress or one show), `audiobook_in_progress` (all parts kept together), `playlist` (manual and smart), `podcast_latest` and `bookshelf`, evaluated in rule order, deduplicated, cut to `budget_bytes` (smaller items past an oversized one still fit) and filtered by both the device profile's and the asking session's content limits. `keys_policy` is `playback_session_per_file` (the plan carries no keys).
+- `@prism/player` (`offlineSync.ts`): `diffPlan`, `reconcile`, `syncDevice` and `platformVault` (removals first, then downloads in plan order; per-file playback session fetches the key for encrypted S3 files). Wired to the desktop app's decrypted cache (`download_offline_decrypted` + `remove_offline_copy` in `apps/desktop/src-tauri`) and the mobile `OfflineVault` plugin (`packages/mobile-native`). Plain browsers manage rules without storing an offline vault.
+- UI (`features/offline/`, Settings → Offline): device registration, storage budget with progress bar, rule creation/edit/pause/delete, planned and skipped files, and `Sync now` when a platform vault is present.
+
+**Verification:**
+- `crates/prism-worker-lib/tests/offline_test.rs` + unit tests in `offline.rs`: all five rule kinds, rule order, multi-part audiobooks, storage budget skips, kids-profile restrictions from both device and session, sub-profile isolation, validation and held-file reports.
+- `packages/player/src/offlineSync.test.ts` and `packages/mobile-native/src/adapter.test.ts`: `diffPlan`, `reconcile` (order, partial failure, abort), `syncDevice` and `platformVault`.
+- `run_phase4_web_e2e.py` `offline`: device registration, bookshelf rule, planned files, budget skip, and `Sync now` downloading + removing an encrypted S3 book through the platform vault adapter.
 
 ### Cycle 6: Casting
 - AirPlay through `webkitShowPlaybackTargetPicker` (Safari and the Tauri WebView with `allowsAirPlayForMediaPlayback`).
@@ -118,7 +125,7 @@
 - [x] **Cycle 2:** `prism-cli` backup / restore / keys / inspect / offline scan / API commands; MinIO round trip.
 - [x] **Cycle 3:** `/metrics` with admin toggle, scrape token and sample config.
 - [x] **Cycle 4:** CBZ / CBR / CB7 scanning and reader; CBZ direct from encrypted S3.
-- [ ] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
+- [x] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
 - [ ] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
 - [ ] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
 - [ ] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.

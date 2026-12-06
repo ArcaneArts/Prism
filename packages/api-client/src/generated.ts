@@ -1117,6 +1117,11 @@ export interface components {
         };
         OfflinePlanFileDto: {
             content_type?: string | null;
+            /**
+             * @description On encrypted S3: the device gets this file's key from a playback session when it
+             *     downloads it, and decrypts into its own vault.
+             */
+            encrypted: boolean;
             /** Format: uuid */
             item_id: string;
             item_kind: components["schemas"]["ItemKind"];
@@ -1138,6 +1143,8 @@ export interface components {
             files: components["schemas"]["OfflinePlanFileDto"][];
             /** Format: date-time */
             generated_at: string;
+            /** @description How keys reach the device. Always `playback_session_per_file`: the plan carries no keys. */
+            keys_policy: string;
             skipped: components["schemas"]["OfflinePlanSkipDto"][];
             /** Format: int64 */
             total_bytes: number;

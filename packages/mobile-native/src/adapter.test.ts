@@ -22,6 +22,9 @@ function recordingPlugin(): { plugin: PrismNativePlugin; calls: Call[]; secrets:
       record("downloadOfflineDecrypted", args);
       return { path: "/vault/abc.bin", sizeBytes: 10 };
     },
+    async removeOfflineCopy(args: unknown) {
+      record("removeOfflineCopy", args);
+    },
     async secureGet({ key }: { key: string }) {
       record("secureGet", key);
       return { value: secrets.get(key) ?? null };
@@ -125,6 +128,16 @@ describe("createMobilePlatformAdapter", () => {
       "secureClear",
     ]);
     expect(secrets.size).toBe(0);
+  });
+
+  it("removes a single decrypted offline copy by source object id", async () => {
+    const { plugin, calls } = recordingPlugin();
+    const adapter = createMobilePlatformAdapter(plugin);
+    await adapter.removeOfflineCopy!("00000000-0000-0000-0000-000000000001");
+    expect(calls.at(-1)).toEqual({
+      method: "removeOfflineCopy",
+      args: { sourceObjectId: "00000000-0000-0000-0000-000000000001" },
+    });
   });
 });
 

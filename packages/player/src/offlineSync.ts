@@ -1,0 +1,185 @@
+import type { OfflinePlanFileDto, OfflinePlanResponse, S3DecryptionParamsDto } from "@prism/api-client";
+
+/**
+ * Offline auto-sync: makes a device's vault match the worker's plan.
+ *
+ * The worker evaluates the device's rules (`GET /api/v1/offline/plan`) and returns the files it
+ * should hold, in priority order and within its budget. This module only diffs and applies:
+ * removals first (to free space), then downloads in plan order. A failed download is recorded
+ * and the rest carry on. Any vault fits the adapter: the mobile `OfflineVault` plugin, the
+ * desktop app's decrypted cache, or a fake in tests.
+ */
+
+export type PlannedFile = Pick<OfflinePlanFileDto, "media_file_id" | "item_id" | "size_bytes" | "title" | "encrypted">;
+
+export interface VaultEntry {
+  mediaFileId: string;
+  bytes: number;
+}
+
+export interface OfflineVaultAdapter {
+  list(): Promise<VaultEntry[]>;
+  download(file: PlannedFile): Promise<VaultEntry>;
+  remove(mediaFileId: string): Promise<void>;
+}
+
+export interface SyncDiff {
+  download: PlannedFile[];
+  remove: VaultEntry[];
+  keep: VaultEntry[];
+}
+
+/** What to fetch (plan order, each file once), what to drop, and what already matches. */
+export function diffPlan(plan: readonly PlannedFile[], held: readonly VaultEntry[]): SyncDiff {
+  const wanted = new Set(plan.map((f) => f.media_file_id));
+  const heldIds = new Set(held.map((h) => h.mediaFileId));
+  const seen = new Set<string>();
+  const download: PlannedFile[] = [];
+  for (const f of plan) {
+    if (heldIds.has(f.media_file_id) || seen.has(f.media_file_id)) continue;
+    seen.add(f.media_file_id);
+    download.push(f);
+  }
+  return {
+    download,
+    remove: held.filter((h) => !wanted.has(h.mediaFileId)),
+    keep: held.filter((h) => wanted.has(h.mediaFileId)),
+  };
+}
+
+export interface SyncProgress {
+  phase: "removing" | "downloading" | "done";
+  file?: PlannedFile;
+  index: number;
+  total: number;
+}
+
+export interface SyncResult {
+  downloaded: VaultEntry[];
+  removed: string[];
+  failed: { file: PlannedFile; error: string }[];
+  /** What the vault holds afterwards, to report back to the worker. */
+  held: VaultEntry[];
+  cancelled: boolean;
+}
+
+export async function reconcile(
+  plan: readonly PlannedFile[],
+  vault: OfflineVaultAdapter,
+  opts: { signal?: AbortSignal; onProgress?: (p: SyncProgress) => void } = {},
+): Promise<SyncResult> {
+  const held = await vault.list();
+  const diff = diffPlan(plan, held);
+  const result: SyncResult = { downloaded: [], removed: [], failed: [], held: [], cancelled: false };
+  const holding = new Map(held.map((h) => [h.mediaFileId, h]));
+
+  for (const [i, entry] of diff.remove.entries()) {
+    if (opts.signal?.aborted) {
+      result.cancelled = true;
+      break;
+    }
+    opts.onProgress?.({ phase: "removing", index: i, total: diff.remove.length });
+    await vault.remove(entry.mediaFileId);
+    holding.delete(entry.mediaFileId);
+    result.removed.push(entry.mediaFileId);
+  }
+
+  for (const [i, file] of diff.download.entries()) {
+    if (result.cancelled || opts.signal?.aborted) {
+      result.cancelled = true;
+      break;
+    }
+    opts.onProgress?.({ phase: "downloading", file, index: i, total: diff.download.length });
+    try {
+      const entry = await vault.download(file);
+      holding.set(entry.mediaFileId, entry);
+      result.downloaded.push(entry);
+    } catch (e) {
+      result.failed.push({ file, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  opts.onProgress?.({ phase: "done", index: 0, total: 0 });
+  result.held = [...holding.values()];
+  return result;
+}
+
+/** The parts of the API client a sync needs. */
+export interface OfflineSyncClient {
+  getOfflinePlan(deviceId: string): Promise<OfflinePlanResponse>;
+  reportOfflineFiles(deviceId: string, files: { media_file_id: string; size_bytes: number }[]): Promise<unknown>;
+}
+
+/** Fetches the plan, reconciles the vault with it and reports what the vault holds. */
+export async function syncDevice(
+  client: OfflineSyncClient,
+  deviceId: string,
+  vault: OfflineVaultAdapter,
+  opts: { signal?: AbortSignal; onProgress?: (p: SyncProgress) => void } = {},
+): Promise<SyncResult> {
+  const plan = await client.getOfflinePlan(deviceId);
+  const result = await reconcile(plan.files, vault, opts);
+  await client.reportOfflineFiles(
+    deviceId,
+    result.held.map((h) => ({ media_file_id: h.mediaFileId, size_bytes: h.bytes })),
+  );
+  return result;
+}
+
+/** A small key-value store for the vault's manifest (localStorage in apps). */
+export interface ManifestStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+interface ManifestEntry {
+  mediaFileId: string;
+  sourceObjectId: string;
+  bytes: number;
+}
+
+/**
+ * A vault over a platform's decrypted offline cache (desktop app, iOS, Android), which stores
+ * files by source object. A manifest maps the plan's media files to cache entries. Downloads go
+ * through a playback session for that one file: an encrypted S3 file comes with its key and is
+ * decrypted into the cache. Any other delivery fails with a real error for that file, since the
+ * native caches only take encrypted S3 objects today.
+ */
+export function platformVault(opts: {
+  manifestKey: string;
+  store: ManifestStore;
+  openSession(mediaFile: PlannedFile): Promise<{ delivery: string; stream_url: string; decryption?: S3DecryptionParamsDto | null }>;
+  downloadDecrypted(presignedUrl: string, decryption: S3DecryptionParamsDto): Promise<string>;
+  removeCopy(sourceObjectId: string): Promise<void>;
+}): OfflineVaultAdapter {
+  const read = (): ManifestEntry[] => {
+    try {
+      const v = JSON.parse(opts.store.getItem(opts.manifestKey) ?? "[]") as unknown;
+      return Array.isArray(v) ? (v as ManifestEntry[]) : [];
+    } catch {
+      return [];
+    }
+  };
+  const write = (entries: ManifestEntry[]) => opts.store.setItem(opts.manifestKey, JSON.stringify(entries));
+  return {
+    async list() {
+      return read().map((e) => ({ mediaFileId: e.mediaFileId, bytes: e.bytes }));
+    },
+    async download(file) {
+      const session = await opts.openSession(file);
+      if (session.delivery !== "s3_direct" || !session.decryption) {
+        throw new Error(`"${file.title}" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files`);
+      }
+      await opts.downloadDecrypted(session.stream_url, session.decryption);
+      const entry = { mediaFileId: file.media_file_id, sourceObjectId: session.decryption.source_object_id, bytes: file.size_bytes };
+      write([...read().filter((e) => e.mediaFileId !== file.media_file_id), entry]);
+      return { mediaFileId: entry.mediaFileId, bytes: entry.bytes };
+    },
+    async remove(mediaFileId) {
+      const entries = read();
+      const entry = entries.find((e) => e.mediaFileId === mediaFileId);
+      if (entry) await opts.removeCopy(entry.sourceObjectId);
+      write(entries.filter((e) => e.mediaFileId !== mediaFileId));
+    },
+  };
+}

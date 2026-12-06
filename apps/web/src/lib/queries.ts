@@ -53,6 +53,8 @@ export const queryKeys = {
   bookshelf: (id: string | null) => ["bookshelf", id] as const,
   readingGoals: () => ["reading-goals"] as const,
   seriesProgress: () => ["series-progress"] as const,
+  offlineDevices: () => ["offline-devices"] as const,
+  offlinePlan: (deviceId: string | null) => ["offline-plan", deviceId] as const,
 
   playbackPreferences: () => ["playback-preferences"] as const,
   identifySuggestions: (sourceObjectId: string | undefined) =>
@@ -483,6 +485,22 @@ export function useRelaySettings() {
   return useQuery({
     queryKey: queryKeys.admin.relay(),
     queryFn: () => prismClient.getRelaySettings(),
+  });
+}
+
+export function useOfflineDevices() {
+  return useQuery({
+    queryKey: queryKeys.offlineDevices(),
+    queryFn: () => prismClient.listOfflineDevices(),
+  });
+}
+
+/** What a device should hold now (the server evaluates its rules). */
+export function useOfflinePlan(deviceId: string | null) {
+  return useQuery({
+    queryKey: queryKeys.offlinePlan(deviceId),
+    queryFn: () => prismClient.getOfflinePlan(deviceId!),
+    enabled: Boolean(deviceId),
   });
 }
 

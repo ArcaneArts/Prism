@@ -261,10 +261,17 @@ async fn render(state: &WorkerState) -> Result<String, String> {
         if st == "queued" {
             queued.inc_by(n);
         }
-        jobs.get_or_create(&JobStateLabels { job_type, state: st })
-            .set(n);
+        jobs.get_or_create(&JobStateLabels {
+            job_type,
+            state: st,
+        })
+        .set(n);
     }
-    reg.register("jobs", "Background jobs queued, running or failed, by type", jobs);
+    reg.register(
+        "jobs",
+        "Background jobs queued, running or failed, by type",
+        jobs,
+    );
     reg.register("job_queue_depth", "Jobs waiting to run", queued);
 
     let transcodes = Gauge::<i64>::default();
@@ -273,14 +280,26 @@ async fn render(state: &WorkerState) -> Result<String, String> {
 
     let rooms = Gauge::<i64>::default();
     rooms.set(state.watch_parties.loaded_rooms().await.len() as i64);
-    reg.register("watch_party_rooms", "Watch Together rooms open on this worker", rooms);
+    reg.register(
+        "watch_party_rooms",
+        "Watch Together rooms open on this worker",
+        rooms,
+    );
 
     let pool_size = Gauge::<i64>::default();
     pool_size.set(pool.size() as i64);
     let pool_idle = Gauge::<i64>::default();
     pool_idle.set(pool.num_idle() as i64);
-    reg.register("db_pool_connections", "Open database connections", pool_size);
-    reg.register("db_pool_idle_connections", "Idle database connections", pool_idle);
+    reg.register(
+        "db_pool_connections",
+        "Open database connections",
+        pool_size,
+    );
+    reg.register(
+        "db_pool_idle_connections",
+        "Idle database connections",
+        pool_idle,
+    );
 
     let bytes = Family::<LibraryLabels, Gauge>::default();
     let files = Family::<LibraryLabels, Gauge>::default();
@@ -320,7 +339,9 @@ async fn library_storage(state: &WorkerState) -> Result<Vec<StorageRow>, String>
             let (bytes, files) = sources
                 .iter()
                 .filter(|s| s.library_id == l.id)
-                .fold((0i64, 0i64), |(b, f), s| (b + s.total_bytes, f + s.file_count));
+                .fold((0i64, 0i64), |(b, f), s| {
+                    (b + s.total_bytes, f + s.file_count)
+                });
             (l.name.clone(), l.id.to_string(), bytes, files)
         })
         .collect();

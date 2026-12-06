@@ -3,24 +3,24 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use prism_crypto::{
-    decrypt_all, decrypt_chunk, map_plaintext_range_to_ciphertext, PrismCryptFileKey,
-    PRISM_CRYPT_TAG_LEN,
+    PRISM_CRYPT_TAG_LEN, PrismCryptFileKey, decrypt_all, decrypt_chunk,
+    map_plaintext_range_to_ciphertext,
 };
 use prism_protocol::S3DecryptionParamsDto;
 use rand::RngCore;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
-use tokio::sync::{watch, RwLock};
+use tokio::sync::{RwLock, watch};
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Debug, Clone)]
@@ -142,6 +142,15 @@ impl LoopbackDecryptorServer {
         Ok(target)
     }
 
+    /// Deletes one decrypted file from the offline cache. Missing is fine.
+    pub async fn remove_offline_copy(&self, source_object_id: uuid::Uuid) -> std::io::Result<()> {
+        match tokio::fs::remove_file(cache_path_for(&self.state.cache_dir, source_object_id)).await
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     pub async fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
         let _ = self.task.await;
@@ -183,12 +192,26 @@ async fn serve_decrypted_stream(
     if cached_path.exists()
         && let Ok(bytes) = read_file_slice(&cached_path, start, end).await
     {
-        return build_range_response(bytes, start, end, total_size, is_partial, &entry.content_type);
+        return build_range_response(
+            bytes,
+            start,
+            end,
+            total_size,
+            is_partial,
+            &entry.content_type,
+        );
     }
 
     // 2. Otherwise fetch only the aligned ciphertext chunks directly from S3 and decrypt in Rust!
     match fetch_and_decrypt_range(&state.http, &entry, start, end).await {
-        Ok(bytes) => build_range_response(bytes, start, end, total_size, is_partial, &entry.content_type),
+        Ok(bytes) => build_range_response(
+            bytes,
+            start,
+            end,
+            total_size,
+            is_partial,
+            &entry.content_type,
+        ),
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             format!("loopback S3 decrypt failed: {err}"),
@@ -199,7 +222,11 @@ async fn serve_decrypted_stream(
 
 async fn read_file_slice(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
     let mut file = File::open(path).await?;
-    let len = if end >= start { (end - start + 1) as usize } else { 0 };
+    let len = if end >= start {
+        (end - start + 1) as usize
+    } else {
+        0
+    };
     file.seek(std::io::SeekFrom::Start(start)).await?;
     let mut buf = vec![0u8; len];
     file.read_exact(&mut buf).await?;
@@ -262,11 +289,7 @@ async fn fetch_and_decrypt_range(
         let is_final = chunk_idx + 1 == plan.total_chunks;
         let expected_plain_len = if is_final {
             let rem = (dec.plaintext_size_bytes % dec.chunk_size_bytes as u64) as usize;
-            if rem == 0 {
-                chunk_size
-            } else {
-                rem
-            }
+            if rem == 0 { chunk_size } else { rem }
         } else {
             chunk_size
         };

@@ -13,6 +13,7 @@ pub mod ingest;
 pub mod job_gate;
 pub mod markers;
 pub mod metrics;
+pub mod offline;
 pub mod online_match;
 pub mod reidentify;
 pub mod relay_client;
@@ -504,10 +505,25 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route(metrics::METRICS_PATH, get(metrics::scrape))
         .route("/api/v1/items/{item_id}/comic", get(comics::manifest))
+        .route("/api/v1/comics/{file_id}/pages/{index}", get(comics::page))
+        .route("/api/v1/offline/devices", get(offline::list_devices))
         .route(
-            "/api/v1/comics/{file_id}/pages/{index}",
-            get(comics::page),
+            "/api/v1/offline/devices/{device_id}",
+            put(offline::upsert_device).delete(offline::delete_device),
         )
+        .route(
+            "/api/v1/offline/devices/{device_id}/rules",
+            post(offline::create_rule),
+        )
+        .route(
+            "/api/v1/offline/devices/{device_id}/rules/{rule_id}",
+            put(offline::update_rule).delete(offline::delete_rule),
+        )
+        .route(
+            "/api/v1/offline/devices/{device_id}/report",
+            post(offline::report),
+        )
+        .route("/api/v1/offline/plan", get(offline::plan))
         // Counts every route above by its template; the static-web fallback isn't counted.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

@@ -3,6 +3,7 @@ import { BookOpen, Film, Headphones, Pencil, SunMoon, Users } from "lucide-react
 import type { UserDto } from "@prism/api-client";
 import { Button, EmptyState, List, ListRow, Segmented } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
+import { OfflineSection } from "../offline";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { artUrl } from "../detail/parts";
@@ -128,6 +129,9 @@ export function SettingsTab({
   user: UserDto;
   onPlayItem: (item: { id: string; title: string }) => void;
 }) {
+  if (section === "offline") {
+    return <OfflineSection />;
+  }
   if (section === "import") {
     return (
       <div className="space-y-10" data-testid="settings-import">

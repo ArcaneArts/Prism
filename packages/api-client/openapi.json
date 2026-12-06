@@ -3973,7 +3973,8 @@
           "title",
           "item_kind",
           "size_bytes",
-          "rule_id"
+          "rule_id",
+          "encrypted"
         ],
         "properties": {
           "content_type": {
@@ -3981,6 +3982,10 @@
               "string",
               "null"
             ]
+          },
+          "encrypted": {
+            "type": "boolean",
+            "description": "On encrypted S3: the device gets this file's key from a playback session when it\ndownloads it, and decrypts into its own vault."
           },
           "item_id": {
             "type": "string",
@@ -4021,7 +4026,8 @@
           "total_bytes",
           "files",
           "skipped",
-          "generated_at"
+          "generated_at",
+          "keys_policy"
         ],
         "properties": {
           "budget_bytes": {
@@ -4043,6 +4049,10 @@
           "generated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "keys_policy": {
+            "type": "string",
+            "description": "How keys reach the device. Always `playback_session_per_file`: the plan carries no keys."
           },
           "skipped": {
             "type": "array",
