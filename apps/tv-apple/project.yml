@@ -1,0 +1,33 @@
+name: PrismTV
+options:
+  bundleIdPrefix: art.arcane.prism
+  deploymentTarget:
+    tvOS: "17.0"
+packages:
+  PrismNativeCore:
+    path: ../../packages/mobile-native/ios/PrismNativeCore
+  PrismTVCore:
+    path: PrismTVCore
+targets:
+  PrismTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: PrismTV
+        excludes:
+          - Info.plist
+    info:
+      path: PrismTV/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.arcane.prism.tv
+        SWIFT_VERSION: "5.9"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: NO
+    dependencies:
+      - package: PrismTVCore
+        product: PrismTVCore
+      - package: PrismNativeCore
+        product: PrismNativeCore

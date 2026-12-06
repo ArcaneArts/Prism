@@ -6,7 +6,7 @@ import PackageDescription
 // against the Rust-generated cross-language vectors.
 let package = Package(
     name: "PrismNativeCore",
-    platforms: [.iOS(.v14), .macOS(.v12)],
+    platforms: [.iOS(.v14), .macOS(.v12), .tvOS(.v15)],
     products: [
         .library(name: "PrismNativeCore", targets: ["PrismNativeCore"])
     ],

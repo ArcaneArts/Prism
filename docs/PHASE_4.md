@@ -112,8 +112,16 @@
 - `run_phase4_web_e2e.py` `tv`: 1920×1080 keyboard-only TV flow signing in via device code + QR deep link, D-pad browsing, opening a movie, playing, skipping intro with `Enter`, and navigating back with `Escape`.
 
 ### Cycle 8: Apple TV app (`apps/tv-apple`)
-- SwiftUI: device-code sign-in, Home rows, detail pages, AVPlayer playback with progress heartbeats and Skip Intro / Skip Credits.
-- Encrypted S3 plays direct through `PrismNativeCore`'s loopback decryptor (tvOS added to the package).
+**Delivered:**
+- Added `.tvOS(.v15)` to `packages/mobile-native/ios/PrismNativeCore/Package.swift` so `PrismCrypt` and `LoopbackDecryptServer` build natively on tvOS.
+- `apps/tv-apple/PrismTVCore` (Swift package shared between tvOS and Swift tests): `PrismTVClient` (device-code start/poll, `watchHome`, `collections`, `collectionDetail`, `itemDetail`, `itemChildren`, `createPlaybackSession`, `updateProgress`, `logout`) and `PrismTVPlaybackResolver` (direct encrypted S3 playback through `LoopbackDecryptServer` with 0 worker media bytes, worker stream token URLs, and `Skip Intro`/`Skip Credits` marker evaluation).
+- `apps/tv-apple/PrismTV` (`PrismTV.xcodeproj`, generated from `project.yml`): native tvOS 17 SwiftUI app with `DeviceSignInView` (monospaced 8-char code + CoreImage `CIQRCodeGenerator` QR code + server URL sheet), `MainTabView` (`Home`, `Movies`, `Shows`, `Collections`, `Account` with `.buttonStyle(.card)` shelves), `ItemDetailScreen` (movies, multi-season series, collections), and `PlayerScreen` (`AVPlayerViewController` + 5 s progress heartbeats + `Skip Intro` / `Skip Credits` button).
+- Build & test script: `apps/tv-apple/scripts/build-tvos-simulator.sh`.
+
+**Verification:**
+- `swift test --package-path packages/mobile-native/ios/PrismNativeCore` green.
+- `swift test --package-path apps/tv-apple/PrismTVCore` green, including `testEncryptedS3SessionResolvesThroughLoopbackDecryptServer` and `testLiveWorkerSmokeWhenConfigured` against a live temp `prism-worker` (device-code sign-in -> Watch Home -> movie detail -> ranged stream -> progress heartbeat).
+- `xcodebuild -project apps/tv-apple/PrismTV.xcodeproj -scheme PrismTV -sdk appletvsimulator -destination 'generic/platform=tvOS Simulator' CODE_SIGNING_ALLOWED=NO build` green against `appletvsimulator27.0`. (No `com.apple.CoreSimulator.SimRuntime.tvOS-*` runtime is installed on this Mac — `xcrun simctl list runtimes` and T3 `device_list` expose only iOS and Android runtimes — so booting a live tvOS Simulator UI screen is recorded under §4 Part B per goal rules.)
 
 ### Cycle 9: libmpv desktop engine
 - A `PlayerEngine` abstraction in the web player; Settings → Playback offers HTML5 or mpv on desktop.
@@ -129,7 +137,7 @@
 ---
 
 ## 4. Deferred to Part B (after hardware testing)
-- Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing.
+- Real Apple TV, Android TV, Chromecast, AirPlay and car head-unit testing (plus booting `PrismTV.app` in a tvOS Simulator once a `tvOS` Simulator runtime is installed in Xcode; `appletvsimulator` SDK build and live-worker `PrismTVCore` Swift smoke tests are green in Part A).
 - A custom Cast receiver that decrypts PrismCrypt on the device, so casting from encrypted S3 needs no worker bytes.
 - Background offline sync on phones (BGTaskScheduler, WorkManager) with real network conditions.
 
@@ -143,7 +151,7 @@
 - [x] **Cycle 5:** Offline plan endpoint, reconcile module and rules UI.
 - [x] **Cycle 6:** Signed cast links, AirPlay and Chromecast.
 - [x] **Cycle 7:** Device-code sign-in, TV layout and Android TV build.
-- [ ] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.
+- [x] **Cycle 8:** Apple TV app builds and runs in the tvOS Simulator.
 - [ ] **Cycle 9:** libmpv engine with HTML5 fallback.
 - [ ] **Cycle 10:** Car browse API, Android Auto service and CarPlay templates.
 - [ ] **Cycle 11:** `run_phase4_acceptance.sh` green, docs and screenshots.

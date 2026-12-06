@@ -1,0 +1,365 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		906CFAA79E368C4146063827 /* PrismNativeCore in Frameworks */ = {isa = PBXBuildFile; productRef = ECD9900B8A12C27E0EF2A40E /* PrismNativeCore */; };
+		B26F0EFA12E6F43ED212F450 /* PrismTVApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74254E1FC529BD3119900FF3 /* PrismTVApp.swift */; };
+		B9681C911654514965CB7CDB /* PrismTVCore in Frameworks */ = {isa = PBXBuildFile; productRef = DFA97D6B5E274CDE0D3BA702 /* PrismTVCore */; };
+		C100DC2776CA8815B8FA0994 /* PrismTVStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9133C5B9305A981961EF08C0 /* PrismTVStore.swift */; };
+		CA654819388D113091FA0355 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 053506A04D9C3A021230B1C9 /* HomeView.swift */; };
+		DB8135AAB8D1AEA1CB2A6870 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 754B00D8E80FC4A2A7840035 /* PlayerView.swift */; };
+		DC1759F83FEBDADE4E7B285C /* DeviceSignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74500F45F3B6FAC365D5D413 /* DeviceSignInView.swift */; };
+		E8D7DB7FD1258BB1447FF802 /* DetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35B42B0C8610D07E453E6301 /* DetailView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		053506A04D9C3A021230B1C9 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		0BF8BF14D60DEF186EEF5055 /* PrismNativeCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PrismNativeCore; path = "../../packages/mobile-native/ios/PrismNativeCore"; sourceTree = SOURCE_ROOT; };
+		35B42B0C8610D07E453E6301 /* DetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailView.swift; sourceTree = "<group>"; };
+		74254E1FC529BD3119900FF3 /* PrismTVApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismTVApp.swift; sourceTree = "<group>"; };
+		74500F45F3B6FAC365D5D413 /* DeviceSignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceSignInView.swift; sourceTree = "<group>"; };
+		754B00D8E80FC4A2A7840035 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
+		828BC6C483BB129FB7414F5B /* PrismTVCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = PrismTVCore; path = PrismTVCore; sourceTree = SOURCE_ROOT; };
+		9133C5B9305A981961EF08C0 /* PrismTVStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismTVStore.swift; sourceTree = "<group>"; };
+		A53469EAEBB2F9D5549DDD37 /* PrismTV.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PrismTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		956788C95F520BDA3CFDE324 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B9681C911654514965CB7CDB /* PrismTVCore in Frameworks */,
+				906CFAA79E368C4146063827 /* PrismNativeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1081E4C4EA39B657EC8AFF13 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A53469EAEBB2F9D5549DDD37 /* PrismTV.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		326EB8631300B247701EDB55 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				0BF8BF14D60DEF186EEF5055 /* PrismNativeCore */,
+				828BC6C483BB129FB7414F5B /* PrismTVCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		38F6EE33B391819A90466B6E = {
+			isa = PBXGroup;
+			children = (
+				326EB8631300B247701EDB55 /* Packages */,
+				6EFD6BD5D70745FAE3DBC553 /* PrismTV */,
+				1081E4C4EA39B657EC8AFF13 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		6EFD6BD5D70745FAE3DBC553 /* PrismTV */ = {
+			isa = PBXGroup;
+			children = (
+				35B42B0C8610D07E453E6301 /* DetailView.swift */,
+				74500F45F3B6FAC365D5D413 /* DeviceSignInView.swift */,
+				053506A04D9C3A021230B1C9 /* HomeView.swift */,
+				754B00D8E80FC4A2A7840035 /* PlayerView.swift */,
+				74254E1FC529BD3119900FF3 /* PrismTVApp.swift */,
+				9133C5B9305A981961EF08C0 /* PrismTVStore.swift */,
+			);
+			path = PrismTV;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D111EC39AC6E458371724D10 /* PrismTV */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 41728B5951BB1476121C888D /* Build configuration list for PBXNativeTarget "PrismTV" */;
+			buildPhases = (
+				AFF8E9EDFBBE2973909013C4 /* Sources */,
+				956788C95F520BDA3CFDE324 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PrismTV;
+			packageProductDependencies = (
+				DFA97D6B5E274CDE0D3BA702 /* PrismTVCore */,
+				ECD9900B8A12C27E0EF2A40E /* PrismNativeCore */,
+			);
+			productName = PrismTV;
+			productReference = A53469EAEBB2F9D5549DDD37 /* PrismTV.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		178ABD941876176A8EDAAF0F /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 82995A6C3057948A1B9450C3 /* Build configuration list for PBXProject "PrismTV" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 38F6EE33B391819A90466B6E;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				825DBE277CBBC519C18951FC /* XCLocalSwiftPackageReference "../../packages/mobile-native/ios/PrismNativeCore" */,
+				1B5FA0C12FB2426B11C74A4D /* XCLocalSwiftPackageReference "PrismTVCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 1081E4C4EA39B657EC8AFF13 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D111EC39AC6E458371724D10 /* PrismTV */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AFF8E9EDFBBE2973909013C4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E8D7DB7FD1258BB1447FF802 /* DetailView.swift in Sources */,
+				DC1759F83FEBDADE4E7B285C /* DeviceSignInView.swift in Sources */,
+				CA654819388D113091FA0355 /* HomeView.swift in Sources */,
+				DB8135AAB8D1AEA1CB2A6870 /* PlayerView.swift in Sources */,
+				B26F0EFA12E6F43ED212F450 /* PrismTVApp.swift in Sources */,
+				C100DC2776CA8815B8FA0994 /* PrismTVStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		1582948C25700A88B15C6904 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "";
+				INFOPLIST_FILE = PrismTV/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = art.arcane.prism.tv;
+				SDKROOT = appletvos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Release;
+		};
+		35C2C570E1DA3992A11A7E91 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "";
+				INFOPLIST_FILE = PrismTV/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = art.arcane.prism.tv;
+				SDKROOT = appletvos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+		A1075B04CCAB82DCA799E6D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+		E0CBE30881827CEE702F3EFE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TVOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		41728B5951BB1476121C888D /* Build configuration list for PBXNativeTarget "PrismTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				35C2C570E1DA3992A11A7E91 /* Debug */,
+				1582948C25700A88B15C6904 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		82995A6C3057948A1B9450C3 /* Build configuration list for PBXProject "PrismTV" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1075B04CCAB82DCA799E6D9 /* Debug */,
+				E0CBE30881827CEE702F3EFE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		1B5FA0C12FB2426B11C74A4D /* XCLocalSwiftPackageReference "PrismTVCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = PrismTVCore;
+		};
+		825DBE277CBBC519C18951FC /* XCLocalSwiftPackageReference "../../packages/mobile-native/ios/PrismNativeCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../../packages/mobile-native/ios/PrismNativeCore";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		DFA97D6B5E274CDE0D3BA702 /* PrismTVCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PrismTVCore;
+		};
+		ECD9900B8A12C27E0EF2A40E /* PrismNativeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PrismNativeCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 178ABD941876176A8EDAAF0F /* Project object */;
+}
