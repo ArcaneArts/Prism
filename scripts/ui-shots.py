@@ -5,7 +5,11 @@ Starts a scratch worker (target/debug/prism-worker) on a free port with a throwa
 mock TMDB that identifies whatever it is asked about (with generated poster art), and the
 synthetic fixtures from tests/fixtures/generate_fixtures.sh. Nothing is written to the repo.
 
-    python3 scripts/ui-shots.py OUT_DIR [--only phone|desktop] [--keep] [--extra DIR ...]
+    python3 scripts/ui-shots.py OUT_DIR [--only phone,tablet,desktop,wide] [--scheme light|dark]
+                                [--keep] [--extra DIR ...]
+
+Without --only it shoots phone and desktop. --scheme sets the browser's color scheme, which the
+app follows while its theme is System (the default).
 
 --extra adds a folder of real media as a second source in the same library (e.g. an APFS clone of a
 personal media folder: `cp -c`). It is scanned and identified like any source; nothing in it is
@@ -39,8 +43,11 @@ from playwright.sync_api import sync_playwright
 REPO = Path(__file__).resolve().parents[1]
 VIEWPORTS = {
     "phone": {"viewport": {"width": 390, "height": 844}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True},
+    "tablet": {"viewport": {"width": 820, "height": 1180}, "device_scale_factor": 2, "is_mobile": True, "has_touch": True},
     "desktop": {"viewport": {"width": 1280, "height": 800}, "device_scale_factor": 1},
+    "wide": {"viewport": {"width": 1920, "height": 1080}, "device_scale_factor": 1},
 }
+DEFAULT_VIEWPORTS = ("phone", "desktop")
 SECTIONS = {
     "watch": ["home", "movies", "shows", "podcasts"],
     "listen": ["music", "playlists", "queue"],
@@ -386,14 +393,14 @@ def shoot_upload_queue(page, media: Path, path: Path):
     page.screenshot(path=str(path))
 
 
-def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra_details: list | None = None):
+def shoot(base: str, auth: dict, out: Path, only: list[str], scheme: str, media: Path,
+          extra_details: list | None = None):
     extra_details = extra_details or []
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        for name, opts in VIEWPORTS.items():
-            if only and name != only:
-                continue
+        for name in only:
+            opts = {**VIEWPORTS[name], "color_scheme": scheme}
             ctx = browser.new_context(**opts)
             ctx.add_init_script(session_script(base, auth))
             page = ctx.new_page()
@@ -455,17 +462,15 @@ def shoot(base: str, auth: dict, out: Path, only: str | None, media: Path, extra
             shoot_player(page, name, out)
             shoot_readers(page, name, out)
             ctx.close()
-        shoot_auth(browser, base, out, only, "auth")
+        shoot_auth(browser, base, out, only, scheme, "auth")
         browser.close()
     return errors
 
 
-def shoot_auth(browser, base: str, out: Path, only: str | None, label: str):
+def shoot_auth(browser, base: str, out: Path, only: list[str], scheme: str, label: str):
     """The signed-out screen (`label` "first-run" before bootstrap, "auth" after), at each viewport."""
-    for name, opts in VIEWPORTS.items():
-        if only and name != only:
-            continue
-        ctx = browser.new_context(**opts)
+    for name in only:
+        ctx = browser.new_context(**VIEWPORTS[name], color_scheme=scheme)
         page = ctx.new_page()
         page.goto(base, wait_until="networkidle")
         page.get_by_test_id("auth-submit").wait_for(timeout=10000)
@@ -496,12 +501,17 @@ def shoot_profiles(page, name: str, out: Path):
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("out", type=Path)
-    ap.add_argument("--only", choices=list(VIEWPORTS))
+    ap.add_argument("--only", help="comma-separated viewports: " + ", ".join(VIEWPORTS))
+    ap.add_argument("--scheme", choices=["dark", "light"], default="dark")
     ap.add_argument("--keep", action="store_true", help="keep the scratch data dir")
     ap.add_argument("--extra", type=Path, action="append", default=[], help="extra media folder to add as a source")
     ap.add_argument("--card", action="append", default=[], metavar="MODE/SECTION/TITLE",
                     help="also open this card's page, e.g. listen/music/My Album (for --extra media)")
     args = ap.parse_args()
+    only = args.only.split(",") if args.only else list(DEFAULT_VIEWPORTS)
+    unknown = [v for v in only if v not in VIEWPORTS]
+    if unknown:
+        ap.error(f"unknown viewport(s): {', '.join(unknown)}")
     args.out.mkdir(parents=True, exist_ok=True)
 
     work = Path(tempfile.mkdtemp(prefix="prism-test-shots-"))
@@ -535,11 +545,11 @@ def main() -> int:
                 time.sleep(0.25)
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
-            shoot_auth(browser, base, args.out, args.only, "first-run")
+            shoot_auth(browser, base, args.out, only, args.scheme, "first-run")
             browser.close()
         auth = seed(api, work / "media", [p.resolve() for p in args.extra])
         started = time.time()
-        errors = shoot(base, auth, args.out, args.only, work / "media", card_details(args.card))
+        errors = shoot(base, auth, args.out, only, args.scheme, work / "media", card_details(args.card))
         shots = sorted(args.out.glob("*.png"))
         print(f"{len(shots)} screenshots in {args.out} ({time.time() - started:.0f}s)")
         for e in errors:

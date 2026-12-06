@@ -535,7 +535,7 @@ flowchart LR
 
 ## 10. Phased Development Roadmap & Done Criteria
 
-Rather than building everything horizontally at once (which delays usable software) or building throwaway prototypes, Prism is structured into **4 deliberate vertical phases** where every phase ships a genuinely daily-drivable product milestone.
+Rather than building everything horizontally at once (which delays usable software) or building throwaway prototypes, Prism is structured into **5 deliberate vertical phases** where every phase ships a genuinely daily-drivable product milestone.
 
 ### Phase Overview & Boundary Rationale
 
@@ -545,6 +545,7 @@ Rather than building everything horizontally at once (which delays usable softwa
 | **Phase 2** | Complete Media Coverage (`Listen`, `Read`, Podcasts) & Mobile App | `Listen` tab (Music, Audiobooks, Audio-Only Podcasts), Video Podcasts in `Watch`, `Read` tab (EPUB + progressive ranged PDF), unified 6-type "Import All", Capacitor iOS & Android apps (background audio, native video + loopback S3 decryptor, decrypted offline cache) | Mobile's killer use cases are commuting with Music, Audiobooks, Podcasts, and offline Ebooks — landing Capacitor right when `Listen` and `Read` arrive makes Mobile compelling on day one. |
 | **Phase 3** | Social, Rich UX & Power-User Polish | Watch Together (synchronized rooms w/ buffer barriers & drift nudging), Music Playlists & Smart Playlists, synced lyrics & ReplayGain, Ebook/Audiobook Highlights & Notes, Intro/Credits Skip, Collections, parental/kids profiles, opt-in AcoustID & keyframe hashing | Focuses dedicated effort on delight and social polish once the core 6-type platform is stable across Web, Desktop, and Mobile. |
 | **Phase 4** | Living Room, Native Codecs & Ecosystem | Apple TV / Android TV apps, Chromecast & AirPlay, optional native `libmpv` desktop engine toggle, smart offline auto-sync rules, CarPlay & Android Auto, CBZ/CBR comics, `prism-cli` ops/backup tooling | Extends the mature ecosystem onto TVs, cars, and enthusiast hardware without blocking V1–V3 velocity. |
+| **Phase 5** | Refinements Before Hardware Testing | Custom Chromecast receiver that decrypts on the device, AirPlay from Listen, car playback without the app open, background offline sync on phones, libmpv tracks and subtitles, performance and UX fixes from an audit, search, seek-bar previews, Up Next, per-book speed | Finishes what can be built and tested on one Mac before Phase 4's hardware testing, so that testing covers the finished features. Brief: [`docs/PHASE_5.md`](./PHASE_5.md). |
 
 ### Phase 1 — V1: Daily-Driver `Watch` Platform, Encrypted S3 & Desktop Daemon
 **Goal:** Ship a complete, rock-solid Jellyfin/Plex replacement for **Movies & TV Shows** with the full production architectural spine (real Postgres, multi-user RBAC, Libraries/Sources, encrypted S3 direct streaming, "Import All", Desktop Tray Daemon, and optional 1:1 Relay).
@@ -609,6 +610,13 @@ Rather than building everything horizontally at once (which delays usable softwa
 - **Optional Native Desktop Playback Engine:** Pluggable `libmpv` renderer toggle in Tauri for zero-transcode HEVC/AV1/Dolby TrueHD/MKV direct play on desktop.
 - **Smart Offline Auto-Sync & Car Integration:** "Keep next 3 unwatched episodes / current audiobook synced offline" rules; CarPlay & Android Auto for `Listen`.
 - **Additional Formats & Ops:** Comic archives (`CBZ`/`CBR`) in `Read`, Prometheus metrics, and `prism-cli` backup/key-escrow tooling.
+
+### Phase 5 — Refinements Before Hardware Testing
+**Goal:** Finish everything that can be built and tested without TVs, receivers or cars, so hardware testing covers the finished product.
+
+- **Casting & Cars:** A custom Cast receiver that decrypts PrismCrypt on the device (configurable app ID, Default Media Receiver until one is set), AirPlay from `Listen` with the native route picker, and native car playback that works with the app closed.
+- **Offline & Desktop:** Background offline sync on phones (WorkManager, BGTaskScheduler); sidecar subtitles, track switching, speed and volume in the `libmpv` engine.
+- **Polish & Features:** Performance and UX fixes from a full audit; search across every tab, seek-bar previews, Up Next, per-book speed and skip silence. Brief: [`docs/PHASE_5.md`](./PHASE_5.md).
 
 ---
 
