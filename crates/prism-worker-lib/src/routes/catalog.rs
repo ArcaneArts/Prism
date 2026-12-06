@@ -383,10 +383,8 @@ pub async fn watch_home(
     .await
     .map_err(|e| PrismError::Database(format!("watch_home video podcasts failed: {e}")))?;
 
-    let mut recent_video_podcasts = Vec::with_capacity(recent_video_podcast_rows.len());
-    for r in &recent_video_podcast_rows {
-        recent_video_podcasts.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
+    let recent_video_podcasts =
+        enrich_summaries(&state, auth.user.id, &recent_video_podcast_rows).await?;
 
     let collections =
         crate::routes::collections::visible_collections(&state, &auth, &lib_ids, false).await?;
@@ -414,51 +412,78 @@ pub(crate) async fn enrich_summary(
     user_id: Uuid,
     row: &catalog_repo::MediaItemRow,
 ) -> AppResult<MediaItemSummaryDto> {
-    let prog = catalog_repo::get_progress(state.db.pool(), user_id, row.id)
-        .await?
-        .map(|p| progress_to_dto(&p));
-    let mut dto = item_row_to_summary(row, prog, None, None);
-    match row.item_kind.as_str() {
-        "album" => {
-            if let Some(a) = phase2_repo::get_music_album_details(state.db.pool(), row.id).await? {
-                dto.author_or_artist = Some(a.artist_name);
+    let mut out = enrich_summaries(state, user_id, std::slice::from_ref(row)).await?;
+    Ok(out.remove(0))
+}
+
+/// Summaries with progress, the Listen/Read fields (artist, author, show, format) and season and
+/// episode numbers, for a whole list in two queries whatever its length. The output keeps the
+/// input order.
+pub(crate) async fn enrich_summaries(
+    state: &WorkerState,
+    user_id: Uuid,
+    rows: &[catalog_repo::MediaItemRow],
+) -> AppResult<Vec<MediaItemSummaryDto>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let (progress, details) = tokio::try_join!(
+        catalog_repo::list_progress_for_items(state.db.pool(), user_id, &ids),
+        phase2_repo::list_summary_details(state.db.pool(), &ids),
+    )?;
+    // The same item can sit in two shelves of one batch, so look up rather than take.
+    let progress: std::collections::HashMap<Uuid, ProgressDto> = progress
+        .iter()
+        .map(|p| (p.item_id, progress_to_dto(p)))
+        .collect();
+    let details: std::collections::HashMap<Uuid, phase2_repo::SummaryDetailsRow> =
+        details.into_iter().map(|d| (d.item_id, d)).collect();
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let mut dto = item_row_to_summary(row, progress.get(&row.id).cloned(), None, None);
+            // A detail row only counts for its own kind, as the per-kind lookups did.
+            if let Some(d) = details.get(&row.id).filter(|d| d.kind == row.item_kind) {
+                apply_summary_details(&mut dto, d.clone());
             }
-        }
+            dto
+        })
+        .collect())
+}
+
+fn apply_summary_details(dto: &mut MediaItemSummaryDto, d: phase2_repo::SummaryDetailsRow) {
+    match d.kind.as_str() {
+        "album" => dto.author_or_artist = d.artist,
         "track" => {
-            if let Some(t) = phase2_repo::get_music_track_details(state.db.pool(), row.id).await? {
-                dto.author_or_artist = t.artist_name.or(t.album_artist);
-                dto.subtitle = t.album_name;
-                dto.episode_number = t.track_number;
-                dto.season_number = t.disc_number;
-            }
+            dto.author_or_artist = d.artist.or(d.artist_fallback);
+            dto.subtitle = d.subtitle;
+            dto.episode_number = d.episode_number;
+            dto.season_number = d.season_number;
         }
         "audiobook" => {
-            if let Some(a) = phase2_repo::get_audiobook_details(state.db.pool(), row.id).await? {
-                dto.author_or_artist = a.author;
-                dto.subtitle = a.narrator;
-            }
+            dto.author_or_artist = d.artist;
+            dto.subtitle = d.subtitle;
         }
         "podcast_episode" => {
-            if let Some(p) =
-                phase2_repo::get_podcast_episode_details(state.db.pool(), row.id).await?
-            {
-                dto.author_or_artist = p.show_name;
-                dto.is_video_podcast = Some(p.is_video);
-                dto.season_number = p.season_number;
-                dto.episode_number = p.episode_number;
-            }
+            dto.author_or_artist = d.artist;
+            dto.is_video_podcast = d.is_video;
+            dto.season_number = d.season_number;
+            dto.episode_number = d.episode_number;
         }
         "ebook" => {
-            if let Some(e) = phase2_repo::get_ebook_details(state.db.pool(), row.id).await? {
-                dto.author_or_artist = e.author;
-                dto.subtitle = e.series_name;
-                dto.ebook_format = Some(e.format);
-                dto.has_drm = Some(e.has_drm);
-            }
+            dto.author_or_artist = d.artist;
+            dto.subtitle = d.subtitle;
+            dto.ebook_format = d.ebook_format;
+            dto.has_drm = d.has_drm;
+        }
+        "season" => dto.season_number = d.season_number,
+        "episode" => {
+            dto.season_number = d.season_number;
+            dto.episode_number = d.episode_number;
         }
         _ => {}
     }
-    Ok(dto)
 }
 
 pub async fn listen_home(
@@ -555,26 +580,27 @@ pub async fn listen_home(
     )
     .await?;
 
-    let mut continue_listening = Vec::with_capacity(continue_rows.len());
-    for r in &continue_rows {
-        continue_listening.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
-    let mut recent_albums = Vec::with_capacity(album_rows.len());
-    for r in &album_rows {
-        recent_albums.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
-    let mut recent_tracks = Vec::with_capacity(track_rows.len());
-    for r in &track_rows {
-        recent_tracks.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
-    let mut recent_audiobooks = Vec::with_capacity(audiobook_rows.len());
-    for r in &audiobook_rows {
-        recent_audiobooks.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
-    let mut recent_audio_podcasts = Vec::with_capacity(podcast_rows.len());
-    for r in &podcast_rows {
-        recent_audio_podcasts.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
+    // One enrichment pass over every shelf, then split back by shelf length.
+    let shelves = [
+        &continue_rows,
+        &album_rows,
+        &track_rows,
+        &audiobook_rows,
+        &podcast_rows,
+    ];
+    let all: Vec<catalog_repo::MediaItemRow> = shelves
+        .iter()
+        .flat_map(|rows| rows.iter().cloned())
+        .collect();
+    let mut all = enrich_summaries(&state, auth.user.id, &all)
+        .await?
+        .into_iter();
+    let mut take = |n: usize| -> Vec<MediaItemSummaryDto> { all.by_ref().take(n).collect() };
+    let continue_listening = take(continue_rows.len());
+    let recent_albums = take(album_rows.len());
+    let recent_tracks = take(track_rows.len());
+    let recent_audiobooks = take(audiobook_rows.len());
+    let recent_audio_podcasts = take(podcast_rows.len());
 
     Ok(Json(ListenHomeResponse {
         continue_listening,
@@ -627,8 +653,7 @@ pub async fn read_home(
     let mut recent_epubs = Vec::new();
     let mut recent_pdfs = Vec::new();
 
-    for r in &book_rows {
-        let dto = enrich_summary(&state, auth.user.id, r).await?;
+    for dto in enrich_summaries(&state, auth.user.id, &book_rows).await? {
         if dto.progress.as_ref().is_some_and(|p| {
             !p.completed && (p.percent_complete > 0.0 || p.ebook_locator.is_some())
         }) {
@@ -707,11 +732,7 @@ pub async fn search(
         &restrictions,
     )
     .await?;
-    Ok(Json(
-        rows.iter()
-            .map(|r| item_row_to_summary(r, None, None, None))
-            .collect(),
-    ))
+    Ok(Json(enrich_summaries(&state, auth.user.id, &rows).await?))
 }
 
 pub async fn get_item_detail(
@@ -900,42 +921,9 @@ pub async fn get_item_children(
     let restrictions = ensure_item_allowed(&state, &auth, item_id).await?;
     let children =
         catalog_repo::list_children_items(state.db.pool(), item_id, &restrictions).await?;
-    let mut out = Vec::with_capacity(children.len());
-    for c in &children {
-        // Album tracks and other Listen/Read children carry their artist, author or show.
-        if matches!(
-            c.item_kind.as_str(),
-            "track" | "audiobook" | "podcast_episode" | "ebook"
-        ) {
-            out.push(enrich_summary(&state, auth.user.id, c).await?);
-            continue;
-        }
-        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, c.id)
-            .await?
-            .map(|p| progress_to_dto(&p));
-        let ep_nums: Option<(i32, i32)> = sqlx::query_as(
-            "SELECT season_number, episode_number FROM episode_details WHERE item_id = $1",
-        )
-        .bind(c.id)
-        .fetch_optional(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("load episode_details failed: {e}")))?;
-        let season_num: Option<i32> = if ep_nums.is_some() {
-            ep_nums.map(|(s, _)| s)
-        } else {
-            sqlx::query_scalar("SELECT season_number FROM season_details WHERE item_id = $1")
-                .bind(c.id)
-                .fetch_optional(state.db.pool())
-                .await
-                .map_err(|e| PrismError::Database(format!("load season_details failed: {e}")))?
-        };
-        out.push(item_row_to_summary(
-            c,
-            prog,
-            season_num,
-            ep_nums.map(|(_, e)| e),
-        ));
-    }
+    // Album tracks and other Listen/Read children carry their artist, author or show; seasons and
+    // episodes carry their numbers.
+    let out = enrich_summaries(&state, auth.user.id, &children).await?;
     Ok(Json(out))
 }
 

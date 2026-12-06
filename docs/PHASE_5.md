@@ -24,6 +24,7 @@ One migration per cycle that needs one. Migrations 0001–0010 are never edited.
 |---|---|---|
 | `0011_cast_receiver.sql` | Casting | `worker_config.cast_receiver_app_id`, `cast_links.direct` |
 | (none) | Offline sync | Cycle 4 needed no migration: Wi-Fi only and charging only are settings on the phone, not the worker. |
+| (none) | Performance | Cycle 6 needed no migration: the batched queries use the detail tables' primary keys. |
 | Cycle 9 | Listening | `user_item_prefs` (per user and item: playback speed, skip silence) |
 
 ---
@@ -155,7 +156,44 @@ Lower value, not picked: sidecar subtitle upload.
 - Vitest: `createMpvPlayerEngine` forwards `subtitles` to the bridge. Clippy `-D warnings` on the workspace and the desktop crate.
 
 ### Cycle 6: Performance
-Batch the summary enrichment on Listen, Read and search; split the web bundle so the player, readers, Admin and TV load on demand. Before and after numbers from the probe and the build.
+**Delivered:**
+- `enrich_summaries` builds a whole list of summary cards in two queries: one for the caller's progress (`list_progress_for_items`) and one `UNION ALL` over the album, track, audiobook, podcast episode, ebook, season and episode detail tables (`list_summary_details`). Before, each card cost two queries, and an item's children up to three. The fields are the same as before, and the output keeps the input order. When the same item sits on two shelves of one batch (Continue listening and Recent tracks), both copies get its fields.
+- Converted: Listen home (all five shelves in one pass), Listen category pages, Read home, search, an item's children, Watch home's video podcasts, artist pages, playlists (manual and smart), play history, annotation export, and the car shelves.
+- Search results now carry artist, author, show, format, season and episode numbers and progress, like every other list. Before they had none.
+- Playlists, history, artist pages and the annotation export used to load each item and check its visibility one at a time. `Viewer::visible_items` does both for the whole list (`get_media_items`, `allowed_item_ids`).
+- Web: the video player, the book readers (with pdf.js), Admin (with its library and user pages) and the TV layout are `lazy()` chunks (`lib/lazy.ts`). hls.js loads only when a stream is a transcode; direct play never fetches it. The player chunk (35 kB) is fetched while the browser is idle after sign-in, so Play and joining a watch party don't wait for it, even on a slow link. If a tab left open across a worker upgrade asks for a chunk the new build doesn't have, the page reloads once to pick up the new build.
+
+**Numbers.** The probe (debug build, p50 over 25 runs). "Before" is a fresh run at the start of this cycle, so it differs a little from the Cycle 0 table:
+
+| Endpoint | Before | After |
+|---|---|---|
+| `/api/v1/listen/home` | 108 ms | 73 ms |
+| `/api/v1/listen/items?kind=album` | 134 ms | 28 ms |
+| `/api/v1/listen/items?kind=track` | 234 ms | 47 ms |
+| `/api/v1/read/home` | 44 ms | 24 ms |
+| `/api/v1/car/browse?node=recent` | 27 ms | 10 ms |
+| `/api/v1/car/browse?node=albums` | 26 ms | 9 ms |
+| `/api/v1/search?q=starlight` | 13 ms | 14 ms (now with artist, author and progress) |
+| `/api/v1/watch/home` | 49 ms | 52 ms (unchanged code) |
+
+Listen home's remaining time is the artists shelf, the same query as `/api/v1/listen/artists` (29 ms).
+
+The web build (minified / gzip):
+
+| Chunk | Before | After |
+|---|---|---|
+| `main` (first paint) | 1,977 kB / 601 kB | 663 kB / 198 kB |
+| `hls` (transcodes only) | in `main` | 599 kB / 187 kB |
+| `BookReader` (with pdf.js) | in `main` | 597 kB / 184 kB |
+| `AdminTab` | in `main` | 41 kB / 12 kB |
+| `VideoPlayerModal` | in `main` | 35 kB / 12 kB |
+| `TvApp` | in `main` | 18 kB / 6 kB |
+
+**Verification:**
+- `summary_enrichment_test.rs` (real Postgres) seeds one item of each kind with its details, plus progress on a track and a book. It checks every field on Listen home (each shelf, with the track on two of them), Read home (Currently reading, PDFs, no EPUBs), search, an album's, a show's and a season's children, and a manual playlist, whose entries keep their order.
+- `cargo test -p prism-worker-lib` (every worker test, including the car, playlist, music shelf, reading, series and profile suites) and clippy `-D warnings`.
+- The web E2Es that open each lazy screen pass on the split build: Phase 1 (video playback), Phase 2 (EPUB and PDF readers), Phase 3 (watch party with a member throttled to 6 KB/s, readers, Admin user and dashboard pages), Phase 4 (TV mode, comics, Admin metrics, casting, the mpv engine) and Phase 5 `cast_receiver` and `mpv_sidecars`. The watch party check is what caught the player chunk loading on join; the idle prefetch fixed it.
+- Vitest (43) and `pnpm typecheck`.
 
 ### Cycle 7: UX fixes
 Everything in the Cycle 0 defect list.
@@ -183,7 +221,7 @@ Everything in the Cycle 0 defect list.
 - [x] **Cycle 3:** native car playback on Android Auto and CarPlay.
 - [x] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
 - [x] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.
-- [ ] **Cycle 6:** performance fixes with before/after numbers.
+- [x] **Cycle 6:** performance fixes with before/after numbers.
 - [ ] **Cycle 7:** UX fixes from the audit.
 - [ ] **Cycle 8:** search and seek-bar previews.
 - [ ] **Cycle 9:** Up Next, per-book speed and skip silence.

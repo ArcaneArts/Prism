@@ -577,3 +577,63 @@ pub async fn get_ebook_details(pool: &PgPool, item_id: Uuid) -> Result<Option<Eb
     .await
     .map_err(|e| PrismError::Database(format!("get_ebook_details failed: {e}")))
 }
+
+/// The fields a summary card shows beyond `media_items`, for many items in one query. `kind` is
+/// the detail table the row came from: `album`, `track`, `audiobook`, `podcast_episode`, `ebook`,
+/// `season` or `episode`.
+#[derive(Debug, Clone, FromRow)]
+pub struct SummaryDetailsRow {
+    pub item_id: Uuid,
+    pub kind: String,
+    pub artist: Option<String>,
+    pub artist_fallback: Option<String>,
+    pub subtitle: Option<String>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub is_video: Option<bool>,
+    pub ebook_format: Option<String>,
+    pub has_drm: Option<bool>,
+}
+
+/// Summary fields for every listed item that has one of those detail rows. Items without one
+/// (movies, shows) are simply absent.
+pub async fn list_summary_details(
+    pool: &PgPool,
+    item_ids: &[Uuid],
+) -> Result<Vec<SummaryDetailsRow>> {
+    if item_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, SummaryDetailsRow>(
+        r#"
+        SELECT item_id, 'album' AS kind, artist_name AS artist, NULL::text AS artist_fallback,
+               NULL::text AS subtitle, NULL::int AS season_number, NULL::int AS episode_number,
+               NULL::bool AS is_video, NULL::text AS ebook_format, NULL::bool AS has_drm
+        FROM music_album_details WHERE item_id = ANY($1)
+        UNION ALL
+        SELECT item_id, 'track', artist_name, album_artist, album_name, disc_number, track_number,
+               NULL, NULL, NULL
+        FROM music_track_details WHERE item_id = ANY($1)
+        UNION ALL
+        SELECT item_id, 'audiobook', author, NULL, narrator, NULL, NULL, NULL, NULL, NULL
+        FROM audiobook_details WHERE item_id = ANY($1)
+        UNION ALL
+        SELECT item_id, 'podcast_episode', show_name, NULL, NULL, season_number, episode_number,
+               is_video, NULL, NULL
+        FROM podcast_episode_details WHERE item_id = ANY($1)
+        UNION ALL
+        SELECT item_id, 'ebook', author, NULL, series_name, NULL, NULL, NULL, format, has_drm
+        FROM ebook_details WHERE item_id = ANY($1)
+        UNION ALL
+        SELECT item_id, 'season', NULL, NULL, NULL, season_number, NULL, NULL, NULL, NULL
+        FROM season_details WHERE item_id = ANY($1)
+        UNION ALL
+        SELECT item_id, 'episode', NULL, NULL, NULL, season_number, episode_number, NULL, NULL, NULL
+        FROM episode_details WHERE item_id = ANY($1)
+        "#,
+    )
+    .bind(item_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_summary_details failed: {e}")))
+}

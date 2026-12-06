@@ -1,14 +1,18 @@
+import { Suspense } from "react";
 import type { MediaItemDetailDto, MediaItemSummaryDto } from "@prism/api-client";
 import type { DetailRoute } from "../../lib/detailStore";
+import { lazyNamed } from "../../lib/lazy";
 import { useItemDetail } from "../../lib/queries";
-import { LibraryPage } from "../admin/libraries/LibraryPage";
-import { UserPage } from "../admin/users/UserPage";
 import { MyProfilePage } from "../account/MyProfilePage";
 import { CollectionPage } from "../watch/collections/CollectionPage";
 import { HeroSkeleton } from "./DetailHero";
 import { AlbumPage, ArtistPage, AudiobookPage, GenrePage } from "./MusicPages";
 import type { PlayVideo } from "./parts";
 import { MoviePage, PodcastPage, PodcastShowPage, ShowPage } from "./VideoPages";
+
+// Admin's library and user pages load with the rest of Admin, on first use.
+const LibraryPage = lazyNamed(() => import("../admin/libraries/LibraryPage"), "LibraryPage");
+const UserPage = lazyNamed(() => import("../admin/users/UserPage"), "UserPage");
 
 /** Kinds whose page is their parent's: an episode opens its show, a track its album. */
 const OPENS_PARENT = new Set(["episode", "season", "track", "podcast_episode"]);
@@ -17,8 +21,13 @@ const OPENS_PARENT = new Set(["episode", "season", "track", "podcast_episode"]);
 export function DetailPage({ route, onPlayVideo }: { route: DetailRoute; onPlayVideo: PlayVideo }) {
   if (route.kind === "artist") return <ArtistPage name={route.name} libraryId={route.libraryId} seed={route.seed} />;
   if (route.kind === "genre") return <GenrePage name={route.name} libraryId={route.libraryId} />;
-  if (route.kind === "library") return <LibraryPage id={route.id} />;
-  if (route.kind === "user") return <UserPage id={route.id} />;
+  if (route.kind === "library" || route.kind === "user") {
+    return (
+      <Suspense fallback={null}>
+        {route.kind === "library" ? <LibraryPage id={route.id} /> : <UserPage id={route.id} />}
+      </Suspense>
+    );
+  }
   if (route.kind === "me") return <MyProfilePage />;
   if (route.kind === "collection") return <CollectionPage id={route.id} onPlayVideo={onPlayVideo} />;
   return <TitlePage id={route.id} seed={route.seed} onPlayVideo={onPlayVideo} />;

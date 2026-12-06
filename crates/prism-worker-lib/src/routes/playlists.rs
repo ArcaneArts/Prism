@@ -1,7 +1,7 @@
 //! Playlists (manual / smart / collaborative), per-user ratings, play history & listening stats,
 //! loudness lookup and playback preferences.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
 use axum::Json;
@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
-use crate::routes::catalog::enrich_summary;
+use crate::routes::catalog::enrich_summaries;
 use crate::state::WorkerState;
 
 const LISTEN_KINDS: [&str; 3] = ["track", "audiobook", "podcast_episode"];
@@ -56,6 +56,39 @@ impl Viewer {
         Ok(self.libraries.contains(&item.library_id)
             && profiles_repo::item_allowed(state.db.pool(), item.id, &self.restrictions).await?)
     }
+
+    /// The items among `ids` this viewer can see, keyed by id, in three queries at most. Missing
+    /// and hidden ids are absent, so callers walk their own order and skip what isn't there.
+    pub(crate) async fn visible_items(
+        &self,
+        state: &WorkerState,
+        ids: &[Uuid],
+    ) -> AppResult<HashMap<Uuid, catalog_repo::MediaItemRow>> {
+        let items: Vec<_> = catalog_repo::get_media_items(state.db.pool(), ids)
+            .await?
+            .into_iter()
+            .filter(|i| self.libraries.contains(&i.library_id))
+            .collect();
+        let candidates: Vec<Uuid> = items.iter().map(|i| i.id).collect();
+        let allowed =
+            profiles_repo::allowed_item_ids(state.db.pool(), &candidates, &self.restrictions)
+                .await?;
+        Ok(items
+            .into_iter()
+            .filter(|i| allowed.contains(&i.id))
+            .map(|i| (i.id, i))
+            .collect())
+    }
+}
+
+/// `ids` in order, minus the ones `visible` doesn't hold, as rows ready for enrichment.
+pub(crate) fn in_order(
+    ids: impl IntoIterator<Item = Uuid>,
+    visible: &HashMap<Uuid, catalog_repo::MediaItemRow>,
+) -> Vec<catalog_repo::MediaItemRow> {
+    ids.into_iter()
+        .filter_map(|id| visible.get(&id).cloned())
+        .collect()
 }
 
 fn parse_rules(row: &PlaylistRow) -> Option<SmartRuleGroup> {
@@ -167,17 +200,10 @@ pub(crate) async fn summaries(
     viewer: &Viewer,
     ids: &[Uuid],
 ) -> AppResult<Vec<(Uuid, MediaItemSummaryDto)>> {
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        let Some(item) = catalog_repo::get_media_item(state.db.pool(), *id).await? else {
-            continue;
-        };
-        if !viewer.can_see(state, &item).await? {
-            continue;
-        }
-        out.push((*id, enrich_summary(state, viewer.user_id, &item).await?));
-    }
-    Ok(out)
+    let visible = viewer.visible_items(state, ids).await?;
+    let rows = in_order(ids.iter().copied(), &visible);
+    let summaries = enrich_summaries(state, viewer.user_id, &rows).await?;
+    Ok(rows.iter().map(|r| r.id).zip(summaries).collect())
 }
 
 async fn detail(
@@ -202,23 +228,24 @@ async fn detail(
             .collect()
     } else {
         let rows = pl_repo::list_entries(state.db.pool(), row.id).await?;
-        let mut out = Vec::with_capacity(rows.len());
-        for e in rows {
-            let Some(item) = catalog_repo::get_media_item(state.db.pool(), e.item_id).await? else {
-                continue;
-            };
-            // Collaborators may add items from libraries this viewer cannot access: hide them.
-            if !viewer.can_see(state, &item).await? {
-                continue;
-            }
-            out.push(PlaylistEntryDto {
+        // Collaborators may add items from libraries this viewer cannot access: hide them.
+        let ids: Vec<Uuid> = rows.iter().map(|e| e.item_id).collect();
+        let visible = viewer.visible_items(state, &ids).await?;
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|e| visible.contains_key(&e.item_id))
+            .collect();
+        let items = in_order(rows.iter().map(|e| e.item_id), &visible);
+        let summaries = enrich_summaries(state, viewer.user_id, &items).await?;
+        rows.into_iter()
+            .zip(summaries)
+            .map(|(e, item)| PlaylistEntryDto {
                 entry_id: Some(e.id),
                 position: e.position,
-                item: enrich_summary(state, viewer.user_id, &item).await?,
+                item,
                 added_by_user_id: e.added_by_user_id,
-            });
-        }
-        out
+            })
+            .collect()
     };
     Ok(PlaylistDetailResponse { playlist, entries })
 }
@@ -630,28 +657,35 @@ pub(crate) async fn history_entries(
     rows: Vec<pl_repo::PlayHistoryRow>,
     viewer: Option<&Viewer>,
 ) -> AppResult<Vec<PlayHistoryEntryDto>> {
-    let mut out = Vec::with_capacity(rows.len());
-    for h in rows {
-        let Some(item) = catalog_repo::get_media_item(state.db.pool(), h.item_id).await? else {
-            continue;
-        };
-        if let Some(v) = viewer {
-            if !v.can_see(state, &item).await? {
-                continue;
-            }
-        }
-        out.push(PlayHistoryEntryDto {
+    let ids: Vec<Uuid> = rows.iter().map(|h| h.item_id).collect();
+    let found: HashMap<Uuid, catalog_repo::MediaItemRow> = match viewer {
+        Some(v) => v.visible_items(state, &ids).await?,
+        None => catalog_repo::get_media_items(state.db.pool(), &ids)
+            .await?
+            .into_iter()
+            .map(|i| (i.id, i))
+            .collect(),
+    };
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|h| found.contains_key(&h.item_id))
+        .collect();
+    let items = in_order(rows.iter().map(|h| h.item_id), &found);
+    let summaries = enrich_summaries(state, user_id, &items).await?;
+    Ok(rows
+        .into_iter()
+        .zip(summaries)
+        .map(|(h, item)| PlayHistoryEntryDto {
             id: h.id,
-            item: enrich_summary(state, user_id, &item).await?,
+            item,
             context: h.context,
             started_at: h.started_at,
             ended_at: h.ended_at,
             played_ms: h.played_ms,
             pages_read: h.pages_read,
             completed: h.completed,
-        });
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 #[derive(Debug, Deserialize)]

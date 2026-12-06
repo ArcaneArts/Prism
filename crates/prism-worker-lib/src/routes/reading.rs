@@ -21,8 +21,8 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
-use crate::routes::catalog::enrich_summary;
-use crate::routes::playlists::{summaries, visible_item, Viewer};
+use crate::routes::catalog::{enrich_summaries, enrich_summary};
+use crate::routes::playlists::{in_order, summaries, visible_item, Viewer};
 use crate::state::WorkerState;
 
 const READABLE_KINDS: [&str; 2] = ["ebook", "unclassified_ebook"];
@@ -404,17 +404,19 @@ pub async fn export_all_annotations(
             _ => groups.push((row.item_id, vec![annotation_dto(row)])),
         }
     }
-    let mut titled: Vec<(String, Option<String>, Vec<AnnotationDto>)> = Vec::new();
-    for (item_id, list) in groups {
-        let Some(item) = catalog_repo::get_media_item(state.db.pool(), item_id).await? else {
-            continue;
-        };
-        if !viewer.can_see(&state, &item).await? {
-            continue;
-        }
-        let summary = enrich_summary(&state, auth.user.id, &item).await?;
-        titled.push((item.title.clone(), summary.author_or_artist.clone(), list));
-    }
+    let ids: Vec<Uuid> = groups.iter().map(|(id, _)| *id).collect();
+    let visible = viewer.visible_items(&state, &ids).await?;
+    let groups: Vec<_> = groups
+        .into_iter()
+        .filter(|(id, _)| visible.contains_key(id))
+        .collect();
+    let items = in_order(groups.iter().map(|(id, _)| *id), &visible);
+    let summaries = enrich_summaries(&state, auth.user.id, &items).await?;
+    let titled: Vec<(String, Option<String>, Vec<AnnotationDto>)> = groups
+        .into_iter()
+        .zip(summaries)
+        .map(|((_, list), summary)| (summary.title, summary.author_or_artist, list))
+        .collect();
     let titles: Vec<AnnotatedTitle<'_>> = titled
         .iter()
         .map(|(t, a, list)| AnnotatedTitle {

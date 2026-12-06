@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
-use crate::routes::catalog::enrich_summary;
-use crate::routes::playlists::{playlist_dto, smart_item_ids, Viewer};
+use crate::routes::catalog::enrich_summaries;
+use crate::routes::playlists::{in_order, playlist_dto, smart_item_ids, Viewer};
 use crate::state::WorkerState;
 
 /// Artists the shelf shows at most.
@@ -243,21 +243,15 @@ pub async fn get_artist(
     .await
     .map_err(|e| PrismError::Database(format!("artist albums: {e}")))?;
     let viewer = Viewer::load(&state, &auth).await?;
-    let mut albums = Vec::with_capacity(album_ids.len());
-    let mut tracks = Vec::new();
-    for album_id in album_ids {
-        let Some(album) = catalog_repo::get_media_item(pool, album_id).await? else {
-            continue;
-        };
-        if !viewer.can_see(&state, &album).await? {
-            continue;
-        }
-        albums.push(enrich_summary(&state, auth.user.id, &album).await?);
-        for track in catalog_repo::list_children_items(pool, album_id, &viewer.restrictions).await?
-        {
-            tracks.push(enrich_summary(&state, auth.user.id, &track).await?);
-        }
+    let visible = viewer.visible_items(&state, &album_ids).await?;
+    let album_rows = in_order(album_ids, &visible);
+    let mut track_rows = Vec::new();
+    for album in &album_rows {
+        track_rows
+            .extend(catalog_repo::list_children_items(pool, album.id, &viewer.restrictions).await?);
     }
+    let albums = enrich_summaries(&state, auth.user.id, &album_rows).await?;
+    let tracks = enrich_summaries(&state, auth.user.id, &track_rows).await?;
     Ok(Json(ArtistDetailResponse {
         artist: artist.into(),
         albums,
@@ -393,11 +387,7 @@ pub async fn list_items(
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("browse items: {e}")))?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        out.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
-    Ok(Json(out))
+    Ok(Json(enrich_summaries(&state, auth.user.id, &rows).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,9 +431,5 @@ pub async fn podcast_show_episodes(
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("podcast episodes: {e}")))?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        out.push(enrich_summary(&state, auth.user.id, r).await?);
-    }
-    Ok(Json(out))
+    Ok(Json(enrich_summaries(&state, auth.user.id, &rows).await?))
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
+import type Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
 import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
 import {
@@ -215,8 +215,11 @@ export function VideoPlayerModal({
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_hls") {
           const hlsUrl = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
-          if (Hls.isSupported()) {
-            hls = new Hls({
+          // hls.js loads only for a transcode; direct play never needs it.
+          const { default: HlsPlayer } = await import("hls.js");
+          if (cancelled) return;
+          if (HlsPlayer.isSupported()) {
+            hls = new HlsPlayer({
               xhrSetup: (xhr) => {
                 if (accessToken) {
                   xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);

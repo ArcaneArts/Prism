@@ -527,6 +527,28 @@ pub async fn get_media_item(pool: &PgPool, item_id: Uuid) -> Result<Option<Media
     .map_err(|e| PrismError::Database(format!("get_media_item failed: {e}")))
 }
 
+/// Many items in one query, in no particular order; ids that don't exist are left out.
+pub async fn get_media_items(pool: &PgPool, item_ids: &[Uuid]) -> Result<Vec<MediaItemRow>> {
+    if item_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, MediaItemRow>(
+        r#"
+        SELECT id, library_id, parent_id, item_kind, client_tab, identification_state,
+               title, sort_title, original_title, overview, release_date, year, duration_ms,
+               rating_community, content_rating, external_ids, poster_artifact_id,
+               backdrop_artifact_id, trickplay_vtt_artifact_id, trickplay_sprite_artifact_id,
+               metadata_locked, added_at, updated_at
+        FROM media_items
+        WHERE id = ANY($1)
+        "#,
+    )
+    .bind(item_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("get_media_items failed: {e}")))
+}
+
 /// The source's present videos, for matching sidecar subtitles to them.
 pub async fn list_source_videos(pool: &PgPool, source_id: Uuid) -> Result<Vec<SourceObjectRow>> {
     sqlx::query_as::<_, SourceObjectRow>(
@@ -887,6 +909,30 @@ pub async fn get_progress(
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("get_progress failed: {e}")))
+}
+
+/// One user's progress rows for many items in one query.
+pub async fn list_progress_for_items(
+    pool: &PgPool,
+    user_id: Uuid,
+    item_ids: &[Uuid],
+) -> Result<Vec<ProgressRow>> {
+    if item_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as::<_, ProgressRow>(
+        r#"
+        SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
+               selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
+        FROM playback_progress
+        WHERE user_id = $1 AND item_id = ANY($2)
+        "#,
+    )
+    .bind(user_id)
+    .bind(item_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("list_progress_for_items failed: {e}")))
 }
 
 #[allow(clippy::too_many_arguments)]

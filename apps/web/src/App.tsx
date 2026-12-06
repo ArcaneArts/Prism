@@ -1,26 +1,31 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
 import { ChevronLeft } from "lucide-react";
 import { BarBlur, PageActionsSlot, PageScrollbar, Toaster, cn, useScrolled } from "@prism/ui";
 import { ListenTab, MINI_BAR_HEIGHT, MiniPlayer } from "./features/listen";
-import { BookReader, ReadTab } from "./features/read";
+import { ReadTab } from "./features/read";
 import { BottomTabBar, DesktopSidebar, ModeSwitcher } from "./components/Navigation";
-import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { WatchTab } from "./components/WatchTab";
 import { useAudioStore } from "./lib/audioStore";
 import { EffectsProvider } from "./effects";
-import { AdminTab } from "./features/admin";
 import { AuthScreen } from "./features/auth";
 import { DetailPage } from "./features/detail";
 import { goBack, useDetailStore } from "./lib/detailStore";
 import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { ProfileSwitcher } from "./features/profiles";
 import { SettingsTab } from "./features/settings";
-import { LinkDeviceDialog, TvApp, isTvMode, readInitialLinkParams } from "./features/tv";
+import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv";
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { invalidateMediaHomes, prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { prismClient, useAuthStore } from "./lib/store";
+import { lazyNamed } from "./lib/lazy";
+
+// Loaded on first use: hls.js, pdf.js and the TV and Admin screens stay out of the first paint.
+const VideoPlayerModal = lazyNamed(() => import("./components/VideoPlayerModal"), "VideoPlayerModal");
+const BookReader = lazyNamed(() => import("./features/read/readers/BookReader"), "BookReader");
+const AdminTab = lazyNamed(() => import("./features/admin/AdminTab"), "AdminTab");
+const TvApp = lazyNamed(() => import("./features/tv/TvApp"), "TvApp");
 
 export function App() {
   const qc = useQueryClient();
@@ -170,16 +175,29 @@ export function App() {
     };
   }, [detail, activePlayback, activeBook]);
 
+  const signedIn = Boolean(accessToken && user);
+  // The player is small next to hls.js and the readers: fetch it while idle so Play (and joining a
+  // watch party on a slow link) doesn't wait for it.
+  useEffect(() => {
+    if (!signedIn) return;
+    const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1500));
+    const cancel = window.cancelIdleCallback ?? window.clearTimeout;
+    const handle = idle(() => VideoPlayerModal.preload());
+    return () => cancel(handle);
+  }, [signedIn]);
   // Each mode tints the whole app (buttons, progress bars, highlights); a detail page tints it
   // with its artwork instead.
-  const signedIn = Boolean(accessToken && user);
   const activeAccent = signedIn ? (detail && detailAccent ? { ...accentFor(mode), ...detailAccent } : accentFor(mode)) : null;
   useEffect(() => {
     applyAccent(activeAccent);
   }, [activeAccent]);
 
   if (tvMode) {
-    return <TvApp />;
+    return (
+      <Suspense fallback={null}>
+        <TvApp />
+      </Suspense>
+    );
   }
 
   if (!accessToken || !user) {
@@ -287,25 +305,31 @@ export function App() {
         {mode === "listen" && <ListenTab section={section} onGoPending={goPending} />}
         {mode === "read" && <ReadTab section={section} onOpenBook={setActiveBook} onGoPending={goPending} />}
         {mode === "settings" && <SettingsTab section={section} user={user} onPlayItem={setActivePlayback} />}
-        {mode === "admin" && <AdminTab section={section} />}
+        {mode === "admin" && (
+          <Suspense fallback={null}>
+            <AdminTab section={section} />
+          </Suspense>
+        )}
         </div>
       </main>
       </PageActionsSlot.Provider>
 
       {!wide && <BottomTabBar {...sectionNav} blur={!audioActive} tint={detail ? "transparent" : undefined} />}
 
-      {activePlayback && (
-        <VideoPlayerModal
-          key={`${activePlayback.id}:${activePlayback.party?.id ?? "solo"}`}
-          itemId={activePlayback.id}
-          title={activePlayback.title}
-          startPositionMs={activePlayback.startPositionMs}
-          party={activePlayback.party ?? null}
-          onClose={() => setActivePlayback(null)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {activePlayback && (
+          <VideoPlayerModal
+            key={`${activePlayback.id}:${activePlayback.party?.id ?? "solo"}`}
+            itemId={activePlayback.id}
+            title={activePlayback.title}
+            startPositionMs={activePlayback.startPositionMs}
+            party={activePlayback.party ?? null}
+            onClose={() => setActivePlayback(null)}
+          />
+        )}
 
-      {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
+        {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
+      </Suspense>
       {linkModal.open && (
         <LinkDeviceDialog initialCode={linkModal.code} onClose={() => setLinkModal({ open: false, code: "" })} />
       )}

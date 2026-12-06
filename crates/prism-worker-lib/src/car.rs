@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
-use crate::routes::catalog::enrich_summary;
+use crate::routes::catalog::enrich_summaries;
 use crate::routes::playlists::{smart_item_ids, summaries, Viewer};
 use crate::state::WorkerState;
 
@@ -175,11 +175,7 @@ where
         .fetch_all(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("car browse: {e}")))?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in &rows {
-        out.push(enrich_summary(state, auth.user.id, r).await?);
-    }
-    Ok(out)
+    enrich_summaries(state, auth.user.id, &rows).await
 }
 
 /// `GET /api/v1/car/browse?node=&device_id=`.
@@ -388,10 +384,7 @@ pub async fn browse(
                         .fetch_all(state.db.pool())
                         .await
                         .map_err(|e| PrismError::Database(format!("car downloads: {e}")))?;
-                    let mut list = Vec::with_capacity(rows.len());
-                    for r in &rows {
-                        list.push(enrich_summary(&state, auth.user.id, r).await?);
-                    }
+                    let mut list = enrich_summaries(&state, auth.user.id, &rows).await?;
                     list.sort_by_key(|s| s.title.to_lowercase());
                     list.iter().map(playable).collect()
                 }

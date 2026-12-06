@@ -297,6 +297,33 @@ pub async fn item_allowed(
     .map(|v| v.unwrap_or(false))
 }
 
+/// The ids among `item_ids` that pass [`item_allowed`], in one query.
+pub async fn allowed_item_ids(
+    pool: &PgPool,
+    item_ids: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> Result<std::collections::HashSet<Uuid>> {
+    let Some(max_rank) = restrictions.max_rank() else {
+        return Ok(item_ids.iter().copied().collect());
+    };
+    if item_ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.item_id FROM media_item_effective_ratings r
+         WHERE r.item_id = ANY($1)
+           AND CASE WHEN prism_rating_rank(r.effective_rating) >= 1000 THEN $3
+                    ELSE prism_rating_rank(r.effective_rating) <= $2 END",
+    )
+    .bind(item_ids)
+    .bind(max_rank)
+    .bind(restrictions.allow_unrated)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("allowed_item_ids"))?;
+    Ok(ids.into_iter().collect())
+}
+
 /// SQL predicate that passes when the item in column `item_col` satisfies the restrictions bound
 /// as `$rank_param` (INT rank ceiling, NULL = unrestricted) and `$rank_param + 1` (BOOL
 /// allow-unrated), and is not a duplicate copy of a song ([`not_duplicate_track`]). Bind the
