@@ -237,3 +237,108 @@ impl Harness {
         .await;
     }
 }
+
+/// An encrypted S3 source on a fresh MinIO bucket (`<bucket_prefix>-<id>`) under `prefix`.
+/// Credentials come from `PRISM_TEST_MINIO_ACCESS_KEY` / `PRISM_TEST_MINIO_SECRET_KEY`.
+pub async fn encrypted_minio_source(
+    h: &Harness,
+    endpoint: &str,
+    bucket_prefix: &str,
+    prefix: &str,
+) -> serde_json::Value {
+    let access =
+        std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
+    let secret =
+        std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
+    let bucket = format!("{bucket_prefix}-{}", prism_core::new_id());
+    prism_storage::S3Driver::new(prism_storage::S3Config {
+        endpoint_url: Some(endpoint.to_string()),
+        presign_public_endpoint_url: None,
+        region: "us-east-1".into(),
+        bucket: bucket.clone(),
+        root_prefix: prism_core::RelPath::root(),
+        path_style: true,
+        credentials: prism_storage::S3Credentials {
+            access_key_id: access.clone(),
+            secret_access_key: secret.clone(),
+        },
+    })
+    .ensure_bucket()
+    .await
+    .unwrap();
+    let conn = h
+        .post(
+            "/api/v1/admin/storage-connections",
+            serde_json::json!({
+                "name": "MinIO", "endpoint_url": endpoint, "region": "us-east-1", "bucket": bucket,
+                "access_key_id": access, "secret_access_key": secret, "path_style": true,
+                "presign_public_endpoint_url": null
+            }),
+        )
+        .await;
+    h.post(
+        "/api/v1/admin/sources",
+        serde_json::json!({
+            "name": "Encrypted S3", "driver_kind": "s3", "storage_connection_id": conn["id"],
+            "encrypt_s3": true, "s3_filename_mode": null, "root_path_or_prefix": prefix,
+            "access_mode": "read_write", "watch_enabled": false
+        }),
+    )
+    .await
+}
+
+/// Uploads `bytes` encrypted into a MinIO-backed source of the harness library, as the web
+/// importer does (encrypt in the client, PUT to a presigned part URL, complete).
+pub async fn upload_encrypted(h: &Harness, src_id: &serde_json::Value, name: &str, bytes: &[u8]) {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use prism_crypto::{PrismCryptFileKey, encrypt_all};
+
+    let up = h
+        .post(
+            "/api/v1/uploads",
+            serde_json::json!({
+                "target_library_id": h.library.id, "target_source_id": src_id,
+                "relative_path": name, "plaintext_size_bytes": bytes.len(),
+                "chunk_size_bytes": null, "conflict_policy": null, "pre_identified": null
+            }),
+        )
+        .await;
+    let enc = &up["encryption"];
+    let fk = PrismCryptFileKey::from_parts(
+        STANDARD
+            .decode(enc["file_key_b64"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        STANDARD
+            .decode(enc["file_salt_b64"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        enc["chunk_size_bytes"].as_u64().unwrap() as u32,
+    )
+    .unwrap();
+    let upload_id = up["upload_id"].as_str().unwrap();
+    let presign: serde_json::Value = h
+        .get(&format!("/api/v1/uploads/{upload_id}/parts/1/presign"))
+        .await;
+    let put = reqwest::Client::new()
+        .put(presign["url"].as_str().unwrap())
+        .body(encrypt_all(&fk, bytes).unwrap())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let etag = put.headers()["etag"]
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    h.post(
+        &format!("/api/v1/uploads/{upload_id}/complete"),
+        serde_json::json!({"parts": [{"part_number": 1, "etag": etag}], "expected_blake3": null}),
+    )
+    .await;
+}

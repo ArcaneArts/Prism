@@ -8,10 +8,10 @@
 use prism_core::{PrismError, ProcessingState, RelPath, Result};
 use prism_db::repos::{catalog as catalog_repo, storage as storage_repo};
 use prism_media::{
-    compute_opensubtitles_hash, compute_opensubtitles_hash_from_file, probe_local_file, TmdbClient,
+    TmdbClient, compute_opensubtitles_hash, compute_opensubtitles_hash_from_file, probe_local_file,
 };
 use prism_protocol::ServerEvent;
-use prism_storage::{compute_fast_fingerprint_bytes, StorageDriver};
+use prism_storage::{StorageDriver, compute_fast_fingerprint_bytes};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -94,6 +94,17 @@ async fn is_cloud_only_object(
     Ok(crate::cloud_files::is_cloud_only(&full) && !crate::cloud_files::in_cloud_lane())
 }
 
+/// A local copy of an S3 object's primary file for reading tags.
+async fn stage_s3_copy(
+    state: &WorkerState,
+    source_object_id: Uuid,
+) -> Result<crate::analysis::MaterializedFile> {
+    let file = crate::analysis::primary_file_for_object(state, source_object_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("the object has no media file yet".into()))?;
+    crate::analysis::materialize_media_file(state, &file).await
+}
+
 async fn probe_and_identify_inner(
     state: &WorkerState,
     source_object_id: Uuid,
@@ -140,6 +151,8 @@ async fn probe_and_identify_inner(
     // its source allows the download).
     let mut cloud_only = false;
     let mut local_full: Option<std::path::PathBuf> = None;
+    // A temp copy of an S3 object, deleted when this goes out of scope.
+    let mut _staged: Option<crate::analysis::MaterializedFile> = None;
     let (fingerprint, os_hash, probe_opt, local_path_opt) = match driver {
         ResolvedDriver::Local(local) => {
             let full = local.resolve_existing(&rel_path)?;
@@ -185,7 +198,25 @@ async fn probe_and_identify_inner(
             };
             let fp = compute_fast_fingerprint_bytes(size, &head, &[], &tail);
             let os_h = compute_opensubtitles_hash(size, &head, &tail);
-            (Some(fp), Some(os_h), None, None)
+            // Audio is filed from its tags and books from their metadata, so those are read from
+            // a temp copy (decrypted when the source is encrypted; plaintext stays on this disk
+            // and is removed when identification ends).
+            let local = if matches!(obj.detected_kind.as_str(), "audio" | "ebook") {
+                match stage_s3_copy(state, obj.id).await {
+                    Ok(copy) => {
+                        let path = copy.path().to_path_buf();
+                        _staged = Some(copy);
+                        Some(path)
+                    }
+                    Err(e) => {
+                        warn!(source_object_id = %obj.id, error = %e, "couldn't read the S3 object's tags; filing it by name");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            (Some(fp), Some(os_h), None, local)
         }
     };
 

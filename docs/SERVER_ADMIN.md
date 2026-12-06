@@ -25,6 +25,10 @@ fields).
   without polling hard. `POST /api/v1/admin/jobs/{id}/retry` retries a failed job.
 - UI: Settings → Import opens on the activity (`features/import/activity/ActivitySection`), and
   each library page shows a compact copy for its own jobs.
+- **Files on S3:** the worker reads tags and book metadata from a temp copy under
+  `data_dir/tmp/analysis/`, decrypted when the source is encrypted, and deletes it as soon as
+  identification ends. Music on S3 is filed by its tags like local music. Video on S3 isn't
+  probed at identification; it's filed by its file name and NFO.
 
 ## 2. Collections
 

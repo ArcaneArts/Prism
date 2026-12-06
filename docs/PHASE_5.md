@@ -71,6 +71,8 @@ Lower value, not picked: sidecar subtitle upload.
 
 **Found in Cycle 1:** the scanner never files `.srt` / `.vtt` files next to a video as the item's subtitles. `DetectedKind::Subtitle` exists, but only primary files get a `media_files` row, so the subtitle lists in playback sessions and cast links are always empty on scanned libraries. Cycle 5 adds sidecar pickup before handing sidecars to mpv.
 
+**Found in Cycle 2:** audio and books on S3 were never tag-read. The identifier only read tags from local files, so an encrypted MP3 upload stayed "unclassified audio" in Pending. It now reads them from a temp copy (decrypted if needed, deleted afterwards); `s3_ingest_test.rs` covers an encrypted MP3 filed from its ID3 tags and an encrypted PDF filed from its Info dictionary. Video on S3 still isn't probed at identification.
+
 ### Cycle 1: Custom Chromecast receiver
 **Delivered:**
 - `0011_cast_receiver.sql`. The receiver app ID is a worker setting (`PUT /api/v1/admin/settings/cast`, 8 hex characters) or `PRISM_CAST_APP_ID`; the setting wins. `GET /api/v1/cast/config` tells senders which receiver to launch. Unset means the Default Media Receiver and the Phase 4 behavior.

@@ -12,7 +12,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::Harness;
-use prism_crypto::{PrismCryptFileKey, decrypt_all, encrypt_all};
+use prism_crypto::{PrismCryptFileKey, decrypt_all};
 use prism_protocol::{CastConfigResponse, CastDirectResponse, CastLinkResponse};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -183,52 +183,15 @@ async fn encrypted_s3_direct_delivery() {
         eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the encrypted S3 cast receiver test");
         return;
     };
-    let access =
-        std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
-    let secret =
-        std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
     let media = tempfile::tempdir().unwrap();
     let h = Harness::start(media.path(), None).await;
-
-    let bucket = format!("prism-cast-{}", prism_core::new_id());
-    prism_storage::S3Driver::new(prism_storage::S3Config {
-        endpoint_url: Some(minio.clone()),
-        presign_public_endpoint_url: None,
-        region: "us-east-1".into(),
-        bucket: bucket.clone(),
-        root_prefix: prism_core::RelPath::root(),
-        path_style: true,
-        credentials: prism_storage::S3Credentials {
-            access_key_id: access.clone(),
-            secret_access_key: secret.clone(),
-        },
-    })
-    .ensure_bucket()
-    .await
-    .unwrap();
-    let conn = h
-        .post(
-            "/api/v1/admin/storage-connections",
-            json!({
-                "name": "MinIO", "endpoint_url": minio, "region": "us-east-1", "bucket": bucket,
-                "access_key_id": access, "secret_access_key": secret, "path_style": true,
-                "presign_public_endpoint_url": null
-            }),
-        )
-        .await;
-    let src = h
-        .post("/api/v1/admin/sources", json!({
-            "name": "Encrypted movies", "driver_kind": "s3", "storage_connection_id": conn["id"],
-            "encrypt_s3": true, "s3_filename_mode": null, "root_path_or_prefix": "movies",
-            "access_mode": "read_write", "watch_enabled": false
-        }))
-        .await;
+    let src = common::encrypted_minio_source(&h, &minio, "prism-cast", "movies").await;
 
     let clip_dir = tempfile::tempdir().unwrap();
     let clip_path = clip_dir.path().join("Nebula Drift (2024).mp4");
     make_clip(&clip_path);
     let clip = std::fs::read(&clip_path).unwrap();
-    upload_encrypted(&h, &src["id"], "Nebula Drift (2024).mp4", &clip).await;
+    common::upload_encrypted(&h, &src["id"], "Nebula Drift (2024).mp4", &clip).await;
     let item = wait_filed(&h, "Nebula Drift").await;
     let detail: Value = h.get(&format!("/api/v1/items/{item}")).await;
     assert_eq!(detail["files"][0]["is_encrypted_s3"], true);
@@ -298,55 +261,4 @@ async fn encrypted_s3_direct_delivery() {
         .unwrap();
     assert_eq!(direct_status(&h, &custom).await, StatusCode::UNAUTHORIZED);
     h.worker.shutdown().await;
-}
-
-/// Uploads `bytes` encrypted into a MinIO-backed source of the harness library.
-async fn upload_encrypted(h: &Harness, src_id: &Value, name: &str, bytes: &[u8]) {
-    let up = h
-        .post(
-            "/api/v1/uploads",
-            json!({
-                "target_library_id": h.library.id, "target_source_id": src_id,
-                "relative_path": name, "plaintext_size_bytes": bytes.len(),
-                "chunk_size_bytes": null, "conflict_policy": null, "pre_identified": null
-            }),
-        )
-        .await;
-    let enc = &up["encryption"];
-    let fk = PrismCryptFileKey::from_parts(
-        STANDARD
-            .decode(enc["file_key_b64"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        STANDARD
-            .decode(enc["file_salt_b64"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap(),
-        enc["chunk_size_bytes"].as_u64().unwrap() as u32,
-    )
-    .unwrap();
-    let upload_id = up["upload_id"].as_str().unwrap();
-    let presign: Value = h
-        .get(&format!("/api/v1/uploads/{upload_id}/parts/1/presign"))
-        .await;
-    let put = reqwest::Client::new()
-        .put(presign["url"].as_str().unwrap())
-        .body(encrypt_all(&fk, bytes).unwrap())
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let etag = put.headers()["etag"]
-        .to_str()
-        .unwrap()
-        .trim_matches('"')
-        .to_string();
-    h.post(
-        &format!("/api/v1/uploads/{upload_id}/complete"),
-        json!({"parts": [{"part_number": 1, "etag": etag}], "expected_blake3": null}),
-    )
-    .await;
 }
