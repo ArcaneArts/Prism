@@ -22,6 +22,13 @@ export interface NowPlayingExtras {
   spokenWord?: boolean;
 }
 
+/** Where audio is playing, on platforms that can tell (iOS). */
+export interface AudioRouteInfo {
+  name: string;
+  airplay: boolean;
+  external: boolean;
+}
+
 export interface PlatformAdapter {
   readonly runtime: "web" | "desktop" | "mobile";
   getSecret(key: string): Promise<string | null>;
@@ -45,6 +52,12 @@ export interface PlatformAdapter {
     playing: boolean,
     extras?: NowPlayingExtras
   ): Promise<void>;
+  /** iOS shell: opens the system AirPlay / audio output picker. */
+  showAudioRoutePicker?(): Promise<void>;
+  /** iOS shell: the current audio output. */
+  getAudioRoute?(): Promise<AudioRouteInfo>;
+  /** iOS shell: calls `listener` whenever the audio output changes; returns an unsubscribe. */
+  onAudioRouteChange?(listener: (route: AudioRouteInfo) => void): () => void;
   /** Optional desktop native libmpv bridge (Tauri runtime). */
   mpv?: NativeMpvBridge;
   /** Called on sign-out: wipe decrypted offline caches, cached file keys, and secure tokens. */

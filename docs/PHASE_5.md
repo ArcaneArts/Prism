@@ -90,7 +90,19 @@ Lower value, not picked: sidecar subtitle upload.
 - Screenshots: the dialog and the cast bar with the receiver status (desktop and phone, light and dark) and the receiver page playing.
 
 ### Cycle 2: AirPlay
-_Pending._
+**Delivered:**
+- AirPlay in Listen is owned by the player engine (`useAirPlay` in `usePlayerEngine`), so it survives collapsing Now Playing and follows the queue. Before, it lived in the sheet's cast controls and stopped when the sheet closed.
+- iOS route picker: `showRoutePicker` in `@prism/mobile-native` opens an `AVRoutePickerView`. `getAudioRoute` and the `audioRouteChanged` event report the current output (`AudioRouteSummary` in `PrismNativeCore`), and the AirPlay button shows the receiver's name, including routes picked in Control Center. On iOS the phone keeps decoding, so no cast link is made.
+- Now Playing: the web Media Session (title, artist, album, artwork, position, and play, pause, skip and seek handlers) in browsers and the desktop app; that's what Safari hands to an AirPlay receiver. The phone apps' `updateNowPlaying` now gets the artwork URL and album too. The video player publishes the film or episode the same way and gives the audio handlers back when it closes.
+- Handoff both ways: when WebKit goes wireless, a local `blob:` or loopback source becomes a signed worker URL at the same position, after metadata loads (WebKit drops earlier seeks). When it ends, the local source comes back at the receiver's position. Each track gets its own link; the previous one is revoked when the queue moves on, and the last one when AirPlay ends.
+
+**Verification:**
+- Vitest: `airplay.test.ts` (which sources are local-only, the swap waiting for metadata, one live link at a time, revocation), `mediaSession.test.ts` (metadata, position, clearing, off in the phone apps, the handlers), `adapter.test.ts` (route methods on iOS only).
+- Swift: `AudioRouteTests` (the built-in speaker, an AirPlay receiver, multi-room names, Bluetooth as external but not AirPlay, an unnamed output). The iOS Simulator build compiles the plugin with the route picker.
+- `run_phase5_web_e2e.py` `airplay` (WebKit AirPlay mocked on the element): an encrypted MinIO track plays from a `blob:`, and the Media Session has its title, artist and album. The AirPlay button opens the picker. Going wireless swaps to a signed URL at 12 s that answers without a session. Collapsing Now Playing keeps it. Next track from the Media Session gets a new link and the old one returns `401`. Wireless off goes back to a `blob:` at 9 s and revokes the link.
+- Regression: the Phase 4 `casting` section (AirPlay on a movie, Chromecast through the Default Media Receiver).
+- Screenshots: Now Playing after AirPlay ends (desktop and phone, light and dark).
+- Not tried: a real AirPlay receiver, and the route picker on a device. Both are Part B.
 
 ### Cycle 3: Car playback without the app
 _Pending._
@@ -124,7 +136,7 @@ Everything in the Cycle 0 defect list.
 ## 5. Completion Checklist
 - [x] **Cycle 0:** audit (four widths, both schemes, timing probe, bundle size) and this plan.
 - [x] **Cycle 1:** custom Cast receiver decrypting on the device; configurable app ID.
-- [ ] **Cycle 2:** AirPlay from Listen, native route picker, Now Playing metadata, handoff.
+- [x] **Cycle 2:** AirPlay from Listen, native route picker, Now Playing metadata, handoff.
 - [ ] **Cycle 3:** native car playback on Android Auto and CarPlay.
 - [ ] **Cycle 4:** WorkManager and BGTaskScheduler offline sync.
 - [ ] **Cycle 5:** libmpv sidecar subtitles, track switching, speed and volume.

@@ -14,6 +14,12 @@ screenshots for review.
     bytes). Its status reaches the sender's cast bar. A forced playback error falls back to the
     worker stream (and the counter moves, which shows it counts). Stopping revokes the link.
     Clearing the app ID goes back to the Default Media Receiver with no direct delivery.
+  * airplay: Listen plays an encrypted S3 album (decrypted to blob: URLs). WebKit's AirPlay picker
+    and wireless target are mocked. Turning AirPlay on swaps the track for a signed worker URL at the
+    same position; collapsing the Now Playing sheet keeps it; the next track gets its own link and
+    the old one is revoked; turning AirPlay off goes back to a local blob: at the same position and
+    revokes the link. The Media Session carries the title, artist, album and artwork, and its
+    next-track button drives Listen.
 
 Google's Cast SDKs are never loaded: the sender mock is an init script and the receiver's
 gstatic script URL is routed to the shim.
@@ -51,7 +57,10 @@ APP_ID = "1A2B3C4D"
 ENC_TITLE = "Aurora Run"
 
 
-def make_media(media_dir: Path, upload_dir: Path) -> Path:
+ALBUM = ("Apogee", "Solar Winds", ["Orbiting Home", "Second Light"])
+
+
+def make_media(media_dir: Path, upload_dir: Path):
     """A local VP9/Opus WebM (so the library has a local source) and an encrypted-upload WebM.
 
     Playwright's Chromium has no H.264, so the receiver plays VP9/Opus.
@@ -69,7 +78,21 @@ def make_media(media_dir: Path, upload_dir: Path) -> Path:
     webm(media_dir / "Movies" / "Comet Trail (2024)" / "Comet Trail (2024) {tmdb-77703}.webm", 8, 330)
     upload = upload_dir / f"{ENC_TITLE} (2024) {{tmdb-77704}}.webm"
     webm(upload, 20, 440)
-    return upload
+
+    album, artist, titles = ALBUM
+    tracks = []
+    for n, title in enumerate(titles, 1):
+        out = upload_dir / f"{n:02d} - {title}.mp3"
+        subprocess.run([
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"sine=frequency={400 + 120 * n}:duration=30",
+            "-c:a", "libmp3lame", "-b:a", "96k",
+            "-metadata", f"title={title}", "-metadata", f"artist={artist}",
+            "-metadata", f"album={album}", "-metadata", f"track={n}", "-metadata", "date=2024",
+            str(out),
+        ], check=True)
+        tracks.append(out)
+    return upload, tracks
 
 
 def shot(ctx, page, name, reveal=None, phone=True):
@@ -228,6 +251,28 @@ CAF_SHIM_SCRIPT = r"""
   };
 })();
 """
+
+
+def import_files(page, files):
+    """Uploads `files` through Settings -> Import to the library's encrypted S3 source."""
+    go(page, "settings", "import")
+    page.get_by_test_id("import-file-input").set_input_files([str(f) for f in files])
+    for f in files:
+        row = page.get_by_test_id(f"import-row-{f.name}")
+        # Each file is identified first; wait until it's Ready or asks to be resolved.
+        wait_until(
+            lambda: "Identifying" not in row.inner_text(), 30, f"{f.name} to finish identifying"
+        )
+        if page.get_by_test_id(f"import-resolve-{f.name}").count() > 0:
+            row.get_by_label("Upload anyway").check()
+    page.get_by_test_id("start-import-upload-btn").click()
+    for f in files:
+        row = page.get_by_test_id(f"import-row-{f.name}")
+        wait_until(
+            lambda: page.get_by_test_id(f"import-done-{f.name}").count() > 0 or "Failed" in row.inner_text(),
+            60, f"{f.name} to upload",
+        )
+        assert page.get_by_test_id(f"import-done-{f.name}").count() > 0, row.inner_text()
 
 
 def ensure_encrypted_movie(ctx):
@@ -395,8 +440,125 @@ def section_cast_receiver(ctx):
     rctx.close()
 
 
+# WebKit's AirPlay surface on media elements, mocked: the picker counts calls and the test flips
+# the wireless target. The Media Session's action handlers are recorded so the test can press them.
+AIRPLAY_MOCK_SCRIPT = r"""
+(() => {
+  window.__AIRPLAY_PICKER_CALLS__ = 0;
+  let wireless = false;
+  Object.defineProperty(HTMLMediaElement.prototype, 'webkitCurrentPlaybackTargetIsWireless', {
+    configurable: true,
+    get() { return wireless; },
+  });
+  HTMLMediaElement.prototype.webkitShowPlaybackTargetPicker = function() { window.__AIRPLAY_PICKER_CALLS__ += 1; };
+  window.__SET_AIRPLAY_WIRELESS__ = (val) => {
+    wireless = val;
+    document.querySelector('[data-testid="prism-audio-element"]')
+      .dispatchEvent(new Event('webkitcurrentplaybacktargetiswirelesschanged'));
+  };
+  window.__MS_HANDLERS__ = {};
+  if (navigator.mediaSession) {
+    const orig = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+    navigator.mediaSession.setActionHandler = (action, fn) => {
+      window.__MS_HANDLERS__[action] = fn;
+      try { orig(action, fn); } catch (e) {}
+    };
+  }
+})();
+"""
+
+
+def section_airplay(ctx):
+    api, base = ctx["api"], ctx["base"]
+    album, artist, titles = ALBUM
+
+    def tracks():
+        return {t["title"]: t for t in api("GET", "/api/v1/listen/items?kind=track")}
+
+    if not all(t in tracks() for t in titles):
+        import_files(ctx["admin_page"], ctx["track_uploads"])
+        wait_until(lambda: all(t in tracks() for t in titles), 90, "encrypted tracks to be catalogued")
+    first = tracks()[titles[0]]
+    detail = api("GET", f"/api/v1/items/{first['id']}")
+    assert detail["files"][0]["is_encrypted_s3"] is True, detail["files"]
+
+    actx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
+    actx.add_init_script(
+        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+        + AIRPLAY_MOCK_SCRIPT
+    )
+    page = actx.new_page()
+    page.on("console", lambda m: print(f"[airplay:{m.type}] {m.text}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: print(f"[airplay:pageerror] {e}"))
+    page.goto(base, wait_until="networkidle")
+    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    audio = '[data-testid="prism-audio-element"]'
+    src = lambda: page.evaluate(f"() => document.querySelector('{audio}').src")  # noqa: E731
+    pos = lambda: page.evaluate(f"() => document.querySelector('{audio}').currentTime")  # noqa: E731
+
+    go(page, "listen", "music")
+    page.get_by_test_id(f"track-row-{titles[0]}").get_by_role("button", name=f"Play {titles[0]}").click()
+    # Recent tracks are newest first, so queue the second one explicitly for the next-track step.
+    page.get_by_test_id(f"track-row-{titles[1]}").get_by_role("button", name="Add to queue").click()
+    page.wait_for_function(f"() => document.querySelector('{audio}')?.src?.startsWith('blob:')", timeout=20_000)
+    page.wait_for_function(f"() => document.querySelector('{audio}').currentTime > 1", timeout=20_000)
+    page.evaluate(f"() => {{ document.querySelector('{audio}').currentTime = 12; }}")
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-sheet").wait_for()
+
+    # The Media Session has the track (what Safari hands an AirPlay receiver).
+    meta = page.evaluate("() => { const m = navigator.mediaSession.metadata; return m && { title: m.title, artist: m.artist, album: m.album, artwork: m.artwork.map(a => a.src) }; }")
+    assert meta and meta["title"] == titles[0] and meta["artist"] == artist and meta["album"] == album, meta
+    if first.get("poster_artifact_id"):
+        assert any("/api/v1/artifacts/" in a for a in meta["artwork"]), meta
+
+    page.get_by_test_id("airplay-btn").click()
+    assert page.evaluate("() => window.__AIRPLAY_PICKER_CALLS__") == 1
+    page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
+    page.wait_for_function(f"() => document.querySelector('{audio}').src.includes('/api/v1/cast/stream/')", timeout=10_000)
+    link1 = src()
+    page.wait_for_function(f"() => document.querySelector('{audio}').currentTime >= 11.5", timeout=10_000)
+    assert page.get_by_test_id("airplay-btn").get_attribute("data-active") == "true"
+    status, chunk = unauthed_get(link1, "bytes=0-15")
+    assert status == 206 and len(chunk) == 16, status
+    print(f"[ok] AirPlay on: the encrypted track moved to a signed worker URL at {pos():.1f}s")
+
+    # Collapsing the sheet no longer tears AirPlay down.
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-sheet").wait_for(state="detached")
+    page.wait_for_timeout(500)
+    assert src() == link1 and unauthed_get(link1, "bytes=0-15")[0] == 206
+    print("[ok] Collapsing Now Playing kept the AirPlay link")
+
+    # The next track (pressed through the Media Session) gets its own link; the old one ends.
+    page.evaluate("() => window.__MS_HANDLERS__.nexttrack()")
+    page.wait_for_function(
+        f"(old) => {{ const s = document.querySelector('{audio}').src; return s.includes('/api/v1/cast/stream/') && s !== old; }}",
+        arg=link1, timeout=20_000,
+    )
+    link2 = src()
+    assert page.get_by_test_id("mini-player-title").inner_text() == titles[1]
+    wait_until(lambda: unauthed_get(link1)[0] == 401, 10, "first AirPlay link revoked")
+    print("[ok] Next track under AirPlay: new signed link, previous one revoked")
+
+    # AirPlay off: back to a local blob: at the same spot, and the link is revoked.
+    page.wait_for_function(f"() => document.querySelector('{audio}').currentTime > 2", timeout=20_000)
+    page.evaluate(f"() => {{ document.querySelector('{audio}').currentTime = 9; }}")
+    page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(false)")
+    page.wait_for_function(f"() => document.querySelector('{audio}').src.startsWith('blob:')", timeout=10_000)
+    page.wait_for_function(f"() => document.querySelector('{audio}').currentTime >= 8.5", timeout=10_000)
+    wait_until(lambda: unauthed_get(link2)[0] == 401, 10, "second AirPlay link revoked")
+    meta = page.evaluate("() => navigator.mediaSession.metadata?.title")
+    assert meta == titles[1], meta
+    print(f"[ok] AirPlay off: back on a local blob: at {pos():.1f}s, link revoked")
+    page.get_by_test_id("mini-player-expand").click()
+    shot(ctx, page, "airplay-now-playing", reveal=page.get_by_test_id("now-playing-sheet"))
+    actx.close()
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
+    ("airplay", section_airplay),
 ]
 
 
@@ -421,7 +583,7 @@ def main():
     log_fh = None
     ok = False
     try:
-        video_upload = make_media(media_dir, upload_dir)
+        video_upload, track_uploads = make_media(media_dir, upload_dir)
 
         minio_port = pick_free_port()
         subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -500,7 +662,7 @@ def main():
             ctx = {
                 "base": base, "api": api, "browser": browser, "admin_page": page, "tmp": tmp_dir,
                 "session": session, "minio_port": minio_port, "library": library, "media_dir": media_dir,
-                "video_upload": video_upload,
+                "video_upload": video_upload, "track_uploads": track_uploads,
             }
             for name, fn in SECTIONS:
                 if only and name not in only:

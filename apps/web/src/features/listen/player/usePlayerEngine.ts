@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
 import type { LoudnessDto } from "@prism/api-client";
 import {
   cacheFileDecryptionKey,
@@ -7,22 +7,51 @@ import {
   normalizationGainDb,
   type NormalizationMode,
 } from "@prism/player";
+import type { AudioQueueItem } from "@prism/player";
 import { startOf, useAudioStore } from "../../../lib/audioStore";
+import { publishMediaSession } from "../../../lib/mediaSession";
+import { useAirPlay } from "../../cast/useAirPlay";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
 
-/** Lock-screen / OS media metadata for the current item (15s/30s skip for spoken word). */
-function nowPlayingExtras(itemKind: string, fallbackDurationMs: number | null | undefined) {
+/** Absolute cover URL for a queue entry (the artifact route needs no token). */
+export function queueCoverUrl(item: Pick<AudioQueueItem, "posterArtifactId">): string | null {
+  return item.posterArtifactId ? prismClient.absoluteUrl(`/api/v1/artifacts/${item.posterArtifactId}`) : null;
+}
+
+/**
+ * Publishes the current item to the OS: the native lock screen / Control Center / CarPlay (and
+ * through them an AirPlay receiver) in the mobile shells, the Media Session elsewhere. Spoken word
+ * gets 15s/30s skips instead of next/previous.
+ */
+function publishNowPlaying(item: AudioQueueItem, playing: boolean, fallbackDurationMs: number | null | undefined) {
   const s = useAudioStore.getState();
-  return {
-    durationMs: s.durationMs > 0 ? s.durationMs : fallbackDurationMs ?? null,
+  const durationMs = s.durationMs > 0 ? s.durationMs : fallbackDurationMs ?? null;
+  const artworkUrl = queueCoverUrl(item);
+  // A track's subtitle is its album; other kinds use it for the show or series.
+  const album = item.itemKind === "track" ? item.subtitle ?? null : null;
+  const artist = item.authorOrArtist ?? null;
+  void window.__PRISM_PLATFORM__?.updateNowPlaying?.(item.title, artist, playing, {
+    durationMs,
     positionMs: s.positionMs,
     playbackRate: s.playbackRate,
-    spokenWord: SPOKEN_WORD_KINDS.has(itemKind),
-  };
+    spokenWord: SPOKEN_WORD_KINDS.has(item.itemKind),
+    artworkUrl,
+    album,
+  });
+  publishMediaSession({
+    title: item.title,
+    artist,
+    album,
+    artworkUrl,
+    playing,
+    durationMs,
+    positionMs: s.positionMs,
+    playbackRate: s.playbackRate,
+  });
 }
 
 /**
@@ -33,6 +62,12 @@ function nowPlayingExtras(itemKind: string, fallbackDurationMs: number | null | 
  */
 export function usePlayerEngine() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // The element as state too, so hooks that attach listeners to it run once it exists.
+  const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
+  const setAudioNode = useCallback((node: HTMLAudioElement | null) => {
+    audioRef.current = node;
+    setAudioEl(node);
+  }, []);
   const { accessToken, workerId } = useAuthStore();
   const {
     queue,
@@ -67,6 +102,11 @@ export function usePlayerEngine() {
   const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
   const gainDb = normalizationGainDb(loudness, normalizationMode);
   const activeChapter = useMemo(() => findActiveChapter(chapters, positionMs), [chapters, positionMs]);
+  // AirPlay lives with the element, not the Now Playing sheet, so it survives the sheet closing
+  // and follows the queue: each new item gets its own signed link while a WebKit target is on.
+  const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
+  const airplaySourceRef = useRef(airplay.sourceFor);
+  airplaySourceRef.current = airplay.sourceFor;
 
   // Load detail + negotiate playback session whenever currentItem or activeChapterFileId changes
   useEffect(() => {
@@ -136,6 +176,7 @@ export function usePlayerEngine() {
           resolvedUrl = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
         }
 
+        resolvedUrl = await airplaySourceRef.current(currentItem.id, sess.media_file_id, resolvedUrl);
         if (cancelled) return;
         const audio = audioRef.current;
         if (!audio) return;
@@ -158,12 +199,7 @@ export function usePlayerEngine() {
             // Autoplay may be blocked in headless environments until interaction
           });
         }
-        void window.__PRISM_PLATFORM__?.updateNowPlaying?.(
-          currentItem.title,
-          currentItem.authorOrArtist ?? null,
-          true,
-          nowPlayingExtras(currentItem.itemKind, detail.summary.duration_ms ?? currentItem.durationMs),
-        );
+        publishNowPlaying(currentItem, true, detail.summary.duration_ms ?? currentItem.durationMs);
       } catch (err) {
         if (!cancelled) {
           setErrorMsg(err instanceof Error ? err.message : "Audio playback failed");
@@ -197,12 +233,7 @@ export function usePlayerEngine() {
     } else {
       audio.pause();
     }
-    void window.__PRISM_PLATFORM__?.updateNowPlaying?.(
-      currentItem.title,
-      currentItem.authorOrArtist ?? null,
-      isPlaying,
-      nowPlayingExtras(currentItem.itemKind, currentItem.durationMs),
-    );
+    publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
   }, [isPlaying, currentItem]);
 
   // Sync playbackRate with <audio> element
@@ -293,6 +324,9 @@ export function usePlayerEngine() {
 
   return {
     audioRef,
+    audioEl,
+    setAudioNode,
+    airplay,
     audioProps,
     currentItem,
     sessionFileId,

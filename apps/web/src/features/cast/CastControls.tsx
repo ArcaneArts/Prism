@@ -6,7 +6,9 @@ import type { CastingController } from "./useCasting";
 
 /** AirPlay (on WebKit) and Chromecast buttons for the video and audio players. */
 export function CastButtons({ casting }: { casting: CastingController }) {
-  const { airplaySupported, airplayActive, triggerAirPlay, castState, startChromecast, stopChromecast } = casting;
+  const { airplaySupported, airplayActive, airplayRouteName, triggerAirPlay, castState, startChromecast, stopChromecast } =
+    casting;
+  const airplayLabel = airplayActive ? (airplayRouteName ?? "AirPlay on") : "AirPlay";
   return (
     <>
       {airplaySupported && (
@@ -16,10 +18,13 @@ export function CastButtons({ casting }: { casting: CastingController }) {
           onClick={triggerAirPlay}
           data-testid="airplay-btn"
           data-active={airplayActive ? "true" : "false"}
-          title={airplayActive ? "AirPlay connected" : "AirPlay"}
+          title={airplayActive ? `Playing on ${airplayRouteName ?? "AirPlay"}` : "AirPlay"}
+          aria-label={airplayActive ? `AirPlay: playing on ${airplayRouteName ?? "an AirPlay device"}` : "AirPlay"}
         >
           <Airplay className="h-4 w-4" />
-          <span className="hidden sm:inline">{airplayActive ? "AirPlay on" : "AirPlay"}</span>
+          <span className="hidden max-w-[10rem] truncate sm:inline" data-testid="airplay-label">
+            {airplayLabel}
+          </span>
         </Button>
       )}
       <Button

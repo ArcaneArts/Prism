@@ -2,10 +2,9 @@ import type { CSSProperties } from "react";
 import { BarBlur, useArtworkAccent, useContentBelow, useEscape } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { useDetailStore } from "../../../lib/detailStore";
-import { prismClient } from "../../../lib/store";
 import { MiniBar, MINI_BAR_HEIGHT } from "./MiniBar";
 import { NowPlayingSheet } from "./NowPlayingSheet";
-import { usePlayerEngine } from "./usePlayerEngine";
+import { queueCoverUrl, usePlayerEngine } from "./usePlayerEngine";
 
 /**
  * The app-wide audio player: one `<audio>` element driven by {@link usePlayerEngine} inside a
@@ -22,9 +21,7 @@ export function MiniPlayer() {
   // player) only blurs.
   const onDetail = useDetailStore((s) => s.stack.length > 0);
   const item = engine.currentItem;
-  const coverUrl = item?.posterArtifactId
-    ? prismClient.absoluteUrl(`/api/v1/artifacts/${item.posterArtifactId}`)
-    : null;
+  const coverUrl = item ? queueCoverUrl(item) : null;
   const accent = useArtworkAccent(coverUrl) ?? { color: "#1ed760", on: "#04140b" };
 
   useEscape(expanded, () => setExpanded(false));
@@ -38,7 +35,7 @@ export function MiniPlayer() {
 
   return (
     <>
-      <audio ref={engine.audioRef} data-testid="prism-audio-element" {...engine.audioProps} />
+      <audio ref={engine.setAudioNode} data-testid="prism-audio-element" {...engine.audioProps} />
       <div
         className="fixed inset-x-0 z-40"
         style={{ bottom: "var(--prism-bottom-bar, 0px)", minHeight: MINI_BAR_HEIGHT }}

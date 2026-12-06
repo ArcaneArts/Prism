@@ -112,7 +112,7 @@ features import from there, not from the files inside.
 | `features/listen/` | `ListenTab` (shell: Browse, Playlists, Queue; Stats opens from Browse's header), `browse/` (`BrowseView`, `BrowseTiles`), `MusicSection` (Browse's overview and `TrackList`), `MusicShelves` (recent playlists, artists), `LibrarySections` (continue listening for audiobooks and podcasts, audiobooks, podcasts, queue), `AudioCard`, `StatsView`, `audio.ts` (queue item, cover and play-all helpers) |
 | `features/detail/` | `DetailPage` (picks the page for a stack entry; `TitlePage` climbs from an episode or track to its show or album), `DetailHero` (`DetailFrame`, the two hero forms), `VideoPages` (`MoviePage`, `ShowPage`, `PodcastPage`), `MusicPages` (`AlbumPage`, `ArtistPage`, `GenrePage`, `AudiobookPage`), `parts.tsx` (play pill, episode rows, track rows, facts) |
 | `features/listen/playlists/` | `PlaylistsView`, `PlaylistDetail`, `CreatePlaylistDialog` (with the smart preview), `SharePlaylistDialog`, `DeletePlaylistDialog`, `SmartRuleBuilder`, `AddToPlaylistButton`, `usePlaylistActions` |
-| `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
+| `features/listen/player/` | `MiniPlayer` (mounted once in App), `usePlayerEngine` (the `<audio>` element: session, decrypt, normalization, seeks, sleep timer, progress sync, AirPlay, Now Playing), `MiniBar`, `Transport`, `NowPlayingSheet`, `PlaybackSettings`, `ChapterList`, `LyricsPanel`, `AudioBookmarks` |
 | `features/read/` | `ReadTab` (shell), `LibrarySection` (formats, shelves, grids), `ProgressSection`, `BookCard`, `ShelfDialogs` (new, delete), `ReadingGoals` (card and add-goal dialog), `SeriesProgressCard`, `read.ts` |
 | `features/read/readers/` | `BookReader` (picks EPUB, PDF or comic), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`); `comic/` (`ComicReader`, `useComic`, `comicViews`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
@@ -121,7 +121,7 @@ features import from there, not from the files inside.
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
 | `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` |
-| `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useCasting` (AirPlay picker + wireless signed-URL swap, Chromecast session on Prism's receiver or the Default Media Receiver, receiver status, subtitle tracks, progress sync and disconnect cleanup), `castSdk.ts`, `castTracks.ts` (text tracks and receiver messages) |
+| `features/cast/` | `CastButtons` and `CastActiveBar` (in `VideoPlayerModal` and `NowPlayingSheet`), `useAirPlay` (WebKit or iOS route picker, the receiver's name, signed-URL swap and swap back; `airplay.ts` holds the parts without React), `useVideoMediaSession` (the video player on the Media Session), `useCasting` (Chromecast session on Prism's receiver or the Default Media Receiver, receiver status, subtitle tracks, progress sync and disconnect cleanup), `castSdk.ts`, `castTracks.ts` (text tracks and receiver messages) |
 | `castReceiver/` | The Cast receiver page: `receiver.ts` (CAF LOAD and ERROR hooks, fallback to the worker), `resolve.ts` (direct link lookup), `sw.ts` (service worker that decrypts ranges), `main.ts` |
 | `features/tv/` | `TvApp` and `TvAuthScreen` (10-foot layout for `?tv=1` and Android TV Leanback), `LinkDeviceDialog` (Settings → General and `?link_code=` QR deep link), `spatialNav.ts` and `useSpatialNav.ts` (2D D-pad focus), `tvMode.ts` |
 | `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
@@ -215,8 +215,17 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 ### Casting
 
-- Both `VideoPlayerModal` and `NowPlayingSheet` show `Cast` (Google Cast Web Sender SDK) and, when the WebKit media element exposes `webkitShowPlaybackTargetPicker`
-  (Safari and the macOS Tauri app with `allowsAirPlayForMediaPlayback`), `AirPlay`.
+- Both `VideoPlayerModal` and `NowPlayingSheet` show `Cast` (Google Cast Web Sender SDK) and
+  `AirPlay` wherever a picker exists: WebKit's on the media element (Safari and the macOS Tauri
+  app with `allowsAirPlayForMediaPlayback`) or the iOS app's system route picker. While audio
+  plays on an AirPlay receiver, the button is highlighted and its label is the receiver's name
+  (iOS reports it, including a route picked in Control Center).
+- Listen's AirPlay belongs to the player engine, not the sheet: collapsing Now Playing keeps it,
+  and the next track in the queue moves to the receiver too.
+- Now Playing details (title, artist, album, artwork, position, and the play, pause, skip and
+  seek buttons) go to the browser's Media Session in browsers and the desktop app, and to the
+  native Now Playing center in the phone apps. That's what an AirPlay receiver, Control Center
+  and the lock screen show. The video player publishes the same for the film or episode.
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the

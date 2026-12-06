@@ -5,9 +5,15 @@ import type { PrismNativePlugin } from "./definitions";
 
 type Call = { method: string; args: unknown };
 
-function recordingPlugin(): { plugin: PrismNativePlugin; calls: Call[]; secrets: Map<string, string> } {
+function recordingPlugin(): {
+  plugin: PrismNativePlugin;
+  calls: Call[];
+  secrets: Map<string, string>;
+  routeListeners: ((e: unknown) => void)[];
+} {
   const calls: Call[] = [];
   const secrets = new Map<string, string>();
+  const routeListeners: ((e: unknown) => void)[] = [];
   const record = (method: string, args?: unknown) => calls.push({ method, args });
   const plugin = {
     async startLoopback() {
@@ -57,8 +63,24 @@ function recordingPlugin(): { plugin: PrismNativePlugin; calls: Call[]; secrets:
       record("wipeOfflineVault");
       return { removedFiles: 2 };
     },
+    async showRoutePicker() {
+      record("showRoutePicker");
+    },
+    async getAudioRoute() {
+      record("getAudioRoute");
+      return { name: "Living Room", airplay: true, external: true };
+    },
+    async addListener(event: string, fn: (e: unknown) => void) {
+      record("addListener", event);
+      routeListeners.push(fn);
+      return {
+        remove: async () => {
+          record("removeListener", event);
+        },
+      };
+    },
   } as unknown as PrismNativePlugin;
-  return { plugin, calls, secrets };
+  return { plugin, calls, secrets, routeListeners };
 }
 
 const decryption: S3DecryptionParamsDto = {
@@ -72,6 +94,30 @@ const decryption: S3DecryptionParamsDto = {
 };
 
 describe("createMobilePlatformAdapter", () => {
+  it("offers the AirPlay route picker and audio route on iOS only", async () => {
+    const android = createMobilePlatformAdapter(recordingPlugin().plugin, { os: "android" });
+    expect(android.showAudioRoutePicker).toBeUndefined();
+    expect(android.onAudioRouteChange).toBeUndefined();
+
+    const { plugin, calls, routeListeners } = recordingPlugin();
+    const ios = createMobilePlatformAdapter(plugin, { os: "ios" });
+    await ios.showAudioRoutePicker!();
+    expect(await ios.getAudioRoute!()).toEqual({ name: "Living Room", airplay: true, external: true });
+    const seen: unknown[] = [];
+    const off = ios.onAudioRouteChange!((r) => seen.push(r));
+    await Promise.resolve();
+    routeListeners[0]!({ name: "This device", airplay: false, external: false });
+    expect(seen).toEqual([{ name: "This device", airplay: false, external: false }]);
+    off();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.map((c) => c.method)).toEqual([
+      "showRoutePicker",
+      "getAudioRoute",
+      "addListener",
+      "removeListener",
+    ]);
+  });
+
   it("reports the mobile runtime and namespaces secure storage keys", async () => {
     const { plugin, secrets } = recordingPlugin();
     const adapter = createMobilePlatformAdapter(plugin);

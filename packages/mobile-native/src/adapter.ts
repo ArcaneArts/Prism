@@ -10,7 +10,10 @@ const SECRET_PREFIX = "prism.";
  * Capacitor plugin. Encrypted S3 media is handed to the native loopback decryptor so
  * `<audio>` / `<video>` / pdf.js read decrypted byte ranges from `http://127.0.0.1:<port>`.
  */
-export function createMobilePlatformAdapter(plugin: PrismNativePlugin): PlatformAdapter {
+export function createMobilePlatformAdapter(
+  plugin: PrismNativePlugin,
+  opts: { os?: string } = {},
+): PlatformAdapter {
   let loopbackReady: Promise<unknown> | null = null;
   const ensureLoopback = (): Promise<unknown> => {
     if (!loopbackReady) {
@@ -22,7 +25,23 @@ export function createMobilePlatformAdapter(plugin: PrismNativePlugin): Platform
     return loopbackReady;
   };
 
+  // The AirPlay route picker and audio route are iOS-only plugin methods.
+  const routes: Partial<PlatformAdapter> =
+    opts.os === "ios"
+      ? {
+          async showAudioRoutePicker() {
+            await plugin.showRoutePicker();
+          },
+          getAudioRoute: () => plugin.getAudioRoute(),
+          onAudioRouteChange(listener) {
+            const handle = plugin.addListener("audioRouteChanged", listener);
+            return () => void handle.then((h) => h.remove());
+          },
+        }
+      : {};
+
   return {
+    ...routes,
     runtime: "mobile",
     async getSecret(key) {
       const { value } = await plugin.secureGet({ key: SECRET_PREFIX + key });

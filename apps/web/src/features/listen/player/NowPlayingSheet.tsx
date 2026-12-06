@@ -21,15 +21,16 @@ const BOOKMARKABLE = new Set(["audiobook", "podcast_episode"]);
  */
 export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
   const { positionMs, durationMs, chapters, lyricsLrc, requestSeekMs } = useAudioStore();
-  const { currentItem: item, activeChapter, deliveryLabel, sessionFileId, audioRef } = engine;
+  const { currentItem: item, activeChapter, deliveryLabel, sessionFileId, audioEl } = engine;
   const casting = useCasting({
     itemId: item?.id ?? null,
     mediaFileId: sessionFileId,
-    mediaEl: audioRef.current,
+    mediaEl: audioEl,
     getLocalPositionMs: () => positionMs,
     onHandbackPositionMs: (ms) => {
       requestSeekMs(ms);
     },
+    airplay: engine.airplay,
   });
   if (!item) return null;
 

@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, toast } from "@prism/ui";
 import { prismClient } from "../../lib/store";
+import { useAirPlay, type AirPlayController } from "./useAirPlay";
 import {
   ensureCastFramework,
-  hasWebKitAirPlay,
   type CastContext,
   type CastMessageListener,
   type CastSession,
   type ChromeCastNamespace,
   type RemotePlayer,
   type RemotePlayerController,
-  type WebKitMediaElement,
 } from "./castSdk";
 import {
   PRISM_CAST_NAMESPACE,
@@ -58,9 +57,6 @@ function castErrorText(err: unknown): string {
   return errorText(err);
 }
 
-function isLocalOnlyUrl(src: string): boolean {
-  return src.startsWith("blob:") || src.startsWith("http://127.0.0.1:") || src.startsWith("http://localhost:");
-}
 
 export function useCasting(opts: {
   itemId: string | null;
@@ -68,18 +64,16 @@ export function useCasting(opts: {
   mediaEl: HTMLMediaElement | null;
   getLocalPositionMs: () => number;
   onHandbackPositionMs?: (posMs: number) => void;
+  /** An AirPlay controller that outlives this component (Listen's player engine owns one). */
+  airplay?: AirPlayController;
 }) {
   const { itemId, mediaFileId, mediaEl, getLocalPositionMs, onHandbackPositionMs } = opts;
   const getLocalPosRef = useRef(getLocalPositionMs);
   getLocalPosRef.current = getLocalPositionMs;
   const onHandbackRef = useRef(onHandbackPositionMs);
   onHandbackRef.current = onHandbackPositionMs;
-  const [airplaySupported, setAirplaySupported] = useState(false);
-  const [airplayActive, setAirplayActive] = useState(false);
   const [castState, setCastState] = useState<CastState>(IDLE_CAST);
 
-  const airplayLinkRef = useRef<string | null>(null);
-  const previousLocalSrcRef = useRef<string | null>(null);
   const castLinkIdRef = useRef<string | null>(null);
   const remoteRef = useRef<{
     player: RemotePlayer;
@@ -107,60 +101,8 @@ export function useCasting(opts: {
     [itemId],
   );
 
-  // Detect WebKit AirPlay support and swap local-only sources (blob:/loopback) to a signed worker
-  // URL while wireless playback is active so an Apple TV receiver can fetch the stream.
-  useEffect(() => {
-    setAirplaySupported(hasWebKitAirPlay(mediaEl));
-    if (!mediaEl || !hasWebKitAirPlay(mediaEl)) {
-      setAirplayActive(false);
-      return;
-    }
-    const wk = mediaEl as WebKitMediaElement;
-    const onWirelessChanged = () => {
-      const wireless = Boolean(wk.webkitCurrentPlaybackTargetIsWireless);
-      setAirplayActive(wireless);
-      if (wireless && itemId && isLocalOnlyUrl(wk.currentSrc || wk.src)) {
-        const resumeSec = wk.currentTime || getLocalPosRef.current() / 1000;
-        previousLocalSrcRef.current = wk.src;
-        void prismClient
-          .createCastLink({ item_id: itemId, media_file_id: mediaFileId ?? null, receiver: "airplay" })
-          .then((link) => {
-            airplayLinkRef.current = link.id;
-            wk.src = link.url;
-            if (resumeSec > 0) wk.currentTime = resumeSec;
-            void wk.play().catch(() => {});
-          })
-          .catch((err) => toast(errorText(err), "error"));
-      } else if (!wireless && airplayLinkRef.current) {
-        const id = airplayLinkRef.current;
-        airplayLinkRef.current = null;
-        void prismClient.revokeCastLink(id).catch(() => {});
-        if (previousLocalSrcRef.current) {
-          const resumeSec = wk.currentTime;
-          wk.src = previousLocalSrcRef.current;
-          previousLocalSrcRef.current = null;
-          if (resumeSec > 0) wk.currentTime = resumeSec;
-        }
-      }
-    };
-    wk.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", onWirelessChanged);
-    return () => {
-      wk.removeEventListener("webkitcurrentplaybacktargetiswirelesschanged", onWirelessChanged);
-      if (airplayLinkRef.current) {
-        void prismClient.revokeCastLink(airplayLinkRef.current).catch(() => {});
-        airplayLinkRef.current = null;
-      }
-    };
-  }, [mediaEl, itemId, mediaFileId]);
-
-  const triggerAirPlay = useCallback(() => {
-    if (!hasWebKitAirPlay(mediaEl)) return;
-    try {
-      mediaEl.webkitShowPlaybackTargetPicker?.();
-    } catch (err) {
-      toast(errorText(err), "error");
-    }
-  }, [mediaEl]);
+  const ownAirplay = useAirPlay({ mediaEl, itemId, mediaFileId, enabled: !opts.airplay });
+  const airplay = opts.airplay ?? ownAirplay;
 
   const teardownCast = useCallback((handback: boolean) => {
     cleanupCastRef.current?.();
@@ -357,9 +299,10 @@ export function useCasting(opts: {
   }, []);
 
   return {
-    airplaySupported,
-    airplayActive,
-    triggerAirPlay,
+    airplaySupported: airplay.supported,
+    airplayActive: airplay.active,
+    airplayRouteName: airplay.routeName,
+    triggerAirPlay: airplay.trigger,
     castState,
     startChromecast,
     stopChromecast,

@@ -28,6 +28,8 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "clearCarSession", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "enqueueBackgroundUpload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getBackgroundUpload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "showRoutePicker", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getAudioRoute", returnType: CAPPluginReturnPromise),
     ]
 
     /// Set from `AppDelegate.application(_:handleEventsForBackgroundURLSession:completionHandler:)`.
@@ -41,6 +43,7 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
     private let keychain = KeychainStore()
     private var audio: BackgroundAudioManager!
     private var uploads: BackgroundUploadManager!
+    private var routes: AudioRouteManager!
 
     override public func load() {
         let vaultDir = (try? OfflineVault.defaultDirectory())
@@ -56,6 +59,9 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         uploads = BackgroundUploadManager { [weak self] status in
             self?.notifyListeners("backgroundUpload", data: status.json)
+        }
+        routes = AudioRouteManager { [weak self] summary in
+            self?.notifyListeners("audioRouteChanged", data: summary.json)
         }
         #if canImport(CarPlay)
         // CarPlay picked a queue: the web player plays it.
@@ -221,6 +227,27 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
             self.audio.clear()
             call.resolve()
         }
+    }
+
+    // MARK: - AirPlay / audio route
+
+    /// Opens the system AirPlay and audio output picker.
+    @objc func showRoutePicker(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            guard let host = self.bridge?.viewController?.view else {
+                return call.reject("No view to present the AirPlay picker from", "NO_VIEW")
+            }
+            do {
+                try self.routes.showPicker(in: host)
+                call.resolve()
+            } catch {
+                call.reject(error.localizedDescription, "ROUTE_PICKER", error)
+            }
+        }
+    }
+
+    @objc func getAudioRoute(_ call: CAPPluginCall) {
+        call.resolve(routes.current().json)
     }
 
     // MARK: - CarPlay

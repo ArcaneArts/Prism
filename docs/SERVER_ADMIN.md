@@ -244,7 +244,11 @@ scoped to a single `media_file_id`. Receivers use only that token: no bearer hea
 
 **Google's Default Media Receiver and AirPlay** (an exception to 0 worker media bytes): these
 receivers can't send headers or run PrismCrypt, so they play the worker URL, and the worker
-decrypts encrypted S3 files for the length of the cast.
+decrypts encrypted S3 files for the length of the cast. For AirPlay this applies to Safari and
+the macOS app, where the receiver fetches the media. The iOS app sends its audio to the
+receiver itself, so the phone keeps decrypting and the worker sends nothing extra. Each track
+gets its own link; the previous one is revoked when the queue moves on, and the last one when
+AirPlay ends.
 
 **Prism's Cast receiver.** The worker serves a Cast receiver page at `/cast-receiver/`. When a
 receiver app ID is set, senders launch it and ask for a `direct` link. A link is `direct` when the

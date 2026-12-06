@@ -56,6 +56,15 @@ export interface NowPlayingInfo {
   spokenWord?: boolean;
 }
 
+/** Where audio is playing (iOS `AVAudioSession.currentRoute`). */
+export interface AudioRoute {
+  /** The output's name ("Living Room"), joined for multi-room AirPlay, or "This device". */
+  name: string;
+  airplay: boolean;
+  /** False while the phone's own speaker or receiver plays. */
+  external: boolean;
+}
+
 export interface BackgroundUploadRequest {
   /** Presigned PUT URL or worker upload URL. */
   url: string;
@@ -113,6 +122,11 @@ export interface PrismNativePlugin {
   setCarSession(options: CarSessionOptions): Promise<void>;
   clearCarSession(): Promise<void>;
 
+  /** iOS only: opens the system AirPlay / audio output picker (`AVRoutePickerView`). */
+  showRoutePicker(): Promise<void>;
+  /** iOS only: the current audio output. */
+  getAudioRoute(): Promise<AudioRoute>;
+
   enqueueBackgroundUpload(options: BackgroundUploadRequest): Promise<{ id: string }>;
   getBackgroundUpload(options: { id: string }): Promise<BackgroundUploadStatus>;
 
@@ -120,6 +134,7 @@ export interface PrismNativePlugin {
     eventName: "remoteCommand",
     listener: (event: RemoteCommandEvent) => void
   ): Promise<PluginListenerHandle>;
+  addListener(eventName: "audioRouteChanged", listener: (event: AudioRoute) => void): Promise<PluginListenerHandle>;
   addListener(
     eventName: "backgroundUpload",
     listener: (event: BackgroundUploadStatus) => void

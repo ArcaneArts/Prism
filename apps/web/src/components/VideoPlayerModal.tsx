@@ -19,6 +19,7 @@ import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
 import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./SkipMarkerOverlay";
 import { CastActiveBar, CastButtons, useCasting } from "../features/cast";
+import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 
 interface VideoPlayerModalProps {
@@ -80,6 +81,12 @@ export function VideoPlayerModal({
     onHandbackPositionMs: (posMs) => {
       if (videoRef.current) videoRef.current.currentTime = posMs / 1000;
     },
+  });
+  const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;
+  useVideoMediaSession(mpvEngine ? null : videoEl, {
+    title,
+    subtitle: detailQuery.data?.summary.subtitle ?? null,
+    artworkUrl: posterId ? prismClient.absoluteUrl(`/api/v1/artifacts/${posterId}`) : null,
   });
   const castingActiveRef = useRef(false);
   castingActiveRef.current = casting.castState.active;
