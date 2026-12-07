@@ -603,7 +603,6 @@ export function useSearch(q: string, tab: string | null) {
     queryKey: queryKeys.search(trimmed, tab),
     queryFn: () => prismClient.search(trimmed, tab ?? undefined),
     enabled: trimmed.length > 0,
-    placeholderData: (prev) => (trimmed.length > 0 ? prev : undefined),
     staleTime: 15_000,
   });
 }

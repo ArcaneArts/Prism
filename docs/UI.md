@@ -194,8 +194,13 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - The audio queue and position are saved in `localStorage` while audio is current. Opening the app
   again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
 
-### Comics
+### Comics & EPUB reader
 
+- The EPUB reader (`features/read/readers/epub/`) renders as one continuous surface across the top
+  bar, Contents sidebar, reading viewport and footer, with `BarBlur` progressive edge blur tapering
+  over scrolled text at both edges. Archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`)
+  are inlined from the EPUB zip, EPUB 2 `toc.ncx` and `#fragment` anchors highlight and scroll to a
+  single active section, and corrupt or DRM-encrypted archives show an explicit format error.
 - Read's library has a Comics filter (shown once there's a comic). Comic covers are the first
   page, with the format badge (CBZ, CBR, CB7) like other books.
 - The reader uses the shared `ReaderBar` and `ReaderFooter`: zoom, fit, two pages (wide screens

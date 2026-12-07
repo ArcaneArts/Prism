@@ -44,7 +44,7 @@ export function UpNextOverlay({
 
   return (
     <div
-      className="prism-rise-in absolute bottom-20 right-6 z-20 flex w-80 max-w-[calc(100vw-3rem)] flex-col gap-3 rounded-xl bg-zinc-950/90 p-3.5 text-white shadow-2xl backdrop-blur-md"
+      className="prism-rise-in absolute bottom-28 right-6 z-20 flex w-80 max-w-[calc(100vw-3rem)] flex-col gap-3 rounded-xl bg-zinc-950/90 p-3.5 text-white shadow-2xl backdrop-blur-md"
       role="status"
       data-testid="up-next-overlay"
       data-next-id={nextEpisode.id}

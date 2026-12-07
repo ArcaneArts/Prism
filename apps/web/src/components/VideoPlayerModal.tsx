@@ -504,7 +504,7 @@ export function VideoPlayerModal({
           <SkipMarkerOverlay
             video={videoEl}
             markers={session?.markers ?? []}
-            disabled={Boolean(partyRoom) || showUpNext}
+            disabled={Boolean(partyRoom)}
             autoSkipIntro={prefs?.auto_skip_intro ?? false}
             autoSkipCredits={prefs?.auto_skip_credits ?? false}
           />

@@ -146,8 +146,14 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         self.partialDir = partialDir
         self.urlSession = urlSession
         self.freeBytes = freeBytes ?? {
-            let values = try? partialDir.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            let parent = partialDir.deletingLastPathComponent()
+            #if os(tvOS)
+            let values = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            return values?.volumeAvailableCapacity.map(Int64.init) ?? Int64.max
+            #else
+            let values = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             return values?.volumeAvailableCapacityForImportantUsage ?? Int64.max
+            #endif
         }
         self.sliceBytes = max(1, sliceBytes)
     }

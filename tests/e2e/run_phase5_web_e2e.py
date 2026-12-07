@@ -1041,6 +1041,7 @@ def section_search_and_trickplay(ctx):
     inp.fill("Comet")
     hit = dlg.locator('[role="option"][data-title="Comet Trail"]').first
     hit.wait_for(timeout=10_000)
+    wait_until(lambda: hit.get_attribute("aria-selected") == "true", 5, "Comet Trail selected")
     inp.press("Enter")
     dlg.wait_for(state="detached", timeout=5000)
     page.get_by_test_id("detail-title").wait_for(timeout=10_000)

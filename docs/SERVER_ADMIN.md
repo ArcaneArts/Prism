@@ -6,7 +6,8 @@ for these screens are in [`UI.md`](./UI.md); this file covers how each one works
 
 Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
 `0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
-fields).
+fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links), and
+`0012_user_item_prefs.sql` (per-user, per-item playback speed and skip silence).
 
 ---
 

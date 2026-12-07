@@ -233,7 +233,13 @@ The web build (minified / gzip):
 - `run_phase5_web_e2e.py` `up_next_and_audiobook_prefs`: credits marker on `Starbound S01E01` triggers the Up Next countdown for `Orbit` and `Play now` transitions directly into `S01E02`; two audiobooks (`Dune` at `1.75x` + Skip silence ON, `Neuromancer` at `1.25x` + Skip silence OFF) persist and restore independently across switches. Screenshots inspected in light and dark at desktop and phone widths.
 
 ### Cycle 10: Acceptance, docs and screenshots
-`tests/e2e/run_phase5_acceptance.sh` and `tests/e2e/run_phase5_web_e2e.py`.
+**Delivered:**
+- `tests/e2e/run_phase5_acceptance.sh`: chains `run_phase4_acceptance.sh` (which runs Phases 1–4, Android, iOS Simulator and Apple TV builds/tests), runs `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`, runs the Phase 5 MinIO and Postgres worker suites (`cast_receiver_test`, `s3_ingest_test`, `sidecar_subtitles_test`, `summary_enrichment_test`, `pending_sidecars_test`, `user_item_prefs_test`), verifies `pnpm typecheck`, `pnpm test`, `@prism/web` build and iOS `Info.plist` CarPlay/BGTask entries, runs all seven sections of `tests/e2e/run_phase5_web_e2e.py`, and finishes with the `< 25 GiB` disk budget and cleanup audit.
+- Docs updated: `docs/PHASE_5.md`, `docs/PLAN.md`, `docs/UI.md`, `docs/SERVER_ADMIN.md` and `docs/PHASE_4.md`.
+
+**Verification:**
+- Full un-skipped `bash tests/e2e/run_phase5_acceptance.sh` green end-to-end with clean Docker, process, disk and git-tree audit.
+- Screenshots inspected across desktop and phone widths in light and dark schemes for every Phase 5 screen (Cast receiver dialog/bar, AirPlay Now Playing, phone background offline sync, borderless flyouts, Dashboard Now Playing, Read two-line titles, continuous edge-blurred EPUB reader, global search, trickplay previews, Up Next and per-audiobook speed/skip silence).
 
 ---
 
@@ -255,4 +261,4 @@ The web build (minified / gzip):
 - [x] **Cycle 7:** UX fixes from the audit.
 - [x] **Cycle 8:** search and seek-bar previews.
 - [x] **Cycle 9:** Up Next, per-book speed and skip silence.
-- [ ] **Cycle 10:** `run_phase5_acceptance.sh` green, docs and screenshots.
+- [x] **Cycle 10:** `run_phase5_acceptance.sh` green, docs and screenshots.
