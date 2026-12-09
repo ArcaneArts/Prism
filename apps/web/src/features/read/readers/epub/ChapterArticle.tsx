@@ -127,7 +127,7 @@ export function ChapterArticle({
       </div>
       <article
         ref={ref}
-        className={`relative ${EPUB_CONTENT_CLASSES} ${className}`}
+        className={`relative select-text ${EPUB_CONTENT_CLASSES} ${className}`}
         data-spine-step={spineStep ?? undefined}
         data-chapter-title={chapter.title}
         onClick={(e) => {

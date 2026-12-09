@@ -142,6 +142,25 @@
   }
 }
 
+/*
+ * The app is an app, not a document: dragging across shelves, cards or the sidebar must not paint a
+ * text selection over them. Selection stays where people read or copy: fields, code, book text
+ * (`select-text` on the EPUB article and the pdf.js text layer), notes and values worth copying.
+ */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+textarea,
+[contenteditable]:not([contenteditable="false"]),
+pre,
+code,
+.select-text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 /* pdf.js text layer (selection only; glyphs stay on the canvas). Mirrors pdfjs-dist/web/pdf_viewer.css. */
 .textLayer {
   position: absolute;
@@ -161,6 +180,7 @@
   white-space: pre;
   cursor: text;
   transform-origin: 0% 0%;
+  -webkit-user-select: text;
   user-select: text;
 }
 .textLayer > :not(.markedContent),

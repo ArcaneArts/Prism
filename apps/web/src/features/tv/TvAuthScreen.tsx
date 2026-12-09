@@ -93,7 +93,7 @@ export function TvAuthScreen() {
           {started ? (
             <div className="space-y-3">
               <div
-                className="inline-block rounded-2xl bg-wash/[0.06] px-6 py-4 font-mono text-5xl font-bold tracking-[0.18em]"
+                className="inline-block select-text rounded-2xl bg-wash/[0.06] px-6 py-4 font-mono text-5xl font-bold tracking-[0.18em]"
                 data-testid="tv-user-code"
               >
                 {started.user_code}

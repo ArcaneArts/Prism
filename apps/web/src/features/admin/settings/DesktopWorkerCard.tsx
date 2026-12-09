@@ -64,9 +64,9 @@ export function DesktopWorkerCard() {
           <>
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
               <dt className="text-muted-foreground">Address</dt>
-              <dd className="font-mono">{s.worker_url}</dd>
+              <dd className="select-text font-mono">{s.worker_url}</dd>
               <dt className="text-muted-foreground">Data folder</dt>
-              <dd className="font-mono break-all">{s.data_dir}</dd>
+              <dd className="select-text font-mono break-all">{s.data_dir}</dd>
               <dt className="text-muted-foreground">Background jobs</dt>
               <dd data-testid="desktop-jobs">
                 {s.jobs_paused ? "paused · " : ""}

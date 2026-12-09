@@ -89,7 +89,7 @@ export function MetricsDialog({ onClose }: { onClose: () => void }) {
       {!on && (
         <p className="text-sm text-muted-foreground">
           Prometheus can scrape request counts and latency, bytes served, jobs, transcodes, Watch Together rooms and
-          library storage from <span className="font-mono">{server.origin}/metrics</span>. You get a scrape token to put
+          library storage from <span className="select-text font-mono">{server.origin}/metrics</span>. You get a scrape token to put
           in its config.
         </p>
       )}

@@ -247,7 +247,7 @@ export function MpvFallbackNotice({ error, onDismiss }: { error: string; onDismi
     >
       <div className="min-w-0 flex-1">
         <p className="font-medium">mpv didn't start, so this is playing with HTML5.</p>
-        <p className="mt-1 break-words font-mono text-xs text-white/70" data-testid="mpv-fallback-error">
+        <p className="mt-1 select-text break-words font-mono text-xs text-white/70" data-testid="mpv-fallback-error">
           {error}
         </p>
       </div>

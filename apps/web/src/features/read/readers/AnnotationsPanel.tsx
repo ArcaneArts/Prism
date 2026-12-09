@@ -184,7 +184,7 @@ function AnnotationTile({
         </div>
       ) : (
         a.note_markdown && (
-          <p className="whitespace-pre-wrap text-xs text-secondary-foreground" data-testid="annotation-note">
+          <p className="select-text whitespace-pre-wrap text-xs text-secondary-foreground" data-testid="annotation-note">
             {a.note_markdown}
           </p>
         )

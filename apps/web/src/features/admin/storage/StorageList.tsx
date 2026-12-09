@@ -94,7 +94,7 @@ export function StorageList({
               }
               detail={
                 s.last_error ? (
-                  <span className="text-danger">{s.last_error}</span>
+                  <span className="select-text text-danger">{s.last_error}</span>
                 ) : own ? (
                   `${where} · ${plural(own.file_count, "file")} · ${formatBytes(own.total_bytes)}`
                 ) : (

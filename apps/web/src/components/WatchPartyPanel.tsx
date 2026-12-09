@@ -71,7 +71,7 @@ export function WatchPartyPanel({
 
       <div className="rounded-md border border-zinc-800 p-2 text-xs">
         <div className="text-muted-foreground">Invite code</div>
-        <div className="font-mono text-lg tracking-widest" data-testid="watch-party-invite-code">
+        <div className="select-text font-mono text-lg tracking-widest" data-testid="watch-party-invite-code">
           {room.invite_code}
         </div>
       </div>
