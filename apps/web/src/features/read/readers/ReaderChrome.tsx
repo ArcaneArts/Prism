@@ -1,13 +1,13 @@
 import type { ReactNode } from "react";
-import { ChevronLeft, ChevronRight, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
 import { Badge, BarBlur, Button, IconButton, cn } from "@prism/ui";
 
 /** The notes panel: beside the page on wide screens, over it on phones (the page would be ~70px wide). */
 export const NOTES_PANEL = "absolute inset-y-0 right-0 z-10 w-full shadow-2xl sm:static sm:w-80 sm:shadow-none";
 
 /**
- * A reader's top bar: optional leading control, the title and how the file is delivered, the
- * reader's own tools, then close. Solid, since the page below is the content and has its own
+ * A reader's top bar: back at the far left, an optional leading control, the title and how the
+ * file is delivered, then the reader's own tools. Solid, since the page below is the content and has its own
  * background; effects stay paused while a reader is open (EffectsProvider in App).
  */
 export function ReaderBar({
@@ -46,6 +46,7 @@ export function ReaderBar({
     >
       {floating && <BarBlur edge="bottom" overhang={overhang} tint={tint} />}
       <div className="flex min-w-0 items-center gap-2">
+        <IconButton icon={ArrowLeft} label="Back" onClick={onClose} data-testid={closeTestId} />
         {leading}
         <span className="truncate text-sm font-semibold">{title}</span>
         {delivery && (
@@ -58,7 +59,6 @@ export function ReaderBar({
       </div>
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {children}
-        <IconButton icon={X} label="Close" onClick={onClose} data-testid={closeTestId} />
       </div>
     </div>
   );
