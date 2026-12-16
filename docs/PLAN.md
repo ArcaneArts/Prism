@@ -535,7 +535,7 @@ flowchart LR
 
 ## 10. Phased Development Roadmap & Done Criteria
 
-Rather than building everything horizontally at once (which delays usable software) or building throwaway prototypes, Prism is structured into **5 deliberate vertical phases** where every phase ships a genuinely daily-drivable product milestone.
+Rather than building everything horizontally at once (which delays usable software) or building throwaway prototypes, Prism is structured into **6 deliberate vertical phases** where every phase ships a genuinely daily-drivable product milestone.
 
 ### Phase Overview & Boundary Rationale
 
@@ -546,6 +546,7 @@ Rather than building everything horizontally at once (which delays usable softwa
 | **Phase 3** | Social, Rich UX & Power-User Polish | Watch Together (synchronized rooms w/ buffer barriers & drift nudging), Music Playlists & Smart Playlists, synced lyrics & ReplayGain, Ebook/Audiobook Highlights & Notes, Intro/Credits Skip, Collections, parental/kids profiles, opt-in AcoustID & keyframe hashing | Focuses dedicated effort on delight and social polish once the core 6-type platform is stable across Web, Desktop, and Mobile. |
 | **Phase 4** | Living Room, Native Codecs & Ecosystem | Apple TV / Android TV apps, Chromecast & AirPlay, optional native `libmpv` desktop engine toggle, smart offline auto-sync rules, CarPlay & Android Auto, CBZ/CBR comics, `prism-cli` ops/backup tooling | Extends the mature ecosystem onto TVs, cars, and enthusiast hardware without blocking V1–V3 velocity. |
 | **Phase 5** | Refinements Before Hardware Testing | Custom Chromecast receiver that decrypts on the device, AirPlay from Listen, car playback without the app open, background offline sync on phones, libmpv tracks and subtitles, performance and UX fixes from an audit, search, seek-bar previews, Up Next, per-book speed | Finishes what can be built and tested on one Mac before Phase 4's hardware testing, so that testing covers the finished features. Brief: [`docs/PHASE_5.md`](./PHASE_5.md). |
+| **Phase 6** | Identification, Sync & UI Polish | Identification benchmark, video name parsing v2, S3 video probing, extras and missing episodes, audiobook/podcast/lyrics metadata, metadata editor; private reconnecting event socket, per-profile progress with newest-wins sync, resume on launch, presigned-link renewal; one scrub bar, UI audit fixes, first-run setup | Makes what's already built correct and pleasant day to day (right names, right progress per person, nothing lost on relaunch) while Part B hardware testing waits. Brief: [`docs/PHASE_6.md`](./PHASE_6.md). |
 
 ### Phase 1 — V1: Daily-Driver `Watch` Platform, Encrypted S3 & Desktop Daemon
 **Goal:** Ship a complete, rock-solid Jellyfin/Plex replacement for **Movies & TV Shows** with the full production architectural spine (real Postgres, multi-user RBAC, Libraries/Sources, encrypted S3 direct streaming, "Import All", Desktop Tray Daemon, and optional 1:1 Relay).
@@ -617,6 +618,13 @@ Rather than building everything horizontally at once (which delays usable softwa
 - **Casting & Cars:** A custom Cast receiver that decrypts PrismCrypt on the device (configurable app ID, Default Media Receiver until one is set), AirPlay from `Listen` with the native route picker, and native car playback that works with the app closed.
 - **Offline & Desktop:** Background offline sync on phones (WorkManager, BGTaskScheduler); sidecar subtitles, track switching, speed and volume in the `libmpv` engine.
 - **Polish & Features:** Performance and UX fixes from a full audit; search across every tab, seek-bar previews, Up Next, per-book speed and skip silence. Brief: [`docs/PHASE_5.md`](./PHASE_5.md).
+
+### Phase 6 — Identification, Sync & UI Polish
+**Goal:** Every file gets the right name, every person's progress follows them and only them, and the apps come back where you left them.
+
+- **Identification:** A scored benchmark of real-world paths; multi-episode, anime, date-based and season-folder names; multi-part movies; S3 video probed at identification; extras on their movie or show; missing episodes; Audnexus, iTunes podcast search and LRCLIB lyrics; a metadata editor with locks and Pending bulk actions.
+- **Sync:** Events filtered by user, profile and library, with reconnect; progress, ratings and per-item preferences per profile; newest-wins progress with offline replay; resume on launch; presigned-link renewal.
+- **UI:** One scrub bar for audio, video and mpv; fixes from a fresh screenshot audit; first-run setup. Brief: [`docs/PHASE_6.md`](./PHASE_6.md).
 
 ---
 
