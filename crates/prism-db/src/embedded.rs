@@ -82,7 +82,11 @@ impl EmbeddedPostgres {
             .map_err(|e| PrismError::Database(format!("failed to clone log handle: {e}")))?;
 
         info!(port, pgdata = %pgdata_dir.display(), "starting embedded PostgreSQL subprocess");
+        // The cluster is created with `--locale=C`. Started with an empty or unusable locale
+        // (a launchd agent, a bare shell with `LANG=""`), macOS postgres stops at startup with
+        // "postmaster became multithreaded during startup", so hand it a valid one.
         let child = Command::new(&postgres)
+            .env("LC_ALL", "C")
             .arg("-D")
             .arg(&pgdata_dir)
             .arg("-h")

@@ -112,13 +112,9 @@ impl Harness {
     /// Metadata providers point at `provider_base` (a mock server), or nowhere when `None`.
     pub async fn start(media: &Path, provider_base: Option<&str>) -> Self {
         let base_url = Some(provider_base.unwrap_or("http://127.0.0.1:9").to_string());
-        let data_dir = tempfile::tempdir().unwrap();
-        let worker = PrismWorkerHandle::start(
+        Self::start_with(
+            media,
             WorkerRuntimeConfig {
-                bind_addr: "127.0.0.1:0".parse().unwrap(),
-                data_dir: data_dir.path().to_path_buf(),
-                database_url: None,
-                display_name: "Identification Test".into(),
                 musicbrainz_api_base_url: base_url.clone(),
                 coverart_api_base_url: base_url.clone(),
                 openlibrary_api_base_url: base_url.clone(),
@@ -128,6 +124,22 @@ impl Harness {
                 tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
                 tmdb_api_base_url: Some("http://127.0.0.1:9".into()),
                 ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Like [`Harness::start`], with the provider settings of `config` (its address, data dir,
+    /// database and display name are filled in here).
+    pub async fn start_with(media: &Path, config: WorkerRuntimeConfig) -> Self {
+        let data_dir = tempfile::tempdir().unwrap();
+        let worker = PrismWorkerHandle::start(
+            WorkerRuntimeConfig {
+                bind_addr: "127.0.0.1:0".parse().unwrap(),
+                data_dir: data_dir.path().to_path_buf(),
+                database_url: None,
+                display_name: "Identification Test".into(),
+                ..config
             },
             None,
         )
@@ -229,6 +241,21 @@ impl Harness {
             .unwrap_or(serde_json::Value::Null)
     }
 
+    pub async fn put(&self, path: &str, body: serde_json::Value) -> serde_json::Value {
+        let resp = self
+            .http
+            .put(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        assert!(status.is_success(), "PUT {path}: {status} {text}");
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+    }
+
     pub async fn scan(&self) {
         self.post(
             &format!("/api/v1/admin/sources/{}/scan", self.source.id),
@@ -290,9 +317,9 @@ pub async fn encrypted_minio_source(
 /// Uploads `bytes` encrypted into a MinIO-backed source of the harness library, as the web
 /// importer does (encrypt in the client, PUT to a presigned part URL, complete).
 pub async fn upload_encrypted(h: &Harness, src_id: &serde_json::Value, name: &str, bytes: &[u8]) {
-    use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
-    use prism_crypto::{PrismCryptFileKey, encrypt_all};
+    use base64::Engine;
+    use prism_crypto::{encrypt_all, PrismCryptFileKey};
 
     let up = h
         .post(

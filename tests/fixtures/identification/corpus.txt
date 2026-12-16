@@ -1,0 +1,484 @@
+# Identification benchmark corpus (Phase 6). Read by
+# crates/prism-worker-lib/tests/identification_bench_test.rs; see README.md next to this file.
+#
+# One file per line:  path | kind | fields... | options
+#
+#   movie     | Title | Year
+#   episode   | Series | Season | Episodes (e.g. 3 or 2,3)
+#   extra     | Parent title            (a movie's or show's bonus material)
+#   sub       | Parent title            (a subtitle sidecar attached to that video)
+#   track     | Artist | Title | Album  (album `-` when any album is fine)
+#   audiobook | Author | Title
+#   podcast   | Show | Episode title    (title `-` when not judged)
+#   ebook     | Author | Title          (author `-` when the file has none); comics too
+#   pending   (needs a person: must be in Pending and not filed as something)
+#   ignore    (not media: must not be filed or listed in Pending)
+#
+# Options (last column, `key=value; key=value`):
+#   dur=SECONDS          media length (defaults by kind)
+#   group=KEY            every file with this key must land on one item (parts, versions)
+#   year=YYYY            the series' first-air year (episodes)
+#   narrator=, series=   expected audiobook fields; lyrics=synced expects synced lyrics
+#   tag.K=V              audio tags written into the file (artist, title, album, album_artist,
+#                        track, disc, genre, date, composer)
+#   opf.title=, opf.creator=, opf.isbn=     EPUB package metadata
+#   pdf.title=, pdf.author=, pdf.heading=, pdf.brand=   PDF Info and page text
+#   cbz.series=, cbz.number=, cbz.title=, cbz.writer=, cbz.year=   ComicInfo.xml
+#   text=...             raw contents for a non-media file (`\n` for newlines)
+
+# ---------------------------------------------------------------------------------------------
+# Movies: Plex / Jellyfin layout
+# ---------------------------------------------------------------------------------------------
+Movies/Heat (1995)/Heat (1995).mkv | movie | Heat | 1995 | group=heat
+Movies/Heat (1995)/Heat (1995) - 1080p.mkv | movie | Heat | 1995 | group=heat
+Movies/Heat (1995)/Heat (1995) - 2160p.mkv | movie | Heat | 1995 | group=heat
+Movies/Arrival (2016)/Arrival (2016).mp4 | movie | Arrival | 2016
+Movies/Parasite (2019)/Parasite (2019) - 2160p.mkv | movie | Parasite | 2019
+Movies/The Matrix (1999)/The Matrix (1999).mkv | movie | The Matrix | 1999
+Movies/Inception (2010)/Inception (2010).mkv | movie | Inception | 2010
+Movies/Interstellar (2014)/Interstellar (2014).mkv | movie | Interstellar | 2014
+Movies/Dune (2021)/Dune (2021).mkv | movie | Dune | 2021
+Movies/Dune (1984)/Dune (1984).mkv | movie | Dune | 1984
+Movies/Gladiator (2000)/Gladiator (2000).mkv | movie | Gladiator | 2000
+Movies/Alien (1979)/Alien (1979).mkv | movie | Alien | 1979
+Movies/Aliens (1986)/Aliens (1986).mkv | movie | Aliens | 1986
+Movies/Whiplash (2014)/Whiplash (2014).mkv | movie | Whiplash | 2014
+Movies/Her (2013)/Her (2013).mkv | movie | Her | 2013
+Movies/Up (2009)/Up (2009).mkv | movie | Up | 2009
+Movies/Coco (2017)/Coco (2017).mkv | movie | Coco | 2017
+Movies/Fargo (1996)/Fargo (1996).mkv | movie | Fargo | 1996
+
+# Scene and download names
+Downloads/Blade.Runner.2049.2017.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.7.1-SWTYBLZ.mkv | movie | Blade Runner 2049 | 2017
+Downloads/The.Dark.Knight.2008.1080p.BluRay.x264.DTS-FGT.mkv | movie | The Dark Knight | 2008
+Downloads/Mad.Max.Fury.Road.2015.720p.BRRip.x264.AAC-ETRG.mp4 | movie | Mad Max: Fury Road | 2015
+Downloads/the.grand.budapest.hotel.2014.limited.1080p.bluray.x264-geckos.mkv | movie | The Grand Budapest Hotel | 2014
+Downloads/Knives.Out.2019.PROPER.1080p.WEB-DL.DD5.1.H264-FGT.mkv | movie | Knives Out | 2019
+Downloads/Get.Out.2017.REPACK.1080p.WEBRip.x264-RARBG.mp4 | movie | Get Out | 2017
+Downloads/Joker.2019.HDR.2160p.WEB.H265-DEFLATE.mkv | movie | Joker | 2019
+Downloads/Oppenheimer.2023.IMAX.2160p.WEB-DL.DDP5.1.Atmos.DV.HDR.H.265-FLUX.mkv | movie | Oppenheimer | 2023
+Downloads/Everything.Everywhere.All.at.Once.2022.1080p.WEB-DL.mkv | movie | Everything Everywhere All at Once | 2022
+Downloads/No.Country.for.Old.Men.2007.1080p.BluRay.x264.mkv | movie | No Country for Old Men | 2007
+Downloads/Prisoners 2013 1080p BluRay x264 DTS-WiKi.mkv | movie | Prisoners | 2013
+Downloads/Sicario_2015_1080p_BluRay.mkv | movie | Sicario | 2015
+Downloads/the_social_network_2010.mp4 | movie | The Social Network | 2010
+Downloads/Drive (2011) [1080p] [BluRay] [YTS.MX].mp4 | movie | Drive | 2011
+Downloads/[YTS.AM] Moonlight (2016) [1080p].mp4 | movie | Moonlight | 2016
+Downloads/www.Torrenting.com - Nightcrawler.2014.1080p.BluRay.mkv | movie | Nightcrawler | 2014
+Downloads/Spirited Away (2001) (1080p BluRay x265 HEVC 10bit AAC 5.1 Japanese Tigole).mkv | movie | Spirited Away | 2001
+Downloads/Amelie.2001.1080p.BluRay.mkv | movie | Amélie | 2001
+Downloads/Leon.The.Professional.1994.Extended.1080p.mkv | movie | Léon: The Professional | 1994
+Downloads/Pans.Labyrinth.2006.1080p.mkv | movie | Pan's Labyrinth | 2006
+Downloads/Crouching.Tiger.Hidden.Dragon.2000.1080p.mkv | movie | Crouching Tiger, Hidden Dragon | 2000
+Downloads/Spider-Man.Into.the.Spider-Verse.2018.1080p.mkv | movie | Spider-Man: Into the Spider-Verse | 2018
+Downloads/Mission.Impossible.Fallout.2018.2160p.mkv | movie | Mission: Impossible - Fallout | 2018
+Downloads/WALL-E.2008.1080p.BluRay.mkv | movie | WALL·E | 2008
+Downloads/Se7en.1995.REMASTERED.1080p.mkv | movie | Se7en | 1995
+Downloads/[Ultra] Interstellar.Directors.Commentary.mkv | pending
+
+# Numbers in titles
+Movies/2001 A Space Odyssey (1968)/2001.A.Space.Odyssey.1968.mkv | movie | 2001: A Space Odyssey | 1968
+Movies/1917 (2019)/1917.2019.1080p.mkv | movie | 1917 | 2019
+Movies/2012 (2009)/2012 (2009).mkv | movie | 2012 | 2009
+Movies/Ocean's Eleven (2001)/Oceans.Eleven.2001.mkv | movie | Ocean's Eleven | 2001
+Movies/Apollo 13 (1995)/Apollo.13.1995.mkv | movie | Apollo 13 | 1995
+Movies/District 9 (2009)/District 9 (2009).mkv | movie | District 9 | 2009
+Movies/12 Angry Men (1957)/12.Angry.Men.1957.mkv | movie | 12 Angry Men | 1957
+Movies/Toy Story 3 (2010)/Toy Story 3 (2010).mkv | movie | Toy Story 3 | 2010
+Movies/Rocky II (1979)/Rocky.2.1979.mkv | movie | Rocky II | 1979
+Movies/The Godfather Part II (1974)/The.Godfather.Part.II.1974.mkv | movie | The Godfather Part II | 1974
+Movies/The Godfather Part III (1990)/The Godfather Part 3 (1990).mkv | movie | The Godfather Part III | 1990
+Movies/Star Wars (1977)/Star Wars Episode IV - A New Hope (1977).mkv | movie | Star Wars | 1977
+
+# The folder names the film; the file doesn't
+Movies/Memento (2000)/memento.mkv | movie | Memento | 2000
+Movies/Fight Club (1999)/fc-1080p.mkv | movie | Fight Club | 1999
+Movies/Jaws (1975)/movie.mkv | movie | Jaws | 1975
+Movies/Zodiac (2007)/Zodiac.mkv | movie | Zodiac | 2007
+Movies/Casablanca (1942)/title_t00.mkv | movie | Casablanca | 1942
+Movies/The Thing (1982)/VIDEO_TS.mkv | movie | The Thing | 1982
+
+# No year anywhere
+Movies/Ratatouille.mkv | movie | Ratatouille | 2007
+Movies/The Departed.mp4 | movie | The Departed | 2006
+Movies/Unsorted/Gravity.mkv | pending
+Movies/Unsorted/Heat.mkv | pending
+
+# Articles and inverted titles
+Movies/Matrix Reloaded, The (2003)/Matrix Reloaded, The (2003).mkv | movie | The Matrix Reloaded | 2003
+Movies/Lord of the Rings, The - The Fellowship of the Ring (2001).mkv | movie | The Lord of the Rings: The Fellowship of the Ring | 2001
+
+# Editions
+Movies/Blade Runner (1982)/Blade Runner (1982) - Final Cut.mkv | movie | Blade Runner | 1982
+Movies/Apocalypse Now (1979)/Apocalypse Now (1979) - Redux.mkv | movie | Apocalypse Now | 1979
+Movies/Kingdom of Heaven (2005)/Kingdom.of.Heaven.2005.Directors.Cut.1080p.mkv | movie | Kingdom of Heaven | 2005
+Movies/Terminator 2 (1991)/Terminator.2.Judgment.Day.1991.Extended.Edition.mkv | movie | Terminator 2: Judgment Day | 1991
+Movies/LOTR Two Towers (2002)/The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.mkv | movie | The Lord of the Rings: The Two Towers | 2002
+Movies/Avatar (2009)/Avatar.2009.Remastered.mkv | movie | Avatar | 2009
+Movies/Amadeus (1984)/Amadeus (1984) {edition-Director's Cut}.mkv | movie | Amadeus | 1984
+
+# Explicit ids
+Movies/Contact (1997) [imdbid-tt0118884]/Contact.mkv | movie | Contact | 1997
+Movies/Sunshine (2007) {tmdb-1272}/Sunshine (2007).mkv | movie | Sunshine | 2007
+Movies/Moon [tmdbid-17431]/Moon.mkv | movie | Moon | 2009
+Movies/Primer [imdb-tt0390384]/Primer.mkv | movie | Primer | 2004
+
+# Multi-part films (one film, several files)
+Movies/Kill Bill Vol. 1 (2003)/Kill Bill Vol. 1 (2003) - cd1.avi | movie | Kill Bill: Vol. 1 | 2003 | group=killbill; dur=3300
+Movies/Kill Bill Vol. 1 (2003)/Kill Bill Vol. 1 (2003) - cd2.avi | movie | Kill Bill: Vol. 1 | 2003 | group=killbill; dur=3300
+Movies/Lawrence of Arabia (1962)/Lawrence.of.Arabia.1962.Part1.mkv | movie | Lawrence of Arabia | 1962 | group=lawrence
+Movies/Lawrence of Arabia (1962)/Lawrence.of.Arabia.1962.Part2.mkv | movie | Lawrence of Arabia | 1962 | group=lawrence
+Movies/The Hateful Eight (2015)/The Hateful Eight (2015) - pt1.mkv | movie | The Hateful Eight | 2015 | group=h8
+Movies/The Hateful Eight (2015)/The Hateful Eight (2015) - pt2.mkv | movie | The Hateful Eight | 2015 | group=h8
+
+# Extras belong on their film
+Movies/Heat (1995)/Featurettes/Making of Heat.mkv | extra | Heat
+Movies/Heat (1995)/Heat (1995)-trailer.mkv | extra | Heat
+Movies/Heat (1995)/Behind The Scenes/On Set.mkv | extra | Heat
+Movies/Inception (2010)/Extras/The Dream Is Real.mkv | extra | Inception
+Movies/Inception (2010)/Inception (2010)-deleted.mkv | extra | Inception
+Movies/Arrival (2016)/Interviews/Amy Adams.mkv | extra | Arrival
+Movies/Arrival (2016)/Trailers/Arrival Trailer 2.mp4 | extra | Arrival
+Movies/Parasite (2019)/Shorts/Black and White Edition Intro.mkv | extra | Parasite
+Movies/Dune (2021)/Dune (2021)-featurette.mkv | extra | Dune
+Movies/Dune (2021)/Scenes/Arrakis.mkv | extra | Dune
+
+# Samples aren't media
+Movies/Heat (1995)/Sample/heat-sample.mkv | ignore | dur=60
+Downloads/Joker.2019.HDR.2160p.WEB.H265-DEFLATE/Sample/joker.sample.mkv | ignore | dur=60
+
+# ---------------------------------------------------------------------------------------------
+# Home videos and junk: never a film
+# ---------------------------------------------------------------------------------------------
+Home Videos/IMG_0042.MOV | pending | dur=45
+Home Videos/IMG_1234.mp4 | pending | dur=90
+Home Videos/2019 Christmas/VID_20191225_093012.mp4 | pending | dur=300
+Home Videos/GoPro/GH010234.MP4 | pending | dur=600
+Home Videos/DJI_0012.MP4 | pending | dur=120
+Home Videos/PXL_20230612_181502123.mp4 | pending | dur=30
+Home Videos/Screen Recording 2024-01-05 at 10.22.31.mov | pending | dur=200
+Home Videos/MVI_4521.MOV | pending | dur=60
+Home Videos/Wedding Ceremony 2018.mp4 | pending | dur=3600
+Home Videos/Birthday Party.mov | pending | dur=1800
+Downloads/video (3).mp4 | pending | dur=200
+Downloads/download.mp4 | pending | dur=200
+Downloads/clip_001.mp4 | pending | dur=60
+Downloads/untitled.mkv | pending | dur=600
+Downloads/1080p.mkv | pending | dur=600
+Downloads/sample-mp4-file.mp4 | pending | dur=30
+Downloads/Zoom Meeting 2021-03-04.mp4 | pending | dur=3000
+Downloads/funny cat compilation.mp4 | pending | dur=600
+Downloads/Movie.mkv | pending | dur=6000
+Downloads/New Video.mp4 | pending | dur=120
+
+# ---------------------------------------------------------------------------------------------
+# TV
+# ---------------------------------------------------------------------------------------------
+TV/Breaking Bad/Season 01/Breaking Bad - S01E01 - Pilot.mkv | episode | Breaking Bad | 1 | 1
+TV/Breaking Bad/Season 01/Breaking.Bad.S01E02.720p.HDTV.x264-CTU.mkv | episode | Breaking Bad | 1 | 2
+TV/Breaking Bad/Season 01/breaking.bad.s01e03.mkv | episode | Breaking Bad | 1 | 3
+TV/Breaking Bad/Season 01/Breaking Bad 1x04.mkv | episode | Breaking Bad | 1 | 4
+TV/Breaking Bad/Season 02/05 - Breakage.mkv | episode | Breaking Bad | 2 | 5
+TV/Breaking Bad/Season 02/Episode 6.mkv | episode | Breaking Bad | 2 | 6
+TV/Breaking Bad/Season 02/E07 - Negro Y Azul.mkv | episode | Breaking Bad | 2 | 7
+TV/Breaking Bad/Season 02/S02E08.mkv | episode | Breaking Bad | 2 | 8
+TV/Breaking Bad/Season 02/Breaking.Bad.S02E09.Proper.mkv | episode | Breaking Bad | 2 | 9
+TV/Breaking Bad/Season 01/Extras/Making of the Pilot.mkv | extra | Breaking Bad
+TV/Breaking Bad/Featurettes/Inside Breaking Bad.mkv | extra | Breaking Bad
+TV/Breaking Bad/Season 01/sample.mkv | ignore | dur=60
+
+TV/Firefly/Season 1/Firefly - 1x05 - Safe.avi | episode | Firefly | 1 | 5
+TV/Firefly/Season 1/Firefly.S01E06.Our.Mrs.Reynolds.mkv | episode | Firefly | 1 | 6
+
+# Same name, different shows: the year decides
+TV/Doctor Who (2005)/Season 01/Doctor.Who.2005.S01E01.Rose.mkv | episode | Doctor Who | 1 | 1 | year=2005
+TV/Doctor Who (2005)/Season 01/Doctor Who (2005) - S01E02 - The End of the World.mkv | episode | Doctor Who | 1 | 2 | year=2005
+TV/Doctor Who (2005)/Specials/Doctor Who - S00E01 - The Christmas Invasion.mkv | episode | Doctor Who | 0 | 1 | year=2005
+TV/Doctor Who (1963)/Season 01/Doctor.Who.1963.S01E01.An.Unearthly.Child.mkv | episode | Doctor Who | 1 | 1 | year=1963
+TV/The Office (US)/Season 3/The.Office.US.S03E07.mkv | episode | The Office | 3 | 7 | year=2005
+TV/The Office (US)/Season 3/Episode 8.mkv | episode | The Office | 3 | 8 | year=2005
+TV/The Office (UK)/Series 1/The Office (UK) - S01E01.mkv | episode | The Office | 1 | 1 | year=2001
+TV/House of Cards (2013)/Season 1/House.of.Cards.2013.S01E01.mkv | episode | House of Cards | 1 | 1 | year=2013
+TV/Battlestar Galactica (2004)/Season 1/Battlestar.Galactica.2004.S01E01.33.mkv | episode | Battlestar Galactica | 1 | 1 | year=2004
+TV/Shogun (2024)/Season 1/Shogun.2024.S01E01.Anjin.mkv | episode | Shōgun | 1 | 1 | year=2024
+TV/Shōgun (1980)/Season 1/Shōgun - S01E01.mkv | episode | Shōgun | 1 | 1 | year=1980
+TV/The Twilight Zone (1959)/Season 1/The Twilight Zone - S01E08 - Time Enough at Last.mkv | episode | The Twilight Zone | 1 | 8 | year=1959
+
+# One file, several episodes
+TV/Friends/Season 01/Friends.S01E01-E02.mkv | episode | Friends | 1 | 1,2
+TV/Friends/Season 02/Friends - S02E12E13 - The One After the Superbowl.mkv | episode | Friends | 2 | 12,13
+TV/The Simpsons/Season 05/The.Simpsons.S05E01-02.mkv | episode | The Simpsons | 5 | 1,2
+TV/Lost/Season 01/Lost - S01E01-E02 - Pilot.mkv | episode | Lost | 1 | 1,2
+TV/Stargate SG-1/Season 1/Stargate SG-1 - 1x01-1x02 - Children of the Gods.mkv | episode | Stargate SG-1 | 1 | 1,2
+
+# Specials
+TV/Sherlock/Season 00/Sherlock - S00E01 - Unaired Pilot.mkv | episode | Sherlock | 0 | 1
+TV/Sherlock/Season 2/Sherlock.S02E01.A.Scandal.in.Belgravia.mkv | episode | Sherlock | 2 | 1
+
+# The show is only in the folder
+TV/Fargo/Season 1/S01E01.mkv | episode | Fargo | 1 | 1
+TV/Fargo (2014) [1080p]/Season 2/s02e01.mkv | episode | Fargo | 2 | 1
+TV/Severance/S01/Severance.S01E01.Good.News.About.Hell.mkv | episode | Severance | 1 | 1
+TV/Severance/Season 2/Severance - 2x03.mkv | episode | Severance | 2 | 3
+TV/Chernobyl/Chernobyl.Part.2.Please.Remain.Calm.1080p.mkv | episode | Chernobyl | 1 | 2
+TV/Chernobyl/Season 1/Chernobyl.E03.mkv | episode | Chernobyl | 1 | 3
+TV/Band of Brothers/Band.of.Brothers.Part.One.Currahee.mkv | episode | Band of Brothers | 1 | 1
+
+# Tricky show names
+TV/Planet Earth II/Planet.Earth.II.S01E01.Islands.2160p.mkv | episode | Planet Earth II | 1 | 1
+TV/Marvel's Agents of S.H.I.E.L.D/Season 1/Marvels.Agents.of.S.H.I.E.L.D.S01E01.mkv | episode | Marvel's Agents of S.H.I.E.L.D. | 1 | 1
+TV/Grey's Anatomy/Season 05/Greys.Anatomy.S05E01.mkv | episode | Grey's Anatomy | 5 | 1
+TV/Mr. Robot/Season 1/Mr.Robot.S01E01.eps1.0_hellofriend.mov.mkv | episode | Mr. Robot | 1 | 1
+TV/9-1-1/Season 1/9-1-1.S01E01.mkv | episode | 9-1-1 | 1 | 1
+TV/The Bear/Season 2/The.Bear.S02E07.Forks.mkv | episode | The Bear | 2 | 7
+TV/Black Mirror/Black Mirror - S03E04 - San Junipero.mkv | episode | Black Mirror | 3 | 4
+TV/Lost/Season 01/Lost.S01E03.Tabula.Rasa.2004.mkv | episode | Lost | 1 | 3
+TV/Its Always Sunny in Philadelphia/Season 1/Its.Always.Sunny.in.Philadelphia.S01E01.mkv | episode | It's Always Sunny in Philadelphia | 1 | 1
+TV/Star Trek The Next Generation/Season 3/Star.Trek.TNG.S03E15.mkv | episode | Star Trek: The Next Generation | 3 | 15
+TV/Westworld/Season 1/westworld.s01e01.720p.hdtv.x264-avs.mkv | episode | Westworld | 1 | 1
+TV/True Detective/Season 1/True.Detective.S01E01.The.Long.Bright.Dark.1080p.mkv | episode | True Detective | 1 | 1
+TV/Game of Thrones/Season 8/Game.of.Thrones.S08E03.The.Long.Night.mkv | episode | Game of Thrones | 8 | 3
+TV/Game of Thrones/Season 8/GoT.S08E04.mkv | episode | Game of Thrones | 8 | 4
+TV/The Crown/Season 1/The Crown S01 E01 Wolferton Splash.mkv | episode | The Crown | 1 | 1
+
+# Older numbering styles
+TV/The Wire/Season 1/The Wire 101 The Target.mkv | episode | The Wire | 1 | 1
+TV/The Wire/Season 1/the.wire.102.mkv | episode | The Wire | 1 | 2
+TV/Seinfeld/Season 4/Seinfeld.S04E11.The.Contest.DVDRip.XviD.avi | episode | Seinfeld | 4 | 11
+TV/Seinfeld/Season 4/Seinfeld - 4x12 - The Airport.avi | episode | Seinfeld | 4 | 12
+TV/Seinfeld/Season 4/Seinfeld [4.13] The Pick.avi | episode | Seinfeld | 4 | 13
+TV/Seinfeld/Season 4/Seinfeld Season 4 Episode 14.avi | episode | Seinfeld | 4 | 14
+TV/Seinfeld/Season 4/Seinfeld.S4.E15.avi | episode | Seinfeld | 4 | 15
+
+# Daily shows, named by air date
+TV/The Daily Show/The.Daily.Show.2024.03.14.Some.Guest.720p.WEB.h264.mkv | episode | The Daily Show | 29 | 45 | dur=1320
+TV/The Daily Show/The Daily Show - 2024-03-18 - Another Guest.mkv | episode | The Daily Show | 29 | 46 | dur=1320
+TV/Jeopardy!/Jeopardy.2023.11.02.mkv | episode | Jeopardy! | 40 | 38 | dur=1320
+TV/Last Week Tonight/Last.Week.Tonight.With.John.Oliver.2024.04.07.mkv | episode | Last Week Tonight with John Oliver | 11 | 7 | dur=1800
+TV/The Tonight Show/The Tonight Show Starring Jimmy Fallon 2023-02-01.mkv | episode | The Tonight Show Starring Jimmy Fallon | 10 | 75 | dur=2400
+
+# ---------------------------------------------------------------------------------------------
+# Anime
+# ---------------------------------------------------------------------------------------------
+Anime/Frieren/[SubsPlease] Sousou no Frieren - 12 (1080p) [ABCD1234].mkv | episode | Frieren: Beyond Journey's End | 1 | 12 | dur=1440
+Anime/Frieren/[SubsPlease] Sousou no Frieren - 13 (1080p) [EF567890].mkv | episode | Frieren: Beyond Journey's End | 1 | 13 | dur=1440
+Anime/Attack on Titan/[HorribleSubs] Shingeki no Kyojin - 28 [1080p].mkv | episode | Attack on Titan | 2 | 3 | dur=1440
+Anime/Attack on Titan/Season 1/Attack on Titan - S01E05.mkv | episode | Attack on Titan | 1 | 5 | dur=1440
+Anime/Mob Psycho 100/[HorribleSubs] Mob Psycho 100 - 05 [720p].mkv | episode | Mob Psycho 100 | 1 | 5 | dur=1440
+Anime/Cowboy Bebop/Cowboy Bebop - 05 - Ballad of Fallen Angels.mkv | episode | Cowboy Bebop | 1 | 5 | year=1998; dur=1440
+Anime/Cowboy Bebop/Cowboy.Bebop.Session.06.Sympathy.for.the.Devil.mkv | episode | Cowboy Bebop | 1 | 6 | year=1998; dur=1440
+Anime/Naruto Shippuden/Naruto Shippuden Episode 100.mkv | episode | Naruto Shippuden | 5 | 12 | dur=1440
+Anime/Jujutsu Kaisen/[SubsPlease] Jujutsu Kaisen - 30 (1080p) [1A2B3C4D].mkv | episode | Jujutsu Kaisen | 2 | 6 | dur=1440
+Anime/Spy x Family/[SubsPlease] Spy x Family S2 - 03 (1080p).mkv | episode | SPY x FAMILY | 2 | 3 | dur=1440
+Anime/Demon Slayer/Demon Slayer Kimetsu no Yaiba S01E19 1080p.mkv | episode | Demon Slayer: Kimetsu no Yaiba | 1 | 19 | dur=1440
+Anime/Vinland Saga/[Judas] Vinland Saga - S02E10.mkv | episode | Vinland Saga | 2 | 10 | dur=1440
+Anime/Fullmetal Alchemist Brotherhood/[Coalgirls]_Fullmetal_Alchemist_Brotherhood_19_(1280x720_Blu-ray_FLAC)_[A0B1C2D3].mkv | episode | Fullmetal Alchemist: Brotherhood | 1 | 19 | dur=1440
+Anime/Neon Genesis Evangelion/Neon Genesis Evangelion - 26 - Take Care of Yourself.mkv | episode | Neon Genesis Evangelion | 1 | 26 | dur=1440
+Anime/Cowboy Bebop/NCOP.mkv | extra | Cowboy Bebop | dur=90
+Anime/Cowboy Bebop/Cowboy Bebop - NCED 01.mkv | extra | Cowboy Bebop | dur=90
+Anime/Your Name (2016)/Your.Name.2016.1080p.BluRay.mkv | movie | Your Name. | 2016
+Anime/Akira (1988)/[Group] Akira (1988) [BD 1080p].mkv | movie | Akira | 1988
+
+# ---------------------------------------------------------------------------------------------
+# Video podcasts
+# ---------------------------------------------------------------------------------------------
+Podcasts/Video/Linus Tech Tips/LTT - 2024-05-01 - The Lab Tour.mp4 | podcast | Linus Tech Tips | The Lab Tour | dur=1800
+Podcasts/Video/Hot Ones/Hot Ones S23E01 Margot Robbie.mp4 | podcast | Hot Ones | - | dur=1500
+
+# ---------------------------------------------------------------------------------------------
+# Music: tagged albums
+# ---------------------------------------------------------------------------------------------
+Music/Daft Punk/Discovery/01 - One More Time.mp3 | track | Daft Punk | One More Time | Discovery | tag.artist=Daft Punk; tag.title=One More Time; tag.album=Discovery; tag.track=1; tag.date=2001; lyrics=synced
+Music/Daft Punk/Discovery/02 - Aerodynamic.mp3 | track | Daft Punk | Aerodynamic | Discovery | tag.artist=Daft Punk; tag.title=Aerodynamic; tag.album=Discovery; tag.track=2; tag.date=2001
+Music/Daft Punk/Discovery/03 - Digital Love.mp3 | track | Daft Punk | Digital Love | Discovery | tag.artist=Daft Punk; tag.title=Digital Love; tag.album=Discovery; tag.track=3; tag.date=2001
+Music/Radiohead/OK Computer/01 Airbag.flac | track | Radiohead | Airbag | OK Computer | tag.artist=Radiohead; tag.title=Airbag; tag.album=OK Computer; tag.track=1
+Music/Radiohead/OK Computer/02 Paranoid Android.flac | track | Radiohead | Paranoid Android | OK Computer | tag.artist=Radiohead; tag.title=Paranoid Android; tag.album=OK Computer; tag.track=2
+Music/Radiohead/OK Computer/03 Subterranean Homesick Alien.ogg | track | Radiohead | Subterranean Homesick Alien | OK Computer | tag.artist=Radiohead; tag.title=Subterranean Homesick Alien; tag.album=OK Computer; tag.track=3
+Music/Adele/25/01 Hello.m4a | track | Adele | Hello | 25 | tag.artist=Adele; tag.title=Hello; tag.album=25; tag.track=1; lyrics=synced
+Music/Classical/Bach - Goldberg Variations - Glenn Gould (1981)/01 Aria.flac | track | Glenn Gould | Goldberg Variations, BWV 988: Aria | Bach: The Goldberg Variations | tag.artist=Glenn Gould; tag.composer=Johann Sebastian Bach; tag.title=Goldberg Variations, BWV 988: Aria; tag.album=Bach: The Goldberg Variations; tag.track=1
+
+# Tagged files with junk names
+Music/Unsorted/track01.mp3 | track | Fleetwood Mac | Dreams | Rumours | tag.artist=Fleetwood Mac; tag.title=Dreams; tag.album=Rumours
+Music/Unsorted/AUD-20190312-WA0003.mp3 | track | Toto | Africa | Toto IV | tag.artist=Toto; tag.title=Africa; tag.album=Toto IV
+Music/Unsorted/01.mp3 | track | Queen | Bohemian Rhapsody | A Night at the Opera | tag.artist=Queen; tag.title=Bohemian Rhapsody; tag.album=A Night at the Opera
+Music/Unsorted/a1b2c3d4e5.m4a | track | Billie Eilish | bad guy | WHEN WE ALL FALL ASLEEP, WHERE DO WE GO? | tag.artist=Billie Eilish; tag.title=bad guy
+
+# Compilations keep the album they're tagged with
+Music/Compilations/Now 96/01 Ed Sheeran - Shape of You.mp3 | track | Ed Sheeran | Shape of You | Now That's What I Call Music! 96 | tag.artist=Ed Sheeran; tag.title=Shape of You; tag.album=Now That's What I Call Music! 96; tag.album_artist=Various Artists; tag.track=1
+Music/Compilations/Now 96/02 Dua Lipa - New Rules.mp3 | track | Dua Lipa | New Rules | Now That's What I Call Music! 96 | tag.artist=Dua Lipa; tag.title=New Rules; tag.album=Now That's What I Call Music! 96; tag.album_artist=Various Artists; tag.track=2
+Music/Compilations/Pure Moods/03 - Enya - Orinoco Flow.mp3 | track | Enya | Orinoco Flow | -
+
+# Untagged: Artist / Album / NN Title
+Music/Massive Attack/Mezzanine/01 Angel.mp3 | track | Massive Attack | Angel | Mezzanine
+Music/Massive Attack/Mezzanine/02 Risingson.mp3 | track | Massive Attack | Risingson | Mezzanine
+Music/Massive Attack/Mezzanine/03 Teardrop.mp3 | track | Massive Attack | Teardrop | Mezzanine
+Music/Portishead/Dummy/01. Mysterons.mp3 | track | Portishead | Mysterons | Dummy
+Music/Portishead/Dummy/02 - Sour Times.mp3 | track | Portishead | Sour Times | Dummy
+Music/Bon Iver/For Emma, Forever Ago (2007)/01 Flume.mp3 | track | Bon Iver | Flume | For Emma, Forever Ago
+Music/Bon Iver/For Emma, Forever Ago (2007)/04 Skinny Love.mp3 | track | Bon Iver | Skinny Love | For Emma, Forever Ago
+Music/The Beatles/Abbey Road/1-01 Come Together.mp3 | track | The Beatles | Come Together | Abbey Road
+Music/Pink Floyd/The Wall/CD1/01 In the Flesh.mp3 | track | Pink Floyd | In the Flesh? | The Wall
+Music/Pink Floyd/The Wall/CD2/01 Hey You.mp3 | track | Pink Floyd | Hey You | The Wall
+Music/Pink Floyd/The Wall/Disc 2/02 Is There Anybody Out There.mp3 | track | Pink Floyd | Is There Anybody Out There? | The Wall
+Music/Fleetwood Mac - Rumours (1977)/01 - Second Hand News.mp3 | track | Fleetwood Mac | Second Hand News | Rumours
+Music/Fleetwood Mac - Rumours (1977)/03 - Never Going Back Again.mp3 | track | Fleetwood Mac | Never Going Back Again | Rumours
+
+# Ripper placeholders in the tags
+Music/Massive Attack/Mezzanine/04 Inertia Creeps.mp3 | track | Massive Attack | Inertia Creeps | Mezzanine | tag.artist=Unknown Artist; tag.title=Track 4; tag.album=Unknown Album; tag.track=4
+Music/Unsorted/Track 05.mp3 | pending | tag.artist=Unknown Artist; tag.title=Track 05; tag.album=Unknown Album
+
+# Web rips
+Music/YouTube/MEDASIN - Territory.mp3 | track | MEDASIN | Territory | - | tag.title=MEDASIN - Territory; tag.album=youtube.com/watch?v=IirEFg5kUa8
+Music/YouTube/Porter Robinson - Shelter (Official Video).mp3 | track | Porter Robinson | Shelter | Shelter | tag.artist=Porter Robinson; tag.title=Shelter (Official Video); tag.album=youtube.com/watch?v=fzQ6gRAEoy0
+
+# Untagged downloads: Artist - Title
+Music/Downloads/Avicii - Levels.mp3 | track | Avicii | Levels | Levels
+Music/Downloads/Kygo - Firestone (Official Video)_1504125383286.mp3.mp3 | track | Kygo | Firestone | Cloud Nine
+Music/Downloads/Calvin Harris - Summer (Official Audio).mp3 | track | Calvin Harris | Summer | Motion
+Music/Downloads/TheFatRat - Unity.mp3 | track | TheFatRat | Unity | Unity
+Music/Downloads/The Weeknd - Blinding Lights.mp3 | track | The Weeknd | Blinding Lights | After Hours | lyrics=synced
+Music/Downloads/Johnny Cash - Hurt.mp3 | track | Johnny Cash | Hurt | American IV: The Man Comes Around
+Music/Downloads/Nine Inch Nails - Hurt.mp3 | track | Nine Inch Nails | Hurt | The Downward Spiral
+Music/Downloads/Sigur Rós - Hoppípolla.mp3 | track | Sigur Rós | Hoppípolla | Takk...
+Music/Downloads/Sigur Ros - Glosoli.mp3 | track | Sigur Rós | Glósóli | Takk...
+Music/Downloads/Simon & Garfunkel - The Boxer.mp3 | track | Simon & Garfunkel | The Boxer | Bridge Over Troubled Water
+Music/Downloads/Jay-Z - 99 Problems.mp3 | track | JAY-Z | 99 Problems | The Black Album
+Music/Downloads/a-ha - Take On Me.mp3 | track | a-ha | Take On Me | Hunting High and Low
+Music/Downloads/AC-DC - Thunderstruck.mp3 | track | AC/DC | Thunderstruck | The Razors Edge
+Music/Downloads/Beyoncé - Halo.mp3 | track | Beyoncé | Halo | I Am... Sasha Fierce
+Music/Downloads/01. Coldplay - Yellow.mp3 | track | Coldplay | Yellow | Parachutes | lyrics=synced
+Music/Downloads/coldplay - clocks.mp3 | track | Coldplay | Clocks | A Rush of Blood to the Head
+Music/Downloads/daft_punk_-_get_lucky.mp3 | track | Daft Punk | Get Lucky | Random Access Memories
+Music/Downloads/Mark Ronson - Uptown Funk ft. Bruno Mars.mp3 | track | Mark Ronson | Uptown Funk (feat. Bruno Mars) | Uptown Special
+Music/Downloads/Led Zeppelin - Stairway to Heaven - Remaster.mp3 | track | Led Zeppelin | Stairway to Heaven | Led Zeppelin IV
+Music/Downloads/Gorillaz - Feel Good Inc. (Remix).mp3 | track | Gorillaz | Feel Good Inc. (Remix) | -
+Music/Downloads/Eric Prydz - Opus (Four Tet Remix).mp3 | track | Eric Prydz | Opus (Four Tet Remix) | Opus (Four Tet Remix)
+Music/Downloads/Billie Eilish - Ocean Eyes (Live).mp3 | track | Billie Eilish | Ocean Eyes (Live) | -
+Music/Downloads/Lofi Girl - lofi hip hop radio.mp3 | track | Lofi Girl | lofi hip hop radio | -
+
+# Nothing to go on
+Music/Downloads/Levels.mp3 | pending
+Music/Downloads/Track 07.mp3 | pending
+Music/Downloads/audio_2023-05-01_12-30-45.mp3 | pending
+Music/Downloads/Recording 12.m4a | pending
+Music/Downloads/New Recording 3.m4a | pending
+Music/Voice Memos/Voice 001.m4a | pending
+
+# ---------------------------------------------------------------------------------------------
+# Audiobooks
+# ---------------------------------------------------------------------------------------------
+Audiobooks/Frank Herbert/Dune/Dune.m4b | audiobook | Frank Herbert | Dune | tag.title=Dune; tag.album=Dune; tag.artist=Frank Herbert; tag.genre=Audiobook; narrator=Scott Brick; series=Dune
+Audiobooks/Andy Weir - Project Hail Mary/Project Hail Mary.m4b | audiobook | Andy Weir | Project Hail Mary | narrator=Ray Porter
+Audiobooks/Andy Weir/The Martian/The Martian.m4b | audiobook | Andy Weir | The Martian
+Audiobooks/Brandon Sanderson/Mistborn 1 - The Final Empire/01 - Chapter 1.mp3 | audiobook | Brandon Sanderson | The Final Empire | group=mistborn1; series=Mistborn; dur=600
+Audiobooks/Brandon Sanderson/Mistborn 1 - The Final Empire/02 - Chapter 2.mp3 | audiobook | Brandon Sanderson | The Final Empire | group=mistborn1; series=Mistborn; dur=600
+Audiobooks/Brandon Sanderson/Mistborn 1 - The Final Empire/03 - Chapter 3.mp3 | audiobook | Brandon Sanderson | The Final Empire | group=mistborn1; series=Mistborn; dur=600
+Audiobooks/J.K. Rowling/Harry Potter/Book 1 - Harry Potter and the Philosopher's Stone/Part 01.mp3 | audiobook | J.K. Rowling | Harry Potter and the Philosopher's Stone | group=hp1; series=Harry Potter; dur=600
+Audiobooks/J.K. Rowling/Harry Potter/Book 1 - Harry Potter and the Philosopher's Stone/Part 02.mp3 | audiobook | J.K. Rowling | Harry Potter and the Philosopher's Stone | group=hp1; series=Harry Potter; dur=600
+Audiobooks/Martha Wells - All Systems Red [B06XYBR9H4]/All Systems Red.m4b | audiobook | Martha Wells | All Systems Red | narrator=Kevin R. Free; series=The Murderbot Diaries
+Audiobooks/Stephen King - The Shining (Narrated by Campbell Scott).m4b | audiobook | Stephen King | The Shining | narrator=Campbell Scott
+Audiobooks/Neil Gaiman/2001 - American Gods/American Gods.m4b | audiobook | Neil Gaiman | American Gods
+Audiobooks/Neil Gaiman/Good Omens/Good Omens.m4b | audiobook | Neil Gaiman | Good Omens | tag.artist=Neil Gaiman, Terry Pratchett; tag.album=Good Omens
+Downloads/The Hobbit.m4b | audiobook | J.R.R. Tolkien | The Hobbit
+Downloads/Atomic Habits - James Clear.m4b | audiobook | James Clear | Atomic Habits
+Audiobooks/Unabridged/Educated by Tara Westover.m4b | audiobook | Tara Westover | Educated
+Audiobooks/Ursula K. Le Guin/Earthsea 1 - A Wizard of Earthsea/A Wizard of Earthsea - 01.mp3 | audiobook | Ursula K. Le Guin | A Wizard of Earthsea | group=earthsea; dur=600
+Audiobooks/Ursula K. Le Guin/Earthsea 1 - A Wizard of Earthsea/A Wizard of Earthsea - 02.mp3 | audiobook | Ursula K. Le Guin | A Wizard of Earthsea | group=earthsea; dur=600
+Audiobooks/Sapiens/Sapiens Part 1.mp3 | audiobook | Yuval Noah Harari | Sapiens | group=sapiens; dur=600
+Audiobooks/Sapiens/Sapiens Part 2.mp3 | audiobook | Yuval Noah Harari | Sapiens | group=sapiens; dur=600
+Audiobooks/The Hitchhiker's Guide to the Galaxy/01.mp3 | audiobook | Douglas Adams | The Hitchhiker's Guide to the Galaxy | group=hhgttg; dur=600; tag.album=The Hitchhiker's Guide to the Galaxy; tag.artist=Douglas Adams; tag.title=Chapter 1; tag.track=1
+Audiobooks/The Hitchhiker's Guide to the Galaxy/02.mp3 | audiobook | Douglas Adams | The Hitchhiker's Guide to the Galaxy | group=hhgttg; dur=600; tag.album=The Hitchhiker's Guide to the Galaxy; tag.artist=Douglas Adams; tag.title=Chapter 2; tag.track=2
+Audiobooks/Michelle Obama - Becoming/Part 1.mp3 | audiobook | Michelle Obama | Becoming | group=becoming; dur=600
+Audiobooks/Michelle Obama - Becoming/Part 2.mp3 | audiobook | Michelle Obama | Becoming | group=becoming; dur=600
+Audiobooks/Michelle Obama - Becoming/metadata.json | ignore | text={"title": "Becoming", "authors": ["Michelle Obama"], "narrators": ["Michelle Obama"]}
+Audiobooks/Michelle Obama - Becoming/cover.jpg | ignore
+
+# ---------------------------------------------------------------------------------------------
+# Audio podcasts
+# ---------------------------------------------------------------------------------------------
+Podcasts/The Daily/2024-03-14 - The Election.mp3 | podcast | The Daily | The Election | dur=1500; tag.album=The Daily; tag.artist=The New York Times; tag.title=The Election; tag.genre=Podcast
+Podcasts/The Daily/The Daily - 2024-03-15.mp3 | podcast | The Daily | - | dur=1500
+Podcasts/Hardcore History/Show 68 - Blueprint for Armageddon I.mp3 | podcast | Hardcore History | Blueprint for Armageddon I | dur=1500
+Podcasts/Lex Fridman Podcast/#400 – Elon Musk.mp3 | podcast | Lex Fridman Podcast | Elon Musk | dur=1500
+Podcasts/Huberman Lab/Huberman Lab - Sleep Toolkit.mp3 | podcast | Huberman Lab | Sleep Toolkit | dur=1500
+Downloads/Huberman Lab - Dopamine.mp3 | podcast | Huberman Lab | Dopamine | dur=1500; tag.genre=Podcast; tag.album=Huberman Lab; tag.title=Dopamine; tag.artist=Andrew Huberman
+Podcasts/99% Invisible/99pi-ep-500.mp3 | podcast | 99% Invisible | - | dur=1500
+Podcasts/Radiolab/radiolab_podcast20231020.mp3 | podcast | Radiolab | - | dur=1500
+Podcasts/This American Life/This American Life 800.mp3 | podcast | This American Life | - | dur=1500
+Podcasts/Serial/Season 1/S01 Episode 01 - The Alibi.mp3 | podcast | Serial | The Alibi | dur=1500
+Podcasts/Serial/Season 1/S01 Episode 02 - The Breakup.mp3 | podcast | Serial | The Breakup | dur=1500
+Podcasts/Stuff You Should Know/SYSK - How Coffee Works.mp3 | podcast | Stuff You Should Know | How Coffee Works | dur=1500
+Podcasts/Planet Money/planet-money-2024-01-03.mp3 | podcast | Planet Money | - | dur=1500
+Podcasts/Conan O'Brien Needs A Friend/Conan O'Brien Needs A Friend - Tom Hanks.mp3 | podcast | Conan O'Brien Needs A Friend | Tom Hanks | dur=1500
+
+# ---------------------------------------------------------------------------------------------
+# Ebooks
+# ---------------------------------------------------------------------------------------------
+Books/Frank Herbert - Dune.epub | ebook | Frank Herbert | Dune | opf.title=Dune; opf.creator=Frank Herbert
+Books/Isaac Asimov - Foundation.epub | ebook | Isaac Asimov | Foundation | opf.title=Unknown; opf.creator=Unknown
+Books/Ursula K. Le Guin/A Wizard of Earthsea (12)/A Wizard of Earthsea - Ursula K. Le Guin.epub | ebook | Ursula K. Le Guin | A Wizard of Earthsea
+Books/The Expanse/01 - Leviathan Wakes.epub | ebook | James S. A. Corey | Leviathan Wakes | opf.title=Leviathan Wakes; opf.creator=James S. A. Corey
+Books/9780441569595.epub | ebook | William Gibson | Neuromancer
+Books/Calibre/Terry Pratchett/Guards! Guards! (34)/Guards! Guards! - Terry Pratchett.epub | ebook | Terry Pratchett | Guards! Guards! | opf.title=Guards! Guards!; opf.creator=Terry Pratchett
+Books/Downloads/OceanofPDF.com_The_Midnight_Library_-_Matt_Haig.epub | ebook | Matt Haig | The Midnight Library
+Books/Downloads/the-three-body-problem-cixin-liu.epub | ebook | Cixin Liu | The Three-Body Problem
+Books/Downloads/Klara and the Sun by Kazuo Ishiguro.epub | ebook | Kazuo Ishiguro | Klara and the Sun
+Books/Downloads/Piranesi (Susanna Clarke).epub | ebook | Susanna Clarke | Piranesi
+Books/Downloads/1984.epub | ebook | George Orwell | Nineteen Eighty-Four | opf.title=Nineteen Eighty-Four; opf.creator=George Orwell
+Books/Downloads/Brave New World - Aldous Huxley [Retail].epub | ebook | Aldous Huxley | Brave New World
+Books/Downloads/Sanderson, Brandon - The Way of Kings.epub | ebook | Brandon Sanderson | The Way of Kings
+Books/Downloads/Herbert, Frank - Children of Dune.epub | ebook | Frank Herbert | Children of Dune
+Books/Series/Discworld 01 - The Colour of Magic.epub | ebook | Terry Pratchett | The Colour of Magic
+Books/Downloads/book.epub | pending
+Books/Downloads/ebook (1).epub | pending
+Books/Downloads/f8a3c2e1-9b4d-4e2f-8a1c-3d5e7f9b1a2c.epub | pending
+
+# PDFs
+Books/Papers/attention.pdf | ebook | Ashish Vaswani | Attention Is All You Need | pdf.title=Attention Is All You Need; pdf.author=Ashish Vaswani
+Books/Papers/1810.04805.pdf | ebook | - | BERT: Pre-training of Deep Bidirectional Transformers | pdf.heading=BERT: Pre-training of Deep Bidirectional Transformers
+Books/Manuals/Canon_EOS_R5_Manual_EN.pdf | ebook | - | Canon EOS R5 Instruction Manual | pdf.title=Canon EOS R5 Instruction Manual
+Books/Manuals/manual.pdf | ebook | - | Dishwasher User Guide | pdf.heading=Dishwasher User Guide
+Books/Scans/scan_0001.pdf | pending
+Books/Scans/Scan 2023-04-01 10.22.31.pdf | pending
+Books/Cal Newport - Deep Work.pdf | ebook | Cal Newport | Deep Work
+Books/Deep Learning (Goodfellow, Bengio, Courville).pdf | ebook | Ian Goodfellow | Deep Learning | pdf.title=Deep Learning
+Books/Exports/01M7TQ62A898AZ6JAVFW7H45AW-export.pdf | ebook | - | Garden Check-in session report | pdf.brand=Acme; pdf.heading=Garden Check-in session report
+Books/Recipes/grandmas-cookies.pdf | ebook | - | Grandma's Chocolate Chip Cookies | pdf.heading=Grandma's Chocolate Chip Cookies
+Books/PDF/Thinking, Fast and Slow - Daniel Kahneman.pdf | ebook | Daniel Kahneman | Thinking, Fast and Slow | pdf.title=Microsoft Word - TFAS_final.docx
+Books/PDF/SICP.pdf | ebook | Harold Abelson | Structure and Interpretation of Computer Programs | pdf.title=Structure and Interpretation of Computer Programs; pdf.author=Harold Abelson and Gerald Jay Sussman
+
+# Comics
+Comics/Saga/Saga 001 (2012) (Digital).cbz | ebook | Brian K. Vaughan | Saga #1 | cbz.series=Saga; cbz.number=1; cbz.writer=Brian K. Vaughan; cbz.year=2012
+Comics/Saga/Saga 002 (2012).cbz | ebook | - | Saga #2
+Comics/Batman (2016)/Batman 050 (2018) (Digital) (Zone-Empire).cbz | ebook | - | Batman #50
+Comics/Watchmen/Watchmen 01 (of 12).cbz | ebook | - | Watchmen #1
+Comics/Manga/One Piece v01.cbz | ebook | - | One Piece #1
+Comics/Manga/Berserk Vol. 1.cbz | ebook | - | Berserk #1
+Comics/Sandman/The Sandman 001 - Sleep of the Just.cbz | ebook | Neil Gaiman | The Sandman #1: Sleep of the Just | cbz.series=The Sandman; cbz.number=1; cbz.title=Sleep of the Just; cbz.writer=Neil Gaiman
+Comics/Misc/scan.cbz | pending
+
+# ---------------------------------------------------------------------------------------------
+# Sidecars and files that aren't media
+# ---------------------------------------------------------------------------------------------
+Movies/Gladiator (2000)/Gladiator (2000).nfo | ignore | text=<movie><title>Gladiator</title><year>2000</year></movie>
+Movies/Gladiator (2000)/poster.jpg | ignore
+Movies/Gladiator (2000)/fanart.jpg | ignore
+Movies/Heat (1995)/Heat (1995).en.srt | sub | Heat | text=1\n00:00:01,000 --> 00:00:02,000\nHello\n
+Movies/Arrival (2016)/Subs/English.srt | sub | Arrival | text=1\n00:00:01,000 --> 00:00:02,000\nHello\n
+TV/Breaking Bad/Season 01/Breaking.Bad.S01E02.720p.HDTV.x264-CTU.en.srt | sub | Breaking Bad | text=1\n00:00:01,000 --> 00:00:02,000\nHello\n
+.DS_Store | ignore
+Movies/.DS_Store | ignore
+Movies/Thumbs.db | ignore
+Movies/desktop.ini | ignore
+Music/Daft Punk/Discovery/cover.jpg | ignore
+Music/Daft Punk/Discovery/01 - One More Time.lrc | ignore | text=[00:01.00]One more time\n[00:05.00]We're gonna celebrate\n
+Music/Daft Punk/Discovery/Discovery.cue | ignore | text=FILE "Discovery.flac" WAVE\n
+Music/Daft Punk/Discovery/Discovery.log | ignore | text=EAC extraction logfile\n
+Music/Daft Punk/Discovery/Discovery.m3u | ignore | text=01 - One More Time.mp3\n
+Downloads/Joker.2019.HDR.2160p.WEB.H265-DEFLATE.mkv.part | ignore
+Downloads/Movie.2020.1080p.mkv.!qB | ignore
+Downloads/readme.txt | ignore | text=Enjoy!\n
+Downloads/archive.zip | ignore
+Books/Calibre/metadata.db | ignore
+Books/Calibre/Terry Pratchett/Guards! Guards! (34)/metadata.opf | ignore | text=<package></package>
+Books/Calibre/Terry Pratchett/Guards! Guards! (34)/cover.jpg | ignore

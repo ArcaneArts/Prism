@@ -35,7 +35,7 @@ Cycles fill in the real migration names as they land.
 ## 3. Execution Cycles
 
 ### Cycle 0: Audit and benchmark
-**Findings so far** (from reading the code while planning this phase):
+**Findings from planning** (from reading the code):
 
 *Sync*
 - `GET /api/v1/ws` (`routes/ws.rs`) forwards every `ServerEvent` to every signed-in client. `ProgressSynced` carries another user's item and position; `SourceFileDiscovered` carries file names and paths from libraries the viewer may not have access to.
@@ -56,12 +56,53 @@ Cycles fill in the real migration names as they land.
 - Audio can't be scrubbed: `MiniBar`'s seek line is a `<button>` that seeks on click only, with no drag or touch scrubbing.
 - Only the music queue survives a relaunch (`audioStore` resume). The mode, tab, open page, video and book do not.
 
-**Build:**
-- `tests/fixtures/identification/`: 300–500 realistic paths across all six types, each with its expected result (kind, title, year, show/season/episode, artist/album, author, or "Pending"). Include scene releases, anime, multi-episode, date-based, season-folder bare numbers, extras, multi-part movies, compilations and Various Artists, multi-disc albums, audiobook folders and single M4Bs, podcast episodes and machine-named PDFs.
-- A scorer (worker integration test, ignored by default like `perf_probe_test.rs`) that runs the parsers and the identifier against the fixtures with every provider mocked, and prints correct / wrongly applied / Pending per type.
-- `scripts/ui-shots.py` at all four widths in both schemes; list the defects found.
+**Delivered:**
+- `tests/fixtures/identification/corpus.txt`: 364 files with the result each should get: 84 movies, 78 episodes, 54 tracks, 25 ebooks, 23 audiobooks, 16 podcast episodes, 7 comics, 14 extras, 3 subtitles, 36 that need a person (Pending) and 24 that aren't media. It covers clean Plex/Jellyfin layouts, scene and web releases, anime with release groups and absolute numbers, multi-episode files, date-based shows, bare numbers in season folders, specials, same-name shows and remakes, multi-part and multi-version movies, extras and samples, tagged, placeholder-tagged and untagged music, multi-disc albums, compilations, audiobook folders and single M4Bs, podcast episodes, EPUBs, machine-named PDFs, comics and sidecar junk. `catalog.json` is what the mocked providers know, with decoys.
+- `crates/prism-worker-lib/tests/identification_bench_test.rs` (ignored by default): writes every fixture as a real file (H.264 videos of the right length at a few KB each, silent tagged MP3/M4A/M4B/FLAC/OGG/WAV, EPUBs with OPF metadata, PDFs, CBZs with ComicInfo), serves TMDB, TVmaze, Deezer, iTunes, MusicBrainz, Open Library, Audnexus and LRCLIB from one local mock, scans the folder with a real worker and grades each file: **correct**, **incomplete** (the right thing missing a field, a multi-episode file covering only some of its episodes, or parts of one item split up), **pending**, **wrong** (filed as something it isn't, or junk filed at all) or **missing**. It runs with a TMDB key and keyless, prints a table per kind and every non-correct file with what it got, and fails when any kind has more wrong answers than `baseline.json`. `PRISM_BENCH_REPORT` writes the same as Markdown; [`tests/fixtures/identification/README.md`](../tests/fixtures/identification/README.md) explains the rest. A full run takes about 30 s.
+- `prism_media::polite::set_gap_override` lets the benchmark skip the providers' courtesy gaps when every provider is a local mock. `Harness::start_with` takes a full `WorkerRuntimeConfig`.
+- UI audit: `scripts/ui-shots.py` at phone, tablet, desktop and wide (390, 820, 1280 and 1920 px) in light and dark.
 
-**Verify:** the scorer runs and prints a baseline table, recorded here. Screenshots taken with no page errors; defect list recorded here.
+**Baseline** (TMDB key / keyless where they differ):
+
+| Kind | Files | Correct | Incomplete | Pending | Wrong |
+|---|---:|---:|---:|---:|---:|
+| audiobook | 23 | 5 | 8 | 0 | 10 |
+| comic | 7 | 4 | 0 | 0 | 3 |
+| ebook | 25 | 11 | 1 | 2 | 11 |
+| episode | 78 | 34 | 5 | 39 | 0 |
+| extra | 14 | 0 | 0 | 14 | 0 |
+| ignore | 24 | 9 | 0 | 15 | 0 |
+| movie | 84 | 65 / 63 | 0 / 4 | 19 / 5 | 0 / 12 |
+| pending | 36 | 27 / 24 | 0 | 0 | 9 / 12 |
+| podcast | 16 | 8 | 0 | 0 | 8 |
+| subtitle | 3 | 3 | 0 | 0 | 0 |
+| track | 54 | 41 | 3 | 2 | 8 |
+| **All** | **364** | **207 / 202** | **17 / 21** | **91 / 77** | **49 / 64** |
+
+**Benchmark findings** (wrong and pending answers by cause):
+- Titles copied from file names with the noise left in. Audiobooks: "Mistborn 1 - The Final Empire", "Educated by Tara Westover", "Stephen King - The Shining (Narrated by Campbell Scott)". Ebooks: "Cal Newport - Deep Work", "Herbert, Frank - Children of Dune", "OceanofPDF.com The Midnight Library - Matt Haig". Podcast episodes: "Huberman Lab - Sleep Toolkit", "#400 – Elon Musk". Comics: "Batman 050 (2018) (Digital) (Zone-Empire)" rather than "Batman #50". 8 audiobooks get no author even when the folder or file name has one.
+- Junk filed as media instead of Pending: `Track 07.mp3`, `Voice 001.m4a`, `New Recording 3.m4a`, `audio_2023-05-01_12-30-45.mp3` become tracks by "Unknown Artist"; `book.epub`, `ebook (1).epub` and `Scan 2023-04-01 10.22.31.pdf` become ebooks.
+- Music: a disc folder is read as the album and the album as the artist (`Pink Floyd/The Wall/CD1/01 In the Flesh.mp3` → "The Wall" / "CD1"). Placeholder tags win over a good path (`Massive Attack/Mezzanine/04 Inertia Creeps.mp3` tagged "Unknown Artist" / "Track 4"). `1-01 Come Together` keeps its disc-track prefix; "(Official Video)" and "- Remaster" stay in titles and become the album.
+- Podcasts: a `Season 1/` folder becomes the show ("Season 1" instead of "Serial").
+- Keyless mode files any parsed name as a movie: "VIDEO TS", "Title T00", "Fc", "Group] Akira", and junk videos too (24 wrong against 9 with a key).
+- Video left in Pending with a TMDB key (39 of 78 episodes, 19 of 84 movies): `S00` specials; anime release groups and absolute numbers (`[SubsPlease] Jujutsu Kaisen - 30`); date-based shows (`The.Daily.Show.2024.03.14`); bare numbers in season folders (`Season 02/05 - Breakage.mkv`, `Episode 6.mkv`); `101`, `[4.13]`, `Season 4 Episode 14` and `S4.E15`; abbreviations (`GoT`, `TNG`); `(UK)` / `US` country tags; names with numbers (`1917`, `2012`, `Blade.Runner.2049.2017`, `2001.A.Space.Odyssey.1968`); junk file names in a well-named folder (`movie.mkv`, `VIDEO_TS.mkv`, `title_t00.mkv`); sequel numerals (`Rocky.2` for "Rocky II", `Part 3`). File names without the apostrophe or accent ("Pans Labyrinth", "Oceans Eleven", "Greys Anatomy", "Amelie", "Shogun") fail the confidence check: `normalize_title` splits "Pan's" into "pan s" and drops non-ASCII letters. An `.nfo` without a TMDB id stops the TMDB search entirely (Gladiator).
+- Multi-episode files are filed as their first episode only (5).
+- All 14 extras and 15 of the 24 non-media files sit in Pending: samples, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `.part`, `.!qB`, `.cue`, `.log`, `.m3u`, `metadata.db`, `readme.txt`, `archive.zip`.
+- Nothing fetches synced lyrics (3 incomplete tracks) or audiobook narrators and series (Audnexus is never asked).
+
+**UI defects** (from the screenshots):
+- Phone Now Playing has no seek bar at all (issue #1). The page behind it shows its own cover beside Now Playing's, and the mini bar stays on screen under the expanded player, cutting off the Lyrics heading.
+- Movies on phone and tablet: the filters wrap into three ragged rows beside "All movies", and the sort-direction button sits alone on its own line.
+- Watch → Home and Podcasts: podcast episode cards show the raw kind `podcast_episode` as their subtitle instead of the show.
+- Settings → Watch is an empty page ("No Watch settings yet") with its own tab at every width.
+- Detail pages at 1920 px: with no backdrop, the 300×450 poster is stretched across the hero and its edges come out jagged.
+- Watch's red accent makes the focused, empty invite field in Join a watch party and its disabled Join button look like an error.
+- Phone EPUB contents: no scrim, and the page text shows cut off at the drawer's edge.
+- Non-media files in Pending (above) also inflate the "N pending" chip on every home page.
+
+**Found in Cycle 0:** the worker's embedded PostgreSQL wouldn't start when the worker inherits an empty locale (`LANG=""`, as from a bare shell or a launchd agent): macOS postgres stops with "postmaster became multithreaded during startup". The cluster is created with `--locale=C`, so the worker now starts it with `LC_ALL=C`. Separately, a release build of `sqlx-macros` on this Mac produces a library dyld refuses ("mis-aligned LINKEDIT string pool"), so the benchmark runs on the debug profile.
+
+**Verification:** the benchmark ran twice with identical counts (no failed jobs when scored; only the periodic collection and rescan jobs were waiting). `cargo clippy -p prism-worker-lib -p prism-media -p prism-db --tests -- -D warnings` is clean. The UI audit took 248 screenshots per scheme with no page errors.
 
 ### Cycle 1: Event socket
 **Build:**
@@ -145,7 +186,7 @@ Cycles fill in the real migration names as they land.
 ---
 
 ## 5. Completion Checklist
-- [ ] **Cycle 0:** identification benchmark with a baseline, UI screenshot audit.
+- [x] **Cycle 0:** identification benchmark with a baseline, UI screenshot audit.
 - [ ] **Cycle 1:** filtered, reconnecting event socket with live updates.
 - [ ] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
 - [ ] **Cycle 3:** video name parsing v2.

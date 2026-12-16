@@ -5,6 +5,7 @@
 //! again a few times instead of failing the lookup.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -20,8 +21,23 @@ fn last_request() -> &'static Mutex<HashMap<&'static str, Instant>> {
     LAST.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Milliseconds that replace every service's gap, or `u64::MAX` for the real gaps.
+static GAP_OVERRIDE_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Replaces every service's gap, process-wide. Only for tests that point every provider at a
+/// local mock catalog, where the real services' courtesy limits don't apply. `None` restores the
+/// real gaps.
+pub fn set_gap_override(gap: Option<Duration>) {
+    let ms = gap.map_or(u64::MAX, |g| g.as_millis().min(u64::MAX as u128 - 1) as u64);
+    GAP_OVERRIDE_MS.store(ms, Ordering::Relaxed);
+}
+
 /// Gap between two requests to `service`.
 pub fn gap_for(service: &str) -> Duration {
+    let overridden = GAP_OVERRIDE_MS.load(Ordering::Relaxed);
+    if overridden != u64::MAX {
+        return Duration::from_millis(overridden);
+    }
     match service {
         "itunes" => Duration::from_millis(3100),
         "tvmaze" => Duration::from_millis(550),
