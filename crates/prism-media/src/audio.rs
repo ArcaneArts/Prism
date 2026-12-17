@@ -697,7 +697,7 @@ pub fn classify_owned_media(
                 .and_then(|f| f.to_str())
                 .unwrap_or(rel_path);
             let parsed = crate::parse_video_filename(fname, Some(rel_path));
-            if parsed.season_number.is_some() && parsed.episode_number.is_some() {
+            if parsed.inferred_kind == ItemKind::Episode {
                 OwnedMediaClassification::TvEpisode
             } else {
                 OwnedMediaClassification::Movie

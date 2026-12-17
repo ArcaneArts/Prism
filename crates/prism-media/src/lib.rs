@@ -40,7 +40,8 @@ pub use parser::{parse_video_filename, ParsedVideoName};
 pub use pdf_title::is_opaque_name;
 pub use probe::{probe_local_file, MediaProbeResult, SubtitleStreamInfo};
 pub use tmdb::{
-    movie_runtime_plausible, normalize_title, select_confident_match, TmdbClient,
-    TmdbEpisodeDetails, TmdbMovieDetails, TmdbTvDetails,
+    comparable_title, movie_runtime_plausible, normalize_title, score_candidate,
+    select_confident_match, select_confident_match_for, ExternalIdSource, TmdbClient,
+    TmdbEpisodeDetails, TmdbMovieDetails, TmdbSeasonSummary, TmdbTvDetails,
 };
 pub use trickplay::{generate_trickplay_for_local_file, TrickplayOutput};

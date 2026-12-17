@@ -17,6 +17,22 @@ pub struct TmdbClient {
     image_base: String,
 }
 
+/// Which id [`TmdbClient::find_by_external_id`] looks up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalIdSource {
+    Imdb,
+    Tvdb,
+}
+
+impl ExternalIdSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Imdb => "imdb_id",
+            Self::Tvdb => "tvdb_id",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TmdbMovieDetails {
     pub tmdb_id: String,
@@ -60,6 +76,18 @@ pub struct TmdbTvDetails {
     pub genres: Vec<String>,
     /// US content rating (else the first non-empty one), e.g. `TV-MA`.
     pub content_rating: Option<String>,
+    /// The show's seasons (specials as season 0), when the provider lists them.
+    pub seasons: Vec<TmdbSeasonSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TmdbSeasonSummary {
+    pub season_number: i32,
+    #[serde(default)]
+    pub episode_count: i32,
+    /// The season's first air date, `YYYY-MM-DD`.
+    #[serde(default)]
+    pub air_date: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +212,36 @@ struct TmdbTvDetailJson {
     genres: Vec<TmdbGenre>,
     #[serde(default)]
     content_ratings: Option<TmdbResults<TmdbCountryRating>>,
+    #[serde(default)]
+    seasons: Vec<TmdbSeasonSummary>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbSeasonJson {
+    #[serde(default)]
+    episodes: Vec<TmdbEpisodeDetailJson>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbAltTitle {
+    title: String,
+}
+
+/// `/movie/{id}/alternative_titles` answers `titles`, `/tv/{id}/alternative_titles` `results`.
+#[derive(Debug, Deserialize)]
+struct TmdbAltTitlesJson {
+    #[serde(default)]
+    titles: Vec<TmdbAltTitle>,
+    #[serde(default)]
+    results: Vec<TmdbAltTitle>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TmdbFindJson {
+    #[serde(default)]
+    movie_results: Vec<TmdbSearchEntry>,
+    #[serde(default)]
+    tv_results: Vec<TmdbSearchEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -420,7 +478,119 @@ impl TmdbClient {
             poster_url: self.full_image(d.poster_path),
             backdrop_url: self.full_image(d.backdrop_path),
             genres: d.genres.into_iter().map(|g| g.name).collect(),
+            seasons: d.seasons,
         })
+    }
+
+    /// Every episode of one season, in order.
+    pub async fn get_season_episodes(
+        &self,
+        tv_tmdb_id: &str,
+        season: i32,
+    ) -> Result<Vec<TmdbEpisodeDetails>> {
+        let d: TmdbSeasonJson = self
+            .build_request(format!("{}/tv/{tv_tmdb_id}/season/{season}", self.api_base))
+            .send()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB season failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Provider(format!("TMDB season HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB season decode failed: {e}")))?;
+        Ok(d.episodes
+            .into_iter()
+            .map(|e| TmdbEpisodeDetails {
+                tmdb_id: e.id.to_string(),
+                title: e.name,
+                overview: e.overview,
+                air_date: e.air_date,
+                season_number: e.season_number,
+                episode_number: e.episode_number,
+                runtime_ms: e.runtime.map(|m| m * 60_000),
+                still_url: self.full_image(e.still_path),
+            })
+            .collect())
+    }
+
+    /// The other names a movie or show goes by (regional and original titles).
+    pub async fn alternative_titles(&self, kind: ItemKind, tmdb_id: &str) -> Result<Vec<String>> {
+        let path = if kind == ItemKind::Movie {
+            "movie"
+        } else {
+            "tv"
+        };
+        let d: TmdbAltTitlesJson = self
+            .build_request(format!(
+                "{}/{path}/{tmdb_id}/alternative_titles",
+                self.api_base
+            ))
+            .send()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB alternative titles failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Provider(format!("TMDB alternative titles HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| {
+                PrismError::Provider(format!("TMDB alternative titles decode failed: {e}"))
+            })?;
+        Ok(d.titles
+            .into_iter()
+            .chain(d.results)
+            .map(|t| t.title)
+            .filter(|t| !t.trim().is_empty())
+            .collect())
+    }
+
+    /// The movie or show an IMDb (`tt…`) or TVDB id belongs to: `(movies, shows)`.
+    pub async fn find_by_external_id(
+        &self,
+        external_id: &str,
+        source: ExternalIdSource,
+    ) -> Result<(Vec<IdentifyCandidateDto>, Vec<IdentifyCandidateDto>)> {
+        let d: TmdbFindJson = self
+            .build_request(format!("{}/find/{external_id}", self.api_base))
+            .query(&[("external_source", source.as_str())])
+            .send()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB find failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Provider(format!("TMDB find HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB find decode failed: {e}")))?;
+        let to_candidate = |r: TmdbSearchEntry, kind: ItemKind| {
+            let (title, date) = if kind == ItemKind::Movie {
+                (r.title.or(r.name), r.release_date)
+            } else {
+                (r.name.or(r.title), r.first_air_date)
+            };
+            IdentifyCandidateDto {
+                provider: "tmdb".into(),
+                external_id: r.id.to_string(),
+                item_kind: kind,
+                title: title.unwrap_or_default(),
+                year: extract_year(date.as_deref()),
+                overview: r.overview,
+                poster_url: self.full_image(r.poster_path),
+                backdrop_url: self.full_image(r.backdrop_path),
+                confidence: 0.95,
+                season_number: None,
+                episode_number: None,
+                episode_title: None,
+            }
+        };
+        Ok((
+            d.movie_results
+                .into_iter()
+                .map(|r| to_candidate(r, ItemKind::Movie))
+                .collect(),
+            d.tv_results
+                .into_iter()
+                .map(|r| to_candidate(r, ItemKind::Series))
+                .collect(),
+        ))
     }
 
     pub async fn get_tv_episode_details(
@@ -482,22 +652,7 @@ fn extract_year(date: Option<&str>) -> Option<i32> {
     date.and_then(|d| d.get(0..4)).and_then(|y| y.parse().ok())
 }
 
-/// Lowercases and collapses non-alphanumeric punctuation for title comparison.
-pub fn normalize_title(input: &str) -> String {
-    input
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+pub use crate::parser::{comparable_title, normalize_title};
 
 fn token_jaccard(a: &str, b: &str) -> f32 {
     let sa: HashSet<&str> = a.split_whitespace().collect();
@@ -510,7 +665,9 @@ fn token_jaccard(a: &str, b: &str) -> f32 {
     inter / union
 }
 
-pub(crate) fn score_candidate(
+/// How well a search result fits the query's title and year, from 0.05 to 1.0: an exact title
+/// scores 0.90, a matching year adds 0.10, a year more than one off takes 0.35.
+pub fn score_candidate(
     query: &str,
     query_year: Option<i32>,
     candidate_title: &str,
@@ -518,8 +675,8 @@ pub(crate) fn score_candidate(
     rank: usize,
     _popularity: Option<f32>,
 ) -> f32 {
-    let q = normalize_title(query);
-    let t = normalize_title(candidate_title);
+    let q = comparable_title(query);
+    let t = comparable_title(candidate_title);
     let mut score: f32 = if !q.is_empty() && q == t {
         0.90
     } else {
@@ -555,12 +712,22 @@ pub fn select_confident_match<'a>(
     parsed: &ParsedVideoName,
     candidates: &'a [IdentifyCandidateDto],
 ) -> Option<&'a IdentifyCandidateDto> {
+    select_confident_match_for(parsed, &parsed.clean_title, candidates)
+}
+
+/// [`select_confident_match`] for results searched under `query`, one of the parsed name's
+/// [title queries](ParsedVideoName::title_queries).
+pub fn select_confident_match_for<'a>(
+    parsed: &ParsedVideoName,
+    query: &str,
+    candidates: &'a [IdentifyCandidateDto],
+) -> Option<&'a IdentifyCandidateDto> {
     if parsed.looks_ambiguous || parsed.looks_like_extra {
         return None;
     }
     let best = candidates.first()?;
-    let norm_query = normalize_title(&parsed.clean_title);
-    let norm_best = normalize_title(&best.title);
+    let norm_query = comparable_title(query);
+    let norm_best = comparable_title(&best.title);
 
     // Reject explicit year conflicts (> 1 year off).
     if let (Some(qy), Some(cy)) = (parsed.year, best.year) {
@@ -582,7 +749,7 @@ pub fn select_confident_match<'a>(
         if let Some(second) = candidates.get(1) {
             if second.confidence >= 0.85
                 && (best.confidence - second.confidence) < 0.04
-                && normalize_title(&second.title) == norm_best
+                && comparable_title(&second.title) == norm_best
                 && second.year == best.year
             {
                 return None;
@@ -597,7 +764,7 @@ pub fn select_confident_match<'a>(
     }
     let exact_title_matches = candidates
         .iter()
-        .filter(|c| normalize_title(&c.title) == norm_query)
+        .filter(|c| comparable_title(&c.title) == norm_query)
         .count();
     if exact_title_matches > 1 {
         return None;

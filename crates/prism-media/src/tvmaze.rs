@@ -219,7 +219,76 @@ impl TvMazeClient {
             genres: s.genres,
             content_rating: None,
             title: s.name,
+            seasons: Vec::new(),
         })
+    }
+
+    /// The show's regular episodes in airing order, as `(season, number)`.
+    pub async fn episode_numbers(&self, id: &str) -> Result<Vec<(i32, i32)>> {
+        let episodes: Vec<Episode> = self.get(&format!("/shows/{id}/episodes"), &[]).await?;
+        Ok(episodes
+            .into_iter()
+            .filter_map(|e| Some((e.season, e.number?)))
+            .filter(|(season, _)| *season > 0)
+            .collect())
+    }
+
+    /// The episode that aired on `date` (`YYYY-MM-DD`), as `(season, number)`. Two regular
+    /// episodes that day give none: the file could be either.
+    pub async fn episode_on_date(&self, id: &str, date: &str) -> Result<Option<(i32, i32)>> {
+        let episodes: Vec<Episode> = self
+            .get(&format!("/shows/{id}/episodesbydate"), &[("date", date)])
+            .await?;
+        let regular: Vec<(i32, i32)> = episodes
+            .into_iter()
+            .filter_map(|e| Some((e.season, e.number?)))
+            .collect();
+        Ok(match regular.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        })
+    }
+
+    /// The other names the show goes by.
+    pub async fn akas(&self, id: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Aka {
+            name: String,
+        }
+        let akas: Vec<Aka> = self.get(&format!("/shows/{id}/akas"), &[]).await?;
+        Ok(akas.into_iter().map(|a| a.name).collect())
+    }
+
+    /// The show an IMDb (`tt…`) or TVDB id belongs to.
+    pub async fn lookup_show(
+        &self,
+        imdb: Option<&str>,
+        tvdb: Option<&str>,
+    ) -> Result<Option<IdentifyCandidateDto>> {
+        let query = match (imdb, tvdb) {
+            (Some(id), _) => ("imdb", id),
+            (None, Some(id)) => ("thetvdb", id),
+            (None, None) => return Ok(None),
+        };
+        let s: Show = match self.get("/lookup/shows", &[query]).await {
+            Ok(s) => s,
+            Err(_) => return Ok(None),
+        };
+        let year = web::year_of(s.premiered.as_deref());
+        Ok(Some(IdentifyCandidateDto {
+            provider: SERVICE.into(),
+            external_id: s.id.to_string(),
+            item_kind: ItemKind::Series,
+            confidence: 0.95,
+            title: s.name,
+            year,
+            overview: s.summary.as_deref().map(strip_html),
+            poster_url: s.image.and_then(|i| i.original),
+            backdrop_url: None,
+            season_number: None,
+            episode_number: None,
+            episode_title: None,
+        }))
     }
 
     pub async fn get_tv_episode_details(

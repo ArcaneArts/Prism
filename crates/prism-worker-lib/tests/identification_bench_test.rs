@@ -705,11 +705,15 @@ impl Show {
             .cloned()
             .unwrap_or_else(|| {
                 let year = self.year + (s - 1).max(0);
-                format!(
-                    "{year:04}-{:02}-{:02}",
-                    1 + ((e - 1) / 4) % 12,
-                    1 + ((e - 1) % 4) * 7
-                )
+                let month = 1 + ((e - 1) / 4) % 12;
+                let day = 1 + ((e - 1) % 4) * 7;
+                let date = format!("{year:04}-{month:02}-{day:02}");
+                // A made-up date never repeats one the catalog lists for another episode.
+                if self.airdates.values().any(|d| *d == date) {
+                    format!("{year:04}-{month:02}-{:02}", day + 1)
+                } else {
+                    date
+                }
             })
     }
 
@@ -1086,6 +1090,45 @@ async fn tmdb_find(State(c): Cat, UrlPath(ext): UrlPath<String>) -> Response {
         .into_response()
 }
 
+/// TMDB's other names for a title: the catalog's original and alternate titles.
+fn tmdb_alt_titles<'a>(names: impl Iterator<Item = &'a String>) -> Vec<Value> {
+    names
+        .map(|n| json!({"iso_3166_1": "US", "title": n, "type": ""}))
+        .collect()
+}
+
+async fn tmdb_movie_alternative_titles(State(c): Cat, UrlPath(id): UrlPath<i64>) -> Response {
+    c.hit("tmdb movie alternative_titles");
+    let Some(m) = c.movie(id) else {
+        return not_found();
+    };
+    let titles = tmdb_alt_titles(m.original.iter().chain(m.alt.iter()));
+    Json(json!({"id": id, "titles": titles})).into_response()
+}
+
+async fn tmdb_tv_alternative_titles(State(c): Cat, UrlPath(id): UrlPath<i64>) -> Response {
+    c.hit("tmdb tv alternative_titles");
+    let Some(s) = c.show(id) else {
+        return not_found();
+    };
+    let results = tmdb_alt_titles(s.original.iter().chain(s.alt.iter()));
+    Json(json!({"id": id, "results": results})).into_response()
+}
+
+async fn tvmaze_akas(State(c): Cat, UrlPath(id): UrlPath<i64>) -> Response {
+    c.hit("tvmaze akas");
+    let Some(s) = c.show_tvmaze(id) else {
+        return not_found();
+    };
+    let akas: Vec<Value> = s
+        .original
+        .iter()
+        .chain(s.alt.iter())
+        .map(|n| json!({"name": n, "country": null}))
+        .collect();
+    Json(Value::Array(akas)).into_response()
+}
+
 fn tvmaze_show_json(s: &Show) -> Value {
     json!({
         "id": s.tvmaze_id, "name": s.title, "premiered": format!("{}-01-01", s.year),
@@ -1411,6 +1454,14 @@ async fn start_mock(catalog: Arc<Catalog>) -> String {
             get(tmdb_episode),
         )
         .route("/tmdb/find/{ext}", get(tmdb_find))
+        .route(
+            "/tmdb/movie/{id}/alternative_titles",
+            get(tmdb_movie_alternative_titles),
+        )
+        .route(
+            "/tmdb/tv/{id}/alternative_titles",
+            get(tmdb_tv_alternative_titles),
+        )
         .route("/tvmaze/search/shows", get(tvmaze_search_shows))
         .route("/tvmaze/singlesearch/shows", get(tvmaze_singlesearch))
         .route("/tvmaze/shows/{id}", get(tvmaze_show))
@@ -1424,6 +1475,7 @@ async fn start_mock(catalog: Arc<Catalog>) -> String {
             get(tvmaze_episodes_by_date),
         )
         .route("/tvmaze/shows/{id}/episodes", get(tvmaze_episodes))
+        .route("/tvmaze/shows/{id}/akas", get(tvmaze_akas))
         .route("/deezer/search", get(deezer_search))
         .route("/deezer/search/artist", get(deezer_search_artist))
         .route("/deezer/album/{id}", get(deezer_album))

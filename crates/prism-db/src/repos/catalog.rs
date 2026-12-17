@@ -503,6 +503,81 @@ pub async fn ensure_pending_item_for_object(
     Ok((item_id, file_id))
 }
 
+/// Adds another pending item on an object's file in `library_id`, for a file that holds more
+/// than one title (a multi-episode file's further episodes). Its primary media file copies the
+/// stream details and length already read from the object.
+pub async fn add_item_for_object(
+    pool: &PgPool,
+    library_id: Uuid,
+    source_object_id: Uuid,
+    title: &str,
+) -> Result<Uuid> {
+    let item_id = prism_core::new_id();
+    let file_id = prism_core::new_id();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO media_items (id, library_id, item_kind, client_tab, identification_state, title, sort_title, duration_ms)
+        VALUES ($1, $2, $3, $4, $5, $6, LOWER($6),
+                (SELECT mi.duration_ms FROM media_files mf JOIN media_items mi ON mi.id = mf.item_id
+                 WHERE mf.source_object_id = $7 AND mi.duration_ms IS NOT NULL LIMIT 1))
+        "#,
+    )
+    .bind(item_id)
+    .bind(library_id)
+    .bind(ItemKind::UnclassifiedVideo.as_str())
+    .bind(ClientTab::Pending.as_str())
+    .bind(IdentificationState::Pending.as_str())
+    .bind(title)
+    .bind(source_object_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("insert extra media_item failed: {e}")))?;
+
+    let copied = sqlx::query(
+        r#"
+        INSERT INTO media_files (id, item_id, source_object_id, role, is_default, container,
+                                 video_codec, audio_codec, width, height, hdr_format, bitrate_bps,
+                                 sample_rate, bit_depth, channels, language, probe_data)
+        SELECT $1, $2, $3, $4, TRUE, container, video_codec, audio_codec, width, height,
+               hdr_format, bitrate_bps, sample_rate, bit_depth, channels, language, probe_data
+        FROM media_files
+        WHERE source_object_id = $3 AND role = $4
+        ORDER BY created_at
+        LIMIT 1
+        "#,
+    )
+    .bind(file_id)
+    .bind(item_id)
+    .bind(source_object_id)
+    .bind(MediaFileRole::Primary.as_str())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("copy media_file failed: {e}")))?;
+    if copied.rows_affected() == 0 {
+        sqlx::query(
+            "INSERT INTO media_files (id, item_id, source_object_id, role, is_default)
+             VALUES ($1, $2, $3, $4, TRUE)",
+        )
+        .bind(file_id)
+        .bind(item_id)
+        .bind(source_object_id)
+        .bind(MediaFileRole::Primary.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PrismError::Database(format!("insert media_file failed: {e}")))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit extra item failed: {e}")))?;
+    Ok(item_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn create_media_item(
     pool: &PgPool,

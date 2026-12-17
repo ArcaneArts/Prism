@@ -201,9 +201,55 @@ Cycles fill in the real migration names as they land.
 - Clippy (`-D warnings --tests`) on `prism-db`, `prism-protocol`, `prism-worker-lib` and `prism-worker`; the full `prism-db` and `prism-worker-lib` suites; `pnpm typecheck`; `pnpm test`.
 
 ### Cycle 3: Video name parsing v2
-**Build:** in `prism_media::parser`: multi-episode files (one file, every episode it covers), anime release names with absolute numbering, date-based episodes, bare episode numbers inside season folders, specials (`S00`, `Specials/`), multi-part movie stacking, `imdbid` / `tvdb` tags, folder-name fallback for movies, and sequel numeral normalization (`II` / `2`).
+**Delivered:**
+- `prism_media::parser` reads far more of a video's name and folders:
+  - **Multi-episode files.** `S01E01-E02`, `S02E12E13`, `S05E01-02`, `1x01-1x02` and ranges (`S01E01-E03` is three episodes) fill `episode_numbers`. Release details after an episode (`-720p`, `.eps1.0_…`) are not read as more episodes.
+  - **Anime release names.** A leading release group (`[SubsPlease] `) or download site (`www.site.com - `) is removed, and so are bracketed checksums and release details (`[ABCD1234]`, `(1080p)`, `[BD 1080p]`, `(1280x720_Blu-ray_FLAC)`). `Show - 12`, `Show_19_`, `Show Episode 100`, `Show Session 06` and `Show S2 - 03` are episodes. A number with no season is an absolute episode (`absolute_episode`); inside a season folder it belongs to that season.
+  - **Daily shows.** `Show.2024.03.14`, `Show - 2024-03-18 - Guest` and `Show 2023-02-01` give an `air_date` (checked as a real calendar date). The date is never taken as the show's first-air year.
+  - **Bare numbers in season folders.** `05 - Breakage`, `E07 - …`, `Episode 6`, `101` and `102` (when the first digit is the folder's season), `[4.13]`, `Season 4 Episode 14`, `S4.E15` and `S01 E01`. `Part 2` and `Part One` in a TV folder are season 1 episodes (miniseries).
+  - **Specials.** `S00E01` in `Specials/` or `Season 00/` is a season 0 episode, not an extra. An untagged clip there is still an extra.
+  - **The show's folder.** The nearest folder that isn't a season, specials or extras folder, or a grouping such as `TV`, `Downloads` or `Anime`, names the show. Inside `Show/Season N/` the folder leads and the file's own name is the fallback, so `GoT.S08E04` is Game of Thrones and `Star.Trek.TNG` is The Next Generation. Elsewhere the file's name leads and the folder comes next.
+  - **Movies.** The year is the last one after a title: `Blade.Runner.2049.2017`, `2001.A.Space.Odyssey.1968`, `1917.2019`, `2012 (2009)`. `Matrix Reloaded, The` reads as "The Matrix Reloaded". Stacked parts (`- cd1`, `- pt2`, `.Part1` after the year) fill `part_number`; `Part 3` before the year stays in the title. A `Title (Year)` folder names the film (Jellyfin's rule) and the file's name is the fallback. A file name that says nothing (`movie`, `VIDEO_TS`, `title_t00`, `fc-1080p`) uses the folder alone. `[imdbid-tt…]`, `{imdb-tt…}` and `[tvdbid-…]` tags are read like `{tmdb-…}`.
+  - **Extras and recordings.** `NCOP`, `NCED`, creditless openings and endings, and a `-commentary` suffix are extras. Files in personal folders (`Home Videos`, `Camera Roll`, `DCIM`, `Screen Recordings`) and recordings such as `Zoom Meeting 2021-03-04` stay in Pending.
+  - **Comparing titles.** `normalize_title` folds accents, drops apostrophes and reads `&` as `and`; `comparable_title` also reads sequel numerals alike (`II` = `2`; single letters such as `V` and `X` are left alone). "Pans Labyrinth", "Greys Anatomy", "Amelie", "Shogun" and "Rocky 2" now match. `ParsedVideoName::title_queries` lists the names worth searching: the file's or folder's name, then the other one, then their other numeral spellings.
+- Worker identification (`identifier/video.rs`, `identifier/sources.rs`):
+  - **Searching.** Each title query is searched in turn (at most four) until one gives a confident match. When none does, the top results' other names (TMDB `/alternative_titles`, TVmaze `/akas`) are compared with the queries: `Sousou no Frieren` finds "Frieren: Beyond Journey's End". A film needs a year for that.
+  - **Ids.** IMDb and TVDB ids go through TMDB `/find`, or TVmaze `/lookup/shows` without a key.
+  - **NFO files.** An `.nfo` without a TMDB id now names the search, which it used to stop: Gladiator was in Pending.
+  - **Episodes.** Absolute numbers are counted through the show's regular seasons (TMDB `/tv/{id}` seasons, TVmaze `/shows/{id}/episodes`). Air dates are looked up in TMDB season lists, newest season first, stopping once a season ended before the date; without a key they use TVmaze `episodesbydate`. Two episodes on one date leave the file in Pending. An explicit `{tmdb-…}` show id resolves these the same way. Without a key it still files numbered episodes, multi-episode files included; an absolute number or date there waits in Pending, where it used to be filed as S01E01.
+  - **One item per episode.** A file holding several episodes gets an item for each: `catalog::add_item_for_object` adds the item with a primary media file copying the file's stream details. On re-identify, an item already filed as one of the episodes keeps it, and an episode held by a manual or locked item is left alone, so no duplicates appear.
+  - **The extras guard.** The guard that keeps a show's extras out of Movies when its sibling files are episodes now counts only numbered, confident episodes. A dated recording in `Downloads` had been blocking every film next to it.
+- `prism_media` clients:
+  - `TmdbClient::{get_season_episodes, alternative_titles, find_by_external_id}` and `TmdbTvDetails::seasons`.
+  - `TvMazeClient::{episode_numbers, episode_on_date, akas, lookup_show}`.
+  - `select_confident_match_for` (a match judged against the query that was searched) and a public `score_candidate`.
+- Benchmark mock:
+  - TMDB `/movie|tv/{id}/alternative_titles` and TVmaze `/shows/{id}/akas` answer with the catalog's original and alternate names, as the real APIs do.
+  - A generated air date no longer repeats a date the catalog lists for another episode. The Tonight Show had two episodes on 2023-02-01, and with that collision either answer would have been a guess.
+- Decisions:
+  - **Keyless folder names.** Without a key nothing can check a folder's name, so two films whose folder holds a nickname (`LOTR Two Towers (2002)`, `Terminator 2 (1991)`) are filed under the folder's name in keyless mode: 2 wrong, against 12 before. With a TMDB key both are right, since the folder's name isn't confident and the file's is.
+  - **Country tags.** `(UK)` and `(US)` stay in a show's name, so the three The Office files stay in Pending rather than guess between the 2001 and 2005 shows.
 
-**Verify:** parser unit tests for each pattern, then the benchmark: video scores before and after, with no rise in wrongly applied.
+**Verification:**
+- `cargo test -p prism-media` (67 unit tests and 8 more in its test binaries) includes 12 parser tests, one per pattern: multi-episode, anime and absolute numbers, daily shows (including a non-date, and recordings staying in Pending), season-folder numbers, show folders, specials, stacking and id tags, movie folders, scene names and years, and title comparison.
+- `crates/prism-worker-lib/tests/episode_names_test.rs` (new; mock TVmaze, no key):
+  - `Friends.S01E01-E02.mkv` becomes two episode items.
+  - `[SubsPlease] Sousou no Frieren - 12` is matched through the show's AKAs as S01E12.
+  - `[HorribleSubs] Shingeki no Kyojin - 28` in `Attack on Titan/` becomes S02E03.
+  - `The.Daily.Show.2024.03.14` becomes S29E45 by its air date.
+  - A library re-identify keeps the same two item ids for the Friends file.
+- `tests/e2e/run_phase6_web_e2e.py` section `episode_names`: `Starbound.S01E03-E04.Double.Feature.webm`, with no NFO, sits in the show's `{tmdb-…}` folder with no TMDB key. It is filed as S01E03 and S01E04 on one file, both rows show on the show's page, and S01E04 plays the six-second file.
+- Full `cargo test -p prism-worker-lib`, `prism-db` and `prism-cli` suites pass. Clippy `-D warnings --tests` is clean on `prism-media`, `prism-db`, `prism-worker-lib` and `prism-cli`.
+- Benchmark, Cycle 0 → Cycle 3 (TMDB key / keyless where they differ). Only video changed; `baseline.json` now holds these counts:
+
+| Kind | Files | Correct | Incomplete | Pending | Wrong |
+|---|---:|---:|---:|---:|---:|
+| episode | 78 | 34 → 75 | 5 → 0 | 39 → 3 | 0 → 0 |
+| movie | 84 | 65 / 63 → 84 / 78 | 0 / 4 → 0 / 4 | 19 / 5 → 0 / 0 | 0 / 12 → 0 / 2 |
+| pending | 36 | 27 / 24 → 27 / 27 | 0 | 0 | 9 / 12 → 9 / 9 |
+| **All** | **364** | **207 / 202 → 267 / 261** | **17 / 21 → 12 / 16** | **91 / 77 → 36 / 36** | **49 / 64 → 49 / 51** |
+
+  The remaining video misses are the 3 The Office files (country tags), 14 extras that wait for Cycle 4, and the 4 keyless films with no year anywhere, which keyless mode can't learn.
 
 ### Cycle 4: Video probing, extras and missing episodes
 **Build:**
@@ -269,7 +315,7 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 0:** identification benchmark with a baseline, UI screenshot audit.
 - [x] **Cycle 1:** filtered, reconnecting event socket with live updates.
 - [x] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
-- [ ] **Cycle 3:** video name parsing v2.
+- [x] **Cycle 3:** video name parsing v2.
 - [ ] **Cycle 4:** S3 video probing, extras, missing episodes.
 - [ ] **Cycle 5:** audiobook, podcast and lyrics metadata.
 - [ ] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.

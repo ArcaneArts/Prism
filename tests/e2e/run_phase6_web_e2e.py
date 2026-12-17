@@ -13,6 +13,9 @@ screenshots for review.
   * offline_replay: the video player keeps saving progress while the browser is offline; the
     writes wait in local storage with the time they were made and reach the worker once it's back
     online, without a reload.
+  * episode_names: a file holding two episodes (`Starbound.S01E03-E04.Double.Feature.webm`, no
+    NFO, in the show's `{tmdb-…}` folder) is filed as both episodes of the season; each plays from
+    the same file.
 
 The web UI is served from the worker's embedded dist: rebuild apps/web first.
 """
@@ -64,6 +67,8 @@ def make_media(media_dir: Path):
         (season / f"{stem}.nfo").write_text(
             f"<episodedetails><title>{title}</title><season>1</season><episode>{n}</episode>"
             f"<tmdbid>77709</tmdbid></episodedetails>")
+    # One file, two episodes, named the scene way and without an NFO.
+    webm(season / f"{SHOW}.S01E03-E04.Double.Feature.webm", 6, 540)
 
 
 def shot(page, name, reveal=None, phone=True):
@@ -220,9 +225,42 @@ def section_offline_replay(ctx):
     bctx.close()
 
 
+def section_episode_names(ctx):
+    api = ctx["api"]
+    episodes = wait_until(
+        lambda: (lambda e: e if len(e) >= 4 else None)(episodes_of(api, SHOW)), 60, "four episodes")
+    numbers = sorted(e["episode_number"] for e in episodes)
+    assert numbers == [1, 2, 3, 4], numbers
+    double = [e for e in episodes if e["episode_number"] in (3, 4)]
+    files = {
+        e["episode_number"]: [f["source_object_id"] for f in api("GET", f"/api/v1/items/{e['id']}")["files"]]
+        for e in double
+    }
+    assert files[3] == files[4] and len(files[3]) == 1, files
+    print(f"  S01E03 and S01E04 share one file: {files[3][0]}")
+
+    bctx, page, _ = sign_in(ctx, "episodes")
+    go(page, "watch", "shows")
+    page.get_by_test_id(f"media-card-{SHOW}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    for code in ("S01E03", "S01E04"):
+        page.get_by_test_id(f"play-episode-{code}").wait_for(timeout=10_000)
+    shot(page, "multi-episode-season", reveal=page.get_by_test_id("play-episode-S01E04"))
+    page.get_by_test_id("play-episode-S01E04").click()
+    page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    page.wait_for_function(
+        "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && v.duration > 5; }",
+        timeout=15_000,
+    )
+    print("  S01E04 plays the six-second double file")
+    page.get_by_test_id("close-player-btn").click()
+    bctx.close()
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
     ("offline_replay", section_offline_replay),
+    ("episode_names", section_episode_names),
 ]
 
 
