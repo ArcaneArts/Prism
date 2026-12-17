@@ -70,6 +70,7 @@ pub(crate) fn parse_item_kind(s: &str) -> ItemKind {
         "podcast_show" => ItemKind::PodcastShow,
         "podcast_episode" => ItemKind::PodcastEpisode,
         "ebook" => ItemKind::Ebook,
+        "extra" => ItemKind::Extra,
         "unclassified_video" => ItemKind::UnclassifiedVideo,
         "unclassified_audio" => ItemKind::UnclassifiedAudio,
         "unclassified_ebook" => ItemKind::UnclassifiedEbook,
@@ -172,7 +173,15 @@ pub fn item_row_to_summary(
         season_number,
         episode_number,
         author_or_artist: None,
-        subtitle: None,
+        // An extra says what kind it is ("Trailer", "Featurette").
+        subtitle: (row.item_kind == "extra")
+            .then(|| {
+                row.external_ids
+                    .get("extra_label")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .flatten(),
         is_video_podcast: None,
         ebook_format: None,
         has_drm: None,
@@ -761,7 +770,7 @@ pub async fn get_item_detail(
         .map(|p| progress_to_dto(&p));
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item_id).await?;
     let child_count: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM media_items WHERE parent_id = $1 AND {}",
+        "SELECT COUNT(*) FROM media_items WHERE parent_id = $1 AND item_kind <> 'extra' AND {}",
         not_duplicate_track("media_items.id")
     ))
     .bind(item_id)
@@ -850,6 +859,11 @@ pub async fn get_item_detail(
             toc: serde_json::from_value::<Vec<TocEntryDto>>(e.toc).unwrap_or_default(),
         });
 
+    let restrictions = auth.restrictions(&state).await?;
+    let extra_rows =
+        catalog_repo::list_extra_items(state.db.pool(), item_id, &restrictions).await?;
+    let extras = enrich_summaries(&state, scope, &extra_rows).await?;
+
     let mut summary = item_row_to_summary(&row, prog, None, None);
     if let Some(ref t) = track_meta {
         summary.author_or_artist = t.artist_name.clone().or_else(|| t.album_artist.clone());
@@ -910,6 +924,7 @@ pub async fn get_item_detail(
         audiobook_meta,
         podcast_meta,
         ebook_meta,
+        extras,
     }))
 }
 
@@ -934,6 +949,26 @@ pub async fn get_item_children(
     // episodes carry their numbers.
     let out = enrich_summaries(&state, scope, &children).await?;
     Ok(Json(out))
+}
+
+/// The aired episodes a show or season doesn't have, from the provider's episode lists.
+pub async fn get_missing_episodes(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(item_id): Path<Uuid>,
+) -> AppResult<Json<Vec<prism_protocol::MissingEpisodeDto>>> {
+    let item = catalog_repo::get_media_item(state.db.pool(), item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
+        .await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    ensure_item_allowed(&state, &auth, item_id).await?;
+    Ok(Json(
+        crate::identifier::missing_episodes(&state, item_id).await?,
+    ))
 }
 
 pub async fn update_progress(

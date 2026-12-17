@@ -63,6 +63,7 @@ export type PodcastEpisodeMetaDto = Schemas["PodcastEpisodeMetaDto"];
 export type EbookMetaDto = Schemas["EbookMetaDto"];
 export type MediaItemSummaryDto = Schemas["MediaItemSummaryDto"];
 export type MediaItemDetailDto = Schemas["MediaItemDetailDto"];
+export type MissingEpisodeDto = Schemas["MissingEpisodeDto"];
 export type CreditDto = Schemas["CreditDto"];
 export type MediaFileDto = Schemas["MediaFileDto"];
 export type PendingObjectDto = Schemas["PendingObjectDto"];
@@ -525,6 +526,10 @@ export class PrismClient {
       "GET",
       `/api/v1/items/${encodeURIComponent(itemId)}/children`
     );
+  }
+  /** The aired episodes a show or season doesn't have, from the provider's episode lists. */
+  getMissingEpisodes(itemId: string): Promise<MissingEpisodeDto[]> {
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/missing-episodes`);
   }
   search(q: string, tab?: string): Promise<MediaItemSummaryDto[]> {
     const params = new URLSearchParams({ q });

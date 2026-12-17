@@ -123,6 +123,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::catalog::get_item_children),
         )
         .route(
+            "/api/v1/items/{item_id}/missing-episodes",
+            get(routes::catalog::get_missing_episodes),
+        )
+        .route(
             "/api/v1/progress/{item_id}",
             put(routes::catalog::update_progress),
         )

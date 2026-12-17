@@ -1,11 +1,12 @@
-import { ChevronRight, Film, Tv } from "lucide-react";
+import { useState } from "react";
+import { ChevronRight, Film, Play, Tv } from "lucide-react";
 import type { CreditDto, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto } from "@prism/api-client";
-import { List, ListRow, PosterCard, cn } from "@prism/ui";
+import { ArtPlaceholder, List, ListRow, PosterCard, cn } from "@prism/ui";
 import { openCollection, openTitle } from "../../lib/detailStore";
 import { formatBytes } from "../../lib/format";
 import { useItemCollections } from "../../lib/queries";
 import { Row } from "../watch/shelves";
-import { DetailSection, artUrl } from "./parts";
+import { DetailSection, artUrl, runtime, type PlayVideo } from "./parts";
 
 /**
  * "Part of <collection>": the other titles in each collection this one is in, in the
@@ -151,5 +152,74 @@ export function Versions({ detail }: { detail?: MediaItemDetailDto }) {
       </List>
       <p className="text-xs text-muted-foreground">Switch versions from the player while it plays.</p>
     </DetailSection>
+  );
+}
+
+/**
+ * A movie's or show's bonus material (trailers, featurettes, deleted scenes…) as a row of wide
+ * cards. Extras rarely have artwork of their own, so they wear the title's, dimmed.
+ */
+export function ExtrasRow({
+  detail,
+  fallbackArt,
+  onPlayVideo,
+  titlePrefix,
+}: {
+  detail?: MediaItemDetailDto;
+  fallbackArt?: string | null;
+  onPlayVideo: PlayVideo;
+  /** The title the player shows before the extra's name. */
+  titlePrefix: string;
+}) {
+  const extras = detail?.extras ?? [];
+  if (extras.length === 0) return null;
+  return (
+    <DetailSection title="Extras" testid="title-extras">
+      <div className="prism-stagger -mx-4 flex snap-x gap-4 overflow-x-auto px-4 pb-2 md:-mx-1 md:px-1 [scrollbar-width:thin]">
+        {extras.map((x) => (
+          <ExtraCard key={x.id} extra={x} fallbackArt={fallbackArt} onPlay={() => onPlayVideo({ id: x.id, title: `${titlePrefix} - ${x.title}`, startPositionMs: 0 })} />
+        ))}
+      </div>
+    </DetailSection>
+  );
+}
+
+function ExtraCard({ extra, fallbackArt, onPlay }: { extra: MediaItemSummaryDto; fallbackArt?: string | null; onPlay: () => void }) {
+  const [failed, setFailed] = useState(false);
+  const own = artUrl(extra.backdrop_artifact_id ?? extra.poster_artifact_id);
+  const art = own ?? fallbackArt ?? null;
+  const pct = extra.progress?.percent_complete ?? 0;
+  // A `Title-trailer` file is titled by its kind already.
+  const kind = extra.subtitle && extra.subtitle.toLowerCase() !== extra.title.toLowerCase() ? extra.subtitle : null;
+  return (
+    <button
+      type="button"
+      onClick={onPlay}
+      data-testid={`play-extra-${extra.title}`}
+      className="group w-56 shrink-0 snap-start text-left focus-visible:outline-none sm:w-64"
+    >
+      <div className="relative aspect-video overflow-hidden rounded-xl bg-muted ring-1 ring-wash/5 transition group-focus-visible:ring-2 group-focus-visible:ring-ring">
+        {art && !failed ? (
+          <img src={art} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-105", !own && "opacity-45 saturate-50")} />
+        ) : (
+          <ArtPlaceholder seed={extra.title} />
+        )}
+        <span className="absolute inset-0 flex items-center justify-center">
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition group-hover:scale-110 group-hover:bg-primary group-hover:text-primary-foreground">
+            <Play className="ml-0.5 h-4 w-4 fill-current" />
+          </span>
+        </span>
+        {runtime(extra.duration_ms) && (
+          <span className="absolute bottom-2 right-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium text-white">{runtime(extra.duration_ms)}</span>
+        )}
+        {pct > 0 && pct < 0.95 && (
+          <span className="absolute inset-x-2 bottom-1 h-1 overflow-hidden rounded-full bg-white/25">
+            <span className="block h-full rounded-full bg-primary" style={{ width: `${pct * 100}%` }} />
+          </span>
+        )}
+      </div>
+      {kind && <div className="mt-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{kind}</div>}
+      <div className={cn("truncate text-sm font-medium", !kind && "mt-2")}>{extra.title}</div>
+    </button>
   );
 }

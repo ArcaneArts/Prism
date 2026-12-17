@@ -887,9 +887,28 @@ pub async fn list_items_for_library(
     .map_err(|e| PrismError::Database(format!("list_items_for_library failed: {e}")))
 }
 
+/// An item's seasons, episodes, tracks or other children, without its extras.
 pub async fn list_children_items(
     pool: &PgPool,
     parent_id: Uuid,
+    restrictions: &ContentRestrictions,
+) -> Result<Vec<MediaItemRow>> {
+    list_child_rows(pool, parent_id, false, restrictions).await
+}
+
+/// A movie's or show's extras (trailers, featurettes…), by title.
+pub async fn list_extra_items(
+    pool: &PgPool,
+    parent_id: Uuid,
+    restrictions: &ContentRestrictions,
+) -> Result<Vec<MediaItemRow>> {
+    list_child_rows(pool, parent_id, true, restrictions).await
+}
+
+async fn list_child_rows(
+    pool: &PgPool,
+    parent_id: Uuid,
+    extras: bool,
     restrictions: &ContentRestrictions,
 ) -> Result<Vec<MediaItemRow>> {
     let (rank, unrated) = restrictions.sql_binds();
@@ -903,7 +922,7 @@ pub async fn list_children_items(
         FROM media_items mi
         LEFT JOIN season_details sd ON sd.item_id = mi.id
         LEFT JOIN episode_details ed ON ed.item_id = mi.id
-        WHERE mi.parent_id = $1 AND {}
+        WHERE mi.parent_id = $1 AND (mi.item_kind = 'extra') = $4 AND {}
         ORDER BY COALESCE(sd.season_number, ed.season_number, 0) ASC,
                  COALESCE(ed.episode_number, 0) ASC,
                  mi.sort_title ASC
@@ -913,6 +932,7 @@ pub async fn list_children_items(
     .bind(parent_id)
     .bind(rank)
     .bind(unrated)
+    .bind(extras)
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("list_children_items failed: {e}")))
@@ -940,6 +960,7 @@ pub async fn search_items(
         FROM media_items
         WHERE library_id = ANY($1)
           AND ($2::text IS NULL OR client_tab = $2)
+          AND item_kind <> 'extra'
           AND (
               search_tsv @@ plainto_tsquery('simple', $3)
               OR title ILIKE $4

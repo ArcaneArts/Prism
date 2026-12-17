@@ -14,7 +14,7 @@ use prism_media::{
     score_candidate, select_confident_match_for, MediaProbeResult, NfoMetadata, ParsedVideoName,
 };
 use prism_protocol::{IdentifyCandidateDto, IdentifyItemRequest, ServerEvent};
-use tracing::debug;
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use super::apply::set_content_rating;
@@ -58,6 +58,11 @@ pub(super) async fn identify_video(
             adopt_nfo_names(&mut parsed, &nfo);
         }
     }
+    // Bonus material belongs to the movie or show in its folder, whatever tags the folder has.
+    if !settled && parsed.looks_like_extra {
+        settled = true;
+        matched_any = super::extras::attach_extra(state, obj, pending_items).await?;
+    }
     if !settled {
         if let Some(ref explicit_id) = parsed.explicit_tmdb_id {
             settled = true;
@@ -75,6 +80,7 @@ pub(super) async fn identify_video(
                     season_number: None,
                     episode_number: None,
                     episode_title: None,
+                    origin_country: Vec::new(),
                 };
                 matched_any = if parsed.inferred_kind == ItemKind::Episode {
                     // Tagged episodes need no provider; absolute numbers and dates need TMDB.
@@ -94,7 +100,7 @@ pub(super) async fn identify_video(
             }
         }
     }
-    if !settled && !parsed.looks_ambiguous && !parsed.looks_like_extra {
+    if !settled && !parsed.looks_ambiguous {
         matched_any = match tmdb_opt {
             Some(ref tmdb) => {
                 identify_with_tmdb(state, obj, &parsed, probe_opt, pending_items, tmdb).await?
@@ -107,6 +113,12 @@ pub(super) async fn identify_video(
     }
 
     let final_state = if matched_any {
+        // Extras filed before their movie or show was.
+        if !parsed.looks_like_extra {
+            if let Err(e) = super::extras::adopt_waiting_extras(state, obj).await {
+                warn!(source_object_id = %obj.id, error = %e, "couldn't attach waiting extras");
+            }
+        }
         ProcessingState::Ready
     } else {
         let ids: Vec<Uuid> = pending_items.iter().map(|(id, _)| *id).collect();
@@ -249,6 +261,7 @@ fn adopt_nfo_names(parsed: &mut ParsedVideoName, nfo: &NfoMetadata) {
 async fn confident_candidate(
     source: &VideoSource,
     parsed: &ParsedVideoName,
+    duration_ms: Option<i64>,
 ) -> Option<IdentifyCandidateDto> {
     let queries: Vec<String> = parsed
         .title_queries()
@@ -257,7 +270,7 @@ async fn confident_candidate(
         .collect();
     let mut tops: Vec<IdentifyCandidateDto> = Vec::new();
     for query in &queries {
-        let candidates = match parsed.inferred_kind {
+        let mut candidates = match parsed.inferred_kind {
             ItemKind::Episode => {
                 source
                     .search_tv(
@@ -270,8 +283,21 @@ async fn confident_candidate(
             }
             _ => source.search_movie(query, parsed.year).await,
         };
+        if !keep_country(parsed, &mut candidates) {
+            continue;
+        }
+        if parsed.inferred_kind == ItemKind::Episode {
+            prefer_show_with_episode(source, parsed, &mut candidates).await;
+        }
         if let Some(best) = select_confident_match_for(parsed, query, &candidates) {
             return Some(best.clone());
+        }
+        if parsed.inferred_kind == ItemKind::Movie {
+            if let Some(best) =
+                film_by_runtime(source, parsed, query, &candidates, duration_ms).await
+            {
+                return Some(best);
+            }
         }
         if let Some(top) = candidates.first() {
             if !tops.iter().any(|t| t.external_id == top.external_id) {
@@ -303,6 +329,110 @@ async fn confident_candidate(
         }
     }
     None
+}
+
+/// A country tag (`The Office (UK)`) drops the shows from elsewhere. Returns false when the
+/// results can't be told apart: same-named shows, and the top one says no country.
+fn keep_country(parsed: &ParsedVideoName, candidates: &mut Vec<IdentifyCandidateDto>) -> bool {
+    let Some(country) = parsed.country.as_deref() else {
+        return true;
+    };
+    candidates
+        .retain(|c| c.origin_country.is_empty() || c.origin_country.iter().any(|o| o == country));
+    let Some(top) = candidates.first() else {
+        return true;
+    };
+    let key = comparable_title(&top.title);
+    let same_name = candidates
+        .iter()
+        .filter(|c| comparable_title(&c.title) == key)
+        .count();
+    !(top.origin_country.is_empty() && same_name > 1)
+}
+
+/// Shows of the same name (a remake, a foreign original): the only one that has the file's
+/// season and episode goes first.
+async fn prefer_show_with_episode(
+    source: &VideoSource,
+    parsed: &ParsedVideoName,
+    candidates: &mut Vec<IdentifyCandidateDto>,
+) {
+    let (Some(season), Some(episode)) = (parsed.season_number, parsed.episode_number) else {
+        return;
+    };
+    let Some(top) = candidates.first() else {
+        return;
+    };
+    let key = comparable_title(&top.title);
+    let same_name: Vec<usize> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| comparable_title(&c.title) == key)
+        .map(|(i, _)| i)
+        .take(4)
+        .collect();
+    if same_name.len() < 2 {
+        return;
+    }
+    let mut having = Vec::new();
+    for i in same_name {
+        if source
+            .has_episode(&candidates[i].external_id, season, episode)
+            .await
+            == Some(true)
+        {
+            having.push(i);
+        }
+    }
+    if let [only] = having[..] {
+        if only != 0 {
+            let mut chosen = candidates.remove(only);
+            chosen.confidence = chosen.confidence.max(candidates[0].confidence);
+            candidates.insert(0, chosen);
+        }
+    }
+}
+
+/// Films of the same name and no year to tell them apart (`Dune.mkv`): the one whose running
+/// time fits the file's, when exactly one does and every one of them has a known running time.
+async fn film_by_runtime(
+    source: &VideoSource,
+    parsed: &ParsedVideoName,
+    query: &str,
+    candidates: &[IdentifyCandidateDto],
+    duration_ms: Option<i64>,
+) -> Option<IdentifyCandidateDto> {
+    // A feature-length file; anything shorter is no film to choose between.
+    let duration = duration_ms.filter(|d| *d >= 40 * 60_000)?;
+    if parsed.year.is_some() || parsed.looks_ambiguous || parsed.looks_like_extra {
+        return None;
+    }
+    let key = comparable_title(query);
+    let same_name: Vec<&IdentifyCandidateDto> = candidates
+        .iter()
+        .filter(|c| comparable_title(&c.title) == key)
+        .take(4)
+        .collect();
+    if same_name.len() < 2 {
+        return None;
+    }
+    let mut fits = Vec::new();
+    for c in same_name {
+        let runtime = source.movie_details(&c.external_id).await?.runtime_ms?;
+        // Six percent (a PAL speed-up is four) or four minutes, whichever is more.
+        let tolerance = ((runtime as f64) * 0.06).max(4.0 * 60_000.0);
+        if ((duration - runtime).abs() as f64) <= tolerance {
+            fits.push(c);
+        }
+    }
+    match fits[..] {
+        [one] => {
+            let mut chosen = one.clone();
+            chosen.confidence = chosen.confidence.max(0.9);
+            Some(chosen)
+        }
+        _ => None,
+    }
 }
 
 /// Identification with a TMDB key: an IMDb or TVDB id, else a confident search.
@@ -338,7 +468,8 @@ async fn identify_with_tmdb(
             {
                 return Ok(false);
             }
-            let Some(best) = confident_candidate(&source, parsed).await else {
+            let duration_ms = probe_opt.and_then(|p| p.duration_ms);
+            let Some(best) = confident_candidate(&source, parsed, duration_ms).await else {
                 return Ok(false);
             };
             // For automatic Movie matches, verify probed runtime against TMDB's runtime before
@@ -584,7 +715,7 @@ async fn identify_without_tmdb(
                 .await;
             let best = match by_id {
                 Some(found) => found,
-                None => match confident_candidate(&tvmaze, parsed).await {
+                None => match confident_candidate(&tvmaze, parsed, duration_ms).await {
                     Some(best) => best,
                     None => return Ok(false),
                 },

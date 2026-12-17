@@ -13,9 +13,9 @@ cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --n
   header of the file explains the columns and options (tags, EPUB/PDF/ComicInfo metadata, raw
   text, durations, groups of parts and versions).
 - `catalog.json`: what the mocked providers know: TMDB and TVmaze (movies and shows, with decoys
-  such as remakes, same-name shows and junk-titled films), Deezer (tracks, with remixes, covers and
-  compilation copies), Open Library, Audnexus, iTunes podcasts and LRCLIB. No real provider is
-  contacted.
+  such as remakes, same-name shows told apart by their `country`, and junk-titled films), Deezer
+  (tracks, with remixes, covers and compilation copies), Open Library, Audnexus, iTunes podcasts
+  and LRCLIB. No real provider is contacted.
 - `baseline.json`: wrong answers per kind and mode from the last accepted run. The benchmark fails
   when any kind has more.
 

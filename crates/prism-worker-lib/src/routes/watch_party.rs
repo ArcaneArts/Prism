@@ -41,7 +41,7 @@ async fn ensure_watchable(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     let video = match item.item_kind.as_str() {
-        "movie" | "episode" | "unclassified_video" => true,
+        "movie" | "episode" | "extra" | "unclassified_video" => true,
         "podcast_episode" => phase2_repo::get_podcast_episode_details(pool, item_id)
             .await?
             .map(|d| d.is_video)

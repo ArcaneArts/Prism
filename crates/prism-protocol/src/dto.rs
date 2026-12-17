@@ -593,6 +593,20 @@ pub struct MediaItemDetailDto {
     pub podcast_meta: Option<PodcastEpisodeMetaDto>,
     #[serde(default)]
     pub ebook_meta: Option<EbookMetaDto>,
+    /// A movie's or show's bonus material (trailers, featurettes, deleted scenes…), in title
+    /// order. Their `subtitle` says what kind each is.
+    #[serde(default)]
+    pub extras: Vec<MediaItemSummaryDto>,
+}
+
+/// An aired episode the provider lists that the library doesn't have.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MissingEpisodeDto {
+    pub season_number: i32,
+    pub episode_number: i32,
+    pub title: Option<String>,
+    /// `YYYY-MM-DD`.
+    pub air_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -706,6 +720,10 @@ pub struct IdentifyCandidateDto {
     pub season_number: Option<i32>,
     pub episode_number: Option<i32>,
     pub episode_title: Option<String>,
+    /// Countries the title comes from (ISO 3166-1 codes such as `GB` or `US`), when the provider
+    /// says. Tells same-named shows apart (`The Office (UK)` and `The Office (US)`).
+    #[serde(default)]
+    pub origin_country: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -19,8 +19,13 @@ use crate::state::{ResolvedDriver, WorkerState};
 
 mod apply;
 mod artifacts;
+mod episodes;
+mod extras;
 mod sources;
 mod video;
+
+pub use episodes::missing_episodes;
+pub(crate) use extras::adopt_waiting_extras;
 
 pub use apply::apply_identification_to_item;
 pub(crate) use apply::attach_genres;
@@ -103,6 +108,30 @@ async fn stage_s3_copy(
         .await?
         .ok_or_else(|| PrismError::NotFound("the object has no media file yet".into()))?;
     crate::analysis::materialize_media_file(state, &file).await
+}
+
+/// `ffprobe` on an S3 video, read through [`crate::analysis::materialize_probe_copy`].
+async fn probe_s3_video(
+    state: &WorkerState,
+    source_object_id: Uuid,
+) -> Option<prism_media::MediaProbeResult> {
+    let file = crate::analysis::primary_file_for_object(state, source_object_id)
+        .await
+        .ok()??;
+    let copy = match crate::analysis::materialize_probe_copy(state, &file).await {
+        Ok(copy) => copy,
+        Err(e) => {
+            warn!(%source_object_id, error = %e, "couldn't read the S3 video to probe it");
+            return None;
+        }
+    };
+    match probe_local_file(copy.path()).await {
+        Ok(p) => Some(p),
+        Err(e) => {
+            debug!(%source_object_id, error = %e, "ffprobe failed on the S3 video");
+            None
+        }
+    }
 }
 
 async fn probe_and_identify_inner(
@@ -216,7 +245,14 @@ async fn probe_and_identify_inner(
             } else {
                 None
             };
-            (Some(fp), Some(os_h), None, local)
+            // Video is probed from a temp copy of its two ends (removed right after), so S3
+            // films get their running time, streams and runtime check like local ones.
+            let probe = if obj.detected_kind == "video" {
+                probe_s3_video(state, obj.id).await
+            } else {
+                None
+            };
+            (Some(fp), Some(os_h), probe, local)
         }
     };
 

@@ -42,6 +42,7 @@ export const queryKeys = {
   trickplayVtt: (artifactId: string | null | undefined) => ["trickplay-vtt", artifactId] as const,
   itemDetail: (id: string | null | undefined) => ["item-detail", id] as const,
   itemChildren: (id: string | null | undefined) => ["item-children", id] as const,
+  missingEpisodes: (id: string | null | undefined) => ["missing-episodes", id] as const,
   collection: (id: string) => ["collection", id] as const,
   collections: () => ["collections"] as const,
 
@@ -318,6 +319,15 @@ export function useItemChildren(id: string | null | undefined) {
     queryKey: queryKeys.itemChildren(id),
     enabled: !!id,
     queryFn: () => prismClient.getItemChildren(id!),
+  });
+}
+
+/** The aired episodes a show is missing (all its seasons the library holds). */
+export function useMissingEpisodes(id: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.missingEpisodes(id),
+    enabled: !!id,
+    queryFn: () => prismClient.getMissingEpisodes(id!),
   });
 }
 

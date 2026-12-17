@@ -61,6 +61,9 @@ pub enum ItemKind {
     PodcastShow,
     PodcastEpisode,
     Ebook,
+    /// Bonus material (trailer, featurette, deleted scene, creditless opening…) attached to its
+    /// movie or show through `parent_id`.
+    Extra,
     UnclassifiedVideo,
     UnclassifiedAudio,
     UnclassifiedEbook,
@@ -70,7 +73,9 @@ pub enum ItemKind {
 impl ItemKind {
     pub fn default_tab(&self) -> ClientTab {
         match self {
-            Self::Movie | Self::Series | Self::Season | Self::Episode => ClientTab::Watch,
+            Self::Movie | Self::Series | Self::Season | Self::Episode | Self::Extra => {
+                ClientTab::Watch
+            }
             Self::Artist | Self::Album | Self::Track | Self::Audiobook | Self::PodcastShow => {
                 ClientTab::Listen
             }
@@ -96,6 +101,7 @@ impl ItemKind {
             Self::PodcastShow => "podcast_show",
             Self::PodcastEpisode => "podcast_episode",
             Self::Ebook => "ebook",
+            Self::Extra => "extra",
             Self::UnclassifiedVideo => "unclassified_video",
             Self::UnclassifiedAudio => "unclassified_audio",
             Self::UnclassifiedEbook => "unclassified_ebook",

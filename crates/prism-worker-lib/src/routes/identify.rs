@@ -142,6 +142,7 @@ pub async fn probe_identify(
                 season_number: None,
                 episode_number: None,
                 episode_title: None,
+                origin_country: Vec::new(),
             };
             return Ok(Json(IdentifyProbeResponse {
                 confident_match: Some(cand.clone()),
@@ -257,6 +258,7 @@ pub async fn search_identify(
                 season_number: query.season,
                 episode_number: query.episode,
                 episode_title: None,
+                origin_country: Vec::new(),
             }]))
         }
         "tv" | "series" | "episode" => {
@@ -294,6 +296,21 @@ pub async fn identify_item(
         );
     }
     let updated_id = apply_identification_to_item(&state, item_id, &req, true).await?;
+    // A movie or show named by hand takes the extras waiting in its folder.
+    if matches!(
+        req.item_kind,
+        ItemKind::Movie | ItemKind::Episode | ItemKind::Series
+    ) {
+        for file in catalog_repo::list_media_files_for_item(state.db.pool(), updated_id).await? {
+            if let Some(obj) =
+                catalog_repo::get_source_object(state.db.pool(), file.source_object_id).await?
+            {
+                if let Err(e) = crate::identifier::adopt_waiting_extras(&state, &obj).await {
+                    tracing::warn!(%item_id, error = %e, "couldn't attach waiting extras");
+                }
+            }
+        }
+    }
     Ok(Json(
         serde_json::json!({ "item_id": updated_id, "identified": true }),
     ))

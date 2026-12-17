@@ -16,19 +16,27 @@ screenshots for review.
   * episode_names: a file holding two episodes (`Starbound.S01E03-E04.Double.Feature.webm`, no
     NFO, in the show's `{tmdb-…}` folder) is filed as both episodes of the season; each plays from
     the same file.
+  * extras_missing: against a small mock TVmaze served by this script, a show with episodes 1 and
+    3 lists the aired episode 2 as missing on its page (not episode 4, which airs later), and the
+    list can be hidden; the show's featurette and a film's trailer show in their Extras rows and
+    play.
 
 The web UI is served from the worker's embedded dist: rebuild apps/web first.
 """
 
+import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,6 +77,78 @@ def make_media(media_dir: Path):
             f"<tmdbid>77709</tmdbid></episodedetails>")
     # One file, two episodes, named the scene way and without an NFO.
     webm(season / f"{SHOW}.S01E03-E04.Double.Feature.webm", 6, 540)
+    # A show the mock TVmaze knows, missing its (aired) episode 2, with a featurette; a film filed
+    # by name with its trailer.
+    comet = media_dir / "TV" / MOCK_SHOW["name"]
+    webm(comet / "Season 01" / "Comet.Watch.S01E01.webm", 4, 300)
+    webm(comet / "Season 01" / "Comet.Watch.S01E03.webm", 4, 320)
+    webm(comet / "Featurettes" / "Inside Comet Watch.webm", 4, 340)
+    film = media_dir / "Movies" / "Lumen (2023)"
+    webm(film / "Lumen (2023).webm", 5, 360)
+    webm(film / "Lumen (2023)-trailer.webm", 4, 380)
+
+
+# The one show the mock TVmaze knows: episode 4 airs in the future.
+MOCK_SHOW = {
+    "id": 501, "name": "Comet Watch", "premiered": "2018-02-01",
+    "episodes": [(1, 1, "First Light", "2018-02-01"), (1, 2, "Perihelion", "2018-02-08"),
+                 (1, 3, "Tail", "2018-02-15"), (1, 4, "Return", "2099-01-01")],
+}
+
+
+class TvMazeMock(BaseHTTPRequestHandler):
+    """Just enough of TVmaze for one show: search, the show, its episodes."""
+
+    def _json(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    @staticmethod
+    def _show():
+        return {"id": MOCK_SHOW["id"], "name": MOCK_SHOW["name"], "premiered": MOCK_SHOW["premiered"],
+                "summary": "", "status": "Ended", "genres": [], "rating": {"average": 8.0}, "image": None,
+                "network": {"name": "Net", "country": {"code": "US"}}}
+
+    @staticmethod
+    def _episode(season, number, name, airdate):
+        return {"id": MOCK_SHOW["id"] * 1000 + season * 100 + number, "name": name, "season": season,
+                "number": number, "airdate": airdate, "runtime": 1, "summary": "", "image": None}
+
+    def do_GET(self):  # noqa: N802
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        parts = [p for p in url.path.split("/") if p]
+        known = str(MOCK_SHOW["id"])
+        if parts == ["search", "shows"]:
+            words = q.get("q", "").lower().split()
+            hit = bool(words) and all(w in MOCK_SHOW["name"].lower().split() for w in words)
+            return self._json([{"score": 1.0, "show": self._show()}] if hit else [])
+        if len(parts) >= 2 and parts[0] == "shows" and parts[1] == known:
+            rest = parts[2:]
+            if not rest:
+                return self._json(self._show())
+            if rest in (["images"], ["akas"]):
+                return self._json([])
+            if rest == ["episodes"]:
+                return self._json([self._episode(*e) for e in MOCK_SHOW["episodes"]])
+            if rest == ["episodebynumber"]:
+                key = (int(q.get("season", 0)), int(q.get("number", 0)))
+                found = next((e for e in MOCK_SHOW["episodes"] if (e[0], e[1]) == key), None)
+                return self._json(self._episode(*found) if found else {}, 200 if found else 404)
+        return self._json({}, 404)
+
+    def log_message(self, *_):
+        pass
+
+
+def start_tvmaze_mock():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), TvMazeMock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def shot(page, name, reveal=None, phone=True):
@@ -257,10 +337,64 @@ def section_episode_names(ctx):
     bctx.close()
 
 
+def section_extras_missing(ctx):
+    api = ctx["api"]
+    show = wait_until(
+        lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_series"] if x["title"] == MOCK_SHOW["name"]), None),
+        60, "the mock TVmaze show")
+    want = [{"season_number": 1, "episode_number": 2, "title": "Perihelion", "air_date": "2018-02-08"}]
+    wait_until(lambda: api("GET", f"/api/v1/items/{show['id']}/missing-episodes") == want, 30, "episode 2 missing")
+    extras = wait_until(lambda: api("GET", f"/api/v1/items/{show['id']}")["extras"] or None, 30, "the show's extra")
+    assert [(x["title"], x["subtitle"]) for x in extras] == [("Inside Comet Watch", "Featurette")], extras
+    film = wait_until(
+        lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == "Lumen"), None),
+        60, "the film")
+    film_extras = wait_until(lambda: api("GET", f"/api/v1/items/{film['id']}")["extras"] or None, 30, "the film's trailer")
+    assert [(x["title"], x["subtitle"]) for x in film_extras] == [("Trailer", "Trailer")], film_extras
+    print("  episode 2 is missing (4 hasn't aired); the featurette and trailer are extras")
+
+    bctx, page, _ = sign_in(ctx, "extras")
+    go(page, "watch", "shows")
+    page.get_by_test_id(f"media-card-{MOCK_SHOW['name']}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    page.get_by_test_id("missing-episode-S01E02").wait_for(timeout=10_000)
+    assert page.get_by_test_id("missing-episode-S01E04").count() == 0
+    # In order: 1, missing 2, 3.
+    order = page.eval_on_selector_all(
+        "[data-testid^='play-episode-'], [data-testid^='missing-episode-']",
+        "els => els.map(e => e.dataset.testid)")
+    assert order == ["play-episode-S01E01", "missing-episode-S01E02", "play-episode-S01E03"], order
+    page.get_by_test_id("title-extras").wait_for(timeout=10_000)
+    shot(page, "show-missing-and-extras", reveal=page.get_by_test_id("missing-episode-S01E02"))
+    page.get_by_test_id("toggle-missing-episodes").click()
+    page.get_by_test_id("missing-episode-S01E02").wait_for(state="detached", timeout=5_000)
+    page.get_by_test_id("toggle-missing-episodes").click()
+    page.get_by_test_id("missing-episode-S01E02").wait_for(timeout=5_000)
+    print("  the show page lists episode 2 as missing, between 1 and 3, and can hide it")
+
+    page.get_by_test_id("play-extra-Inside Comet Watch").click()
+    page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    page.wait_for_function(
+        "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && v.duration > 3; }",
+        timeout=15_000,
+    )
+    page.get_by_test_id("close-player-btn").click()
+    print("  the show's featurette plays from its Extras row")
+
+    go(page, "watch", "movies")
+    page.get_by_test_id("media-card-Lumen").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    page.get_by_test_id("play-extra-Trailer").wait_for(timeout=10_000)
+    shot(page, "movie-extras", reveal=page.get_by_test_id("title-extras"))
+    print("  the film's page has its trailer in Extras")
+    bctx.close()
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
     ("offline_replay", section_offline_replay),
     ("episode_names", section_episode_names),
+    ("extras_missing", section_extras_missing),
 ]
 
 
@@ -278,15 +412,18 @@ def main():
     worker_log = tmp_dir / "worker.log"
     worker_proc = None
     log_fh = None
+    tvmaze = None
     ok = False
     try:
         make_media(media_dir)
+        tvmaze = start_tvmaze_mock()
         port = pick_free_port()
         env = os.environ.copy()
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
         env["PRISM_DATA_DIR"] = str(data_dir)
-        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE"):
+        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES"):
             env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
+        env["PRISM_TVMAZE_API_BASE_URL"] = f"http://127.0.0.1:{tvmaze.server_address[1]}"
         env.pop("PRISM_TMDB_API_KEY", None)
         env.pop("PRISM_ACOUSTID_API_KEY", None)
         log_fh = open(worker_log, "wb")
@@ -340,6 +477,8 @@ def main():
         ok = True
         print("PHASE 6 PLAYWRIGHT E2E PASSED ALL CHECKS!")
     finally:
+        if tvmaze:
+            tvmaze.shutdown()
         if worker_proc:
             worker_proc.send_signal(signal.SIGTERM)
             try:

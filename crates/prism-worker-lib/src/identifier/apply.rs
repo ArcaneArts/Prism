@@ -251,6 +251,20 @@ pub async fn apply_identification_to_item(
             let season_id =
                 ensure_season_item(state, item.library_id, series_id, season_num, poster_id)
                     .await?;
+            // The season's full episode list, for the episodes the library is missing.
+            if let Some(src) = &source {
+                if let Err(e) = super::episodes::refresh_season_list(
+                    state,
+                    src,
+                    &req.provider,
+                    &req.external_id,
+                    season_num,
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "couldn't store the season's episode list");
+                }
+            }
 
             let ep_details = match &source {
                 Some(src) => {

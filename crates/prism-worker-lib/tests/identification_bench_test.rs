@@ -685,6 +685,8 @@ struct Show {
     airdates: HashMap<String, String>,
     runtime: i64,
     pop: f64,
+    /// ISO 3166-1 code, when the catalog gives one (TMDB `origin_country`, TVmaze network).
+    country: Option<String>,
 }
 
 impl Show {
@@ -837,6 +839,7 @@ impl Catalog {
                     airdates: str_map(s, "airdates"),
                     runtime: s["runtime"].as_i64().unwrap_or(45),
                     pop: s["pop"].as_f64().unwrap_or(20.0),
+                    country: s_of(s, "country"),
                 }
             })
             .collect();
@@ -952,6 +955,7 @@ fn tmdb_show_json(s: &Show) -> Value {
         "id": s.id, "name": s.title, "original_name": s.original.clone().unwrap_or_else(|| s.title.clone()),
         "first_air_date": format!("{}-01-01", s.year), "overview": "", "popularity": s.pop,
         "poster_path": null, "backdrop_path": null,
+        "origin_country": s.country.iter().collect::<Vec<_>>(),
     })
 }
 
@@ -1133,6 +1137,7 @@ fn tvmaze_show_json(s: &Show) -> Value {
     json!({
         "id": s.tvmaze_id, "name": s.title, "premiered": format!("{}-01-01", s.year),
         "summary": "", "status": "Ended", "genres": [], "rating": {"average": 7.5}, "image": null,
+        "network": s.country.as_ref().map(|c| json!({"name": "Network", "country": {"code": c}})),
     })
 }
 

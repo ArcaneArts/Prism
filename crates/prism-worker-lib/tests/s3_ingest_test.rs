@@ -1,6 +1,7 @@
 //! Audio and books uploaded to an encrypted S3 source are filed from their contents (tags and
 //! document metadata), the same as local files: the worker reads a decrypted temp copy and removes
-//! it afterwards. Needs `PRISM_TEST_MINIO_ENDPOINT`.
+//! it afterwards. Video on S3 is probed from a decrypted copy of its two ends (a large file never
+//! comes down whole). Needs `PRISM_TEST_MINIO_ENDPOINT`.
 
 mod common;
 
@@ -98,6 +99,67 @@ async fn encrypted_s3_audio_and_books_are_filed_from_their_contents() {
     })
     .await;
     assert_eq!(book["author_or_artist"], "Ada Vance", "{book}");
+
+    // A 40 MB film whose MP4 index sits at the end: probed from its first and last 16 MiB.
+    let film = dir.path().join("big.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-loglevel", "error", "-y", "-f", "lavfi"])
+        .args(["-i", "color=c=gray:s=640x360:r=24,noise=alls=100:allf=t"])
+        .args([
+            "-t",
+            "6",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-qp",
+            "0",
+        ])
+        .args(["-pix_fmt", "yuv420p"])
+        .arg(&film)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success());
+    let film_bytes = std::fs::read(&film).unwrap();
+    assert!(
+        film_bytes.len() > 33 * 1024 * 1024,
+        "the film must be larger than both probed ends: {} bytes",
+        film_bytes.len()
+    );
+    common::upload_encrypted(
+        &h,
+        &src["id"],
+        "Movies/Noise Study (2024)/Noise Study (2024).mp4",
+        &film_bytes,
+    )
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let probed = loop {
+        let row: Option<(Option<i64>, Option<String>, Option<i32>)> = sqlx::query_as(
+            "SELECT mi.duration_ms, mf.video_codec, mf.width FROM media_files mf
+             JOIN media_items mi ON mi.id = mf.item_id
+             JOIN source_objects so ON so.id = mf.source_object_id
+             WHERE so.filename = 'Noise Study (2024).mp4'",
+        )
+        .fetch_optional(h.worker.state.db.pool())
+        .await
+        .unwrap();
+        if let Some(r) = row.clone().filter(|r| r.0.is_some() && r.1.is_some()) {
+            break serde_json::json!([r.0, r.1, r.2]);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the S3 film was never probed: {row:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    let duration = probed[0].as_i64().unwrap();
+    assert!(
+        (5_500..=6_500).contains(&duration),
+        "duration from the probe: {probed}"
+    );
+    assert_eq!(probed[1], "h264", "{probed}");
+    assert_eq!(probed[2], 640, "{probed}");
 
     // Nothing decrypted is left behind once identification is done.
     let tmp = h.worker.state.config.data_dir.join("tmp").join("analysis");

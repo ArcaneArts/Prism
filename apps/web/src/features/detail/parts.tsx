@@ -1,6 +1,6 @@
 import { useState, type ComponentType, type ReactNode } from "react";
 import { Play, Shuffle } from "lucide-react";
-import type { MediaItemSummaryDto } from "@prism/api-client";
+import type { MediaItemSummaryDto, MissingEpisodeDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
 import { ArtPlaceholder, List, ListRow, cn } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
@@ -184,6 +184,31 @@ export function EpisodeRow({
         {episode.overview && <p className="mt-1 line-clamp-2 text-sm text-muted-foreground md:line-clamp-3">{episode.overview}</p>}
       </div>
     </button>
+  );
+}
+
+/** "Mar 14, 2024" from `2024-03-14`. */
+export function airDate(date?: string | null): string | null {
+  if (!date) return null;
+  const d = new Date(`${date}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? date : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+/** An aired episode the library doesn't have, in line with the episodes it does. Not playable. */
+export function MissingEpisodeRow({ episode, testid }: { episode: MissingEpisodeDto; testid?: string }) {
+  return (
+    <div data-testid={testid} className="flex w-full items-start gap-4 rounded-2xl p-2 md:gap-5">
+      <div className="flex aspect-video w-36 shrink-0 items-center justify-center rounded-xl border border-dashed border-[color-mix(in_oklab,var(--color-foreground)_22%,transparent)] text-xs font-medium uppercase tracking-wider text-muted-foreground sm:w-48 md:w-64">
+        Missing
+      </div>
+      <div className="min-w-0 flex-1 py-1 opacity-70">
+        <div className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-muted-foreground">
+          <span>Episode {episode.episode_number}</span>
+          {airDate(episode.air_date) && <span>· Aired {airDate(episode.air_date)}</span>}
+        </div>
+        <div className="mt-0.5 truncate font-semibold md:text-lg">{episode.title ?? `Episode ${episode.episode_number}`}</div>
+      </div>
+    </div>
   );
 }
 

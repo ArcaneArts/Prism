@@ -118,6 +118,9 @@ struct TmdbSearchEntry {
     poster_path: Option<String>,
     backdrop_path: Option<String>,
     popularity: Option<f32>,
+    /// Shows only: ISO 3166-1 codes.
+    #[serde(default)]
+    origin_country: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -333,6 +336,7 @@ impl TmdbClient {
                     season_number: None,
                     episode_number: None,
                     episode_title: None,
+                    origin_country: Vec::new(),
                 }
             })
             .collect();
@@ -391,6 +395,7 @@ impl TmdbClient {
                     season_number,
                     episode_number,
                     episode_title: None,
+                    origin_country: r.origin_country,
                 }
             })
             .collect();
@@ -579,6 +584,7 @@ impl TmdbClient {
                 season_number: None,
                 episode_number: None,
                 episode_title: None,
+                origin_country: r.origin_country,
             }
         };
         Ok((
@@ -856,6 +862,7 @@ mod rating_tests {
             season_number: None,
             episode_number: None,
             episode_title: None,
+            origin_country: Vec::new(),
         }
     }
 

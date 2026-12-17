@@ -36,7 +36,7 @@ pub use loudness::{measure_r128_file, LoudnessMeasurement};
 pub use musicbrainz::MusicBrainzClient;
 pub use nfo::{parse_nfo_xml, NfoMetadata};
 pub use openlibrary::{AudnexusBook, OpenLibraryClient};
-pub use parser::{parse_video_filename, ParsedVideoName};
+pub use parser::{describe_extra, parse_video_filename, ExtraDescription, ParsedVideoName};
 pub use pdf_title::is_opaque_name;
 pub use probe::{probe_local_file, MediaProbeResult, SubtitleStreamInfo};
 pub use tmdb::{

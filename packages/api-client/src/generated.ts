@@ -764,6 +764,11 @@ export interface components {
             episode_title?: string | null;
             external_id: string;
             item_kind: components["schemas"]["ItemKind"];
+            /**
+             * @description Countries the title comes from (ISO 3166-1 codes such as `GB` or `US`), when the provider
+             *     says. Tells same-named shows apart (`The Office (UK)` and `The Office (US)`).
+             */
+            origin_country?: string[];
             overview?: string | null;
             poster_url?: string | null;
             provider: string;
@@ -829,7 +834,7 @@ export interface components {
             artifact_id: string;
         };
         /** @enum {string} */
-        ItemKind: "movie" | "series" | "season" | "episode" | "artist" | "album" | "track" | "audiobook" | "podcast_show" | "podcast_episode" | "ebook" | "unclassified_video" | "unclassified_audio" | "unclassified_ebook" | "unknown";
+        ItemKind: "movie" | "series" | "season" | "episode" | "artist" | "album" | "track" | "audiobook" | "podcast_show" | "podcast_episode" | "ebook" | "extra" | "unclassified_video" | "unclassified_audio" | "unclassified_ebook" | "unknown";
         /** @description How many items of one kind a library holds. */
         ItemKindCountDto: {
             /** Format: int64 */
@@ -1006,6 +1011,11 @@ export interface components {
             content_rating?: string | null;
             ebook_meta?: null | components["schemas"]["EbookMetaDto"];
             external_ids: unknown;
+            /**
+             * @description A movie's or show's bonus material (trailers, featurettes, deleted scenes…), in title
+             *     order. Their `subtitle` says what kind each is.
+             */
+            extras?: components["schemas"]["MediaItemSummaryDto"][];
             files: components["schemas"]["MediaFileDto"][];
             genres: string[];
             original_title?: string | null;
@@ -1075,6 +1085,16 @@ export interface components {
             enabled: boolean;
             path: string;
             token?: string | null;
+        };
+        /** @description An aired episode the provider lists that the library doesn't have. */
+        MissingEpisodeDto: {
+            /** @description `YYYY-MM-DD`. */
+            air_date?: string | null;
+            /** Format: int32 */
+            episode_number: number;
+            /** Format: int32 */
+            season_number: number;
+            title?: string | null;
         };
         /** @description One page of Watch > Movies, sorted and filtered, with what the filters can offer. */
         MovieBrowseResponse: {

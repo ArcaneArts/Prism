@@ -195,6 +195,7 @@ const KIND_ICON: Partial<Record<string, LucideIcon>> = {
   podcast_show: Mic,
   podcast_episode: Mic,
   unclassified_video: Film,
+  extra: Film,
   unclassified_audio: Music,
   unclassified_ebook: BookOpen,
 };

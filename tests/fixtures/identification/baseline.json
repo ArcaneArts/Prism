@@ -16,11 +16,10 @@
       "wrong": 11
     },
     "episode": {
-      "correct": 75,
-      "pending": 3
+      "correct": 78
     },
     "extra": {
-      "pending": 14
+      "correct": 14
     },
     "ignore": {
       "correct": 9,
@@ -66,11 +65,10 @@
       "wrong": 11
     },
     "episode": {
-      "correct": 75,
-      "pending": 3
+      "correct": 78
     },
     "extra": {
-      "pending": 14
+      "correct": 14
     },
     "ignore": {
       "correct": 9,

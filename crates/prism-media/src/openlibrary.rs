@@ -101,6 +101,7 @@ impl OpenLibraryClient {
                     season_number: None,
                     episode_number: None,
                     episode_title: None,
+                    origin_country: Vec::new(),
                 }
             })
             .collect())

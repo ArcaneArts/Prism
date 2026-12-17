@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Film, Mic, RotateCcw, Tv } from "lucide-react";
-import type { MediaItemDetailDto, MediaItemSummaryDto } from "@prism/api-client";
+import type { MediaItemDetailDto, MediaItemSummaryDto, MissingEpisodeDto } from "@prism/api-client";
 import { EmptyState, Skeleton } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
-import { useItemChildren, usePodcastEpisodes } from "../../lib/queries";
+import { useItemChildren, useMissingEpisodes, usePodcastEpisodes } from "../../lib/queries";
 import { toQueueItem } from "../listen/audio";
 import { AddToCollection } from "../watch/collections/AddToCollection";
-import { CastAndCrew, PartOf, Versions } from "./TitleExtras";
+import { CastAndCrew, ExtrasRow, PartOf, Versions } from "./TitleExtras";
 import { DetailFrame, DetailHero, RatingChip } from "./DetailHero";
 import {
   DetailBody,
@@ -14,6 +14,7 @@ import {
   EpisodeRow,
   FactList,
   HeroIconButton,
+  MissingEpisodeRow,
   PillTabs,
   PlayButton,
   artUrl,
@@ -99,6 +100,7 @@ export function MoviePage({ item, detail, onPlayVideo }: { item: MediaItemSummar
       <DetailBody>
         <PartOf item={item} />
         {detail && <CastAndCrew people={detail.people} />}
+        <ExtrasRow detail={detail} fallbackArt={backdrop ?? poster} onPlayVideo={onPlayVideo} titlePrefix={item.title} />
         <Versions detail={detail} />
         <DetailSection title="Details">
           <FactList facts={detailFacts(item, detail)} />
@@ -129,6 +131,14 @@ export function ShowPage({
   const seasonEpisodes = useItemChildren(seasonId).data;
   const episodes = flat ? children : seasonEpisodes;
   const next = nextUp(episodes);
+  const seasonNumber = flat ? null : (seasons.find((s) => s.id === seasonId)?.season_number ?? null);
+  const allMissing = useMissingEpisodes(item.id).data;
+  const missing = useMemo(
+    () => (allMissing ?? []).filter((m) => flat || m.season_number === seasonNumber),
+    [allMissing, flat, seasonNumber],
+  );
+  const [showMissing, setShowMissing] = useState(true);
+  const rows = useMemo(() => episodeRows(episodes ?? [], showMissing ? missing : []), [episodes, missing, showMissing]);
   const backdrop = artUrl(item.backdrop_artifact_id);
   const poster = artUrl(item.poster_artifact_id);
   const play = (ep: MediaItemSummaryDto) =>
@@ -158,7 +168,22 @@ export function ShowPage({
         }
       />
       <DetailBody>
-        <DetailSection title="Episodes" testid="show-episodes">
+        <DetailSection
+          title="Episodes"
+          testid="show-episodes"
+          action={
+            missing.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowMissing((v) => !v)}
+                data-testid="toggle-missing-episodes"
+                className="rounded-full px-3 py-1 text-sm text-muted-foreground transition hover:bg-[color-mix(in_oklab,var(--color-foreground)_10%,transparent)] hover:text-foreground"
+              >
+                {showMissing ? "Hide missing" : `Show ${plural(missing.length, "missing episode")}`}
+              </button>
+            ) : null
+          }
+        >
           {seasons.length > 0 ? (
             <PillTabs
               items={seasons.map((s) => ({ id: s.id, label: s.title, testid: `season-tab-${s.title}` }))}
@@ -168,23 +193,32 @@ export function ShowPage({
           ) : null}
           {!episodes ? (
             <Skeleton className="h-40 w-full" />
-          ) : episodes.length === 0 ? (
+          ) : rows.length === 0 ? (
             <EmptyState icon={Tv} title="No episodes yet" />
           ) : (
             <div className="space-y-1 prism-stagger">
-              {episodes.map((ep) => (
-                <EpisodeRow
-                  key={ep.id}
-                  episode={ep}
-                  label={`Episode ${ep.episode_number ?? "?"}`}
-                  fallbackArt={backdrop ?? poster}
-                  onPlay={() => play(ep)}
-                  testid={`play-episode-${episodeCode(ep)}`}
-                />
-              ))}
+              {rows.map((row) =>
+                row.kind === "episode" ? (
+                  <EpisodeRow
+                    key={row.episode.id}
+                    episode={row.episode}
+                    label={`Episode ${row.episode.episode_number ?? "?"}`}
+                    fallbackArt={backdrop ?? poster}
+                    onPlay={() => play(row.episode)}
+                    testid={`play-episode-${episodeCode(row.episode)}`}
+                  />
+                ) : (
+                  <MissingEpisodeRow
+                    key={`missing-${row.missing.season_number}-${row.missing.episode_number}`}
+                    episode={row.missing}
+                    testid={`missing-episode-S${pad(row.missing.season_number)}E${pad(row.missing.episode_number)}`}
+                  />
+                ),
+              )}
             </div>
           )}
         </DetailSection>
+        <ExtrasRow detail={detail} fallbackArt={backdrop ?? poster} onPlayVideo={onPlayVideo} titlePrefix={item.title} />
         <PartOf item={item} />
         {detail && <CastAndCrew people={detail.people} />}
         <DetailSection title="Details">
@@ -193,6 +227,22 @@ export function ShowPage({
       </DetailBody>
     </DetailFrame>
   );
+}
+
+type EpisodeListRow = { kind: "episode"; episode: MediaItemSummaryDto } | { kind: "missing"; missing: MissingEpisodeDto };
+
+/** The season's episodes with the missing ones in their places, by season and number. */
+function episodeRows(episodes: MediaItemSummaryDto[], missing: MissingEpisodeDto[]): EpisodeListRow[] {
+  const order = (season?: number | null, episode?: number | null) => (season ?? 0) * 100_000 + (episode ?? 0);
+  const rows: [number, EpisodeListRow][] = [
+    ...episodes.map((episode): [number, EpisodeListRow] => [order(episode.season_number, episode.episode_number), { kind: "episode", episode }]),
+    ...missing.map((m): [number, EpisodeListRow] => [order(m.season_number, m.episode_number), { kind: "missing", missing: m }]),
+  ];
+  // Stable: episodes keep their own order; a missing one goes before the episode after it.
+  return rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => a.r[0] - b.r[0] || a.i - b.i)
+    .map(({ r }) => r[1]);
 }
 
 /** A podcast filed as a show item: its children are the episodes. */

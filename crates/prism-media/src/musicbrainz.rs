@@ -89,6 +89,7 @@ impl MusicBrainzClient {
                     season_number: None,
                     episode_number: None,
                     episode_title: None,
+                    origin_country: Vec::new(),
                 }
             })
             .collect())
@@ -129,6 +130,7 @@ impl MusicBrainzClient {
                     season_number: None,
                     episode_number: None,
                     episode_title: None,
+                    origin_country: Vec::new(),
                 }
             })
             .collect())

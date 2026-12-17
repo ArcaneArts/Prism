@@ -52,6 +52,34 @@ struct Show {
     rating: Option<Rating>,
     #[serde(default)]
     image: Option<Image>,
+    #[serde(default)]
+    network: Option<Network>,
+    #[serde(default, rename = "webChannel")]
+    web_channel: Option<Network>,
+}
+
+/// A show's broadcaster or streaming service, with the country it is in.
+#[derive(Deserialize, Clone)]
+struct Network {
+    #[serde(default)]
+    country: Option<Country>,
+}
+
+#[derive(Deserialize, Clone)]
+struct Country {
+    code: String,
+}
+
+impl Show {
+    /// The country of the show's network (or its streaming service).
+    fn origin_country(&self) -> Vec<String> {
+        [&self.network, &self.web_channel]
+            .into_iter()
+            .flatten()
+            .find_map(|n| n.country.as_ref().map(|c| c.code.to_ascii_uppercase()))
+            .into_iter()
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -169,6 +197,7 @@ impl TvMazeClient {
             .map(|(idx, h)| {
                 let s = h.show;
                 let res_year = web::year_of(s.premiered.as_deref());
+                let origin_country = s.origin_country();
                 IdentifyCandidateDto {
                     provider: SERVICE.into(),
                     external_id: s.id.to_string(),
@@ -182,6 +211,7 @@ impl TvMazeClient {
                     season_number,
                     episode_number,
                     episode_title: None,
+                    origin_country,
                 }
             })
             .collect();
@@ -225,11 +255,32 @@ impl TvMazeClient {
 
     /// The show's regular episodes in airing order, as `(season, number)`.
     pub async fn episode_numbers(&self, id: &str) -> Result<Vec<(i32, i32)>> {
+        Ok(self
+            .episodes(id)
+            .await?
+            .into_iter()
+            .map(|e| (e.season_number, e.episode_number))
+            .collect())
+    }
+
+    /// The show's regular episodes (numbered, outside season 0) in airing order.
+    pub async fn episodes(&self, id: &str) -> Result<Vec<TmdbEpisodeDetails>> {
         let episodes: Vec<Episode> = self.get(&format!("/shows/{id}/episodes"), &[]).await?;
         Ok(episodes
             .into_iter()
-            .filter_map(|e| Some((e.season, e.number?)))
-            .filter(|(season, _)| *season > 0)
+            .filter(|e| e.season > 0)
+            .filter_map(|e| {
+                Some(TmdbEpisodeDetails {
+                    tmdb_id: e.id.to_string(),
+                    episode_number: e.number?,
+                    season_number: e.season,
+                    title: e.name,
+                    overview: e.summary.as_deref().map(strip_html),
+                    air_date: e.airdate.filter(|d| !d.is_empty()),
+                    runtime_ms: e.runtime.map(|m| m * 60_000),
+                    still_url: e.image.and_then(|i| i.original),
+                })
+            })
             .collect())
     }
 
@@ -275,6 +326,7 @@ impl TvMazeClient {
             Err(_) => return Ok(None),
         };
         let year = web::year_of(s.premiered.as_deref());
+        let origin_country = s.origin_country();
         Ok(Some(IdentifyCandidateDto {
             provider: SERVICE.into(),
             external_id: s.id.to_string(),
@@ -288,6 +340,7 @@ impl TvMazeClient {
             season_number: None,
             episode_number: None,
             episode_title: None,
+            origin_country,
         }))
     }
 

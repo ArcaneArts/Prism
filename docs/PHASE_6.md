@@ -24,7 +24,7 @@ One migration per cycle that needs one. Migrations 0001–0012 are never edited.
 | Migration | Area | Tables / columns |
 |---|---|---|
 | `0013_profile_state.sql` | Per-profile state | `profile_id` (NULL = main profile) and a generated `profile_key` on `playback_progress`, `user_item_ratings` and `user_item_prefs`, primary keys `(profile_key, item_id)`; `playback_progress.client_updated_at` |
-| (planned) | Video identification | Multi-episode files (one file, several episode items), extras linked to their parent item, stacked movie parts |
+| `0014_provider_season_episodes.sql` | Video identification | `provider_season_episodes` (each provider season's episode list, refreshed weekly) for missing episodes. Multi-episode files (Cycle 3) and extras (`item_kind = 'extra'` with `parent_id`) needed no schema |
 | (planned) | Book and audio metadata | Narrator, series and ASIN on audiobooks; provider IDs for podcasts; fetched lyrics |
 | (planned) | Resume on launch | Per-profile, per-device last UI state (mode, tab, page, what was open and where) |
 
@@ -252,13 +252,54 @@ Cycles fill in the real migration names as they land.
   The remaining video misses are the 3 The Office files (country tags), 14 extras that wait for Cycle 4, and the 4 keyless films with no year anywhere, which keyless mode can't learn.
 
 ### Cycle 4: Video probing, extras and missing episodes
-**Build:**
-- Probe video on S3 at identification from a ranged, temp copy (decrypted when needed, deleted afterwards), the same way Phase 5 Cycle 2 did for audio and books.
-- Extras attach to their movie or show and show up on its page; they leave Pending.
-- TMDB and TVmaze ties are broken on runtime and year.
-- Missing episodes per season from the provider's episode list, shown on the season page.
+**Delivered:**
+- **S3 video probing.** Video on S3 is probed at identification, the way Phase 5 Cycle 2 probed audio and books (`analysis::materialize_probe_copy`, `identifier::probe_s3_video`). The temp copy is a sparse file of the full size holding the first and last 16 MiB, decrypted through `read_file_range`, so ffprobe finds an MP4 index at either end without the whole film being downloaded. Files of 32 MiB or less are copied whole. The copy is deleted after ffprobe, and no trickplay is made from it. The duration feeds the runtime tie-break below.
+- **Extras.** A file the parser reads as an extra is now attached to its film or show instead of waiting in Pending:
+  - `ItemKind::Extra` is a `media_items` row with `item_kind = 'extra'`, `parent_id` set to the film or series, and its label in `external_ids.extra_label`. It needs no schema change. It inherits the parent's rating through `media_item_effective_ratings`, so kids limits apply to it.
+  - `prism_media::describe_extra` names the extra and finds its title's folder. The label comes from the anime tag (`NCOP1` is "Creditless opening 1"), then a suffix (`-trailer`, `-featurette`), then the nearest extras folder (`Featurettes/`, `Behind The Scenes/`), then a phrase in the name, else "Extra". The title's folder is the path with trailing extras and season folders removed.
+  - `identifier/extras.rs`: the parent is the one matched film or show with a file in that folder. A folder holding two titles, or none yet, leaves the extra in Pending. When a film or show is matched later, by a scan or by hand, the extras waiting in its folder are attached then (`adopt_waiting_extras`). Samples (`Sample/`, `-sample`) are never attached.
+  - The detail DTO has `extras`. The summary's subtitle is the label. Extras are left out of child lists, child counts and search.
+  - Web: an Extras row on the film page (after the cast) and the show page (after Episodes). Each card plays the extra and shows its label.
+- **Ties between same-named titles** (`identifier/video.rs`):
+  - **Country.** A country tag in a show's name (`The Office (UK)`, `[US]`, a bare trailing `US`/`UK`) now drives the choice. The tag is taken out of the search name, and candidates whose `origin_country` doesn't match are dropped. TMDB gives `origin_country`; TVmaze gives the network's or web channel's country. When the best remaining candidate has no country and another candidate has the same name, the file waits in Pending.
+  - **Episode exists.** When several shows share a name and only one of them has the file's season and episode, that one is chosen (TMDB season episode counts, TVmaze episode lists).
+  - **Runtime.** A feature-length film with no year anywhere is matched by running time. It needs every same-titled candidate to have a known runtime, and exactly one within 6% or 4 minutes of the file (whichever is larger).
+- **Missing episodes.**
+  - Migration `0014_provider_season_episodes.sql` caches each provider season's episode list (`provider`, `show_id`, `season_number`, `episodes`, `fetched_at`). The first episode filed into a season claims a refresh when the cached list is over seven days old (`INSERT … ON CONFLICT … WHERE fetched_at < NOW() - 7 days`), so one worker fetches it. A failed fetch is retried on the next episode filed. TMDB is asked for one season; TVmaze's episode list fills every season at once.
+  - `GET /api/v1/items/{id}/missing-episodes` (series or season) lists episodes that have aired, in seasons the library holds, that the library doesn't have. Unaired episodes and seasons with no files are left out.
+  - Web: the show page puts missing episodes in their place among the season's episodes, with a dashed "Missing" thumbnail and the air date. "Hide missing" and "Show N missing episodes" toggle them. Identification events refresh the page.
+- Decisions:
+  - Country tags are now used, so the three The Office files are matched (Cycle 3 left them in Pending).
+  - An extra is attached only when its folder holds exactly one title, so a `Downloads` folder with several films never gives a trailer to the wrong one.
+  - Missing episodes cover only seasons you hold and only aired episodes, so a show you keep one season of doesn't list every other season as missing.
 
-**Verify:** `s3_ingest_test.rs` extended (MinIO) for probed S3 video; worker tests for extras and missing episodes; benchmark numbers.
+**Verification:**
+- `crates/prism-worker-lib/tests/extras_missing_test.rs` (new; mock TVmaze and TMDB):
+  - `extras_missing_episodes_and_same_named_shows`:
+    - A film's `Behind The Scenes/` clip and `-trailer` become its extras, labelled. Its `-sample` stays in Pending.
+    - A show's featurette becomes the show's extra. The show's children are only its seasons, and search finds no extras.
+    - The series and the season both list exactly S01E02 "Chapter 2" (aired 2019-01-08) as missing. S01E04, airing in 2099, is not listed.
+    - `The Bureau (UK)` is matched to the British show, and `The Bureau` S03 to the American one, the only one with a third season.
+    - An extra whose film isn't there yet waits in Pending and is attached when the film arrives.
+  - `same_named_films_without_a_year_are_told_apart_by_running_time`: two yearless `Dune.mkv` files of 137 and 155 minutes are matched to 1984 and 2021.
+- `s3_ingest_test.rs` (Docker MinIO) adds a 6-second MP4 of over 33 MiB with its index at the end, uploaded encrypted. It is probed at identification (duration, h264, 640 wide), and the worker's temp folder is empty afterwards.
+- `cargo test -p prism-media` adds parser tests for country tags and for extras' labels and title folders.
+- `tests/e2e/run_phase6_web_e2e.py` section `extras_missing`, against a mock TVmaze:
+  - Comet Watch has episodes 1 and 3. The show page lists E01, then E02 "Perihelion" as missing, then E03. E04, not yet aired, is not listed.
+  - The toggle hides and shows the missing episode.
+  - The show's featurette plays from its Extras row, and the film Lumen has its trailer in Extras.
+  - Screenshots `show-missing-and-extras` and `movie-extras`, at desktop and phone, light and dark.
+- Full `cargo test` for `prism-core`, `prism-protocol`, `prism-media`, `prism-db`, `prism-worker-lib` and `prism-cli`. Clippy `-D warnings --tests` is clean on all of them. `pnpm typecheck`, `pnpm test` and the web build pass.
+- Benchmark, Cycle 3 → Cycle 4 (TMDB key / keyless where they differ). Wrong is unchanged in every kind. `baseline.json` now holds these counts:
+
+| Kind | Files | Correct | Incomplete | Pending | Wrong |
+|---|---:|---:|---:|---:|---:|
+| episode | 78 | 75 → 78 | 0 | 3 → 0 | 0 |
+| extra | 14 | 0 → 14 | 0 | 14 → 0 | 0 |
+| movie | 84 | 84 / 78 | 0 / 4 | 0 | 0 / 2 |
+| **All** | **364** | **267 / 261 → 284 / 278** | **12 / 16** | **36 → 19** | **49 / 51** |
+
+  Every video file in the benchmark is now right, except the 4 keyless films with no year (incomplete) and the 2 keyless nickname folders from Cycle 3. Samples count as `ignore` and stay in Pending.
 
 ### Cycle 5: Audiobook, podcast and lyrics metadata
 **Build:**
@@ -316,7 +357,7 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 1:** filtered, reconnecting event socket with live updates.
 - [x] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
 - [x] **Cycle 3:** video name parsing v2.
-- [ ] **Cycle 4:** S3 video probing, extras, missing episodes.
+- [x] **Cycle 4:** S3 video probing, extras, missing episodes.
 - [ ] **Cycle 5:** audiobook, podcast and lyrics metadata.
 - [ ] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
 - [ ] **Cycle 7:** resume on launch; presigned-link renewal.

@@ -24,6 +24,7 @@ const KIND_ICON: Record<string, LucideIcon> = {
   episode: Tv,
   video_podcast: Tv,
   unclassified_video: Film,
+  extra: Film,
   album: Disc3,
   track: Disc3,
   artist: Disc3,

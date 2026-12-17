@@ -7,7 +7,7 @@ import { DetailSection, artUrl } from "../detail/parts";
 import { CoverThumb } from "../import/CoverThumb";
 import { ago, duration, verbFor, count } from "./format";
 
-const VIDEO = new Set(["movie", "episode", "unclassified_video"]);
+const VIDEO = new Set(["movie", "episode", "extra", "unclassified_video"]);
 const iconFor = (kind: string) => (VIDEO.has(kind) ? Film : kind === "ebook" || kind === "unclassified_ebook" ? BookOpen : Music);
 
 /** Shown at first; "Show all" lists the rest. */

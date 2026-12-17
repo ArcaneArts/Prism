@@ -139,6 +139,10 @@ export function applyServerEvent(qc: QueryClient, evt: ServerEvent): void {
       break;
     case "item_identified":
       soon("homes", () => void invalidateMediaHomes(qc, true));
+      // A new episode, or an extra attached to the title on screen.
+      soon("titles", () => {
+        for (const key of ["item-detail", "item-children", "missing-episodes"]) void qc.invalidateQueries({ queryKey: [key] });
+      });
       break;
     case "scan_progress":
       if (evt.completed) soon("homes", () => void invalidateMediaHomes(qc, true));

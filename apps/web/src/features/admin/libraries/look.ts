@@ -16,6 +16,7 @@ const KIND_NAMES: Partial<Record<ItemKind, [string, string]>> = {
   podcast_show: ["podcast", "podcasts"],
   podcast_episode: ["podcast episode", "podcast episodes"],
   ebook: ["book", "books"],
+  extra: ["extra", "extras"],
   unclassified_video: ["unsorted video", "unsorted videos"],
   unclassified_audio: ["unsorted audio file", "unsorted audio files"],
   unclassified_ebook: ["unsorted book", "unsorted books"],

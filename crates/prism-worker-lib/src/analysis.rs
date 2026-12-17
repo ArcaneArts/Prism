@@ -16,12 +16,16 @@ use prism_core::{PrismError, Result};
 use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{catalog as catalog_repo, storage as storage_repo};
 use prism_storage::{EncryptedS3Driver, StorageDriver};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::state::{ResolvedDriver, WorkerState};
 
 /// Chunk size for streaming an S3 object into a temp file.
 const FETCH_CHUNK: u64 = 8 * 1024 * 1024;
+
+/// Bytes read from each end of an S3 video to probe it: containers keep their header and stream
+/// tables at the start, and an MP4's index (or Matroska's cues) often at the end.
+const PROBE_EDGE: u64 = 16 * 1024 * 1024;
 
 /// A media file available on the local filesystem for read-only analysis.
 pub struct MaterializedFile {
@@ -104,6 +108,62 @@ pub async fn materialize_media_file(
         });
     }
 
+    let (temp, mut out) = analysis_temp_file(state, file).await?;
+    let total = file.size_bytes.max(0) as u64;
+    copy_range(state, file, &driver, &mut out, 0..total).await?;
+    out.flush()
+        .await
+        .map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
+    Ok(MaterializedFile {
+        path: temp.to_path_buf(),
+        temp: Some(temp),
+        _cloud: Default::default(),
+    })
+}
+
+/// A stand-in for an S3 video that `ffprobe` reads like the real file: its first and last
+/// [`PROBE_EDGE`] bytes (decrypted for encrypted sources) at their real offsets in a sparse temp
+/// file of the full size, so the middle takes no disk. A small video is copied whole. Local
+/// files are used in place. Removed when dropped.
+pub async fn materialize_probe_copy(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+) -> Result<MaterializedFile> {
+    let total = file.size_bytes.max(0) as u64;
+    if total <= 2 * PROBE_EDGE {
+        return materialize_media_file(state, file).await;
+    }
+    let source = storage_repo::get_source(state.db.pool(), file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let driver = state.resolve_source_driver(&source).await?;
+    if matches!(driver, ResolvedDriver::Local(_)) {
+        return materialize_media_file(state, file).await;
+    }
+    let (temp, mut out) = analysis_temp_file(state, file).await?;
+    out.set_len(total)
+        .await
+        .map_err(|e| PrismError::Storage(format!("size probe temp file: {e}")))?;
+    copy_range(state, file, &driver, &mut out, 0..PROBE_EDGE).await?;
+    out.seek(std::io::SeekFrom::Start(total - PROBE_EDGE))
+        .await
+        .map_err(|e| PrismError::Storage(format!("seek probe temp file: {e}")))?;
+    copy_range(state, file, &driver, &mut out, total - PROBE_EDGE..total).await?;
+    out.flush()
+        .await
+        .map_err(|e| PrismError::Storage(format!("flush probe temp file: {e}")))?;
+    Ok(MaterializedFile {
+        path: temp.to_path_buf(),
+        temp: Some(temp),
+        _cloud: Default::default(),
+    })
+}
+
+/// A private temp file under the worker's data directory, with the media file's extension.
+async fn analysis_temp_file(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+) -> Result<(tempfile::TempPath, tokio::fs::File)> {
     let tmp_dir = state.config.data_dir.join("tmp").join("analysis");
     tokio::fs::create_dir_all(&tmp_dir)
         .await
@@ -119,17 +179,30 @@ pub async fn materialize_media_file(
         .tempfile_in(&tmp_dir)
         .map_err(|e| PrismError::Storage(format!("create analysis temp file: {e}")))?;
     let temp = named.into_temp_path();
-    let mut out = tokio::fs::File::create(&temp)
+    let out = tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(&temp)
         .await
         .map_err(|e| PrismError::Storage(format!("open analysis temp file: {e}")))?;
-    let total = file.size_bytes.max(0) as u64;
-    let mut offset = 0u64;
-    while offset < total {
-        let end = (offset + FETCH_CHUNK).min(total);
-        let chunk = read_file_range(state, file, &driver, offset..end).await?;
+    Ok((temp, out))
+}
+
+/// Writes `range` of the media file (plaintext offsets) at the file's current position.
+async fn copy_range(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+    driver: &ResolvedDriver,
+    out: &mut tokio::fs::File,
+    range: Range<u64>,
+) -> Result<()> {
+    let mut offset = range.start;
+    while offset < range.end {
+        let end = (offset + FETCH_CHUNK).min(range.end);
+        let chunk = read_file_range(state, file, driver, offset..end).await?;
         if chunk.is_empty() {
             return Err(PrismError::Storage(format!(
-                "short read at {offset} of {total}"
+                "short read at {offset} of {}",
+                range.end
             )));
         }
         out.write_all(&chunk)
@@ -137,14 +210,7 @@ pub async fn materialize_media_file(
             .map_err(|e| PrismError::Storage(format!("write analysis temp file: {e}")))?;
         offset += chunk.len() as u64;
     }
-    out.flush()
-        .await
-        .map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
-    Ok(MaterializedFile {
-        path: temp.to_path_buf(),
-        temp: Some(temp),
-        _cloud: Default::default(),
-    })
+    Ok(())
 }
 
 pub(crate) async fn primary_file_for_object(

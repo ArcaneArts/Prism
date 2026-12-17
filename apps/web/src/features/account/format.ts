@@ -26,7 +26,7 @@ export function duration(ms: number): string {
   return `${h < 10 ? Math.round(h * 10) / 10 : Math.round(h)} h`;
 }
 
-const VIDEO = new Set(["movie", "episode", "unclassified_video"]);
+const VIDEO = new Set(["movie", "episode", "extra", "unclassified_video"]);
 const AUDIO = new Set(["track", "audiobook", "podcast_episode", "unclassified_audio", "album"]);
 
 /** "Watching", "Listening to" or "Reading", by what the title is. */

@@ -61,6 +61,7 @@ function itemIcon(kind: OfflinePlanFileDto["item_kind"]) {
     case "episode":
     case "series":
     case "season":
+    case "extra":
     case "unclassified_video":
       return Film;
     case "audiobook":

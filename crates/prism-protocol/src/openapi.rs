@@ -73,6 +73,7 @@ use crate::watch_party::*;
         EbookMetaDto,
         MediaItemSummaryDto,
         MediaItemDetailDto,
+        MissingEpisodeDto,
         CreditDto,
         WatchHomeResponse,
         MovieBrowseResponse,

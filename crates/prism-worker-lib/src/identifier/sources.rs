@@ -178,6 +178,52 @@ impl VideoSource {
         }
     }
 
+    /// Whether the show has `season` episode `episode`, when the provider can say.
+    pub async fn has_episode(&self, show_id: &str, season: i32, episode: i32) -> Option<bool> {
+        match self {
+            Self::Tmdb(t) => {
+                let seasons = t.get_tv_details(show_id).await.ok()?.seasons;
+                if seasons.is_empty() {
+                    return None;
+                }
+                Some(
+                    seasons.iter().any(|s| {
+                        s.season_number == season && (1..=s.episode_count).contains(&episode)
+                    }),
+                )
+            }
+            Self::TvMaze(t) => Some(
+                t.episode_numbers(show_id)
+                    .await
+                    .ok()?
+                    .contains(&(season, episode)),
+            ),
+        }
+    }
+
+    /// Episode lists by season: `season` on TMDB, every season on TVmaze (one request either
+    /// way).
+    pub async fn season_lists(
+        &self,
+        show_id: &str,
+        season: i32,
+    ) -> Option<Vec<(i32, Vec<TmdbEpisodeDetails>)>> {
+        match self {
+            Self::Tmdb(t) => Some(vec![(
+                season,
+                t.get_season_episodes(show_id, season).await.ok()?,
+            )]),
+            Self::TvMaze(t) => {
+                let mut by_season: std::collections::BTreeMap<i32, Vec<TmdbEpisodeDetails>> =
+                    std::collections::BTreeMap::new();
+                for e in t.episodes(show_id).await.ok()? {
+                    by_season.entry(e.season_number).or_default().push(e);
+                }
+                Some(by_season.into_iter().collect())
+            }
+        }
+    }
+
     pub async fn movie_details(&self, id: &str) -> Option<TmdbMovieDetails> {
         match self {
             Self::Tmdb(t) => t.get_movie_details(id).await.ok(),

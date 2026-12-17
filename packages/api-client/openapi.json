@@ -2643,6 +2643,13 @@
           "item_kind": {
             "$ref": "#/components/schemas/ItemKind"
           },
+          "origin_country": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Countries the title comes from (ISO 3166-1 codes such as `GB` or `US`), when the provider\nsays. Tells same-named shows apart (`The Office (UK)` and `The Office (US)`)."
+          },
           "overview": {
             "type": [
               "string",
@@ -2897,6 +2904,7 @@
           "podcast_show",
           "podcast_episode",
           "ebook",
+          "extra",
           "unclassified_video",
           "unclassified_audio",
           "unclassified_ebook",
@@ -3558,6 +3566,13 @@
             ]
           },
           "external_ids": {},
+          "extras": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            },
+            "description": "A movie's or show's bonus material (trailers, featurettes, deleted scenes…), in title\norder. Their `subtitle` says what kind each is."
+          },
           "files": {
             "type": "array",
             "items": {
@@ -3829,6 +3844,37 @@
             "type": "string"
           },
           "token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MissingEpisodeDto": {
+        "type": "object",
+        "description": "An aired episode the provider lists that the library doesn't have.",
+        "required": [
+          "season_number",
+          "episode_number"
+        ],
+        "properties": {
+          "air_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`."
+          },
+          "episode_number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "season_number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
             "type": [
               "string",
               "null"

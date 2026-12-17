@@ -37,6 +37,10 @@ pub struct ParsedVideoName {
     pub explicit_imdb_id: Option<String>,
     /// Explicit `[tvdbid-81189]` / `{tvdb-81189}` tag if present.
     pub explicit_tvdb_id: Option<String>,
+    /// The country a show's name was tagged with (`The Office (UK)` → `GB`, `The.Office.US` →
+    /// `US`), as an ISO 3166-1 code. The tag is not part of `clean_title`; it picks between
+    /// same-named shows.
+    pub country: Option<String>,
     /// True when the path or filename matches Jellyfin extra/bonus conventions
     /// (`Extras/`, `Behind the Scenes/`, `-trailer`, `-featurette`, `making of`, `NCOP`, etc.).
     pub looks_like_extra: bool,
@@ -278,6 +282,15 @@ regex!(
     r"(?i)^(.+?),\s*(the|a|an)\s*($|\s+-\s+.*$|:.*$)"
 );
 regex!(
+    bracketed_country_regex,
+    r"(?i)^(.*\S)\s*[\(\[](US|USA|UK|GB|AU|CA|NZ|IE)[\)\]]$"
+);
+regex!(bare_country_regex, r"^(.*\S)\s+(US|UK)$");
+regex!(
+    anime_extra_label_regex,
+    r"(?i)(?:^|[\s._\-\[\(])(NCOP|NCED|NC[\s._\-]?OP|NC[\s._\-]?ED|creditless[\s._\-]?(?:opening|ending|op|ed)?|clean[\s._\-]?(?:opening|ending))[\s._\-]*(\d+)?(?:$|[\s._\-\]\)v])"
+);
+regex!(
     anime_extra_regex,
     r"(?i)(?:^|[\s._\-\[\(])(?:NCOP|NCED|NC[\s._\-]?(?:OP|ED)|creditless|clean[\s._\-]?(?:opening|ending))\d*(?:$|[\s._\-\]\)])"
 );
@@ -503,6 +516,149 @@ fn stem_looks_like_extra(stem: &str) -> bool {
         }
     }
     false
+}
+
+/// What an extra is, what to call it and which folder its movie or show lives in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraDescription {
+    /// The kind of extra: "Trailer", "Featurette", "Behind the scenes", "Deleted scene",
+    /// "Interview", "Scene", "Short", "Creditless opening" and so on; "Extra" when nothing says.
+    pub label: String,
+    /// The extra's title: its own name (`Making of Heat`), or its kind for a `Title-trailer`
+    /// name, or `Creditless ending 1` for `NCED 01`.
+    pub title: String,
+    /// The folder of the movie or show it belongs to (`Movies/Heat (1995)`), relative to the
+    /// source; extras and season folders are skipped. Empty for the source root.
+    pub title_folder: String,
+}
+
+/// Describes a file that [`parse_video_filename`] flagged as an extra.
+pub fn describe_extra(filename: &str, relative_path: &str) -> ExtraDescription {
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(filename);
+    let (work, _) = strip_release_prefix(&strip_id_tags(stem));
+    let work = strip_noise_groups(&work);
+    let mut dirs = dirs_of(Some(relative_path));
+    let folder_label = dirs
+        .iter()
+        .rev()
+        .find(|d| is_extra_folder(d))
+        .map(|d| extra_folder_label(&normalize_segment(d)));
+    while dirs
+        .last()
+        .is_some_and(|d| is_extra_folder(d) || season_of_folder(d).is_some())
+    {
+        dirs.pop();
+    }
+    let title_folder = dirs.join("/");
+
+    if let Some(c) = anime_extra_label_regex().captures(&work) {
+        let tag: String = c[1]
+            .to_ascii_lowercase()
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .collect();
+        let label = if tag.ends_with("ed") || tag.ends_with("ending") {
+            "Creditless ending"
+        } else if tag.ends_with("op") || tag.ends_with("opening") {
+            "Creditless opening"
+        } else {
+            "Creditless"
+        };
+        let number = c
+            .get(2)
+            .and_then(|n| n.as_str().parse::<i32>().ok())
+            .map(|n| format!(" {n}"))
+            .unwrap_or_default();
+        return ExtraDescription {
+            label: label.into(),
+            title: format!("{label}{number}"),
+            title_folder,
+        };
+    }
+    let lower = work.trim().to_ascii_lowercase();
+    for sep in ['-', '_', '.', ' '] {
+        if let Some((head, tail)) = lower.rsplit_once(sep) {
+            let tail = tail.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            if EXTRA_SUFFIXES.contains(&tail) && !head.trim().is_empty() {
+                let label = extra_suffix_label(tail);
+                return ExtraDescription {
+                    label: label.clone(),
+                    title: label,
+                    title_folder,
+                };
+            }
+        }
+    }
+    let norm = normalize_segment(&work);
+    let phrase_label = EXTRA_PHRASES
+        .iter()
+        .find(|p| norm.contains(*p))
+        .map(|p| extra_phrase_label(p));
+    let title = clean_separators(&work);
+    ExtraDescription {
+        label: folder_label
+            .or(phrase_label)
+            .unwrap_or_else(|| "Extra".into()),
+        title: if title.is_empty() {
+            "Extra".into()
+        } else {
+            title
+        },
+        title_folder,
+    }
+}
+
+fn extra_folder_label(folder: &str) -> String {
+    match folder {
+        "trailers" | "trailer" | "teasers" | "teaser" | "promos" | "promo" => "Trailer",
+        "featurettes" | "featurette" | "making of" | "makingof" => "Featurette",
+        "behind the scenes" | "behindthescenes" => "Behind the scenes",
+        "deleted scenes" | "deleted scene" | "deleted" => "Deleted scene",
+        "interviews" | "interview" => "Interview",
+        "scenes" => "Scene",
+        "shorts" | "short" => "Short",
+        "samples" | "sample" => "Sample",
+        "bloopers" | "gag reel" | "outtakes" => "Blooper",
+        "commentary" => "Commentary",
+        "theme music" => "Theme",
+        _ => "Extra",
+    }
+    .into()
+}
+
+fn extra_suffix_label(suffix: &str) -> String {
+    match suffix {
+        "trailer" | "promo" | "teaser" => "Trailer",
+        "behindthescenes" => "Behind the scenes",
+        "deleted" | "deletedscene" => "Deleted scene",
+        "featurette" | "makingof" => "Featurette",
+        "interview" => "Interview",
+        "scene" => "Scene",
+        "short" => "Short",
+        "sample" => "Sample",
+        "clip" => "Clip",
+        "blooper" | "bloopers" | "gagreel" | "outtake" | "outtakes" => "Blooper",
+        "commentary" => "Commentary",
+        _ => "Extra",
+    }
+    .into()
+}
+
+fn extra_phrase_label(phrase: &str) -> String {
+    match phrase {
+        "behind the scenes" => "Behind the scenes",
+        "making of" | "featurette" => "Featurette",
+        "deleted scene" | "deleted scenes" => "Deleted scene",
+        "gag reel" | "blooper" => "Blooper",
+        "cast interview" => "Interview",
+        "audio commentary" | "directors commentary" | "director s commentary" => "Commentary",
+        "sneak peek" => "Trailer",
+        _ => "Extra",
+    }
+    .into()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1140,6 +1296,19 @@ fn episode_from_marker(
     } else {
         clean_title
     };
+    // `The Office (UK)`: the show is "The Office", from GB. The tagged name stays a last-resort
+    // search in case a provider spells it that way.
+    let (clean_title, alternate_titles, country) = match split_country_tag(&clean_title) {
+        Some((title, code)) => {
+            let mut alternates: Vec<String> = alternate_titles
+                .into_iter()
+                .map(|t| split_country_tag(&t).map_or(t, |(t, _)| t))
+                .collect();
+            alternates.push(clean_title.clone());
+            (title, alternates, Some(code))
+        }
+        None => (clean_title, alternate_titles, None),
+    };
     ParsedVideoName {
         inferred_kind: ItemKind::Episode,
         clean_title,
@@ -1155,10 +1324,32 @@ fn episode_from_marker(
         explicit_tmdb_id: ids.tmdb,
         explicit_imdb_id: ids.imdb,
         explicit_tvdb_id: ids.tvdb,
+        country,
         looks_like_extra,
         inside_tv_folder: true,
         looks_ambiguous,
     }
+}
+
+/// A show name ending in a country tag: `The Office (UK)`, `Shameless [US]`, `The Office US`
+/// (bare tags only in capitals, and only `US` and `UK`). Returns the name without it and the
+/// ISO 3166-1 code.
+fn split_country_tag(title: &str) -> Option<(String, String)> {
+    let code = |tag: &str| match tag.to_ascii_uppercase().as_str() {
+        "UK" | "GB" => "GB".to_string(),
+        "USA" => "US".to_string(),
+        other => other.to_string(),
+    };
+    if let Some(c) = bracketed_country_regex().captures(title) {
+        return Some((c[1].trim().to_string(), code(&c[2])));
+    }
+    let c = bare_country_regex().captures(title)?;
+    let rest = c[1].trim();
+    // `ALL OF US` is a title in capitals, not a tag.
+    if rest.chars().any(|ch| ch.is_lowercase()) {
+        return Some((rest.to_string(), code(&c[2])));
+    }
+    None
 }
 
 /// A movie's title, year and stacking part from its own name.
@@ -1252,6 +1443,7 @@ fn movie_from_name(
         explicit_tmdb_id: ids.tmdb,
         explicit_imdb_id: ids.imdb,
         explicit_tvdb_id: ids.tvdb,
+        country: None,
         looks_like_extra,
         inside_tv_folder,
         looks_ambiguous,
@@ -1557,7 +1749,10 @@ mod tests {
             ("Doctor Who", Some(2005))
         );
         let office = p("TV/The Office (UK)/Series 1/The Office (UK) - S01E01.mkv");
-        assert_eq!(office.clean_title, "The Office (UK)");
+        assert_eq!(
+            (office.clean_title.as_str(), office.country.as_deref()),
+            ("The Office", Some("GB"))
+        );
         // A file straight in a download folder keeps its own name.
         let dl = p("Downloads/Some.Show.S01E01.mkv");
         assert_eq!(dl.clean_title, "Some Show");
@@ -1698,6 +1893,91 @@ mod tests {
         let heat = p("Movies/Heat (1995)/Heat (1995) - 2160p.mkv");
         assert_eq!(heat.inferred_kind, ItemKind::Movie);
         assert_eq!(heat.clean_title, "Heat");
+    }
+
+    #[test]
+    fn country_tags_pick_between_same_named_shows() {
+        let uk = p("TV/The Office (UK)/Series 1/The Office (UK) - S01E01.mkv");
+        assert_eq!(uk.clean_title, "The Office");
+        assert_eq!(uk.country.as_deref(), Some("GB"));
+        assert_eq!((uk.season_number, uk.episode_number), (Some(1), Some(1)));
+        // The tagged name is still searched, last.
+        assert_eq!(uk.title_queries(), vec!["The Office", "The Office (UK)"]);
+
+        let us = p("TV/The Office (US)/Season 3/The.Office.US.S03E07.mkv");
+        assert_eq!(us.clean_title, "The Office");
+        assert_eq!(us.country.as_deref(), Some("US"));
+        let bare = p("TV/The Office (US)/Season 3/Episode 8.mkv");
+        assert_eq!(bare.clean_title, "The Office");
+        assert_eq!(bare.country.as_deref(), Some("US"));
+        assert_eq!(bare.episode_number, Some(8));
+        assert_eq!(
+            p("Shameless [US] S02E03.mkv").country.as_deref(),
+            Some("US")
+        );
+
+        // Not tags: a title ending in "Us", a title in capitals, a movie.
+        let us_title = p("TV/This Is Us/Season 1/This.Is.Us.S01E01.mkv");
+        assert_eq!(us_title.clean_title, "This Is Us");
+        assert_eq!(us_title.country, None);
+        assert_eq!(p("ALL OF US S01E01.mkv").country, None);
+        assert_eq!(p("Movies/Us (2019)/Us (2019).mkv").country, None);
+    }
+
+    #[test]
+    fn extras_are_labelled_and_find_their_title_folder() {
+        let d = |path: &str| {
+            let name = path.rsplit('/').next().unwrap();
+            describe_extra(name, path)
+        };
+        let making = d("Movies/Heat (1995)/Featurettes/Making of Heat.mkv");
+        assert_eq!(
+            (
+                making.label.as_str(),
+                making.title.as_str(),
+                making.title_folder.as_str()
+            ),
+            ("Featurette", "Making of Heat", "Movies/Heat (1995)")
+        );
+        let trailer = d("Movies/Heat (1995)/Heat (1995)-trailer.mkv");
+        assert_eq!(
+            (
+                trailer.label.as_str(),
+                trailer.title.as_str(),
+                trailer.title_folder.as_str()
+            ),
+            ("Trailer", "Trailer", "Movies/Heat (1995)")
+        );
+        assert_eq!(
+            d("Movies/Inception (2010)/Inception (2010)-deleted.mkv").title,
+            "Deleted scene"
+        );
+        assert_eq!(
+            d("Movies/Heat (1995)/Behind The Scenes/On Set.mkv").label,
+            "Behind the scenes"
+        );
+        let season_extra = d("TV/Breaking Bad/Season 01/Extras/Making of the Pilot.mkv");
+        assert_eq!(season_extra.title_folder, "TV/Breaking Bad");
+        assert_eq!(season_extra.title, "Making of the Pilot");
+        assert_eq!(season_extra.label, "Extra");
+        let op = d("Anime/Cowboy Bebop/NCOP.mkv");
+        assert_eq!(
+            (
+                op.label.as_str(),
+                op.title.as_str(),
+                op.title_folder.as_str()
+            ),
+            (
+                "Creditless opening",
+                "Creditless opening",
+                "Anime/Cowboy Bebop"
+            )
+        );
+        assert_eq!(
+            d("Anime/Cowboy Bebop/Cowboy Bebop - NCED 01.mkv").title,
+            "Creditless ending 1"
+        );
+        assert_eq!(d("Trailers/Some Trailer.mp4").title_folder, "");
     }
 
     #[test]
