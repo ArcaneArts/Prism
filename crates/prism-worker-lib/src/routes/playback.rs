@@ -10,9 +10,10 @@ use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{catalog as catalog_repo, storage as storage_repo, users as users_repo};
 use prism_protocol::{
-    CreatePlaybackSessionRequest, PlaybackSessionResponse, S3DecryptionParamsDto, SubtitleTrackDto,
+    CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto,
+    S3DecryptionParamsDto, SubtitleTrackDto,
 };
-use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
+use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
     MediaStreamProfile, PlaybackDecision, TranscodeMode, TranscodeRequest, decide_playback,
     detect_hwaccel_backends,
@@ -25,7 +26,70 @@ use crate::error::AppResult;
 use crate::routes::catalog::guess_mime_from_filename;
 use crate::state::{ResolvedDriver, WorkerState};
 
-const PRESIGN_PLAYBACK_TTL_SECS: u64 = 7200; // 2 hours
+/// How long a signed S3 playback link lasts: 2 hours, or `PRISM_PLAYBACK_LINK_TTL_SECS` (at
+/// least 10 s; tests use a short one to watch a link renew mid-playback).
+fn playback_link_ttl() -> Duration {
+    let secs = std::env::var("PRISM_PLAYBACK_LINK_TTL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s >= 10)
+        .unwrap_or(7200);
+    Duration::from_secs(secs)
+}
+
+/// A signed S3 link to one file, with what decrypts it when the file is encrypted.
+struct SignedLink {
+    url: String,
+    expires_at: chrono::DateTime<Utc>,
+    decryption: Option<S3DecryptionParamsDto>,
+}
+
+async fn sign_s3_link(
+    state: &WorkerState,
+    s3: S3Driver,
+    file: &catalog_repo::MediaFileJoinedRow,
+) -> AppResult<SignedLink> {
+    let rel_key = RelPath::parse(&file.storage_key)?;
+    let ttl = playback_link_ttl();
+    let expires_at = Utc::now() + ChronoDuration::seconds(ttl.as_secs() as i64);
+    if file.is_encrypted_s3 {
+        let fk = load_file_key(state, file.source_object_id).await?;
+        let enc = EncryptedS3Driver::new(s3);
+        let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
+        let presigned = enc
+            .presign_direct_encrypted(file.source_object_id, &rel_key, &fk, ct_size, ttl)
+            .await?;
+        return Ok(SignedLink {
+            url: presigned.url.to_string(),
+            expires_at,
+            decryption: Some(S3DecryptionParamsDto {
+                source_object_id: presigned.source_object_id,
+                cipher_suite: presigned.cipher_suite,
+                chunk_size_bytes: presigned.chunk_size_bytes,
+                plaintext_size_bytes: presigned.plaintext_size_bytes,
+                ciphertext_size_bytes: presigned.ciphertext_size_bytes,
+                file_salt_b64: presigned.file_salt_b64,
+                file_key_b64: presigned.file_key_b64,
+            }),
+        });
+    }
+    let url = s3
+        .presign_get(
+            &rel_key,
+            ttl,
+            PresignHeaders {
+                content_type: Some(guess_mime_from_filename(&file.filename).into()),
+                content_disposition: None,
+            },
+        )
+        .await?
+        .ok_or_else(|| PrismError::Storage("failed to presign S3 GET".into()))?;
+    Ok(SignedLink {
+        url: url.to_string(),
+        expires_at,
+        decryption: None,
+    })
+}
 
 pub async fn create_playback_session(
     State(state): State<WorkerState>,
@@ -83,7 +147,7 @@ pub async fn create_playback_session(
         &auth,
         session_id,
         &item,
-        primary_file.bitrate_bps,
+        primary_file,
         &decision,
         effective_caps.max_bitrate_bps,
     )
@@ -131,71 +195,19 @@ pub async fn create_playback_session(
                     PrismError::Internal("DirectS3 decision on non-S3 driver".into()).into(),
                 );
             };
-            let ttl = Duration::from_secs(PRESIGN_PLAYBACK_TTL_SECS);
-            let expires_at = Utc::now() + ChronoDuration::seconds(PRESIGN_PLAYBACK_TTL_SECS as i64);
-
-            if primary_file.is_encrypted_s3 {
-                let fk = load_file_key(&state, primary_file.source_object_id).await?;
-                let enc = EncryptedS3Driver::new(s3);
-                let ct_size = primary_file
-                    .ciphertext_size_bytes
-                    .unwrap_or(primary_file.size_bytes) as u64;
-                let presigned = enc
-                    .presign_direct_encrypted(
-                        primary_file.source_object_id,
-                        &rel_key,
-                        &fk,
-                        ct_size,
-                        ttl,
-                    )
-                    .await?;
-                Ok(Json(PlaybackSessionResponse {
-                    session_id,
-                    media_file_id: primary_file.id,
-                    delivery: DeliveryMode::S3Direct,
-                    stream_url: presigned.url.to_string(),
-                    expires_at: Some(expires_at),
-                    decryption: Some(S3DecryptionParamsDto {
-                        source_object_id: presigned.source_object_id,
-                        cipher_suite: presigned.cipher_suite,
-                        chunk_size_bytes: presigned.chunk_size_bytes,
-                        plaintext_size_bytes: presigned.plaintext_size_bytes,
-                        ciphertext_size_bytes: presigned.ciphertext_size_bytes,
-                        file_salt_b64: presigned.file_salt_b64,
-                        file_key_b64: presigned.file_key_b64,
-                    }),
-                    subtitles,
-                    duration_ms: item.duration_ms,
-                    decision_reason: reason,
-                    markers: markers.clone(),
-                }))
-            } else {
-                let url = s3
-                    .presign_get(
-                        &rel_key,
-                        ttl,
-                        PresignHeaders {
-                            content_type: Some(
-                                guess_mime_from_filename(&primary_file.filename).into(),
-                            ),
-                            content_disposition: None,
-                        },
-                    )
-                    .await?
-                    .ok_or_else(|| PrismError::Storage("failed to presign S3 GET".into()))?;
-                Ok(Json(PlaybackSessionResponse {
-                    session_id,
-                    media_file_id: primary_file.id,
-                    delivery: DeliveryMode::S3Direct,
-                    stream_url: url.to_string(),
-                    expires_at: Some(expires_at),
-                    decryption: None,
-                    subtitles,
-                    duration_ms: item.duration_ms,
-                    decision_reason: reason,
-                    markers: markers.clone(),
-                }))
-            }
+            let link = sign_s3_link(&state, s3, primary_file).await?;
+            Ok(Json(PlaybackSessionResponse {
+                session_id,
+                media_file_id: primary_file.id,
+                delivery: DeliveryMode::S3Direct,
+                stream_url: link.url,
+                expires_at: Some(link.expires_at),
+                decryption: link.decryption,
+                subtitles,
+                duration_ms: item.duration_ms,
+                decision_reason: reason,
+                markers: markers.clone(),
+            }))
         }
         PlaybackDecision::WorkerDirectStream { reason } => Ok(Json(PlaybackSessionResponse {
             session_id,
@@ -276,10 +288,11 @@ async fn record_opened(
     auth: &AuthUser,
     session_id: Uuid,
     item: &catalog_repo::MediaItemRow,
-    file_bitrate: Option<i64>,
+    file: &catalog_repo::MediaFileJoinedRow,
     decision: &PlaybackDecision,
     cap: Option<i64>,
 ) -> AppResult<()> {
+    let file_bitrate = file.bitrate_bps;
     let (delivery, transcode_mode, bitrate_bps) = match decision {
         PlaybackDecision::DirectS3 { .. } => ("s3_direct", None, file_bitrate),
         PlaybackDecision::WorkerDirectStream { .. } => ("direct", None, file_bitrate),
@@ -301,13 +314,73 @@ async fn record_opened(
         auth_session_id: auth.session_id,
         item_id: item.id,
         library_id: item.library_id,
+        media_file_id: file.id,
         delivery,
         transcode_mode,
         bitrate_bps,
         via_relay: auth.via_relay,
         opened_at: Utc::now(),
+        renewed_at: None,
     });
     Ok(())
+}
+
+/// `POST /api/v1/playback/session/{id}/renew`: a fresh signed link for an S3-direct session, so a
+/// client keeps playing past the old link's expiry (or resumes after a long pause) without
+/// starting over. Only the user and profile that opened the session can renew it, and only while
+/// the title is still theirs to play: a revoked sign-in fails authentication, a session forgotten
+/// after 12 idle hours is gone, and a profile that may no longer play the title is refused.
+pub async fn renew_playback_session(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(session_id): Path<Uuid>,
+) -> AppResult<Json<RenewedPlaybackDto>> {
+    let opened = state
+        .live
+        .live_session(session_id)
+        .filter(|o| o.user_id == auth.user.id)
+        .ok_or_else(|| {
+            PrismError::NotFound("playback session not found or expired; start a new one".into())
+        })?;
+    if auth.active_profile_id(&state).await? != opened.profile_id {
+        return Err(
+            PrismError::Forbidden("this playback was opened by another profile".into()).into(),
+        );
+    }
+    if opened.delivery != "s3_direct" {
+        return Err(PrismError::BadRequest(
+            "only direct S3 playback has a link that expires".into(),
+        )
+        .into());
+    }
+    let item = catalog_repo::get_media_item(state.db.pool(), opened.item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
+    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
+        .await?
+    {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
+    let files = catalog_repo::list_media_files_for_item(state.db.pool(), item.id).await?;
+    let file = files
+        .iter()
+        .find(|f| f.id == opened.media_file_id)
+        .ok_or_else(|| PrismError::NotFound("the session's file is gone".into()))?;
+    let source = storage_repo::get_source(state.db.pool(), file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let ResolvedDriver::S3(s3) = state.resolve_source_driver(&source).await? else {
+        return Err(PrismError::BadRequest("the session's file is no longer on S3".into()).into());
+    };
+    let link = sign_s3_link(&state, s3, file).await?;
+    state.live.renewed(session_id);
+    Ok(Json(RenewedPlaybackDto {
+        session_id,
+        stream_url: link.url,
+        expires_at: link.expires_at,
+        decryption: link.decryption,
+    }))
 }
 
 pub async fn serve_transcode_asset(

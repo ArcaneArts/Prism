@@ -12,7 +12,7 @@ import {
   type PlayerEngine,
 } from "@prism/player";
 import { Badge, Button, Select, Sheet } from "@prism/ui";
-import { forgetAudioResume, useAudioStore } from "../lib/audioStore";
+import { useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemChildren, useItemDetail } from "../lib/queries";
 import { prismClient, useAuthStore } from "../lib/store";
@@ -26,11 +26,14 @@ import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
 import { UpNextOverlay } from "./UpNextOverlay";
 import { useServerEvent } from "../lib/serverEvents";
 import { saveProgress } from "../lib/progressSync";
+import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../lib/linkRenewal";
 
 interface VideoPlayerModalProps {
   itemId: string;
   title: string;
   startPositionMs?: number;
+  /** Open paused at the start position (the app reopening what was playing when it closed). */
+  startPaused?: boolean;
   /** Open the player already inside this Watch Party room (joined via invite code). */
   party?: WatchPartyRoomDto | null;
   onPlayNext?: (next: { id: string; title: string; startPositionMs?: number }) => void;
@@ -41,6 +44,7 @@ export function VideoPlayerModal({
   itemId,
   title,
   startPositionMs = 0,
+  startPaused = false,
   party = null,
   onPlayNext,
   onClose,
@@ -58,6 +62,12 @@ export function VideoPlayerModal({
   const watchParty = useWatchParty(partyRoom, videoEl);
   const { accessToken, workerId } = useAuthStore();
   const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
+  // An S3-direct link, renewed before it expires so long films and long pauses keep playing.
+  const [renewable, setRenewable] = useState<RenewableLink | null>(null);
+  useLinkRenewal(renewable, videoEl, (message) => setStatusMsg(`Couldn't renew the stream link: ${message}`));
+  const startPausedRef = useRef(startPaused);
+  // The header says Paused rather than Playing while the browser's player is paused.
+  const [paused, setPaused] = useState(startPaused);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
   const [error, setError] = useState<string | null>(null);
   const { prefs, update: updatePrefs } = usePlaybackPreferences();
@@ -125,8 +135,6 @@ export function VideoPlayerModal({
   });
   const castingActiveRef = useRef(false);
   castingActiveRef.current = casting.castState.active;
-  // A video is now the last thing played: the next launch opens without the audio bar.
-  useEffect(() => forgetAudioResume(), []);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
 
   useEffect(() => {
@@ -194,7 +202,32 @@ export function VideoPlayerModal({
             return;
           }
           mpv = started.engine;
+          const engine = started.engine;
+          if (startPausedRef.current) void engine.pause();
           mpvClockRef.current = { positionMs: effectiveStartMs, durationMs: 0 };
+          if (res.delivery === "s3_direct") {
+            let paused = startPausedRef.current;
+            engine.subscribe((evt) => {
+              if (evt.kind === "paused") paused = evt.paused;
+            });
+            setRenewable({
+              sessionId: res.session_id,
+              expiresAt: res.expires_at ?? null,
+              apply: async (renewed) => {
+                const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
+                const next = renewed.decryption && resolve
+                  ? await resolve(renewed.stream_url, renewed.decryption, "video/mp4")
+                  : renewed.stream_url;
+                const wasPaused = paused;
+                await engine.load({
+                  url: next,
+                  startPositionMs: mpvClockRef.current.positionMs,
+                  decryption: renewed.decryption,
+                });
+                if (wasPaused) await engine.pause();
+              },
+            });
+          }
           mpv.subscribe((evt) => {
             if (evt.kind === "position") mpvClockRef.current.positionMs = evt.positionMs;
             if (evt.kind === "duration") mpvClockRef.current.durationMs = evt.durationMs;
@@ -212,15 +245,24 @@ export function VideoPlayerModal({
             if (workerId) cacheFileDecryptionKey(workerId, res.decryption);
             setStatusMsg("Streaming & decrypting directly from S3 (AES-256-GCM)...");
             const platform = window.__PRISM_PLATFORM__;
-            if (platform?.resolveEncryptedStreamUrl) {
-              const localUrl = await platform.resolveEncryptedStreamUrl(
+            const resolveLocal = platform?.resolveEncryptedStreamUrl;
+            if (resolveLocal) {
+              const localUrl = await resolveLocal(
                 res.stream_url,
                 res.decryption,
                 "video/mp4"
               );
               if (cancelled) return;
               video.src = localUrl;
+              // The loopback decryptor reads ranges from S3 as it plays: hand it each new link.
+              setRenewable({
+                sessionId: res.session_id,
+                expiresAt: res.expires_at ?? null,
+                apply: async (renewed) =>
+                  swapMediaSource(video, await resolveLocal(renewed.stream_url, renewed.decryption ?? res.decryption!, "video/mp4")),
+              });
             } else {
+              // The whole file is decrypted into memory up front: nothing left to renew.
               const blobUrl = await fetchAndDecryptDirectS3ToBlobUrl(
                 res.stream_url,
                 res.decryption,
@@ -236,6 +278,11 @@ export function VideoPlayerModal({
           } else {
             setStatusMsg("Streaming directly from S3...");
             video.src = res.stream_url;
+            setRenewable({
+              sessionId: res.session_id,
+              expiresAt: res.expires_at ?? null,
+              apply: (renewed) => swapMediaSource(video, renewed.stream_url),
+            });
           }
           if (effectiveStartMs > 0) {
             video.currentTime = effectiveStartMs / 1000;
@@ -277,7 +324,7 @@ export function VideoPlayerModal({
 
     boot();
 
-    const syncInterval = window.setInterval(() => {
+    const saveSpot = () => {
       if (castingActiveRef.current) return;
       let posMs: number;
       let pct: number;
@@ -302,11 +349,16 @@ export function VideoPlayerModal({
         selected_audio_stream: null,
         selected_subtitle_stream: null,
       });
-    }, 5000);
+    };
+    const syncInterval = window.setInterval(saveSpot, 5000);
+    // A reload or a closed tab keeps the exact spot, not the last 5 s tick's.
+    window.addEventListener("pagehide", saveSpot);
 
     return () => {
       cancelled = true;
+      setRenewable(null);
       window.clearInterval(syncInterval);
+      window.removeEventListener("pagehide", saveSpot);
       hls?.destroy();
       if (mpv) {
         void mpv.destroy();
@@ -401,7 +453,9 @@ export function VideoPlayerModal({
               )}
             </Badge>
           )}
-          <span className="text-xs text-muted-foreground hidden sm:inline">{statusMsg}</span>
+          <span className="text-xs text-muted-foreground hidden sm:inline">
+            {paused && !mpvEngine && statusMsg.startsWith("Playing") ? "Paused" : statusMsg}
+          </span>
         </div>
         <div className="flex items-center gap-1.5">
           <div className="hidden sm:flex mr-2">
@@ -486,7 +540,9 @@ export function VideoPlayerModal({
           <video
             ref={setVideoNode}
             controls={!partyRoom && !casting.castState.active}
-            autoPlay={!initialPartyRef.current}
+            autoPlay={!initialPartyRef.current && !startPausedRef.current}
+            onPlay={() => setPaused(false)}
+            onPause={() => setPaused(true)}
             playsInline
             className={casting.castState.active ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
             data-testid="prism-video-element"

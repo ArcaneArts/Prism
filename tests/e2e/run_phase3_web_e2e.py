@@ -43,6 +43,7 @@ from run_phase2_web_e2e import (  # noqa: E402
     pick_free_port,
     sigv4_put_bucket_and_cors,
     snapshot_tree,
+    without_resume,
 )
 
 import http.server  # noqa: E402
@@ -507,7 +508,7 @@ def main():
             raise RuntimeError("prism-worker failed to start")
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = without_resume(p.chromium.launch(headless=True))
 
             traffic = {}
 

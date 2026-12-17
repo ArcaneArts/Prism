@@ -11,6 +11,7 @@ import {
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { saveProgress } from "../../../../lib/progressSync";
+import { readerFetch } from "../../../../lib/linkRenewal";
 
 export { comicViews, type ComicView } from "./comicViews";
 
@@ -65,13 +66,13 @@ export function useComic(book: MediaItemSummaryDto) {
             if (platform?.resolveEncryptedStreamUrl) {
               src = await httpRangeSource(await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/zip"));
             } else {
-              const reader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption);
+              const reader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption, readerFetch(sess));
               counter.current = reader;
               src = encryptedRangeSource(reader);
             }
           } else if (sess.delivery === "s3_direct") {
             setDelivery("Direct S3 (Ranged Zip)");
-            src = await httpRangeSource(sess.stream_url);
+            src = await httpRangeSource(sess.stream_url, {}, readerFetch(sess));
           } else {
             setDelivery("Worker Stream (Ranged Zip)");
             src = await httpRangeSource(`${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(tokenRef.current ?? "")}`);

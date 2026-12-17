@@ -3,6 +3,7 @@ import type { NativeMpvBridge } from "./playerEngine";
 
 export * from "./audioQueue";
 export * from "./comicArchive";
+export * from "./linkRenewal";
 export * from "./loudness";
 export * from "./offlineSync";
 export * from "./playerEngine";

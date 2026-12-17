@@ -30,10 +30,23 @@ screenshots for review.
     search. On the show's page, Fix match re-files it under the other show of that name, and Edit
     details takes a poster the catalog offers. A film's title, summary and backdrop (uploaded) are
     edited and locked.
+  * resume_on_launch: a film played 12 s in, an album played 12 s in and a book turned to its
+    second chapter each come back after a reload on the same mode, section and page, the film and
+    the song paused 5 s before where they were. A new browser (nothing saved in it) gets the
+    same state from the worker. With "Open where I left off" turned off, a reload opens nothing.
+  * link_renewal: Docker MinIO behind a plain S3 source and a worker handing out 20 s links. A film
+    played straight from MinIO renews its link before it runs out and keeps playing past it, while
+    the first link is refused by then.
+
+Every browser but the one testing a new device starts from a launch state of its own (Watch home,
+nothing open), so what one section leaves open doesn't follow the next one in.
 
 The web UI is served from the worker's embedded dist: rebuild apps/web first.
 """
 
+import datetime
+import hashlib
+import hmac
 import json
 import os
 import shutil
@@ -44,9 +57,10 @@ import tempfile
 import threading
 import time
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,11 +68,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from run_phase2_web_e2e import pick_free_port  # noqa: E402
+from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import Api, go, wait_until  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p6-pass-123"
 SHOW = "Starbound"
+# Resume on launch: a film and an album (MP3: this Chromium plays no AAC) long enough to rewind
+# into, and a book with chapters to turn.
+FILM = "Tidewater"
+LONG_ALBUM = {"artist": "Slow Current", "album": "Long Tide", "title": "Undertow"}
+PAPER_BOOK = "Paper Atlas"
+# Link renewal: a film on MinIO, and how long the worker's links last.
+RENEW_FILM = "Driftwood"
+LINK_TTL_SECS = 20
+MINIO_CONTAINER = "prism-test-minio-p6e2e"
+S3_BUCKET = "prism-p6-e2e-bucket"
 
 
 def webm(path: Path, seconds: int, freq: int):
@@ -96,6 +121,14 @@ def make_media(media_dir: Path):
     film = media_dir / "Movies" / "Lumen (2023)"
     webm(film / "Lumen (2023).webm", 5, 360)
     webm(film / "Lumen (2023)-trailer.webm", 4, 380)
+    webm(media_dir / "Movies" / f"{FILM} (2020)" / f"{FILM} (2020).webm", 30, 400)
+    audio(media_dir / "Music" / LONG_ALBUM["artist"] / LONG_ALBUM["album"] / f"01 {LONG_ALBUM['title']}.mp3", 40, 290,
+          tags={**LONG_ALBUM, "track": "1"})
+    make_epub(media_dir / "Books" / f"{PAPER_BOOK}.epub", PAPER_BOOK, None, [
+        ("Chapter One", "The map begins at the harbor."),
+        ("Chapter Two", "Inland, the rivers fold like paper."),
+        ("Chapter Three", "The last page is the sea again."),
+    ])
     # Listen: an audiobook named with its ASIN, a podcast episode, a tagged song with no lyrics.
     audio(media_dir / "Audiobooks" / f"{BOOK['author']} - {BOOK['title']} [{BOOK['asin']}].m4b",
           120, 220, codec=["-c:a", "aac", "-b:a", "24k", "-f", "mp4"])
@@ -326,9 +359,22 @@ def shot(page, name, reveal=None, phone=True):
     page.wait_for_timeout(300)
 
 
-def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD):
-    """A fresh browser context signed in through the auth screen; returns (context, page, token)."""
+def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=False):
+    """A fresh browser context signed in through the auth screen; returns (context, page, token).
+
+    Unless it plays a `new_device`, the browser gets a device id with a launch state of its own on
+    the worker (Watch home, nothing open), so it doesn't open where another section's left off.
+    """
     bctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
+    if not new_device and username == "admin":
+        device = f"p6-{label}-{uuid.uuid4()}"
+        # (about:blank has no local storage.)
+        bctx.add_init_script(f"try {{ localStorage.setItem('prism_offline_device_id', {json.dumps(device)}); }} catch {{}}")
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        ctx["api"]("PUT", "/api/v1/me/launch-state", {
+            "device_id": device, "platform": "web", "client_updated_at": now,
+            "state": {"v": 1, "mode": "watch", "section": "home", "pages": [], "open": None, "audio": None, "savedAt": now},
+        })
     page = bctx.new_page()
     page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
     page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
@@ -337,7 +383,8 @@ def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD):
     page.get_by_test_id("auth-username").fill(username)
     page.get_by_test_id("auth-password").fill(password)
     page.get_by_test_id("auth-submit").click()
-    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    # A new device opens wherever the account's last device was, maybe not on Watch.
+    page.get_by_test_id("desktop-sidebar" if new_device else "watch-tab").wait_for(state="attached", timeout=15_000)
     return bctx, page, session_token(page)
 
 
@@ -754,6 +801,224 @@ def section_review_tools(ctx):
     bctx.close()
 
 
+def media_state(page, testid):
+    """The `<video>` or `<audio>`'s position (s), whether it's paused, and its source."""
+    return page.evaluate(
+        """(id) => { const el = document.querySelector(`[data-testid="${id}"]`);
+                     return el && el.readyState > 0
+                       ? { t: el.currentTime, paused: el.paused, src: el.currentSrc, error: el.error && el.error.code }
+                       : null; }""",
+        testid,
+    )
+
+
+def play_until(page, testid, seconds):
+    """Waits until the element has played `seconds` in; returns its position."""
+    state = wait_until(
+        lambda: (lambda m: m if m and not m["paused"] and m["t"] >= seconds else None)(media_state(page, testid)),
+        seconds + 30, f"{testid} to play {seconds}s in")
+    return state["t"]
+
+
+def reopened_at(page, testid):
+    """The element's position once it has loaded again (paused, so it stays put)."""
+    wait_until(lambda: media_state(page, testid), 20, f"{testid} to load again")
+    page.wait_for_timeout(1500)
+    return media_state(page, testid)
+
+
+def where(page):
+    """The mode and section the sidebar shows."""
+    return page.evaluate(
+        """() => { const bar = document.querySelector('[data-testid="desktop-sidebar"]');
+                   const on = bar && bar.querySelector('[aria-current="page"]');
+                   const id = (on && on.dataset.testid) || '';
+                   return [bar && bar.dataset.mode, id.includes('-sub-') ? id.split('-sub-')[1] : on && on.dataset.section]; }""")
+
+
+def section_resume_on_launch(ctx):
+    api = ctx["api"]
+    wait_until(lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == FILM), None),
+               60, "the film")
+    wait_until(lambda: listen_item(api, "track", LONG_ALBUM["title"]), 60, "the song")
+    bctx, page, _ = sign_in(ctx, "resume")
+
+    # A film, 12 s in, on its page under Watch > Movies.
+    go(page, "watch", "movies")
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("movie-page").wait_for(timeout=10_000)
+    page.get_by_test_id("detail-play-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    left = play_until(page, "prism-video-element", 12)
+    page.reload(wait_until="networkidle")
+    page.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+    back = reopened_at(page, "prism-video-element")
+    assert back["paused"], f"the film came back playing: {back}"
+    assert abs(back["t"] - (left - 5)) < 1.5, f"left at {left:.1f}s, came back at {back['t']:.1f}s"
+    assert where(page) == ["watch", "movies"], where(page)
+    assert page.get_by_test_id("movie-page").count() == 1, "the film's page isn't under the player"
+    print(f"  the film left at {left:.1f}s came back paused at {back['t']:.1f}s on its page in Watch > Movies")
+    shot(page, "resume-film-paused")
+    page.get_by_test_id("close-player-btn").click()
+
+    # An album, 12 s in, on its page under Listen > Browse.
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-albums").click()
+    page.get_by_test_id(f"audio-card-{LONG_ALBUM['album']}").click(position={"x": 12, "y": 12})
+    page.get_by_test_id("album-page").wait_for(timeout=10_000)
+    page.get_by_test_id("detail-play-btn").click()
+    heard = play_until(page, "prism-audio-element", 12)
+    page.reload(wait_until="networkidle")
+    page.get_by_test_id("album-page").wait_for(timeout=15_000)
+    page.get_by_test_id("mini-player").wait_for(timeout=10_000)
+    again = reopened_at(page, "prism-audio-element")
+    assert again["paused"], f"the song came back playing: {again}"
+    assert abs(again["t"] - (heard - 5)) < 1.5, f"left at {heard:.1f}s, came back at {again['t']:.1f}s"
+    assert where(page) == ["listen", "music"], where(page)
+    assert LONG_ALBUM["title"] in page.get_by_test_id("mini-player-title").inner_text()
+    print(f"  the song left at {heard:.1f}s came back paused at {again['t']:.1f}s on its album's page in Listen")
+    shot(page, "resume-album-paused")
+
+    # A book turned to its second chapter, with the song still in the bar.
+    go(page, "read", "library")
+    page.get_by_test_id(f"book-card-{PAPER_BOOK}").first.click()
+    viewport = '[data-testid="epub-content-viewport"]'
+    page.wait_for_function(f"() => document.querySelector('{viewport}')?.innerText.includes('Chapter One')", timeout=15_000)
+    page.get_by_test_id("epub-next-btn").click()
+    page.wait_for_function(f"() => document.querySelector('{viewport}')?.innerText.includes('rivers fold')", timeout=10_000)
+    page.wait_for_timeout(800)
+    page.reload(wait_until="networkidle")
+    page.wait_for_function(f"() => document.querySelector('{viewport}')?.innerText.includes('rivers fold')", timeout=15_000)
+    assert where(page) == ["read", "library"], where(page)
+    bar = reopened_at(page, "prism-audio-element")
+    assert bar["paused"] and abs(bar["t"] - again["t"]) < 1.0, f"the paused song moved: {again} -> {bar}"
+    print("  the book came back open at chapter two in Read > Library, the song still paused in the bar")
+    shot(page, "resume-book-reader")
+
+    # A browser with nothing saved gets it all from the worker.
+    page.goto("about:blank")
+    wait_until(
+        lambda: (lambda s: s if s and (s["state"].get("open") or {}).get("kind") == "book" and s["state"].get("audio") else None)(
+            api("GET", "/api/v1/me/launch-state?device_id=nowhere&platform=web")),
+        20, "the worker to hold the open book")
+    bctx.close()
+    fresh_ctx, fresh, _ = sign_in(ctx, "new-device", new_device=True)
+    fresh.wait_for_function(f"() => document.querySelector('{viewport}')?.innerText.includes('rivers fold')", timeout=20_000)
+    assert where(fresh) == ["read", "library"], where(fresh)
+    fresh.get_by_test_id("mini-player").wait_for(timeout=10_000)
+    elsewhere = reopened_at(fresh, "prism-audio-element")
+    assert elsewhere["paused"] and abs(elsewhere["t"] - again["t"]) < 1.0, f"{again} -> {elsewhere}"
+    print("  a new browser opened the book at chapter two with the song paused at the same spot (from the worker)")
+
+    # Turned off on this device, a reload opens nothing (the section stays, as before Phase 6).
+    fresh.get_by_test_id("close-epub-btn").click()
+    go(fresh, "settings", "general")
+    switch = fresh.get_by_test_id("settings-resume-on-launch")
+    assert switch.is_checked()
+    switch.uncheck()
+    shot(fresh, "settings-resume-off", reveal=switch)
+    go(fresh, "read", "library")
+    fresh.get_by_test_id(f"book-card-{PAPER_BOOK}").first.click()
+    fresh.wait_for_function(f"() => document.querySelector('{viewport}')?.innerText.includes('rivers fold')", timeout=15_000)
+    fresh.wait_for_timeout(1500)
+    fresh.reload(wait_until="networkidle")
+    fresh.get_by_test_id("desktop-sidebar").wait_for(timeout=15_000)
+    fresh.wait_for_timeout(2000)
+    assert fresh.locator(viewport).count() == 0, "the book reopened with Open where I left off turned off"
+    assert fresh.get_by_test_id("mini-player").count() == 0, "the audio bar came back with it turned off"
+    assert where(fresh) == ["read", "library"], where(fresh)
+    print("  with Open where I left off turned off, a reload keeps the section but opens no book or audio")
+    fresh_ctx.close()
+
+
+def sigv4(host, method, path, body=b"", access_key="prismminio", secret_key="prismminiosecret"):
+    """One signed S3 request to MinIO; returns the status (raises on an error status)."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    amz_date, day, region = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d"), "us-east-1"
+    payload_hash = hashlib.sha256(body).hexdigest()
+    path = quote(path, safe="/-_.~")
+    headers = {"host": host, "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date}
+    signed = ";".join(sorted(headers))
+    canonical = "\n".join([method, path, "", "".join(f"{k}:{headers[k]}\n" for k in sorted(headers)), signed, payload_hash])
+    scope = f"{day}/{region}/s3/aws4_request"
+    to_sign = f"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{hashlib.sha256(canonical.encode()).hexdigest()}"
+
+    def mac(key, msg):
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+    key = mac(mac(mac(mac(("AWS4" + secret_key).encode(), day), region), "s3"), "aws4_request")
+    signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    req = urllib.request.Request(f"http://{host}{path}", data=body, method=method, headers={
+        "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date,
+        "Authorization": f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed}, Signature={signature}",
+    })
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.status
+
+
+def status_of(url):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"Range": "bytes=0-0"}), timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def section_link_renewal(ctx):
+    api = ctx["api"]
+    port = pick_free_port()
+    host = f"127.0.0.1:{port}"
+    subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([
+        "docker", "run", "-d", "--name", MINIO_CONTAINER, "-p", f"{port}:9000",
+        "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
+        "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
+    ], check=True, stdout=subprocess.DEVNULL)
+    try:
+        wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO to take the bucket", interval_s=0.5)
+        film = ctx["tmp"] / "s3" / f"{RENEW_FILM} (2021).webm"
+        webm(film, 40, 420)
+        key = f"/{S3_BUCKET}/media/Movies/{RENEW_FILM} (2021)/{film.name}"
+        assert sigv4(host, "PUT", key, film.read_bytes()) == 200
+        conn = api("POST", "/api/v1/admin/storage-connections", {
+            "name": "MinIO P6", "endpoint_url": f"http://{host}", "presign_public_endpoint_url": None,
+            "region": "us-east-1", "bucket": S3_BUCKET, "path_style": True,
+            "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
+        })
+        source = api("POST", "/api/v1/admin/sources", {
+            "name": "Plain S3", "driver_kind": "s3", "storage_connection_id": conn["id"], "encrypt_s3": False,
+            "s3_filename_mode": "plaintext", "root_path_or_prefix": "media", "access_mode": "read_only",
+            "watch_enabled": False,
+        })
+        api("POST", "/api/v1/admin/libraries", {
+            "name": "Phase 6 S3", "content_type": "mixed", "description": None,
+            "default_upload_source_id": None, "default_upload_subpath": None,
+            "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False}],
+        })
+        wait_until(lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == RENEW_FILM), None),
+                   90, "the film on MinIO")
+
+        bctx, page, _ = sign_in(ctx, "renew")
+        renewals = []
+        page.on("response", lambda r: renewals.append(r.status) if r.url.endswith("/renew") else None)
+        go(page, "watch", "movies")
+        page.get_by_test_id(f"media-card-{RENEW_FILM}").first.click(position={"x": 20, "y": 20})
+        page.get_by_test_id("detail-play-btn").click()
+        page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+        first = wait_until(lambda: media_state(page, "prism-video-element"), 20, "the film to load")
+        assert host in first["src"], f"not played straight from MinIO: {first['src'][:120]}"
+        played = play_until(page, "prism-video-element", LINK_TTL_SECS + 6)
+        now = media_state(page, "prism-video-element")
+        assert renewals and all(s == 200 for s in renewals), f"renewals: {renewals}"
+        assert now["src"] != first["src"] and host in now["src"], "the source wasn't swapped for the renewed link"
+        assert not now["error"] and not now["paused"], now
+        assert status_of(first["src"]) == 403, "the first link still works past its lifetime"
+        print(f"  {len(renewals)} renewal(s); played to {played:.1f}s on {LINK_TTL_SECS}s links, the first link now refused")
+        bctx.close()
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
     ("offline_replay", section_offline_replay),
@@ -761,6 +1026,8 @@ SECTIONS = [
     ("extras_missing", section_extras_missing),
     ("listen_metadata", section_listen_metadata),
     ("review_tools", section_review_tools),
+    ("resume_on_launch", section_resume_on_launch),
+    ("link_renewal", section_link_renewal),
 ]
 
 
@@ -795,6 +1062,7 @@ def main():
         listen_base = f"http://127.0.0.1:{listen.server_address[1]}"
         for svc in ("AUDNEXUS", "ITUNES", "LRCLIB"):
             env[f"PRISM_{svc}_API_BASE_URL"] = f"{listen_base}/{svc.lower()}"
+        env["PRISM_PLAYBACK_LINK_TTL_SECS"] = str(LINK_TTL_SECS)
         env.pop("PRISM_TMDB_API_KEY", None)
         env.pop("PRISM_ACOUSTID_API_KEY", None)
         log_fh = open(worker_log, "wb")

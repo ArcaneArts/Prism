@@ -37,6 +37,26 @@ def go(page, mode, section=None):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
 
+RESUME_OFF_SCRIPT = "try { localStorage.setItem('prism_resume_on_launch', 'off'); } catch {}"
+
+
+def without_resume(browser):
+    """Every context starts where the app starts, not where another browser left off.
+
+    Resume on launch (Phase 6) would reopen another browser's last page or player in a new one; it
+    has its own E2E (`run_phase6_web_e2e.py`), so these suites turn it off in Settings' place.
+    """
+    new_context = browser.new_context
+
+    def make(*args, **kwargs):
+        ctx = new_context(*args, **kwargs)
+        ctx.add_init_script(RESUME_OFF_SCRIPT)
+        return ctx
+
+    browser.new_context = make
+    return browser
+
+
 def pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -364,7 +384,7 @@ def main():
 
         # 4. Run headless Chromium Playwright E2E across Watch, Listen, Read, and Unified Import All!
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = without_resume(p.chromium.launch(headless=True))
             context = browser.new_context()
             page = context.new_page()
 

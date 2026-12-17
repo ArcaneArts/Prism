@@ -78,6 +78,9 @@ export type SuggestionPickDto = Schemas["SuggestionPickDto"];
 export type IdentifyGroupRequest = Schemas["IdentifyGroupRequest"];
 export type BulkResultDto = Schemas["BulkResultDto"];
 export type PlaybackSessionResponse = Schemas["PlaybackSessionResponse"];
+export type RenewedPlaybackDto = Schemas["RenewedPlaybackDto"];
+export type LaunchStateDto = Schemas["LaunchStateDto"];
+export type PutLaunchStateRequest = Schemas["PutLaunchStateRequest"];
 export type CreatePlaybackSessionRequest = Schemas["CreatePlaybackSessionRequest"];
 export type S3DecryptionParamsDto = Schemas["S3DecryptionParamsDto"];
 export type ClientCapabilitiesDto = Schemas["ClientCapabilitiesDto"];
@@ -365,7 +368,8 @@ export class PrismClient {
     method: string,
     path: string,
     body?: unknown,
-    retryOnAuth = true
+    retryOnAuth = true,
+    extra: Pick<RequestInit, "keepalive"> = {}
   ): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) {
@@ -380,12 +384,13 @@ export class PrismClient {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      ...extra,
     });
 
     if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
       const refreshed = await this.reauthenticate();
       if (refreshed) {
-        return this.request<T>(method, path, body, false);
+        return this.request<T>(method, path, body, false, extra);
       }
     }
 
@@ -595,6 +600,21 @@ export class PrismClient {
     req: CreatePlaybackSessionRequest
   ): Promise<PlaybackSessionResponse> {
     return this.request("POST", "/api/v1/playback/session", req);
+  }
+  /** A fresh signed link for an S3-direct session, before (or after) the old one expires. */
+  renewPlaybackSession(sessionId: string): Promise<RenewedPlaybackDto> {
+    return this.request("POST", `/api/v1/playback/session/${encodeURIComponent(sessionId)}/renew`);
+  }
+
+  // Resume on launch
+  /** This device's last app state for the session's profile; else the newest from elsewhere. */
+  getLaunchState(deviceId: string, platform: string): Promise<LaunchStateDto | null> {
+    const q = new URLSearchParams({ device_id: deviceId, platform });
+    return this.request("GET", `/api/v1/me/launch-state?${q}`);
+  }
+  /** `keepalive` lets the save finish while the page unloads. */
+  putLaunchState(req: PutLaunchStateRequest, opts: { keepalive?: boolean } = {}): Promise<void> {
+    return this.request("PUT", "/api/v1/me/launch-state", req, true, { keepalive: opts.keepalive ?? false });
   }
   stopTranscode(sessionId: string): Promise<void> {
     return this.request(

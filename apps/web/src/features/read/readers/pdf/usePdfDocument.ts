@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { cacheFileDecryptionKey, EncryptedS3RangeReader } from "@prism/player";
+import { cacheFileDecryptionKey, EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
-import { pdfjsLib, PrismPdfEncryptedRangeTransport } from "./pdfjs";
+import { pdfjsLib, PrismPdfRangeTransport } from "./pdfjs";
+import { readerFetch } from "../../../../lib/linkRenewal";
 import { saveProgress } from "../../../../lib/progressSync";
 
 /**
@@ -47,14 +48,18 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
             const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/pdf");
             task = pdfjsLib.getDocument({ url: localUrl, rangeChunkSize: 65536, disableAutoFetch: true, disableStream: true });
           } else {
-            rangeReader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption);
-            const transport = new PrismPdfEncryptedRangeTransport(rangeReader);
+            rangeReader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption, readerFetch(sess));
+            const transport = new PrismPdfRangeTransport(encryptedRangeSource(rangeReader));
             const chunk = Math.min(65536, Math.max(256, Math.floor(rangeReader.plaintextLength / 2)));
             task = pdfjsLib.getDocument({ range: transport, rangeChunkSize: chunk, disableAutoFetch: true, disableStream: true });
           }
         } else if (sess.delivery === "s3_direct") {
           setDelivery("Direct S3");
-          task = pdfjsLib.getDocument({ url: sess.stream_url, rangeChunkSize: 65536, disableAutoFetch: true });
+          // Read through a renewing link: a book left open outlives the first one.
+          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess));
+          if (cancelled) return;
+          const chunk = Math.min(65536, Math.max(256, Math.floor(source.length / 2)));
+          task = pdfjsLib.getDocument({ range: new PrismPdfRangeTransport(source), rangeChunkSize: chunk, disableAutoFetch: true, disableStream: true });
         } else {
           setDelivery("Worker Stream");
           const url = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;

@@ -354,7 +354,30 @@ request carries a fresh token. Position goes to `PUT /api/v1/progress/{item}` ev
 every pause, skip, seek and track end, so Continue Listening stays in step. Files that need a
 transcode don't play in the car yet; the car shows the reason.
 
-## 13. Tests
+## 13. Playback links and resume on launch
+
+**Link lifetime.** A file played straight from S3 gets a presigned link that lasts two hours.
+`PRISM_PLAYBACK_LINK_TTL_SECS` changes that (at least 10 s; tests use 20 s). Players renew their
+link before it runs out with `POST /api/v1/playback/session/{id}/renew`, so a long film, a long
+pause or a book left open keeps working. The worker re-checks everything a new session would:
+
+- The session must be one this user opened (404 otherwise), on the same profile (403 for another
+  profile), for a file delivered straight from S3 (400 otherwise).
+- The user must still have access to the library (403), and the profile must still be allowed
+  the title (404 after a Kids limit change).
+- A signed-out session fails sign-in (401). Sessions unused for 12 hours are forgotten (404:
+  start a new one). A renewal counts as use.
+
+**Resume on launch.** The apps keep what they showed and had open for each profile on each device:
+the mode, section and pages, the audio bar's queue and spot, and the video or book in front. It
+is saved in the browser or app and, every 15 s while it changes (and as the app closes), on the
+worker (`PUT /api/v1/me/launch-state`, table `launch_states`, at most 64 KiB, newest wins by the
+device's clock, never later than the worker's). `GET /api/v1/me/launch-state?device_id&platform`
+gives this device's state, else the newest from the same kind of device, else the newest from any,
+so a new install or a cleared browser opens where the profile last was. Each device can turn it off
+in Settings > General > Startup ("Open where I left off").
+
+## 14. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and
@@ -384,3 +407,9 @@ transcode don't play in the car yet; the car shows the reason.
   audit.
 - E2E: `run_web_e2e.py` (import activity) and `run_phase3_web_e2e.py` (collections, movies,
   the user page, your own profile, the dashboard with a live stream).
+- `crates/prism-worker-lib/tests/launch_and_renew_test.rs`: launch states per device and profile
+  (newest wins, a clock ahead is capped, Kids profiles kept apart, bad input refused) and link
+  renewal (worker streams and unknown sessions refused; an encrypted MinIO link renewed and read
+  back; another user, another profile, a title the Kids profile may no longer play, and a signed-out
+  session refused). `run_phase6_web_e2e.py` sections `resume_on_launch` and `link_renewal` do it in
+  the browser.

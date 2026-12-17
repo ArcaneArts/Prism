@@ -26,7 +26,7 @@ One migration per cycle that needs one. Migrations 0001–0012 are never edited.
 | `0013_profile_state.sql` | Per-profile state | `profile_id` (NULL = main profile) and a generated `profile_key` on `playback_progress`, `user_item_ratings` and `user_item_prefs`, primary keys `(profile_key, item_id)`; `playback_progress.client_updated_at` |
 | `0014_provider_season_episodes.sql` | Video identification | `provider_season_episodes` (each provider season's episode list, refreshed weekly) for missing episodes. Multi-episode files (Cycle 3) and extras (`item_kind = 'extra'` with `parent_id`) needed no schema |
 | `0015_listen_metadata.sql` | Audiobook, podcast and lyrics metadata | `provider_lookups` (cached directory answers, such as a podcast's show); `music_track_details.lyrics_source` (`file` or `lrclib`) and `lyrics_checked_at`. Narrator, series and ASIN already had columns |
-| (planned) | Resume on launch | Per-profile, per-device last UI state (mode, tab, page, what was open and where) |
+| `0016_launch_state.sql` | Resume on launch | `launch_states` (`profile_key`, `device_id`, `platform`, the client's `state` JSON, `client_updated_at`): each profile's last app state per device |
 
 Cycles fill in the real migration names as they land.
 
@@ -420,11 +420,57 @@ Cycles fill in the real migration names as they land.
 - Benchmark: unchanged at TMDB 313 correct / 1 incomplete / 19 pending / 31 wrong, keyless 307 / 5 / 19 / 33. Ingest only changed for picked matches. One of three runs had the Heat trailer waiting in Pending in keyless mode (a timing flake in extras adoption; wrong didn't change). The other two matched the baseline exactly.
 
 ### Cycle 7: Resume on launch and link renewal
-**Build:**
-- Issue #1: on launch the app returns to the mode, tab and page it was on, with whatever was playing or open (audio, video, book) loaded and paused 5 s before where it stopped. Kept per profile and device, both locally and on the worker, so a fresh install or a cleared browser restores it too.
-- `POST /api/v1/playback/session/{id}/renew`: clients renew a presigned S3 URL before `expires_at` and keep playing without a restart. A long pause past expiry renews on resume.
+**Delivered:**
+- **Link renewal** (`POST /api/v1/playback/session/{id}/renew`, `routes/playback.rs`):
+  - The worker keeps each opened session in `LivePlayback` (`dashboard.rs`) with its file. Renewing signs a fresh link for the same file with the same decryption parameters. Sessions unused for 12 hours are forgotten.
+  - The worker re-checks what opening a session checks:
+    - The session must belong to the user (else 404, "start a new one"), on the same profile (403), for a file delivered straight from S3 (400).
+    - The user must still have the library (403), and the profile must still be allowed the title (404 once a Kids limit hides it).
+    - A signed-out session fails sign-in (401).
+  - `PRISM_PLAYBACK_LINK_TTL_SECS` sets the links' lifetime: two hours by default, at least 10 s.
+- **Renewing in the players** (`packages/player` `linkRenewal.ts`, web `lib/linkRenewal.ts`):
+  - A link is renewed a tenth of its lifetime before it expires (at least 3 s, at most 5 min ahead). When the timer couldn't run (a long pause, a sleeping laptop or a hidden tab), it is renewed before playback goes on: on play, when the page shows again, or when the old link fails mid-stream.
+  - The video and audio players swap the new link in and keep the position, speed and play state. The desktop's loopback decryptor gets a new local URL, and mpv reloads at its position (paused if it was). A file decrypted into memory up front needs no renewal.
+  - The PDF and comic readers read pages through `renewingFetch`. A due link is renewed before a read, and a read the old link refuses is renewed and tried once more. A plain S3 PDF now loads through the same range transport as an encrypted one.
+- **Resume on launch** (issue #1):
+  - Migration `0016_launch_state.sql`: `launch_states (user_id, profile_id, profile_key, device_id, platform, state, client_updated_at, updated_at)`, keyed by profile and device.
+  - `GET /api/v1/me/launch-state?device_id&platform` returns this device's state, else the newest from the same platform, else the newest from any device, else `null`.
+  - `PUT /api/v1/me/launch-state` follows newest-wins by the device's clock, never later than the worker's. A state must be an object of at most 64 KiB.
+  - The web app (also the desktop and mobile shells) keeps, per profile and device: the mode, section and detail pages; the audio bar's queue (up to 200 entries around the current one, cut down further to fit), spot, speed, shuffle and repeat; and the video (with its spot) or book in front.
+    - It saves locally at most once a second, and to the worker at most every 15 s while it changes. It also saves as the page is hidden or closed, with a `keepalive` request. The video player saves its progress on `pagehide`, so a reload keeps the exact spot.
+  - On launch, once the session's profile is known, the app restores its own copy. With none, it uses the worker's, unless the app was used while that loaded.
+    - Audio and a video that were playing come back paused 5 s earlier, and paused ones where they were, so repeated reloads don't creep back.
+    - A book reopens at its saved page, after any page turn still queued offline is sent.
+    - The older single audio spot (`prism_audio_resume_v1`) is taken over once.
+  - Switching profile saves where the old profile was (on the worker too, under its own session) before the switch, then restores the new profile's state.
+  - Settings > General > Startup has "Open where I left off", on by default and kept per device. Turned off, a launch opens no pages, player, book or audio bar (the mode and section still come back, as before), and the state is still saved for when it's turned back on.
+  - The video header says Paused rather than Playing while it is paused.
+- Decisions:
+  - The worker stores the state as the client gives it. Only the client reads it, and the client checks it on load and drops what it doesn't understand.
+  - A device with its own copy never takes another device's newer one: each device opens where it was. Remote control of other devices stays deferred.
+  - A restored video or song doesn't start by itself.
+  - Readers renew on demand rather than on a timer: they read only when a page is turned.
 
-**Verify:** web E2E: play a video, a track and a book, reload, and each comes back paused 5 s earlier on the same mode, tab and page. Worker test for renew (expired, revoked and kids-blocked sessions refused). Player test with a short-lived URL that renews mid-playback.
+**Verification:**
+- `crates/prism-worker-lib/tests/launch_and_renew_test.rs` (new; external Postgres and Docker MinIO):
+  - Launch states: two devices and platforms, the fallback order, newest wins, a device clock ahead of the worker capped, a Kids profile kept apart, and bad device ids, platforms, non-objects and oversized states refused (400).
+  - Renewal: a worker stream (400) and an unknown session (404) are refused. An encrypted MinIO link is renewed into a new two-hour link that still reads and decrypts to the clip. Another user (404) and another profile (403) are refused. The Kids profile renews its own session until a rating limit hides the title (404). A signed-out session gets 401, while the owner's still renews.
+- `packages/player` `linkRenewal.test.ts`: the margin, when renewal is due, and `renewingFetch` (fresh links read as they are, a due one is renewed first, a refused read is renewed and retried, other URLs pass through).
+- `apps/web` `launchState.test.ts`: the 5 s rewind only for what was playing, pages kept without their summaries, one state per profile, malformed states dropped field by field, and a 2000-entry queue cut down around its current song to fit 60 KB.
+- `tests/e2e/run_phase6_web_e2e.py`:
+  - Section `resume_on_launch`:
+    - A film played 12.2 s in comes back after a reload paused at 7.2 s, on its page in Watch > Movies.
+    - A song played 12.2 s in comes back paused at 6.9 s on its album's page in Listen > Browse (the audio bar's spot is a quarter-second behind the element).
+    - A book turned to chapter two reopens there in Read > Library, with the song still paused in the bar.
+    - A new browser with nothing saved gets the same book, page and song from the worker.
+    - With "Open where I left off" turned off, a reload keeps Read > Library but opens no book or audio bar.
+  - Section `link_renewal`: Docker MinIO behind a plain S3 source, and the worker handing out 20 s links. A film plays from MinIO to 26 s with one renewal, the source swapped and no error, while the first link is refused (403) by then.
+  - Each other browser in the E2E starts from its own launch state, so one section's open player doesn't follow the next one in. The Phase 2–5 web E2E suites turn "Open where I left off" off in their browsers (`without_resume` in `run_phase2_web_e2e.py`).
+  - Screenshots `resume-film-paused`, `resume-album-paused`, `resume-book-reader` and `settings-resume-off`, at desktop and phone, light and dark.
+- Full `cargo test` for `prism-protocol`, `prism-db` and `prism-worker-lib` (with Docker MinIO and an external Postgres): 119 passed. Clippy `-D warnings --tests` is clean on those crates. `pnpm typecheck`, `pnpm test` and the web build pass. The whole phase 6 E2E passes.
+- `run_web_e2e.py` and the Phase 2, 4 and 5 web E2E suites pass with the switch off. Phase 3 passed on its third run. The first run failed its encrypted-S3 party spread check (931 ms against 300 ms; it measured 269 ms and 3 ms on the reruns).
+  The second run failed the audiobook bookmark check: picking the audiobook after the last song had ended restarted that song from 0 while the audiobook's session loaded, so the test read the song's position. This was already on main and is fixed in Cycle 8.
+- No identification change, so the benchmark wasn't rerun.
 
 ### Cycle 8: One scrub bar
 **Build:** a shared scrub component for the audio mini bar, Now Playing, the HTML5 video player and `MpvStage`: drag and touch scrubbing with a time preview (trickplay frames on video), chapter ticks, keyboard seeking and a larger touch target on phones.
@@ -462,7 +508,7 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 4:** S3 video probing, extras, missing episodes.
 - [x] **Cycle 5:** audiobook, podcast and lyrics metadata.
 - [x] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
-- [ ] **Cycle 7:** resume on launch; presigned-link renewal.
+- [x] **Cycle 7:** resume on launch; presigned-link renewal.
 - [ ] **Cycle 8:** one scrub bar for every player.
 - [ ] **Cycle 9:** UI audit fixes and first-run setup.
 - [ ] **Cycle 10:** `run_phase6_acceptance.sh` green, docs and screenshots.

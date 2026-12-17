@@ -198,6 +198,8 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--disable-gpu"])
             page = browser.new_page()
+            # Resume on launch (Phase 6) has its own E2E; this one starts where the app starts.
+            page.add_init_script("try { localStorage.setItem('prism_resume_on_launch', 'off'); } catch {}")
 
             # 1. Load embedded Web UI directly from prism-worker & bootstrap admin
             page.goto(worker_url, wait_until="networkidle")

@@ -4,6 +4,7 @@ pub mod collections;
 pub mod device_auth;
 pub mod fingerprints;
 pub mod jobs;
+pub mod launch;
 pub mod markers;
 pub mod offline;
 pub mod phase2;

@@ -3210,6 +3210,36 @@
           }
         }
       },
+      "LaunchStateDto": {
+        "type": "object",
+        "description": "What the app showed and had open when it last ran on a device, for the session's profile: the\nmode, section and pages, and the audio, video or book that was open. The app restores it on\nits next start. `state` belongs to the client; the worker keeps it as given (at most 64 KiB).",
+        "required": [
+          "device_id",
+          "platform",
+          "state",
+          "client_updated_at",
+          "updated_at"
+        ],
+        "properties": {
+          "client_updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the device saved it."
+          },
+          "device_id": {
+            "type": "string",
+            "description": "The device it was saved on. A device with nothing saved gets another device's state."
+          },
+          "platform": {
+            "type": "string"
+          },
+          "state": {},
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "LibraryAccessLevel": {
         "type": "string",
         "enum": [
@@ -5262,6 +5292,30 @@
           }
         }
       },
+      "PutLaunchStateRequest": {
+        "type": "object",
+        "description": "`PUT /api/v1/me/launch-state`. An older `client_updated_at` than the one kept is ignored, so a\nlate write can't replace a newer state.",
+        "required": [
+          "device_id",
+          "platform",
+          "state",
+          "client_updated_at"
+        ],
+        "properties": {
+          "client_updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string",
+            "description": "`web`, `desktop`, `ios` or `android`."
+          },
+          "state": {}
+        }
+      },
       "ReadHomeResponse": {
         "type": "object",
         "required": [
@@ -5438,6 +5492,38 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "RenewedPlaybackDto": {
+        "type": "object",
+        "description": "`POST /api/v1/playback/session/{id}/renew`: a fresh signed link for an S3-direct session.",
+        "required": [
+          "session_id",
+          "stream_url",
+          "expires_at"
+        ],
+        "properties": {
+          "decryption": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/S3DecryptionParamsDto"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "stream_url": {
+            "type": "string"
           }
         }
       },

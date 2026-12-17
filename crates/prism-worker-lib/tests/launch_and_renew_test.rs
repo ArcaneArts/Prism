@@ -1,0 +1,470 @@
+//! Resume on launch (`/api/v1/me/launch-state`: per profile and device, newest write wins, a new
+//! device gets the newest state) and playback link renewal
+//! (`POST /api/v1/playback/session/{id}/renew`: a fresh S3 link for the user and profile that
+//! opened the session, refused once it's someone else's, gone, revoked or no longer allowed).
+//! The S3 part needs `PRISM_TEST_MINIO_ENDPOINT`.
+
+mod common;
+
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use chrono::{DateTime, Utc};
+use common::Harness;
+use prism_crypto::{decrypt_all, PrismCryptFileKey};
+use prism_protocol::{AuthResponse, PlaybackSessionResponse, RenewedPlaybackDto};
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+
+async fn call(
+    h: &Harness,
+    method: Method,
+    token: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = h
+        .http
+        .request(method, format!("{}{path}", h.base))
+        .bearer_auth(token);
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status();
+    let text = res.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn login(h: &Harness, username: &str, password: &str, device: &str) -> String {
+    let auth: AuthResponse = h
+        .http
+        .post(format!("{}/api/v1/auth/login", h.base))
+        .json(
+            &json!({"username": username, "password": password, "device_id": device,
+                      "device_name": device, "platform": "web"}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    auth.access_token
+}
+
+/// A second sign-in of the admin, on the kids profile `allow_unrated` decides about.
+async fn kids_session(h: &Harness, allow_unrated: bool) -> (String, Value) {
+    let kids: Value = h
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name": "Kids", "avatar": null, "is_kids": true, "max_content_rating": "PG",
+                   "allow_unrated": allow_unrated, "max_bitrate_bps": null, "pin": null}),
+        )
+        .await;
+    let token = login(h, "admin", "admin-password", "tablet").await;
+    let (status, body) = call(
+        h,
+        Method::POST,
+        &token,
+        "/api/v1/me/profiles/select",
+        Some(json!({"profile_id": kids["id"], "pin": null})),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    (token, kids)
+}
+
+fn put_body(device: &str, platform: &str, mode: &str, at: DateTime<Utc>) -> Value {
+    json!({"device_id": device, "platform": platform, "client_updated_at": at,
+           "state": {"v": 1, "mode": mode, "section": "home", "pages": [], "open": null}})
+}
+
+async fn launch(h: &Harness, token: &str, device: &str, platform: &str) -> Value {
+    let (status, body) = call(
+        h,
+        Method::GET,
+        token,
+        &format!("/api/v1/me/launch-state?device_id={device}&platform={platform}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn launch_state_per_profile_and_device() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let main = h.token.clone();
+    let now = Utc::now();
+    let put = |token: String, body: Value| {
+        let h = &h;
+        async move {
+            call(
+                h,
+                Method::PUT,
+                &token,
+                "/api/v1/me/launch-state",
+                Some(body),
+            )
+            .await
+        }
+    };
+
+    assert_eq!(
+        launch(&h, &main, "laptop", "web").await,
+        Value::Null,
+        "nothing saved yet"
+    );
+    let (status, _) = put(main.clone(), put_body("laptop", "web", "listen", now)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let got = launch(&h, &main, "laptop", "web").await;
+    assert_eq!(
+        (got["device_id"].as_str(), got["state"]["mode"].as_str()),
+        (Some("laptop"), Some("listen"))
+    );
+
+    // An older write from the same device is ignored; a newer one replaces it.
+    put(
+        main.clone(),
+        put_body("laptop", "web", "watch", now - chrono::Duration::minutes(5)),
+    )
+    .await;
+    assert_eq!(
+        launch(&h, &main, "laptop", "web").await["state"]["mode"],
+        "listen"
+    );
+    put(
+        main.clone(),
+        put_body("laptop", "web", "read", now + chrono::Duration::seconds(1)),
+    )
+    .await;
+    assert_eq!(
+        launch(&h, &main, "laptop", "web").await["state"]["mode"],
+        "read"
+    );
+
+    // A phone saves later. A fresh browser gets the newest state from its own platform (the
+    // laptop's); a fresh phone gets the phone's; each device keeps its own.
+    put(
+        main.clone(),
+        put_body("phone", "ios", "watch", now + chrono::Duration::seconds(2)),
+    )
+    .await;
+    let fresh_browser = launch(&h, &main, "new-browser", "web").await;
+    assert_eq!(
+        (
+            fresh_browser["device_id"].as_str(),
+            fresh_browser["state"]["mode"].as_str()
+        ),
+        (Some("laptop"), Some("read"))
+    );
+    let fresh_tablet = launch(&h, &main, "new-tablet", "android").await;
+    assert_eq!(
+        fresh_tablet["device_id"], "phone",
+        "no android state: the newest anywhere"
+    );
+    assert_eq!(
+        launch(&h, &main, "laptop", "web").await["state"]["mode"],
+        "read"
+    );
+
+    // A device clock ahead of the worker's counts as now, so it can't lock out the next write.
+    put(
+        main.clone(),
+        put_body("clock", "web", "watch", now + chrono::Duration::days(30)),
+    )
+    .await;
+    put(
+        main.clone(),
+        put_body(
+            "clock",
+            "web",
+            "listen",
+            Utc::now() + chrono::Duration::seconds(5),
+        ),
+    )
+    .await;
+    assert_eq!(
+        launch(&h, &main, "clock", "web").await["state"]["mode"],
+        "listen"
+    );
+
+    // Another profile on the same device has its own.
+    let (kid, _) = kids_session(&h, true).await;
+    assert_eq!(
+        launch(&h, &kid, "laptop", "web").await,
+        Value::Null,
+        "the kids profile never sees the main profile's state"
+    );
+    put(kid.clone(), put_body("laptop", "web", "watch", now)).await;
+    assert_eq!(
+        launch(&h, &kid, "laptop", "web").await["state"]["mode"],
+        "watch"
+    );
+    assert_eq!(
+        launch(&h, &main, "laptop", "web").await["state"]["mode"],
+        "read"
+    );
+
+    // Refused: not an object, too big, no device.
+    let mut bad = put_body("laptop", "web", "watch", Utc::now());
+    bad["state"] = json!([1, 2, 3]);
+    assert_eq!(put(main.clone(), bad).await.0, StatusCode::BAD_REQUEST);
+    let mut big = put_body("laptop", "web", "watch", Utc::now());
+    big["state"]["pages"] = json!(vec!["x".repeat(1000); 70]);
+    let (status, body) = put(main.clone(), big).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        put(main.clone(), put_body("", "web", "watch", Utc::now()))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        launch(&h, &main, "laptop", "web").await["state"]["mode"],
+        "read"
+    );
+    h.worker.shutdown().await;
+}
+
+fn make_clip(path: &Path) {
+    let ok = Command::new("ffmpeg")
+        .args([
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x90:rate=10:duration=1",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=1"])
+        .args([
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(path)
+        .status()
+        .expect("ffmpeg")
+        .success();
+    assert!(ok, "ffmpeg failed to make the test clip");
+}
+
+async fn wait_filed(h: &Harness, title: &str) -> String {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    loop {
+        let items: Vec<Value> = h
+            .get(&format!("/api/v1/libraries/{}/items", h.library.id))
+            .await;
+        if let Some(it) = items
+            .iter()
+            .find(|i| i["title"].as_str().is_some_and(|t| t.contains(title)))
+        {
+            let id = it["id"].as_str().unwrap().to_string();
+            let d: Value = h.get(&format!("/api/v1/items/{id}")).await;
+            if d["files"][0]["id"].is_string() {
+                return id;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{title} was never filed"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+async fn open_session(h: &Harness, token: &str, item: &str) -> (StatusCode, Value) {
+    call(
+        h,
+        Method::POST,
+        token,
+        "/api/v1/playback/session",
+        Some(
+            json!({"item_id": item, "media_file_id": null, "start_position_ms": null,
+                    "audio_stream_index": null, "subtitle_stream_index": null,
+                    "capabilities": {"video_codecs": ["h264"], "audio_codecs": ["aac"],
+                                     "containers": ["mp4"], "supports_s3_direct_decrypt": true,
+                                     "max_bitrate_bps": null}}),
+        ),
+    )
+    .await
+}
+
+async fn renew(h: &Harness, token: &str, session: &str) -> (StatusCode, Value) {
+    call(
+        h,
+        Method::POST,
+        token,
+        &format!("/api/v1/playback/session/{session}/renew"),
+        None,
+    )
+    .await
+}
+
+fn decrypt(url_bytes: &[u8], dec: &prism_protocol::S3DecryptionParamsDto) -> Vec<u8> {
+    let fk = PrismCryptFileKey::from_parts(
+        STANDARD
+            .decode(&dec.file_key_b64)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        STANDARD
+            .decode(&dec.file_salt_b64)
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        dec.chunk_size_bytes,
+    )
+    .unwrap();
+    decrypt_all(&fk, url_bytes).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renewing_playback_links() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let h = Harness::start(media.path(), None).await;
+    h.scan().await;
+    let main = h.token.clone();
+
+    // A worker stream has no link to renew; an unknown session is gone.
+    let local = wait_filed(&h, "Local Clip").await;
+    let (status, sess) = open_session(&h, &main, &local).await;
+    assert_eq!(status, StatusCode::OK, "{sess}");
+    assert_eq!(sess["delivery"], "worker_stream");
+    assert_eq!(
+        renew(&h, &main, sess["session_id"].as_str().unwrap())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, body) = renew(&h, &main, &prism_core::new_id().to_string()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the S3 link renewal");
+        h.worker.shutdown().await;
+        return;
+    };
+    let src = common::encrypted_minio_source(&h, &minio, "prism-renew", "movies").await;
+    let clip_dir = tempfile::tempdir().unwrap();
+    let clip_path = clip_dir.path().join("Orbit Run (2024).mp4");
+    make_clip(&clip_path);
+    let clip = std::fs::read(&clip_path).unwrap();
+    common::upload_encrypted(&h, &src["id"], "Orbit Run (2024).mp4", &clip).await;
+    let item = wait_filed(&h, "Orbit Run").await;
+
+    let (status, body) = open_session(&h, &main, &item).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened: PlaybackSessionResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(opened.delivery, prism_core::DeliveryMode::S3Direct);
+    let session = opened.session_id.to_string();
+
+    // Renewed: a new link, later than the old one, that still reads (and decrypts to) the file.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (status, body) = renew(&h, &main, &session).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let renewed: RenewedPlaybackDto = serde_json::from_value(body).unwrap();
+    assert_eq!(renewed.session_id, opened.session_id);
+    assert_ne!(renewed.stream_url, opened.stream_url);
+    assert!(
+        renewed.expires_at > opened.expires_at.unwrap(),
+        "{:?} vs {:?}",
+        renewed.expires_at,
+        opened.expires_at
+    );
+    let secs = (renewed.expires_at - Utc::now()).num_seconds();
+    assert!(
+        (7100..=7200).contains(&secs),
+        "two hours by default, got {secs}s"
+    );
+    let dec = renewed
+        .decryption
+        .as_ref()
+        .expect("an encrypted file's link carries its key");
+    let bytes = reqwest::get(&renewed.stream_url)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(
+        decrypt(&bytes, dec),
+        clip,
+        "the renewed link reads the same file"
+    );
+
+    // Someone else can't renew it, nor can another profile of the same account.
+    let (status, created) = call(
+        &h,
+        Method::POST,
+        &main,
+        "/api/v1/admin/users",
+        Some(
+            json!({"username": "guest", "display_name": "Guest", "password": "guest-password-1",
+                    "is_admin": false}),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {created}");
+    let guest = login(&h, "guest", "guest-password-1", "guest-laptop").await;
+    assert_eq!(renew(&h, &guest, &session).await.0, StatusCode::NOT_FOUND);
+    let (kid, kids) = kids_session(&h, true).await;
+    let (status, body) = renew(&h, &kid, &session).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The kids profile's own session renews while the title is allowed, and not once the profile
+    // stops allowing unrated titles (the clip has no rating).
+    let (status, body) = open_session(&h, &kid, &item).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let kid_session = body["session_id"].as_str().unwrap().to_string();
+    assert_eq!(renew(&h, &kid, &kid_session).await.0, StatusCode::OK);
+    let (status, body) = call(
+        &h,
+        Method::PUT,
+        &main,
+        &format!("/api/v1/me/profiles/{}", kids["id"].as_str().unwrap()),
+        Some(
+            json!({"name": "Kids", "avatar": null, "is_kids": true, "max_content_rating": "PG",
+                    "allow_unrated": false, "max_bitrate_bps": null, "pin": null}),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, body) = renew(&h, &kid, &kid_session).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a title the profile may no longer play: {body}"
+    );
+
+    // A revoked sign-in renews nothing.
+    let (status, _) = call(&h, Method::POST, &kid, "/api/v1/auth/logout", None).await;
+    assert!(status.is_success());
+    assert_eq!(
+        renew(&h, &kid, &kid_session).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The owner still can.
+    assert_eq!(renew(&h, &main, &session).await.0, StatusCode::OK);
+    h.worker.shutdown().await;
+}

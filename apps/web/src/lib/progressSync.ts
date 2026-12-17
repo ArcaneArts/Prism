@@ -59,10 +59,20 @@ export function progressOwner(): string | null {
   return `${serverUrl}|${user.id}|${profile ?? "main"}`;
 }
 
+type SavedListener = (itemId: string, positionMs: number) => void;
+const savedListeners = new Set<SavedListener>();
+
+/** Hears every position the players save (resume on launch keeps the open video's). */
+export function onProgressSaved(listener: SavedListener): () => void {
+  savedListeners.add(listener);
+  return () => savedListeners.delete(listener);
+}
+
 /** Fire and forget: the players report every few seconds and never wait on it. */
 export function saveProgress(itemId: string, req: UpdateProgressRequest, qc?: QueryClient): void {
   const owner = progressOwner();
   if (!owner) return;
+  for (const listener of savedListeners) listener(itemId, req.position_ms);
   void queue
     .write(owner, itemId, req)
     .then((kept) => {

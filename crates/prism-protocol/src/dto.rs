@@ -813,6 +813,15 @@ pub struct PlaybackSessionResponse {
     pub markers: Vec<crate::phase3::MediaMarkerDto>,
 }
 
+/// `POST /api/v1/playback/session/{id}/renew`: a fresh signed link for an S3-direct session.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RenewedPlaybackDto {
+    pub session_id: Uuid,
+    pub stream_url: String,
+    pub expires_at: DateTime<Utc>,
+    pub decryption: Option<S3DecryptionParamsDto>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SubtitleTrackDto {
     pub id: Uuid,

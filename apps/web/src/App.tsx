@@ -21,6 +21,9 @@ import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigat
 import { prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { applyServerEvent, catchUp, dispatchReconnected, dispatchServerEvent } from "./lib/serverEvents";
 import { rememberProgressProfile, replayProgress } from "./lib/progressSync";
+import { launchOwner, reopenAt, type LaunchState } from "./lib/launchState";
+import { useResumeOnLaunch } from "./lib/resumeOnLaunch";
+import { localDeviceDefaults, localDeviceId } from "./features/offline/offline";
 import { prismClient, useAuthStore } from "./lib/store";
 import { lazyNamed } from "./lib/lazy";
 
@@ -54,6 +57,8 @@ export function App() {
     id: string;
     title: string;
     startPositionMs?: number;
+    /** Reopened on launch: loads paused. */
+    startPaused?: boolean;
     party?: WatchPartyRoomDto | null;
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
@@ -148,6 +153,46 @@ export function App() {
     rememberProgressProfile(activeProfileId);
     void replayProgress(qc);
   }, [hasSession, profileKnown, activeProfileId, qc]);
+  // Resume on launch: mode, section, pages, the audio bar and the video or book in front come back
+  // for this profile on this device (from the worker on a device with nothing saved).
+  const [device] = useState(() => ({ id: localDeviceId(), platform: localDeviceDefaults().platform }));
+  const serverUrl = useAuthStore((s) => s.serverUrl);
+  const restoreView = useCallback((state: LaunchState | null) => {
+    if (!state) {
+      setActivePlayback(null);
+      setActiveBook(null);
+      navGo("watch");
+      return;
+    }
+    navGo(state.mode, state.section);
+    const open = state.open;
+    setActivePlayback(
+      open?.kind === "video"
+        ? { id: open.itemId, title: open.title, startPositionMs: reopenAt(open.positionMs, open.playing), startPaused: true }
+        : null,
+    );
+    setActiveBook(null);
+    if (open?.kind === "book") {
+      // The reader opens at the book's saved spot: send a page turn still queued here first.
+      void replayProgress(qc)
+        .catch(() => null)
+        .then(() => prismClient.getItemDetail(open.itemId))
+        .then((detail) => setActiveBook((current) => current ?? detail.summary))
+        .catch(() => {});
+    }
+  }, [navGo, qc]);
+  useResumeOnLaunch({
+    owner: hasSession && profileKnown && user && !tvMode ? launchOwner(serverUrl, user.id, activeProfileId) : null,
+    device,
+    mode,
+    section,
+    front: activePlayback && !activePlayback.party
+      ? { kind: "video", itemId: activePlayback.id, title: activePlayback.title, startPositionMs: activePlayback.startPositionMs ?? 0 }
+      : activeBook
+        ? { kind: "book", itemId: activeBook.id, title: activeBook.title }
+        : null,
+    restoreView,
+  });
   useEffect(() => {
     if (!hasSession) return;
     const onOnline = () => void replayProgress(qc);
@@ -386,6 +431,7 @@ export function App() {
             itemId={activePlayback.id}
             title={activePlayback.title}
             startPositionMs={activePlayback.startPositionMs}
+            startPaused={activePlayback.startPaused}
             party={activePlayback.party ?? null}
             onPlayNext={(next) => setActivePlayback(next)}
             onClose={() => setActivePlayback(null)}

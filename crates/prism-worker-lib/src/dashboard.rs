@@ -230,11 +230,22 @@ pub struct OpenedPlayback {
     pub auth_session_id: Uuid,
     pub item_id: Uuid,
     pub library_id: Uuid,
+    /// The file the session streams, for renewing its link.
+    pub media_file_id: Uuid,
     pub delivery: &'static str,
     pub transcode_mode: Option<&'static str>,
     pub bitrate_bps: Option<i64>,
     pub via_relay: bool,
     pub opened_at: DateTime<Utc>,
+    /// The last time its link was renewed: a renewed session is still in use.
+    pub renewed_at: Option<DateTime<Utc>>,
+}
+
+impl OpenedPlayback {
+    fn last_used(&self) -> DateTime<Utc> {
+        self.renewed_at
+            .map_or(self.opened_at, |r| r.max(self.opened_at))
+    }
 }
 
 /// The latest heartbeat for a user's title.
@@ -245,7 +256,7 @@ pub struct Heartbeat {
     pub at: DateTime<Utc>,
 }
 
-/// Sessions are forgotten this long after they were opened unless they're still transcoding.
+/// Sessions are forgotten this long after they were opened or last renewed.
 const FORGET_AFTER_HOURS: i64 = 12;
 
 #[derive(Default)]
@@ -262,8 +273,26 @@ impl LivePlayback {
     pub fn opened(&self, p: OpenedPlayback) {
         let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
         let cutoff = Utc::now() - TimeDelta::hours(FORGET_AFTER_HOURS);
-        opened.retain(|_, o| o.opened_at > cutoff);
+        opened.retain(|_, o| o.last_used() > cutoff);
         opened.insert(p.session_id, p);
+    }
+
+    /// A session still known (opened or renewed within the last 12 hours).
+    pub fn live_session(&self, session_id: Uuid) -> Option<OpenedPlayback> {
+        let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        let cutoff = Utc::now() - TimeDelta::hours(FORGET_AFTER_HOURS);
+        opened
+            .get(&session_id)
+            .filter(|o| o.last_used() > cutoff)
+            .cloned()
+    }
+
+    /// Notes that a session's link was renewed, so it isn't forgotten while still playing.
+    pub fn renewed(&self, session_id: Uuid) {
+        let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(o) = opened.get_mut(&session_id) {
+            o.renewed_at = Some(Utc::now());
+        }
     }
 
     pub fn heartbeat(&self, user_id: Uuid, item_id: Uuid, auth_session_id: Uuid, via_relay: bool) {

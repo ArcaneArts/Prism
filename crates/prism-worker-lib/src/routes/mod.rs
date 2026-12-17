@@ -9,6 +9,7 @@ pub mod identification;
 pub mod identify;
 pub mod info_auth;
 pub mod item_edit;
+pub mod launch;
 pub mod markers;
 pub mod movies;
 pub mod music_shelves;

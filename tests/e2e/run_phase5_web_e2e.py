@@ -66,7 +66,7 @@ os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, without_resume  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
 
@@ -1298,7 +1298,7 @@ def main():
         })
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = without_resume(p.chromium.launch(headless=True))
             bctx = browser.new_context(viewport={"width": 1400, "height": 900})
             page = bctx.new_page()
             page.on("console", lambda m: print(f"[admin:{m.type}] {m.text}") if m.type == "error" else None)

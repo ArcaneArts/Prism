@@ -64,6 +64,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/auth/device/qr", get(device_auth::qr_svg))
         .route("/api/v1/me", patch(routes::appearance::update_me))
         .route(
+            "/api/v1/me/launch-state",
+            get(routes::launch::get_launch_state).put(routes::launch::put_launch_state),
+        )
+        .route(
             "/api/v1/images",
             post(routes::appearance::upload_image).layer(axum::extract::DefaultBodyLimit::max(
                 routes::appearance::MAX_IMAGE_BYTES + 1024,
@@ -153,6 +157,10 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/playback/session",
             post(routes::playback::create_playback_session),
+        )
+        .route(
+            "/api/v1/playback/session/{session_id}/renew",
+            post(routes::playback::renew_playback_session),
         )
         .route(
             "/api/v1/transcode/{session_id}/{filename}",

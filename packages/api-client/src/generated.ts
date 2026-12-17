@@ -929,6 +929,24 @@ export interface components {
         JoinWatchPartyRequest: {
             invite_code: string;
         };
+        /**
+         * @description What the app showed and had open when it last ran on a device, for the session's profile: the
+         *     mode, section and pages, and the audio, video or book that was open. The app restores it on
+         *     its next start. `state` belongs to the client; the worker keeps it as given (at most 64 KiB).
+         */
+        LaunchStateDto: {
+            /**
+             * Format: date-time
+             * @description When the device saved it.
+             */
+            client_updated_at: string;
+            /** @description The device it was saved on. A device with nothing saved gets another device's state. */
+            device_id: string;
+            platform: string;
+            state: unknown;
+            /** Format: date-time */
+            updated_at: string;
+        };
         /** @enum {string} */
         LibraryAccessLevel: "read" | "read_write";
         LibraryDto: {
@@ -1533,6 +1551,18 @@ export interface components {
             tmdb_api_key?: string | null;
             tmdb_configured: boolean;
         };
+        /**
+         * @description `PUT /api/v1/me/launch-state`. An older `client_updated_at` than the one kept is ignored, so a
+         *     late write can't replace a newer state.
+         */
+        PutLaunchStateRequest: {
+            /** Format: date-time */
+            client_updated_at: string;
+            device_id: string;
+            /** @description `web`, `desktop`, `ios` or `android`. */
+            platform: string;
+            state: unknown;
+        };
         ReadHomeResponse: {
             all_books: components["schemas"]["MediaItemSummaryDto"][];
             currently_reading: components["schemas"]["MediaItemSummaryDto"][];
@@ -1583,6 +1613,15 @@ export interface components {
             enabled: boolean;
             relay_url?: string | null;
             worker_secret?: string | null;
+        };
+        /** @description `POST /api/v1/playback/session/{id}/renew`: a fresh signed link for an S3-direct session. */
+        RenewedPlaybackDto: {
+            decryption?: null | components["schemas"]["S3DecryptionParamsDto"];
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            session_id: string;
+            stream_url: string;
         };
         /** @description `PUT /api/v1/collections/{id}/order`: these items first, in this order. */
         ReorderCollectionRequest: {

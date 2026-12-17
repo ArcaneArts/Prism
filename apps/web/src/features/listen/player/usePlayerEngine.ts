@@ -16,6 +16,7 @@ import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { saveProgress } from "../../../lib/progressSync";
+import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../../../lib/linkRenewal";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
 
@@ -113,6 +114,9 @@ export function usePlayerEngine() {
   const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
   const airplaySourceRef = useRef(airplay.sourceFor);
   airplaySourceRef.current = airplay.sourceFor;
+  // An S3-direct link, renewed before it expires (and before playing on after a long pause).
+  const [renewable, setRenewable] = useState<RenewableLink | null>(null);
+  useLinkRenewal(renewable, audioEl, (message) => setErrorMsg(`Couldn't renew the stream link: ${message}`));
 
   // Load detail + negotiate playback session whenever currentItem or activeChapterFileId changes
   useEffect(() => {
@@ -169,19 +173,25 @@ export function usePlayerEngine() {
         setSessionFileId(sess.media_file_id);
 
         let resolvedUrl: string;
+        // How a renewed S3 link becomes a playable URL (none when the file was decrypted up front).
+        let renewedUrl: ((stream: string, decryption: typeof sess.decryption) => Promise<string>) | null = null;
         if (sess.delivery === "s3_direct") {
           setDeliveryLabel(sess.decryption ? "Direct Encrypted S3" : "Direct S3");
           if (sess.decryption) {
             if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
             const platform = window.__PRISM_PLATFORM__;
-            if (platform?.resolveEncryptedStreamUrl) {
-              resolvedUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "audio/mpeg");
+            const resolveLocal = platform?.resolveEncryptedStreamUrl;
+            if (resolveLocal) {
+              resolvedUrl = await resolveLocal(sess.stream_url, sess.decryption, "audio/mpeg");
+              const firstDecryption = sess.decryption;
+              renewedUrl = (stream, decryption) => resolveLocal(stream, decryption ?? firstDecryption, "audio/mpeg");
             } else {
               blobUrlToRevoke = await fetchAndDecryptDirectS3ToBlobUrl(sess.stream_url, sess.decryption, "audio/mpeg");
               resolvedUrl = blobUrlToRevoke;
             }
           } else {
             resolvedUrl = sess.stream_url;
+            renewedUrl = async (stream) => stream;
           }
         } else {
           setDeliveryLabel("Worker Stream");
@@ -196,6 +206,25 @@ export function usePlayerEngine() {
         normalizerRef.current.prepareSource(resolvedUrl);
         audio.src = resolvedUrl;
         audio.playbackRate = useAudioStore.getState().playbackRate;
+        const toUrl = renewedUrl;
+        const playing = currentItem;
+        setRenewable(
+          toUrl
+            ? {
+                sessionId: sess.session_id,
+                expiresAt: sess.expires_at ?? null,
+                apply: async (renewed) => {
+                  const next = await airplaySourceRef.current(
+                    playing.id,
+                    sess.media_file_id,
+                    await toUrl(renewed.stream_url, renewed.decryption),
+                  );
+                  normalizerRef.current?.prepareSource(next);
+                  await swapMediaSource(audio, next);
+                },
+              }
+            : null,
+        );
         const startOffsetMs =
           initialChapter && initialChapter.media_file_id
             ? Math.max(0, startMs - initialChapter.start_ms)
@@ -223,6 +252,7 @@ export function usePlayerEngine() {
 
     return () => {
       cancelled = true;
+      setRenewable(null);
       if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
     };
   }, [currentItem?.id, activeChapterFileId, accessToken, workerId]);

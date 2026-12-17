@@ -3,6 +3,7 @@ use utoipa::OpenApi;
 use crate::activity::*;
 use crate::dto::*;
 use crate::events::ServerEvent;
+use crate::launch::*;
 use crate::music::*;
 use crate::phase3::*;
 use crate::phase4::*;
@@ -93,6 +94,9 @@ use crate::watch_party::*;
         CreatePlaybackSessionRequest,
         S3DecryptionParamsDto,
         PlaybackSessionResponse,
+        RenewedPlaybackDto,
+        LaunchStateDto,
+        PutLaunchStateRequest,
         SubtitleTrackDto,
         CreateUploadRequest,
         UploadSessionResponse,

@@ -14,6 +14,7 @@ import { ProfileAvatar, profileKind } from "./ProfileAvatar";
 import { UnlockDialog } from "./UnlockDialog";
 import { isRestricted, type UnlockTarget } from "./shared";
 import { rememberProgressProfile } from "../../lib/progressSync";
+import { holdLaunchState } from "../../lib/resumeOnLaunch";
 
 interface ProfileSwitcherProps {
   user: UserDto;
@@ -56,18 +57,22 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, v
   const doSwitch = async (profile: ProfileDto | null, pin: string | null, password: string | null) => {
     setBusy(true);
     setError(null);
+    // Where this profile was is saved before the switch; clearing the app for the next isn't.
+    const releaseLaunch = holdLaunchState();
     try {
       const res = await prismClient.selectProfile({ profile_id: profile?.id ?? null, pin, password });
       // Progress queued offline from here on belongs to the new profile.
       rememberProgressProfile(res.active_profile_id ?? null);
       qc.setQueryData(queryKeys.profiles(), res);
       setTarget(null);
-      // Nothing cached under the previous profile may leak into the new one.
+      // Nothing cached under the previous profile may leak into the new one. The app clears before
+      // the queries reload, so the next profile's own state (restored as they do) isn't cleared.
       useAudioStore.getState().stop();
+      onSwitched();
       await qc.resetQueries();
       relinkCarAccount();
-      onSwitched();
     } catch (err) {
+      releaseLaunch();
       setError(errorText(err));
     } finally {
       setBusy(false);

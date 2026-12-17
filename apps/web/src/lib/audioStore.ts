@@ -298,83 +298,85 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
 
 // ---- Resume on launch ---------------------------------------------------------------------------
 
-const RESUME_KEY = "prism_audio_resume_v1";
-
-interface ResumeSnapshot {
+/** The audio bar as the app left it: the queue and where the current entry was. */
+export interface AudioSnapshot {
   queue: AudioQueueItem[];
   currentIndex: number;
   positionMs: number;
   shuffle: boolean;
   repeat: RepeatMode;
   playbackRate: number;
+  /** Whether it was playing; a paused spot comes back where it was, a playing one a little earlier. */
+  playing?: boolean;
 }
 
-/** Drops the saved spot: the bar was closed, or a video became the last thing played. */
-export function forgetAudioResume() {
-  try {
-    localStorage.removeItem(RESUME_KEY);
-  } catch {
-    // storage unavailable; nothing was saved either
-  }
-}
+/** The most queue entries a snapshot keeps (around the current one), so it stays small. */
+const SNAPSHOT_QUEUE_MAX = 200;
 
-function saveResume(s: AudioPlayerState) {
-  if (!s.queue[s.currentIndex]) return;
-  const snapshot: ResumeSnapshot = {
-    queue: s.queue,
-    currentIndex: s.currentIndex,
+/** The bar's queue and spot for the launch state, or `null` when nothing is queued. */
+export function audioSnapshot(s: AudioPlayerState = useAudioStore.getState()): AudioSnapshot | null {
+  if (!s.queue[s.currentIndex]) return null;
+  const from = Math.max(0, Math.min(s.currentIndex - SNAPSHOT_QUEUE_MAX / 2, s.queue.length - SNAPSHOT_QUEUE_MAX));
+  return {
+    queue: s.queue.slice(from, from + SNAPSHOT_QUEUE_MAX),
+    currentIndex: s.currentIndex - from,
     positionMs: Math.floor(s.positionMs),
     shuffle: s.shuffle,
     repeat: s.repeat,
     playbackRate: s.playbackRate,
+    playing: s.isPlaying,
   };
-  try {
-    localStorage.setItem(RESUME_KEY, JSON.stringify(snapshot));
-  } catch {
-    // storage full or unavailable: the app just opens without the bar
-  }
 }
 
 /**
- * Opening the app after listening brings the bar back paused where it stopped, so play carries on
- * from there. The spot is saved while audio is current (every few seconds and on each change of
- * track or play state) and forgotten when the bar is closed or a video plays.
+ * Brings the bar back paused `backMs` before where it stopped (music included), so pressing play
+ * picks up just before the spot. `null` empties it (a profile with nothing queued).
  */
-function restoreResume() {
-  let snapshot: ResumeSnapshot | null = null;
-  try {
-    const raw = localStorage.getItem(RESUME_KEY);
-    snapshot = raw ? (JSON.parse(raw) as ResumeSnapshot) : null;
-  } catch {
-    snapshot = null;
-  }
+export function restoreAudio(snapshot: AudioSnapshot | null, backMs = 0) {
   const current = snapshot?.queue?.[snapshot.currentIndex];
-  if (!snapshot || !current) return;
+  if (!snapshot || !current) {
+    if (useAudioStore.getState().queue.length > 0) useAudioStore.getState().stop();
+    return;
+  }
+  const at = Math.max(0, Math.floor(snapshot.positionMs) - backMs);
   useAudioStore.setState({
     queue: snapshot.queue,
-    // The current entry picks up at the saved spot, music included.
-    resumeAtMs: snapshot.positionMs,
+    resumeAtMs: at,
     currentIndex: snapshot.currentIndex,
     isPlaying: false,
-    positionMs: snapshot.positionMs,
+    positionMs: at,
     durationMs: current.durationMs ?? 0,
     shuffle: Boolean(snapshot.shuffle),
     repeat: snapshot.repeat ?? "off",
     playbackRate: clampPlaybackRate(snapshot.playbackRate ?? 1),
+    chapters: [],
+    lyricsLrc: null,
+    lyricsSource: null,
+    activeChapterFileId: null,
+    seekRequestMs: null,
   });
 }
 
-if (typeof window !== "undefined") {
-  restoreResume();
-  let lastSaved = 0;
-  useAudioStore.subscribe((s, prev) => {
-    const changed =
-      s.currentIndex !== prev.currentIndex || s.queue !== prev.queue || s.isPlaying !== prev.isPlaying;
-    const now = Date.now();
-    if (!changed && now - lastSaved < 3000) return;
-    if (!s.queue[s.currentIndex]) return;
-    lastSaved = now;
-    saveResume(s);
-  });
-  window.addEventListener("pagehide", () => saveResume(useAudioStore.getState()));
+/** Before launch states (Phase 6), one audio spot was kept for the whole browser. */
+const LEGACY_RESUME_KEY = "prism_audio_resume_v1";
+
+/** The spot an older version saved, once, for the first launch state; then it's gone. */
+export function takeLegacyAudioSnapshot(): AudioSnapshot | null {
+  try {
+    const raw = localStorage.getItem(LEGACY_RESUME_KEY);
+    localStorage.removeItem(LEGACY_RESUME_KEY);
+    const snapshot = raw ? (JSON.parse(raw) as AudioSnapshot) : null;
+    return snapshot?.queue?.[snapshot.currentIndex] ? snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Drops the older version's saved spot (the bar was closed). */
+export function forgetAudioResume() {
+  try {
+    localStorage.removeItem(LEGACY_RESUME_KEY);
+  } catch {
+    // storage unavailable; nothing was saved either
+  }
 }

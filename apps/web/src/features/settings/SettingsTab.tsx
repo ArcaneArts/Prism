@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { BookOpen, Film, Headphones, Pencil, SunMoon, Tv, Users } from "lucide-react";
+import { BookOpen, Film, Headphones, History, Pencil, SunMoon, Tv, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
-import { Button, EmptyState, List, ListRow, Segmented } from "@prism/ui";
+import { Button, EmptyState, List, ListRow, Segmented, Switch } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
 import { OfflineSection } from "../offline";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
@@ -11,6 +11,7 @@ import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
 import { useProfiles } from "../../lib/queries";
 import { setThemePref, useThemePref, type ThemePref } from "../../lib/theme";
+import { setResumeOnLaunch, useResumeOnLaunchPref } from "../../lib/resumeOnLaunch";
 import {
   isDesktopRuntime,
   setPlayerEnginePref,
@@ -74,6 +75,7 @@ function GeneralSettings({ user }: { user: UserDto }) {
   const profiles = data?.profiles ?? [];
   const activeId = data?.active_profile_id ?? null;
   const theme = useThemePref();
+  const resume = useResumeOnLaunchPref();
 
   return (
     <div className="space-y-8" data-testid="settings-general">
@@ -141,6 +143,26 @@ function GeneralSettings({ user }: { user: UserDto }) {
           detail="System follows this device"
           trailing={<Segmented options={THEMES.map((t) => ({ value: t.id, label: t.label, testid: `settings-theme-${t.id}` }))} value={theme} onChange={setThemePref} />}
           data-testid="settings-theme-row"
+        />
+      </List>
+
+      <List title="Startup">
+        <ListRow
+          leading={
+            <span className="grid size-10 place-items-center rounded-full bg-tint-950 text-tint-300">
+              <History className="size-5" />
+            </span>
+          }
+          title="Open where I left off"
+          detail="Reopen the page, player or book"
+          trailing={
+            <Switch
+              checked={resume}
+              onChange={(e) => setResumeOnLaunch(e.currentTarget.checked)}
+              aria-label="Open where I left off"
+              data-testid="settings-resume-on-launch"
+            />
+          }
         />
       </List>
 
