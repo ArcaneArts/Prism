@@ -1,18 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2, Pause, Play, Volume2, X } from "lucide-react";
-import { findTrickplayCue, type PlayerEngine, type PlayerTrack, type TrickplayCue } from "@prism/player";
-import { Button, Select } from "@prism/ui";
-import { TrickplayThumb } from "./TrickplayPreview";
+import { type PlayerEngine, type PlayerTrack, type TrickplayCue } from "@prism/player";
+import { Button, Scrubber, Select, clockLabel, type ScrubMark } from "@prism/ui";
+import { trickplayPreview } from "./TrickplayPreview";
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
-
-function clock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = String(total % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-}
 
 function trackLabel(t: PlayerTrack): string {
   const parts = [t.title, t.lang?.toUpperCase(), t.codec].filter(Boolean);
@@ -26,9 +18,12 @@ function trackLabel(t: PlayerTrack): string {
 export function MpvStage({
   engine,
   trickplayCues = [],
+  marks = [],
 }: {
   engine: PlayerEngine;
   trickplayCues?: readonly TrickplayCue[];
+  /** Intro and credits, ticked on the bar. */
+  marks?: readonly ScrubMark[];
 }) {
   const [positionMs, setPositionMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
@@ -39,7 +34,6 @@ export function MpvStage({
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
   const [scrubMs, setScrubMs] = useState<number | null>(null);
-  const [hoverSeek, setHoverSeek] = useState<{ pct: number; timeMs: number } | null>(null);
   // mpv keeps playing after a non-fatal error (a sidecar it couldn't read): say what happened.
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -99,11 +93,7 @@ export function MpvStage({
   const audio = tracks.filter((t) => t.trackType === "audio");
   const subs = tracks.filter((t) => t.trackType === "sub");
   const shownMs = scrubMs ?? positionMs;
-  const previewMs = hoverSeek?.timeMs ?? scrubMs;
-  const previewPct =
-    hoverSeek?.pct ?? (scrubMs !== null && durationMs > 0 ? scrubMs / durationMs : null);
-  const previewCue =
-    previewMs !== null && trickplayCues.length > 0 ? findTrickplayCue(trickplayCues, previewMs) : null;
+  const preview = useMemo(() => trickplayPreview(trickplayCues), [trickplayCues]);
 
   return (
     <div className="absolute inset-0 flex flex-col justify-end" data-testid="mpv-stage" data-duration-ms={durationMs} data-position-ms={positionMs}>
@@ -129,36 +119,20 @@ export function MpvStage({
           {paused ? <Play className="size-5" /> : <Pause className="size-5" />}
         </Button>
         <span className="text-xs tabular-nums text-white/80" data-testid="mpv-time">
-          {clock(shownMs)} / {clock(durationMs)}
+          {clockLabel(shownMs)} / {clockLabel(durationMs)}
         </span>
         <div className="relative flex min-w-32 flex-1 items-center">
-          {previewCue && previewMs !== null && previewPct !== null && (
-            <TrickplayThumb cue={previewCue} timeMs={previewMs} pct={previewPct} />
-          )}
-          <input
-            type="range"
-            aria-label="Position"
-            className="w-full accent-white"
-            min={0}
-            max={Math.max(1, durationMs)}
-            step={1000}
-            value={Math.min(shownMs, durationMs)}
-            onPointerMove={(e) => {
-              if (durationMs <= 0) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (rect.width <= 0) return;
-              const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              setHoverSeek({ pct, timeMs: pct * durationMs });
-            }}
-            onPointerLeave={() => setHoverSeek(null)}
-            onChange={(e) => setScrubMs(Number(e.target.value))}
-            onPointerUp={() => {
-              if (scrubMs !== null) void engine.seek(scrubMs);
-              setScrubMs(null);
-            }}
-            onKeyUp={() => {
-              if (scrubMs !== null) void engine.seek(scrubMs);
-              setScrubMs(null);
+          <Scrubber
+            variant="overlay"
+            label="Position"
+            positionMs={positionMs}
+            durationMs={durationMs}
+            marks={marks}
+            renderPreview={preview}
+            onScrub={setScrubMs}
+            onSeek={(ms) => {
+              setPositionMs(ms);
+              void engine.seek(ms);
             }}
             data-testid="mpv-seek"
           />

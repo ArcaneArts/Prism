@@ -359,13 +359,13 @@ def shot(page, name, reveal=None, phone=True):
     page.wait_for_timeout(300)
 
 
-def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=False):
+def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=False, touch=False):
     """A fresh browser context signed in through the auth screen; returns (context, page, token).
 
     Unless it plays a `new_device`, the browser gets a device id with a launch state of its own on
     the worker (Watch home, nothing open), so it doesn't open where another section's left off.
     """
-    bctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
+    bctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900}, has_touch=touch)
     if not new_device and username == "admin":
         device = f"p6-{label}-{uuid.uuid4()}"
         # (about:blank has no local storage.)
@@ -931,6 +931,209 @@ def section_resume_on_launch(ctx):
     fresh_ctx.close()
 
 
+def scrub_box(page, testid):
+    """The scrub bar's box: the left edge, width and middle line."""
+    page.get_by_test_id(testid).wait_for(timeout=10_000)
+    box = page.get_by_test_id(testid).bounding_box()
+    assert box and box["width"] > 100, f"{testid}: {box}"
+    return box["x"], box["width"], box["y"] + box["height"] / 2
+
+
+def scrub_state(page, testid):
+    """Whether the bar is mid-drag, where its playhead is (ms) and the preview's time, if one shows."""
+    return page.evaluate(
+        """(id) => { const bar = document.querySelector(`[data-testid="${id}"]`);
+                     const pre = document.querySelector(`[data-testid="${id}-preview"]`);
+                     return { dragging: bar.dataset.dragging === 'true', at: Number(bar.dataset.positionMs),
+                              preview: pre ? Number(pre.dataset.timeMs) : null }; }""",
+        testid,
+    )
+
+
+def mouse_drag(page, testid, start, end, during=None):
+    """Drags the bar from one fraction of its width to another with the mouse; `during` runs before
+    letting go and its result is returned."""
+    x, width, y = scrub_box(page, testid)
+    page.mouse.move(x + width * start, y)
+    page.mouse.down()
+    page.mouse.move(x + width * end, y, steps=8)
+    page.wait_for_timeout(150)
+    seen = during() if during else None
+    page.mouse.up()
+    return seen
+
+
+def touch_drag(page, cdp, testid, start, end, during=None):
+    """The same with a finger (Chrome's touch input, so the bar sees touch pointer events)."""
+    x, width, y = scrub_box(page, testid)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x + width * start, "y": y}]})
+    for i in range(1, 9):
+        cdp.send("Input.dispatchTouchEvent",
+                 {"type": "touchMove", "touchPoints": [{"x": x + width * (start + (end - start) * i / 8), "y": y}]})
+        page.wait_for_timeout(25)
+    page.wait_for_timeout(150)
+    seen = during() if during else None
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    return seen
+
+
+def touch_tap(cdp, page, testid, at):
+    x, width, y = scrub_box(page, testid)
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x + width * at, "y": y}]})
+    cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+
+def audio_at(page, seconds, what, within=1.5):
+    """Waits for the audio to be near `seconds` (it plays on, so a little past counts)."""
+    return wait_until(
+        lambda: (lambda m: m if m and seconds - 0.5 <= m["t"] <= seconds + within else None)(
+            media_state(page, "prism-audio-element")),
+        10, what)["t"]
+
+
+def section_scrubbing(ctx):
+    """Issue #1: drag, tap and keyboard scrubbing on the audio bar and Now Playing, by mouse and by
+    finger at phone width; the video bar previews trickplay frames while dragging, ticks the intro."""
+    api = ctx["api"]
+    song = wait_until(lambda: listen_item(api, "track", LONG_ALBUM["title"]), 60, "the song")
+    duration = song.get("duration_ms") or 40_000
+    bctx, page, _ = sign_in(ctx, "scrub")
+
+    def play_song(pg):
+        go(pg, "listen", "music")
+        pg.get_by_test_id("browse-tile-albums").click()
+        pg.get_by_test_id(f"audio-card-{LONG_ALBUM['album']}").click(position={"x": 12, "y": 12})
+        pg.get_by_test_id("album-page").wait_for(timeout=10_000)
+        pg.get_by_test_id("detail-play-btn").click()
+        play_until(pg, "prism-audio-element", 1)
+
+    # The audio bar's edge: the playhead and a time bubble follow the mouse; it seeks on release.
+    play_song(page)
+    before = media_state(page, "prism-audio-element")["t"]
+    mid = mouse_drag(page, "mini-player-scrub", 0.1, 0.4, lambda: {
+        **scrub_state(page, "mini-player-scrub"),
+        "t": media_state(page, "prism-audio-element")["t"],
+        "clock": page.get_by_test_id("mini-player-time").inner_text(),
+    })
+    want = 0.4 * duration
+    assert mid["dragging"] and abs(mid["at"] - want) < 1500 and abs(mid["preview"] - want) < 1500, mid
+    assert mid["t"] < before + 3, f"the bar sought before letting go: {before:.1f}s -> {mid}"
+    assert mid["clock"].startswith(f"0:{int(want / 1000):02d}"), mid
+    at = audio_at(page, want / 1000, "the drag on the audio bar to seek")
+    assert not scrub_state(page, "mini-player-scrub")["dragging"]
+    print(f"  dragging the audio bar showed {mid['clock']} under the mouse without seeking, then sought to {at:.1f}s")
+
+    # Keys: arrows move 5 s.
+    page.get_by_test_id("mini-player-scrub").focus()
+    start = media_state(page, "prism-audio-element")["t"]
+    page.keyboard.press("ArrowLeft")
+    back = audio_at(page, start - 5, "ArrowLeft to go back 5 s")
+    print(f"  ArrowLeft on the bar went from {start:.1f}s back to {back:.1f}s")
+
+    # Now Playing: the same bar with a knob and elapsed / remaining under it.
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-scrub").wait_for(timeout=10_000)
+    shown = {}
+
+    def mid_sheet():
+        shown.update(scrub_state(page, "now-playing-scrub"), clock=page.get_by_test_id("now-playing-time").inner_text())
+        if os.environ.get("PRISM_P6_SHOTS"):
+            for scheme in ("light", "dark"):
+                page.emulate_media(color_scheme=scheme)
+                page.wait_for_timeout(250)
+                page.screenshot(path=str(Path(os.environ["PRISM_P6_SHOTS"]) / f"p6-desktop-scrub-dragging-{scheme}.png"))
+            page.emulate_media(color_scheme="light")
+        return shown
+
+    mouse_drag(page, "now-playing-scrub", 0.6, 0.25, mid_sheet)
+    want = 0.25 * duration
+    assert shown["dragging"] and abs(shown["at"] - want) < 1500, shown
+    assert shown["clock"].startswith(f"0:{int(want / 1000):02d}"), shown
+    at = audio_at(page, want / 1000, "the drag in Now Playing to seek")
+    print(f"  dragging in Now Playing showed {shown['clock'].split()[0]} elapsed, then sought to {at:.1f}s")
+    shot(page, "scrub-now-playing", phone=False)
+    bctx.close()
+
+    # A phone: a finger drags the bar (the page doesn't scroll), and a tap jumps.
+    tctx, phone, _ = sign_in(ctx, "scrub-touch", touch=True)
+    play_song(phone)
+    phone.set_viewport_size({"width": 390, "height": 844})
+    phone.wait_for_timeout(400)
+    cdp = tctx.new_cdp_session(phone)
+    scroll = phone.evaluate("() => window.scrollY")
+    mid = touch_drag(phone, cdp, "mini-player-scrub", 0.15, 0.7, lambda: {
+        **scrub_state(phone, "mini-player-scrub"), "t": media_state(phone, "prism-audio-element")["t"]})
+    want = 0.7 * duration
+    assert mid["dragging"] and abs(mid["at"] - want) < 2000 and mid["preview"] is not None, mid
+    assert mid["t"] < want / 1000 - 5, f"the bar sought before the finger lifted: {mid}"
+    at = audio_at(phone, want / 1000, "the finger drag on the audio bar to seek", within=2.5)
+    assert phone.evaluate("() => window.scrollY") == scroll, "the page scrolled under the finger"
+    touch_tap(cdp, phone, "mini-player-scrub", 0.2)
+    tapped = audio_at(phone, 0.2 * duration / 1000, "a tap on the audio bar to seek", within=2.5)
+    print(f"  at phone width a finger drag sought to {at:.1f}s (no seek until lifted, no scroll); a tap to {tapped:.1f}s")
+
+    phone.get_by_test_id("mini-player-expand").click()
+    phone.get_by_test_id("now-playing-scrub").wait_for(timeout=10_000)
+    shown.clear()
+
+    def mid_phone():
+        shown.update(scrub_state(phone, "now-playing-scrub"))
+        if os.environ.get("PRISM_P6_SHOTS"):
+            for scheme in ("light", "dark"):
+                phone.emulate_media(color_scheme=scheme)
+                phone.wait_for_timeout(250)
+                phone.screenshot(path=str(Path(os.environ["PRISM_P6_SHOTS"]) / f"p6-phone-scrub-dragging-{scheme}.png"))
+            phone.emulate_media(color_scheme="light")
+        return shown
+
+    touch_drag(phone, cdp, "now-playing-scrub", 0.2, 0.55, mid_phone)
+    want = 0.55 * duration
+    assert shown["dragging"] and abs(shown["at"] - want) < 2000, shown
+    at = audio_at(phone, want / 1000, "the finger drag in Now Playing to seek", within=2.5)
+    hit = phone.get_by_test_id("now-playing-scrub").bounding_box()["height"]
+    assert hit >= 30, f"the phone touch target is {hit}px tall"
+    print(f"  a finger drag in Now Playing sought to {at:.1f}s; the bar's touch target is {hit:.0f}px tall")
+    tctx.close()
+
+    # Video: dragging shows the trickplay frame under the pointer, the intro is ticked, and the
+    # film seeks on release.
+    film = wait_until(lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == FILM), None),
+                      60, "the film")
+    wait_until(lambda: api("GET", f"/api/v1/items/{film['id']}").get("trickplay_vtt_artifact_id"), 120, "the film's trickplay")
+    api("PUT", f"/api/v1/items/{film['id']}/markers/intro", {"marker_type": "intro", "start_ms": 3000, "end_ms": 8000})
+    vctx, video, _ = sign_in(ctx, "scrub-video")
+    go(video, "watch", "movies")
+    video.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    video.get_by_test_id("movie-page").wait_for(timeout=10_000)
+    video.get_by_test_id("detail-play-btn").click()
+    video.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    play_until(video, "prism-video-element", 1)
+    video.get_by_test_id("trickplay-scrub").locator('[data-testid="scrub-mark"]').wait_for(timeout=10_000)
+    shown.clear()
+
+    def mid_video():
+        shown.update(scrub_state(video, "trickplay-scrub"),
+                     frame=video.get_by_test_id("trickplay-preview").count(),
+                     t=media_state(video, "prism-video-element")["t"])
+        if os.environ.get("PRISM_P6_SHOTS"):
+            for scheme in ("light", "dark"):
+                video.emulate_media(color_scheme=scheme)
+                video.wait_for_timeout(250)
+                video.screenshot(path=str(Path(os.environ["PRISM_P6_SHOTS"]) / f"p6-desktop-scrub-video-{scheme}.png"))
+            video.emulate_media(color_scheme="light")
+        return shown
+
+    mouse_drag(video, "trickplay-scrub", 0.1, 0.7, mid_video)
+    film_ms = video.evaluate("() => document.querySelector('[data-testid=\"prism-video-element\"]').duration * 1000")
+    assert shown["dragging"] and shown["frame"] == 1 and abs(shown["preview"] - 0.7 * film_ms) < 1500, shown
+    assert shown["t"] < 0.7 * film_ms / 1000 - 5, f"the film sought before letting go: {shown}"
+    landed = wait_until(
+        lambda: (lambda m: m if m and abs(m["t"] - 0.7 * film_ms / 1000) < 2 else None)(media_state(video, "prism-video-element")),
+        10, "the film to seek on release")["t"]
+    print(f"  the film's bar showed a trickplay frame mid-drag, ticks the intro, and sought to {landed:.1f}s on release")
+    vctx.close()
+
+
 def sigv4(host, method, path, body=b"", access_key="prismminio", secret_key="prismminiosecret"):
     """One signed S3 request to MinIO; returns the status (raises on an error status)."""
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -1028,6 +1231,7 @@ SECTIONS = [
     ("review_tools", section_review_tools),
     ("resume_on_launch", section_resume_on_launch),
     ("link_renewal", section_link_renewal),
+    ("scrubbing", section_scrubbing),
 ]
 
 

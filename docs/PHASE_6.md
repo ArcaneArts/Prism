@@ -473,9 +473,36 @@ Cycles fill in the real migration names as they land.
 - No identification change, so the benchmark wasn't rerun.
 
 ### Cycle 8: One scrub bar
-**Build:** a shared scrub component for the audio mini bar, Now Playing, the HTML5 video player and `MpvStage`: drag and touch scrubbing with a time preview (trickplay frames on video), chapter ticks, keyboard seeking and a larger touch target on phones.
+**Delivered:**
+- **`Scrubber`** (`packages/ui` `components/scrubber.tsx`; its arithmetic in `lib/scrub.ts`): one scrub bar for every player.
+  - Drag with a mouse, finger or pen: the playhead follows, and a bubble shows the time under it (the trickplay frame on video). It seeks once, on release. A tap jumps. A drag the browser cancels doesn't seek.
+  - A hovering mouse previews without seeking. Touch has no hover.
+  - Keys: arrows move 5 s (30 s with Shift), Page Up and Down a tenth of the length, Home and End to either end. It is a `role="slider"` read out as "0:16 of 0:40".
+  - Ticks: chapter starts on audio; intro, recap, credits and preview starts on video.
+  - The hit area is taller than the line, more so on phones (24 px on the audio bar's edge, 32 px in Now Playing and on video). `touch-action: none` keeps the page from scrolling under a dragging finger.
+  - Three looks: `line` (the audio bar's glowing edge), `sheet` (Now Playing, with a knob) and `overlay` (light on dark video).
+- Where it's used:
+  - The audio bar's top edge, replacing the click-only seek button (issue #1, "I can't scrub on audio tracks"). While dragging, the bar's clock shows where the playhead will land.
+  - Now Playing, under the title, with elapsed and remaining time under it at every width. Phones had no seek bar there before.
+  - The HTML5 video player's trickplay bar (`TrickplayScrubBar`), which now drags too, showing the frame under the pointer.
+  - `MpvStage`, replacing its range input. The clock follows the drag, with trickplay frames when the video has them.
+- Fix: picking a new audio entry after the last one had ended restarted the ended one from 0 until the new entry's session loaded (seconds on a slow worker). The player now keeps the old source paused until the new one's is in (`usePlayerEngine.ts`). This was the Phase 3 audiobook bookmark failure in Cycle 7.
 
-**Verify:** Vitest for the component's pointer and keyboard math; web E2E: drag-scrub audio in the mini bar and Now Playing, touch-scrub at phone width, video still shows trickplay frames; screenshots.
+**Verification:**
+- `packages/ui` `scrubber.test.tsx` (10 tests):
+  - The math: pointer to time clamped to the ends, key steps (Shift, page size, Home, End), ticks once each inside the bar, time labels.
+  - The component: a finger drag follows, previews and seeks once on release; a tap jumps; drags past the ends stop there; a cancelled drag doesn't seek; only a mouse hover previews; the keyboard seeks and the slider's ARIA values are right; ticks render; the bar is inert until the length is known.
+- `tests/e2e/run_phase6_web_e2e.py` section `scrubbing`:
+  - Mouse drag on the audio bar from 10 % to 40 % of a 40 s song: mid-drag the bar is dragging, its bubble and the bar's clock read 0:16, and the song hasn't moved. On release it seeks to 16.0 s. ArrowLeft then goes back to 11.0 s.
+  - Now Playing: a drag to 25 % shows 0:10 elapsed and seeks to 10.1 s on release.
+  - Phone width with touch input (Chrome's touch events):
+    - A finger drag on the audio bar to 70 % doesn't seek until lifted, then lands at 28.0 s. The page doesn't scroll.
+    - A tap at 20 % jumps to 8.0 s.
+    - A finger drag in Now Playing lands at 22.0 s. Its touch target is 32 px tall.
+  - Video: the film's bar ticks the intro marker. Mid-drag it shows the trickplay frame for 0:21 while the film plays on at 0:13, and on release the film seeks to 21.0 s.
+  - Screenshots, light and dark: `scrub-dragging` (desktop and phone, mid-drag), `scrub-now-playing` and `scrub-video`.
+- The whole phase 6 E2E passes, as do `run_web_e2e.py` and the Phase 2–5 web E2E suites. Phase 5's trickplay check (frames on hover at 15 % and 80 %, click to seek) passes on the new bar. Phase 3's audiobook bookmark now lands at 2.4 s, the audiobook's own spot.
+- `pnpm typecheck`, `pnpm test` (`packages/ui` 51 tests) and the web build pass. No Rust or identification change, so no cargo run or benchmark.
 
 ### Cycle 9: UI audit fixes and first-run setup
 **Build:**
@@ -509,6 +536,6 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 5:** audiobook, podcast and lyrics metadata.
 - [x] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
 - [x] **Cycle 7:** resume on launch; presigned-link renewal.
-- [ ] **Cycle 8:** one scrub bar for every player.
+- [x] **Cycle 8:** one scrub bar for every player.
 - [ ] **Cycle 9:** UI audit fixes and first-run setup.
 - [ ] **Cycle 10:** `run_phase6_acceptance.sh` green, docs and screenshots.

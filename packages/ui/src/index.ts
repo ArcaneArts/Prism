@@ -19,3 +19,5 @@ export { accentFromHex, useArtworkAccent } from "./lib/useArtworkAccent";
 export * from "./components/toaster";
 export * from "./components/page-actions";
 export * from "./components/page-scrollbar";
+export * from "./components/scrubber";
+export * from "./lib/scrub";

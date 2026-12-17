@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { BookHeadphones, Disc3, Mic, ShieldCheck } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
-import { ArtPlaceholder, Badge } from "@prism/ui";
+import { ArtPlaceholder, Badge, Scrubber } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { CastActiveBar, CastButtons, useCasting } from "../../cast";
 import { AudioBookmarks } from "./AudioBookmarks";
@@ -32,7 +33,9 @@ export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; co
     },
     airplay: engine.airplay,
   });
+  const [scrubMs, setScrubMs] = useState<number | null>(null);
   if (!item) return null;
+  const shownMs = scrubMs ?? positionMs;
 
   const hasSideDetails =
     BOOKMARKABLE.has(item.itemKind) || chapters.length > 0 || Boolean(lyricsLrc && lyricsLrc.trim());
@@ -80,9 +83,21 @@ export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; co
                     {deliveryLabel}
                   </Badge>
                 )}
-                <span className="text-xs tabular-nums text-muted-foreground md:hidden">
-                  {formatDurationMs(positionMs)} / {formatDurationMs(durationMs)}
-                </span>
+              </div>
+            </div>
+            <div>
+              <Scrubber
+                variant="sheet"
+                positionMs={positionMs}
+                durationMs={durationMs}
+                marks={chapters.map((c) => ({ atMs: c.start_ms, label: c.title }))}
+                onSeek={requestSeekMs}
+                onScrub={setScrubMs}
+                data-testid="now-playing-scrub"
+              />
+              <div className="flex justify-between text-xs tabular-nums text-muted-foreground" data-testid="now-playing-time">
+                <span>{formatDurationMs(shownMs)}</span>
+                <span>-{formatDurationMs(Math.max(0, durationMs - shownMs))}</span>
               </div>
             </div>
             <Transport variant="sheet" />

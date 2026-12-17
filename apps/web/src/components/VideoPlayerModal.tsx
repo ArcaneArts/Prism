@@ -11,7 +11,7 @@ import {
   startMpvEngine,
   type PlayerEngine,
 } from "@prism/player";
-import { Badge, Button, Select, Sheet } from "@prism/ui";
+import { Badge, Button, Select, Sheet, type ScrubMark } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemChildren, useItemDetail } from "../lib/queries";
@@ -390,6 +390,15 @@ export function VideoPlayerModal({
 
   // Show the Up Next countdown when an episode ends or reaches its credits marker.
   const creditsStartMs = session?.markers?.find((m) => m.marker_type === "credits")?.start_ms ?? null;
+  // Intro, recap, credits and preview starts, ticked on the scrub bar.
+  const scrubMarks = useMemo<ScrubMark[]>(
+    () =>
+      (session?.markers ?? []).map((m) => ({
+        atMs: m.start_ms,
+        label: m.marker_type.charAt(0).toUpperCase() + m.marker_type.slice(1),
+      })),
+    [session?.markers],
+  );
   useEffect(() => {
     if (!nextEpisode || !onPlayNext || partyRoom || casting.castState.active) return;
     if (mpvEngine) {
@@ -535,7 +544,7 @@ export function VideoPlayerModal({
             {error}
           </div>
         ) : mpvEngine ? (
-          <MpvStage engine={mpvEngine} trickplayCues={trickplayCues} />
+          <MpvStage engine={mpvEngine} trickplayCues={trickplayCues} marks={scrubMarks} />
         ) : (
           <video
             ref={setVideoNode}
@@ -565,7 +574,7 @@ export function VideoPlayerModal({
         )}
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
         {!error && !casting.castState.active && !mpvEngine && !partyRoom && (
-          <TrickplayScrubBar video={videoEl} cues={trickplayCues} />
+          <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks} />
         )}
         {!error && !casting.castState.active && !mpvEngine && (
           <SkipMarkerOverlay

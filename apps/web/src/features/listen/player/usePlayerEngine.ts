@@ -104,6 +104,8 @@ export function usePlayerEngine() {
   const skipperRef = useRef<SilenceSkipper>(new SilenceSkipper());
   // The file the current session plays (an audiobook part even before one was picked).
   const sessionFileIdRef = useRef<string | null>(null);
+  // The entry whose source the element holds; until the next one's is in, the element stays paused.
+  const loadedItemRef = useRef<string | null>(null);
   const [sessionFileId, setSessionFileId] = useState<string | null>(null);
   const prefsQuery = usePlaybackPreferences(Boolean(accessToken));
   const normalizationMode = (prefsQuery.data?.normalization ?? "track") as NormalizationMode;
@@ -120,7 +122,14 @@ export function usePlayerEngine() {
 
   // Load detail + negotiate playback session whenever currentItem or activeChapterFileId changes
   useEffect(() => {
+    if (!currentItem) loadedItemRef.current = null;
     if (!currentItem || !accessToken) return;
+    if (loadedItemRef.current !== currentItem.id) {
+      // A new entry: the last one's source (maybe ended, which play() would restart) stays quiet
+      // while this one's session is set up.
+      audioRef.current?.pause();
+      loadedItemRef.current = null;
+    }
     let cancelled = false;
     let blobUrlToRevoke: string | null = null;
 
@@ -205,6 +214,7 @@ export function usePlayerEngine() {
         normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
         normalizerRef.current.prepareSource(resolvedUrl);
         audio.src = resolvedUrl;
+        loadedItemRef.current = currentItem.id;
         audio.playbackRate = useAudioStore.getState().playbackRate;
         const toUrl = renewedUrl;
         const playing = currentItem;
@@ -270,7 +280,9 @@ export function usePlayerEngine() {
     const audio = audioRef.current;
     if (!audio || !currentItem) return;
     if (isPlaying) {
+      // Resumed here, in the tap that started it; the load plays the element once its source is in.
       normalizerRef.current?.resume();
+      if (loadedItemRef.current !== currentItem.id) return;
       audio.play().catch(() => {});
     } else {
       audio.pause();
