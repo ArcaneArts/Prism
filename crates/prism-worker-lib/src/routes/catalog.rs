@@ -815,6 +815,7 @@ pub async fn get_item_detail(
             sample_rate: t.sample_rate,
             bit_depth: t.bit_depth,
             channels: t.channels,
+            lyrics_source: t.lyrics_source,
         });
 
     let audiobook_meta = phase2_repo::get_audiobook_details(state.db.pool(), item_id)

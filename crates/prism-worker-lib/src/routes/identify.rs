@@ -27,10 +27,19 @@ pub(crate) fn build_musicbrainz_client(state: &WorkerState) -> MusicBrainzClient
 }
 
 pub(crate) fn build_openlibrary_client(state: &WorkerState) -> OpenLibraryClient {
-    OpenLibraryClient::new(
-        state.config.openlibrary_api_base_url.clone(),
-        state.config.audnexus_api_base_url.clone(),
-    )
+    OpenLibraryClient::new(state.config.openlibrary_api_base_url.clone())
+}
+
+pub(crate) fn build_audible_client(state: &WorkerState) -> prism_media::AudibleClient {
+    prism_media::AudibleClient::new(state.config.audible_api_base_url.clone())
+}
+
+pub(crate) fn build_audnexus_client(state: &WorkerState) -> prism_media::AudnexusClient {
+    prism_media::AudnexusClient::new(state.config.audnexus_api_base_url.clone())
+}
+
+pub(crate) fn build_lrclib_client(state: &WorkerState) -> prism_media::LrclibClient {
+    prism_media::LrclibClient::new(state.config.lrclib_api_base_url.clone())
 }
 
 pub(crate) fn build_deezer_client(state: &WorkerState) -> prism_media::deezer::DeezerClient {

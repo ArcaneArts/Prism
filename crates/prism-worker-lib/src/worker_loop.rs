@@ -321,6 +321,17 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
             }
             Ok(())
         }
+        "fetch_lyrics" => {
+            if let Some(item_id) = job
+                .payload
+                .get("item_id")
+                .and_then(|v| v.as_str())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                crate::online_match::lyrics::run_job(state, item_id).await?;
+            }
+            Ok(())
+        }
         "group_collections" => crate::series::run_job(state).await,
         "analyze_loudness" => {
             if let Some(so_id) = job

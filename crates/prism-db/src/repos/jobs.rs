@@ -45,7 +45,7 @@ pub async fn claim_next_job(pool: &PgPool) -> Result<Option<JobRow>> {
 
 /// Job types that only talk to online metadata services. They are paced to one request per
 /// second per service, so they wait on their own lane instead of holding up the main queue.
-pub const ONLINE_JOB_TYPES: [JobType; 1] = [JobType::EnrichMetadata];
+pub const ONLINE_JOB_TYPES: [JobType; 2] = [JobType::EnrichMetadata, JobType::FetchLyrics];
 
 /// The queues the worker drains side by side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,9 @@ pub async fn claim_next_job_in_lane(pool: &PgPool, lane: JobLane) -> Result<Opti
             WHERE state = 'queued' AND run_after <= NOW()
               AND COALESCE((payload->>'cloud_lane')::boolean, FALSE) = $1
               AND (job_type = ANY($3)) = $2
-            ORDER BY created_at ASC
+            -- Lyrics wait behind every other lookup: a library's worth of them never holds up
+            -- the matching of new files.
+            ORDER BY (job_type = 'fetch_lyrics') ASC, created_at ASC
             FOR UPDATE SKIP LOCKED
             LIMIT 1
         )

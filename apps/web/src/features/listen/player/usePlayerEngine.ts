@@ -140,7 +140,7 @@ export function usePlayerEngine() {
         }
         const chs = detail.chapters ?? [];
         const lrc = detail.track_meta?.lyrics_lrc ?? null;
-        setItemMetadata(chs, lrc);
+        setItemMetadata(chs, lrc, detail.track_meta?.lyrics_source ?? null);
 
         // Where this entry starts: the spot saved before a relaunch, else its own start.
         const resumeAt = useAudioStore.getState().resumeAtMs;

@@ -274,6 +274,8 @@ async fn multi_episode_anime_and_daily_show_files_are_filed_per_episode() {
             coverart_api_base_url: nowhere.clone(),
             openlibrary_api_base_url: nowhere.clone(),
             audnexus_api_base_url: nowhere.clone(),
+            audible_api_base_url: nowhere.clone(),
+            lrclib_api_base_url: nowhere.clone(),
             deezer_api_base_url: nowhere.clone(),
             itunes_api_base_url: nowhere,
             ..Default::default()

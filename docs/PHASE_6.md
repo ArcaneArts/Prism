@@ -25,7 +25,7 @@ One migration per cycle that needs one. Migrations 0001–0012 are never edited.
 |---|---|---|
 | `0013_profile_state.sql` | Per-profile state | `profile_id` (NULL = main profile) and a generated `profile_key` on `playback_progress`, `user_item_ratings` and `user_item_prefs`, primary keys `(profile_key, item_id)`; `playback_progress.client_updated_at` |
 | `0014_provider_season_episodes.sql` | Video identification | `provider_season_episodes` (each provider season's episode list, refreshed weekly) for missing episodes. Multi-episode files (Cycle 3) and extras (`item_kind = 'extra'` with `parent_id`) needed no schema |
-| (planned) | Book and audio metadata | Narrator, series and ASIN on audiobooks; provider IDs for podcasts; fetched lyrics |
+| `0015_listen_metadata.sql` | Audiobook, podcast and lyrics metadata | `provider_lookups` (cached directory answers, such as a podcast's show); `music_track_details.lyrics_source` (`file` or `lrclib`) and `lyrics_checked_at`. Narrator, series and ASIN already had columns |
 | (planned) | Resume on launch | Per-profile, per-device last UI state (mode, tab, page, what was open and where) |
 
 Cycles fill in the real migration names as they land.
@@ -302,12 +302,69 @@ Cycles fill in the real migration names as they land.
   Every video file in the benchmark is now right, except the 4 keyless films with no year (incomplete) and the 2 keyless nickname folders from Cycle 3. Samples count as `ignore` and stay in Pending.
 
 ### Cycle 5: Audiobook, podcast and lyrics metadata
-**Build:**
-- Audiobooks: Audnexus lookup (narrator, series and position, chapters, cover) with Open Library as the fallback, under the existing confidence rules.
-- Podcasts: iTunes podcast search for the show's name and artwork.
-- Lyrics: synced lyrics from LRCLIB (no key) for tracks without `.lrc` or embedded lyrics, used by the existing `LyricsPanel`.
+**Delivered:**
+- **Audiobook names** (`prism_media::parse_audiobook_path`). The path is read the way Audiobookshelf reads it:
+  - Folders `Author/Title/` and `Author/Series/Title/`. Generic folders (`Audiobooks`, `Unabridged`, `CD 1`) are skipped.
+  - In a name: `Author - Title`, `Title by Author`, `Series N - Title`, `Book N - Title` (the series is the folder above), `YYYY - Title`, `[B0…]` (an ASIN), `(Narrated by X)` and `{X}` (the narrator).
+  - When both sides of `X - Y` look like a person's name, the order is marked as a guess (`external_ids.prism_order_guess`) and the online job also tries it the other way round.
+  - Tags still win. The parsed name only fills fields the tags left empty.
+- **Audiobook lookup** (`online_match/listen.rs`), on the online lane:
+  - A book with an ASIN goes straight to Audnexus (`/books/{asin}`).
+  - Otherwise Audible's public catalog search (`/1.0/catalog/products`, no key) finds the ASIN by title and author, and `metadata_match::judge_audiobooks` decides. The title must be ≥ 0.95 similar, by a shared author (or, when the book has no author, every candidate must share one). A whole book's length (30 minutes or more) picks the one edition within 3% or 5 minutes.
+  - When Audible has nothing, Open Library is asked under the same rule. It gives the author, the work's first year and its cover.
+  - The book gains its author, series and position, and summary. Edition values (narrator, ASIN, publisher, release year, cover and chapters) are written only when the edition is certain: one length match, or every match with the same narrators.
+  - A single file with one chapter or none takes Audnexus's chapters (`/books/{asin}/chapters`) when the runtimes agree within 1% or a minute.
+  - The lookup key (title, author, ASIN and chapter count, normalized) is stored in `external_ids.prism_listen_lookup`, so a rescan of an unchanged book asks nothing again.
+- **Podcasts** (`prism_media::parse_podcast_path`, `clean_episode_title`):
+  - The show is the tag album, else the nearest folder that isn't generic or a season.
+  - Episode titles drop the show's name or initials (only before a separator, number or date), dates (kept as the published date), and `S01 Episode 01`, `Show 68`, `#400`, `Ep` and bare `N -` prefixes. The numbers become the episode and season.
+  - iTunes podcast search (`media=podcast&entity=podcast`) is judged by `itunes::judge_podcast`: the exact name, else the only candidate that holds every word of a name of two or more words. A match sets `show_name`, `external_ids.itunes_podcast` and the show's artwork (fingerprint `itunes:podcast:{id}`, downloaded once per show).
+  - Answers, including "nothing", are cached for 30 days in `provider_lookups` under the show's name and the folder's name, so a show's 200 episodes cost one search.
+- **Lyrics** (`online_match/lyrics.rs`, job `fetch_lyrics`):
+  - A matched or tagged track with no `.lrc` and no embedded lyrics asks LRCLIB (no key). It uses `/api/get` with artist, title, album and length when the album and length are known; otherwise, or on a 404, `/api/search`, taking only the same title by the same artist within 2 seconds.
+  - Synced lyrics are preferred over plain. An instrumental answer stores nothing.
+  - A miss is not asked again for 30 days (`lyrics_checked_at`).
+  - `lyrics_source` is `file` or `lrclib`. Lyrics from the file always win, and a rescan never replaces them.
+  - `fetch_lyrics` shares the online lane but is claimed after `enrich_metadata`, so lyrics never hold up matching.
+- **Providers** (`prism-media`): `AudibleClient`, `AudnexusClient` (moved out of `openlibrary.rs`, now with chapters), `LrclibClient`, and iTunes `find_podcasts`. All go through `prism_media::polite` (one request per 1.1 s for Audible, Audnexus and LRCLIB) with the generic User-Agent. `PRISM_AUDIBLE_API_BASE_URL` and `PRISM_LRCLIB_API_BASE_URL` join the mock overrides.
+- Migration `0015_listen_metadata.sql`: `provider_lookups (provider, lookup_key, result, fetched_at)`, plus `music_track_details.lyrics_source` and `lyrics_checked_at`. Existing lyrics are marked `file`.
+- Web:
+  - The audiobook page lists the series as "Series, Book N" next to the narrator.
+  - The lyrics panel says "Lyrics from LRCLIB" under fetched lyrics.
+  - The song's detail DTO has `track_meta.lyrics_source`.
+- Decisions:
+  - Audible's catalog search is the keyless way to find an ASIN; Audnexus only looks one up.
+  - The lookup never sends an audiobook to Pending. A book that isn't matched keeps what its tags and path gave it, and only a confident match is applied.
+  - Edition values wait for a certain edition, so an abridged or differently narrated edition never lends its narrator, cover or chapters to the file on disk.
+  - A podcast takes the directory's name for its show, so a `Hardcore History/` folder shows as "Dan Carlin's Hardcore History".
 
-**Verify:** `prism-media` provider tests against mock servers; worker tests for confident, suggested and no-match results; benchmark numbers for audiobooks and podcasts.
+**Verification:**
+- `crates/prism-media/tests/listen_providers_test.rs` (new; mock server): Audible search, Audnexus chapters, LRCLIB `get` and `search`, and iTunes podcast search parse as expected.
+- `cargo test -p prism-media` adds tests for audiobook paths (folders, `by`, series, years, ASINs, narrators, guessed order), podcast titles (show names, initials, dates, episode markers), `judge_audiobooks` (editions by length and narrator, the author rule) and `judge_podcast`.
+- `crates/prism-worker-lib/tests/listen_metadata_test.rs` (new; mock Audible, Audnexus, Open Library, iTunes and LRCLIB):
+  - `Andy Weir - Project Hail Mary [B08G9PRS1K].m4b` (120 seconds) gains its narrator, ASIN, year, cover and Audnexus's three chapters.
+  - `The Hobbit.m4b`, with two editions narrated differently, gains its author and series (Middle-earth) but no narrator, ASIN or year.
+  - `Atomic Habits - James Clear.m4b`, a guessed order, is matched the other way round, retitled, and placed in its series.
+  - `Obscure Book.m4b`, unknown to Audible, takes its author and year from Open Library.
+  - Two episodes in `Hardcore History/` named `Show 68 - …` and `Show 69 - …` are filed as episodes 68 and 69 of "Dan Carlin's Hardcore History", with one iTunes search and one artwork download.
+  - Lyrics: Hello gains synced lyrics from LRCLIB (`lyrics_source = "lrclib"`, also in the detail API), an instrumental gains none, and Yellow keeps its `.lrc` without asking LRCLIB.
+  - A rescan of the library asks for no podcast, lyrics, artwork or Open Library lookups again, and the Audnexus chapters survive it.
+- `tests/e2e/run_phase6_web_e2e.py` section `listen_metadata`, against a mock Audnexus, iTunes and LRCLIB:
+  - The audiobook page shows "Narrated by Theo Lark", "Orbit Cycle, Book 1", the cover and "Chapters (3)".
+  - The podcast episode is filed under its show's name, with its artwork and number 12.
+  - Playing a song shows its synced lyrics with "Lyrics from LRCLIB".
+  - Screenshots `audiobook-from-audnexus` and `lrclib-lyrics`, at desktop and phone, light and dark. The whole phase 6 E2E passes.
+- Full `cargo test` for `prism-core`, `prism-protocol`, `prism-media`, `prism-db`, `prism-worker-lib` (with Docker MinIO and an external Postgres), `prism-worker` and `prism-cli`. Clippy `-D warnings --tests` is clean on all of them. `pnpm typecheck`, `pnpm test` and the web build pass.
+- Benchmark, Cycle 4 → Cycle 5 (TMDB key / keyless where they differ). Wrong falls in every kind this cycle touches and rises in none. `baseline.json` now holds these counts:
+
+| Kind | Files | Correct | Incomplete | Pending | Wrong |
+|---|---:|---:|---:|---:|---:|
+| audiobook | 23 | 5 → 23 | 8 → 0 | 0 | 10 → 0 |
+| podcast | 16 | 8 → 16 | 0 | 0 | 8 → 0 |
+| track | 54 | 41 → 44 | 3 → 0 | 2 | 8 |
+| **All** | **364** | **284 / 278 → 313 / 307** | **12 / 16 → 1 / 5** | **19** | **49 / 51 → 31 / 33** |
+
+  The three tracks were incomplete only because they had no lyrics. Provider requests in one TMDB run: Audible 16, Audnexus 16 books and 10 chapter lists, iTunes podcasts 13, LRCLIB 50 `get` and 47 `search`.
 
 ### Cycle 6: Review tools
 **Build:**
@@ -358,7 +415,7 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
 - [x] **Cycle 3:** video name parsing v2.
 - [x] **Cycle 4:** S3 video probing, extras, missing episodes.
-- [ ] **Cycle 5:** audiobook, podcast and lyrics metadata.
+- [x] **Cycle 5:** audiobook, podcast and lyrics metadata.
 - [ ] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
 - [ ] **Cycle 7:** resume on launch; presigned-link renewal.
 - [ ] **Cycle 8:** one scrub bar for every player.

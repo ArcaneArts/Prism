@@ -193,6 +193,8 @@ export interface components {
             /** Format: int32 */
             disc_number?: number | null;
             lyrics_lrc?: string | null;
+            /** @description Where the lyrics came from: `file` (embedded or a `.lrc` beside the track) or `lrclib`. */
+            lyrics_source?: string | null;
             lyrics_text?: string | null;
             /** Format: float */
             replaygain_album_db?: number | null;
@@ -866,7 +868,7 @@ export interface components {
         /** @enum {string} */
         JobState: "queued" | "running" | "succeeded" | "failed";
         /** @enum {string} */
-        JobType: "scan_source" | "probe_object" | "identify_item" | "enrich_metadata" | "generate_trickplay" | "cleanup_uploads" | "analyze_loudness" | "detect_intro_credits" | "fingerprint_audio" | "hash_keyframes" | "group_collections" | "reidentify_library";
+        JobType: "scan_source" | "probe_object" | "identify_item" | "enrich_metadata" | "generate_trickplay" | "cleanup_uploads" | "analyze_loudness" | "detect_intro_credits" | "fingerprint_audio" | "hash_keyframes" | "group_collections" | "reidentify_library" | "fetch_lyrics";
         JoinWatchPartyRequest: {
             invite_code: string;
         };

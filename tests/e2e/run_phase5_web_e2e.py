@@ -1252,7 +1252,7 @@ def main():
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
         env["PRISM_DATA_DIR"] = str(data_dir)
         env.pop("PRISM_CAST_APP_ID", None)
-        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE"):
+        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE", "AUDIBLE", "LRCLIB"):
             env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         log_fh = open(worker_log, "wb")
         worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)

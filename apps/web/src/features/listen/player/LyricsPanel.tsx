@@ -4,9 +4,20 @@ import { cn } from "@prism/ui";
 
 /**
  * Synced `.lrc` lyrics. Lines are plain text, not list tiles: they're read as a block, and the
- * current line is marked by color alone. Clicking a line seeks to it.
+ * current line is marked by color alone. Clicking a line seeks to it. Lyrics found online say
+ * where they came from.
  */
-export function LyricsPanel({ lrc, positionMs, onSeek }: { lrc: string | null; positionMs: number; onSeek: (ms: number) => void }) {
+export function LyricsPanel({
+  lrc,
+  source,
+  positionMs,
+  onSeek,
+}: {
+  lrc: string | null;
+  source?: string | null;
+  positionMs: number;
+  onSeek: (ms: number) => void;
+}) {
   const lines = useMemo(() => (lrc ? parseLrcLyrics(lrc) : []), [lrc]);
   const active = useMemo(() => findActiveLyricIndex(lines, positionMs), [lines, positionMs]);
   if (lines.length === 0) return null;
@@ -29,6 +40,11 @@ export function LyricsPanel({ lrc, positionMs, onSeek }: { lrc: string | null; p
           </button>
         ))}
       </div>
+      {source === "lrclib" && (
+        <p className="pt-1 text-xs text-muted-foreground" data-testid="lyrics-source">
+          Lyrics from LRCLIB
+        </p>
+      )}
     </section>
   );
 }

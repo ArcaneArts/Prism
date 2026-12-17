@@ -1425,6 +1425,54 @@ async fn audnexus_book(State(c): Cat, UrlPath(asin): UrlPath<String>) -> Respons
     .into_response()
 }
 
+/// Audible's catalog search: every title word in the book's title, and an author's words among
+/// the book's authors when one is given, as the real search behaves.
+async fn audible_search(State(c): Cat, Query(q): Q) -> Response {
+    c.hit("audible search");
+    let title = tokens(q.get("title").map(String::as_str).unwrap_or(""));
+    let author = q.get("author").map(|a| tokens(a));
+    let products: Vec<Value> = c
+        .audiobooks
+        .iter()
+        .filter(|b| {
+            let t = s_of(b, "title").unwrap_or_default();
+            search_hit(&title, std::iter::once(&t))
+        })
+        .filter(|b| match &author {
+            Some(a) => strs_of(b, "authors")
+                .iter()
+                .any(|n| tokens(n).iter().any(|t| a.contains(t))),
+            None => true,
+        })
+        .take(10)
+        .map(|b| {
+            let people = |k: &str| -> Vec<Value> {
+                strs_of(b, k)
+                    .into_iter()
+                    .map(|n| json!({"name": n}))
+                    .collect()
+            };
+            json!({
+                "asin": s_of(b, "asin"), "title": s_of(b, "title"),
+                "authors": people("authors"), "narrators": people("narrators"),
+                "runtime_length_min": b["runtime_min"],
+                "release_date": b["year"].as_i64().map(|y| format!("{y}-01-01")),
+            })
+        })
+        .collect();
+    Json(json!({"products": products, "total_results": products.len()})).into_response()
+}
+
+async fn audnexus_chapters(State(c): Cat) -> Response {
+    c.hit("audnexus chapters");
+    not_found()
+}
+
+async fn lrclib_search(State(c): Cat) -> Response {
+    c.hit("lrclib search");
+    Json(json!([])).into_response()
+}
+
 async fn lrclib_get(State(c): Cat, Query(q): Q) -> Response {
     c.hit("lrclib get");
     let artist = tokens(q.get("artist_name").map(String::as_str).unwrap_or(""));
@@ -1489,6 +1537,9 @@ async fn start_mock(catalog: Arc<Catalog>) -> String {
         .route("/mb/release", get(musicbrainz_empty))
         .route("/ol/search.json", get(openlibrary_search))
         .route("/audnexus/books/{asin}", get(audnexus_book))
+        .route("/audnexus/books/{asin}/chapters", get(audnexus_chapters))
+        .route("/audible/1.0/catalog/products", get(audible_search))
+        .route("/lrclib/api/search", get(lrclib_search))
         .route("/lrclib/api/get", get(lrclib_get))
         .fallback(unknown_route)
         .with_state(catalog);
@@ -2132,6 +2183,8 @@ async fn run_mode(
             coverart_api_base_url: base("caa"),
             openlibrary_api_base_url: base("ol"),
             audnexus_api_base_url: base("audnexus"),
+            audible_api_base_url: base("audible"),
+            lrclib_api_base_url: base("lrclib"),
             ..Default::default()
         },
     )

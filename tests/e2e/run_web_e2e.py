@@ -168,7 +168,7 @@ def main():
         env = os.environ.copy()
         env["PRISM_TMDB_API_BASE_URL"] = f"http://127.0.0.1:{tmdb_port}"
         # Keyless catalogs point nowhere: tests never call the real services.
-        for _svc in ("DEEZER", "ITUNES", "TVMAZE"):
+        for _svc in ("DEEZER", "ITUNES", "TVMAZE", "AUDIBLE", "LRCLIB"):
             env[f"PRISM_{_svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         worker_bin = repo_root / "target/debug/prism-worker"
         worker_proc = subprocess.Popen(

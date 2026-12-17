@@ -1,5 +1,6 @@
-//! The iTunes Search API (no key): songs with album, release date, track number and cover art.
-//! Paced to about 20 requests a minute ([`crate::polite`]).
+//! The iTunes Search API (no key): songs with album, release date, track number and cover art,
+//! and podcasts with their name, publisher and artwork. Paced to about 20 requests a minute
+//! ([`crate::polite`]).
 
 use prism_core::Result;
 use serde::Deserialize;
@@ -49,7 +50,103 @@ struct Song {
     primary_genre_name: Option<String>,
 }
 
+/// A podcast in the iTunes directory.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PodcastCandidate {
+    pub collection_id: u64,
+    pub name: String,
+    pub author: Option<String>,
+    pub artwork_url: Option<String>,
+    pub feed_url: Option<String>,
+    pub genre: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PodcastResponse {
+    #[serde(default)]
+    results: Vec<Podcast>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Podcast {
+    #[serde(default)]
+    collection_id: Option<u64>,
+    #[serde(default)]
+    collection_name: Option<String>,
+    #[serde(default)]
+    artist_name: Option<String>,
+    #[serde(default)]
+    artwork_url600: Option<String>,
+    #[serde(default)]
+    artwork_url100: Option<String>,
+    #[serde(default)]
+    feed_url: Option<String>,
+    #[serde(default)]
+    primary_genre_name: Option<String>,
+}
+
+/// The show a local name means: the one with the same name, or else the only one whose name
+/// holds every word of it (`Hardcore History` is "Dan Carlin's Hardcore History"). A one-word
+/// name has to match exactly.
+pub fn judge_podcast(show: &str, candidates: &[PodcastCandidate]) -> Option<PodcastCandidate> {
+    let key = crate::parser::comparable_title(show);
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(c) = candidates
+        .iter()
+        .find(|c| crate::parser::comparable_title(&c.name) == key)
+    {
+        return Some(c.clone());
+    }
+    let words: Vec<&str> = key.split(' ').collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let holding: Vec<&PodcastCandidate> = candidates
+        .iter()
+        .filter(|c| {
+            let name = crate::parser::comparable_title(&c.name);
+            let have: Vec<&str> = name.split(' ').collect();
+            words.iter().all(|w| have.contains(w))
+        })
+        .collect();
+    match holding.as_slice() {
+        [only] => Some((*only).clone()),
+        _ => None,
+    }
+}
+
 impl ITunesClient {
+    /// Podcasts whose name matches `term`.
+    pub async fn find_podcasts(&self, term: &str) -> Result<Vec<PodcastCandidate>> {
+        let mut url = reqwest::Url::parse(&format!("{}/search", self.base))
+            .map_err(|e| prism_core::PrismError::Internal(format!("invalid iTunes URL: {e}")))?;
+        url.query_pairs_mut()
+            .append_pair("term", term)
+            .append_pair("media", "podcast")
+            .append_pair("entity", "podcast")
+            .append_pair("limit", "10");
+        let resp: PodcastResponse = web::get_json(SERVICE, &self.http, url).await?;
+        Ok(resp
+            .results
+            .into_iter()
+            .filter_map(|p| {
+                Some(PodcastCandidate {
+                    collection_id: p.collection_id?,
+                    name: p.collection_name.filter(|n| !n.trim().is_empty())?,
+                    author: p.artist_name,
+                    artwork_url: p
+                        .artwork_url600
+                        .or_else(|| p.artwork_url100.as_deref().map(large_artwork)),
+                    feed_url: p.feed_url,
+                    genre: p.primary_genre_name,
+                })
+            })
+            .collect())
+    }
+
     pub fn new(base_override: Option<String>) -> Self {
         Self {
             http: web::client(),
@@ -128,6 +225,38 @@ fn to_candidate(s: Song) -> Option<RecordingCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn show(id: u64, name: &str) -> PodcastCandidate {
+        PodcastCandidate {
+            collection_id: id,
+            name: name.into(),
+            author: None,
+            artwork_url: None,
+            feed_url: None,
+            genre: None,
+        }
+    }
+
+    #[test]
+    fn podcasts_match_by_name_or_every_word() {
+        let found = [
+            show(1, "Dan Carlin's Hardcore History"),
+            show(2, "Hardcore History: Addendum"),
+            show(3, "Serial Killers"),
+            show(4, "Serial"),
+        ];
+        assert_eq!(
+            judge_podcast("Serial", &found).map(|c| c.collection_id),
+            Some(4)
+        );
+        // Both 1 and 2 hold every word: no guess.
+        assert_eq!(judge_podcast("Hardcore History", &found), None);
+        assert_eq!(
+            judge_podcast("Hardcore History", &found[..1]).map(|c| c.collection_id),
+            Some(1)
+        );
+        assert_eq!(judge_podcast("Killers", &found), None);
+    }
 
     #[test]
     fn single_and_ep_suffixes_are_dropped_and_artwork_enlarged() {

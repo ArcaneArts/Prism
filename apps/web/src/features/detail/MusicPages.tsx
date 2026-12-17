@@ -21,6 +21,7 @@ import {
   runtime,
   totalLength,
 } from "./parts";
+import { seriesLabel } from "./seriesLabel";
 
 /** A track's artist when it differs from the album's (compilations, features); else nothing. */
 function trackArtist(track: MediaItemSummaryDto, album: MediaItemSummaryDto): string | undefined {
@@ -185,7 +186,13 @@ export function AudiobookPage({ item, detail }: { item: MediaItemSummaryDto; det
         cover={cover}
         placeholderIcon={BookHeadphones}
         byline={item.author_or_artist}
-        meta={[item.subtitle ? `Narrated by ${item.subtitle}` : null, item.year, runtime(item.duration_ms), detail?.genres.slice(0, 3).join(", ")]}
+        meta={[
+          item.subtitle ? `Narrated by ${item.subtitle}` : null,
+          seriesLabel(detail?.audiobook_meta?.series_name, detail?.audiobook_meta?.series_index),
+          item.year,
+          runtime(item.duration_ms),
+          detail?.genres.slice(0, 3).join(", "),
+        ]}
         overview={detail?.summary.overview ?? item.overview}
         actions={<PlayButton label={resume ? "Resume" : "Listen"} testid="play-audiobook-btn" onClick={() => play()} />}
       />

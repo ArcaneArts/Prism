@@ -410,6 +410,8 @@ pub enum JobType {
     HashKeyframes,
     GroupCollections,
     ReidentifyLibrary,
+    /// Synced lyrics from LRCLIB for a track that has none.
+    FetchLyrics,
 }
 
 impl JobType {
@@ -427,10 +429,11 @@ impl JobType {
             Self::HashKeyframes => "hash_keyframes",
             Self::GroupCollections => "group_collections",
             Self::ReidentifyLibrary => "reidentify_library",
+            Self::FetchLyrics => "fetch_lyrics",
         }
     }
 
-    pub const ALL: [JobType; 12] = [
+    pub const ALL: [JobType; 13] = [
         Self::ScanSource,
         Self::ProbeObject,
         Self::IdentifyItem,
@@ -443,6 +446,7 @@ impl JobType {
         Self::HashKeyframes,
         Self::GroupCollections,
         Self::ReidentifyLibrary,
+        Self::FetchLyrics,
     ];
 
     pub fn parse(s: &str) -> Option<Self> {

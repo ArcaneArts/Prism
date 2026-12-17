@@ -498,6 +498,9 @@ pub struct AudioTrackMetaDto {
     pub sample_rate: Option<i32>,
     pub bit_depth: Option<i32>,
     pub channels: Option<i32>,
+    /// Where the lyrics came from: `file` (embedded or a `.lrc` beside the track) or `lrclib`.
+    #[serde(default)]
+    pub lyrics_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

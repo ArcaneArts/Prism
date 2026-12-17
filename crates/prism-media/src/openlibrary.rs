@@ -6,42 +6,18 @@ use crate::metadata_match::BookCandidate;
 
 const DEFAULT_OPENLIBRARY_BASE: &str = "https://openlibrary.org";
 const DEFAULT_OPENLIBRARY_COVERS: &str = "https://covers.openlibrary.org";
-const DEFAULT_AUDNEXUS_BASE: &str = "https://api.audnex.us";
 /// Pacing key for [`crate::polite::wait_turn`].
 const SERVICE: &str = "openlibrary";
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AudnexusAuthor {
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct AudnexusBook {
-    pub asin: String,
-    pub title: String,
-    pub subtitle: Option<String>,
-    pub summary: Option<String>,
-    pub image: Option<String>,
-    #[serde(default)]
-    pub authors: Vec<AudnexusAuthor>,
-    #[serde(default)]
-    pub narrators: Vec<AudnexusAuthor>,
-    #[serde(rename = "releaseDate")]
-    pub release_date: Option<String>,
-    #[serde(rename = "publisherName")]
-    pub publisher_name: Option<String>,
-}
 
 #[derive(Clone)]
 pub struct OpenLibraryClient {
     http: reqwest::Client,
     ol_base: String,
     covers_base: String,
-    audnexus_base: String,
 }
 
 impl OpenLibraryClient {
-    pub fn new(ol_base_override: Option<String>, audnexus_base_override: Option<String>) -> Self {
+    pub fn new(ol_base_override: Option<String>) -> Self {
         let http = reqwest::Client::builder()
             .user_agent("PrismMediaServer/0.2 (https://github.com/ArcaneArts/Prism)")
             .build()
@@ -57,10 +33,6 @@ impl OpenLibraryClient {
                 .trim_end_matches('/')
                 .to_string(),
             covers_base,
-            audnexus_base: audnexus_base_override
-                .unwrap_or_else(|| DEFAULT_AUDNEXUS_BASE.to_string())
-                .trim_end_matches('/')
-                .to_string(),
         }
     }
 
@@ -138,26 +110,6 @@ impl OpenLibraryClient {
             .await
             .map_err(|e| PrismError::Internal(format!("OpenLibrary cover read failed: {e}")))?;
         Ok((bytes.to_vec(), mime))
-    }
-
-    pub async fn lookup_audnexus_by_asin(&self, asin: &str) -> Result<Option<AudnexusBook>> {
-        let url = format!("{}/books/{}", self.audnexus_base, asin.trim());
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| PrismError::Internal(format!("Audnexus request failed: {e}")))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let book = resp
-            .error_for_status()
-            .map_err(|e| PrismError::Internal(format!("Audnexus HTTP error: {e}")))?
-            .json::<AudnexusBook>()
-            .await
-            .map_err(|e| PrismError::Internal(format!("Audnexus JSON error: {e}")))?;
-        Ok(Some(book))
     }
 
     /// Works for an ISBN, or else for a title (and author when known), as typed candidates for

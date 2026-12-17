@@ -2,7 +2,10 @@ use std::path::Path;
 
 use prism_core::{DetectedKind, PrismError, ProcessingState, Result};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
-use prism_media::{classify_owned_media, MediaProbeResult, OwnedMediaClassification};
+use prism_media::{
+    classify_owned_media, clean_episode_title, parse_podcast_path, MediaProbeResult,
+    OwnedMediaClassification, ParsedPodcastName,
+};
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
@@ -23,14 +26,14 @@ pub(super) async fn ingest_audio_podcast_episode(
         fallback_title,
         ..
     } = *ctx;
-    let title = scan.title.clone().unwrap_or_else(|| fallback_title.clone());
-    let show_name = scan.album.clone().or_else(|| {
-        Path::new(&obj.relative_path)
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .map(ToString::to_string)
-    });
+    let named = parse_podcast_path(&obj.relative_path);
+    let show_name = scan.album.clone().or_else(|| named.show.clone());
+    let episode = episode_name(&obj.filename, scan.title.as_deref(), show_name.as_deref());
+    let title = if episode.title.trim().is_empty() {
+        fallback_title.clone()
+    } else {
+        episode.title.clone()
+    };
     sqlx::query(
         r#"
         UPDATE media_items
@@ -62,9 +65,9 @@ pub(super) async fn ingest_audio_podcast_episode(
         state.db.pool(),
         item_id,
         show_name.as_deref(),
-        scan.track_number,
-        scan.disc_number,
-        None,
+        scan.track_number.or(episode.episode),
+        scan.disc_number.or(episode.season),
+        episode.published.as_deref(),
         false,
         scan.comment.as_deref(),
     )
@@ -74,7 +77,17 @@ pub(super) async fn ingest_audio_podcast_episode(
         library_id,
         title,
     });
+    crate::online_match::enqueue(state, &[item_id]).await?;
     Ok(())
+}
+
+/// The episode's title (its tag, else its file name) without the show's name, number or date.
+fn episode_name(filename: &str, tag_title: Option<&str>, show: Option<&str>) -> ParsedPodcastName {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(filename);
+    clean_episode_title(tag_title.unwrap_or(stem), show)
 }
 
 /// Classifies and stores an owned Video Podcast (routed into the `Watch` tab!).
@@ -86,11 +99,13 @@ pub async fn ingest_video_podcast_if_applicable(
 ) -> Result<bool> {
     let mut matched = false;
     let fallback_title = super::file_stem_title(&obj.filename);
-    let show_name = Path::new(&obj.relative_path)
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-        .map(ToString::to_string);
+    let show_name = parse_podcast_path(&obj.relative_path).show;
+    let episode = episode_name(&obj.filename, None, show_name.as_deref());
+    let title = if episode.title.trim().is_empty() {
+        fallback_title.clone()
+    } else {
+        episode.title.clone()
+    };
 
     for &(item_id, library_id) in pending_items {
         let lib_ct: Option<String> =
@@ -124,8 +139,8 @@ pub async fn ingest_video_podcast_if_applicable(
             "#,
         )
         .bind(item_id)
-        .bind(&fallback_title)
-        .bind(fallback_title.to_ascii_lowercase())
+        .bind(&title)
+        .bind(title.to_ascii_lowercase())
         .bind(probe.and_then(|p| p.duration_ms))
         .execute(state.db.pool())
         .await
@@ -135,9 +150,9 @@ pub async fn ingest_video_podcast_if_applicable(
             state.db.pool(),
             item_id,
             show_name.as_deref(),
-            None,
-            None,
-            None,
+            episode.episode,
+            episode.season,
+            episode.published.as_deref(),
             true,
             None,
         )
@@ -146,8 +161,9 @@ pub async fn ingest_video_podcast_if_applicable(
         state.emit(ServerEvent::ItemIdentified {
             item_id,
             library_id,
-            title: fallback_title.clone(),
+            title: title.clone(),
         });
+        crate::online_match::enqueue(state, &[item_id]).await?;
         matched = true;
     }
 

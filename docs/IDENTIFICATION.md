@@ -58,6 +58,21 @@ album and only gains what is missing. Ids are stored per catalog (`deezer`, `itu
 `musicbrainz`, each with a `_release`). When no cover is found, the artist's picture from Deezer
 stands in on the track and its single. A book gains its missing author and cover.
 
+Audiobooks, podcasts and lyrics are looked up on the same lane, with no keys:
+
+- **Audiobooks.** A book with an ASIN in its name (`[B0…]`) goes straight to Audnexus. Otherwise
+  Audible's catalog search finds it by title and author, and Open Library is the fallback. The
+  title must be >= 0.95 similar, by a shared author. The book gains its author, series and summary;
+  its narrator, ASIN, publisher, release year, cover and chapters only when the edition is certain
+  (one edition within 3% or 5 minutes of the book's length, or every match read by the same
+  narrators). A book with no match keeps what its tags and path gave it and never goes to Pending.
+- **Podcasts.** iTunes podcast search for the show's name (the tag album, else the folder). An exact
+  name, or the only show holding every word of a longer name, sets the show's directory name and
+  artwork. Answers are cached for 30 days (`provider_lookups`), so a show costs one search.
+- **Lyrics.** A track with no `.lrc` and no embedded lyrics asks LRCLIB once it has an artist
+  (`fetch_lyrics`, claimed after matching). A miss is asked again after 30 days. Lyrics in the file
+  always win.
+
 AcoustID fingerprinting (it needs an AcoustID API key) and video keyframe hashing are opt-in and
 add suggestions the same way. Accepting a music suggestion in Pending applies it like a confident
 match, album and cover included.
@@ -136,7 +151,7 @@ A synced folder (iCloud Drive and similar) can hold placeholders whose contents 
 ## Provider etiquette
 
 - Every catalog request waits for a process-wide slot per service (`prism_media::polite`): one per
-  1.1 s for MusicBrainz and Open Library, 3.1 s for iTunes (about 20 a minute), 0.55 s for TVmaze
+  1.1 s for MusicBrainz, Open Library, Audible, Audnexus and LRCLIB, 3.1 s for iTunes (about 20 a minute), 0.55 s for TVmaze
   and 0.25 s for Deezer. A 503 or 429 backs off (Retry-After, else 2, 4, 8 s) and retries. A
   catalog that cannot be reached is skipped for five minutes. TVmaze answers are cached in memory,
   since every episode of a show asks for the same show.
@@ -144,5 +159,6 @@ A synced folder (iCloud Drive and similar) can hold placeholders whose contents 
 - The User-Agent is the generic `PrismMediaServer/<version> (https://github.com/ArcaneArts/Prism)`.
   It never carries the user's name, email, server name or library details.
 - Tests point every provider at local mock servers (`PRISM_*_API_BASE_URL`, including
-  `PRISM_DEEZER_API_BASE_URL`, `PRISM_ITUNES_API_BASE_URL` and `PRISM_TVMAZE_API_BASE_URL`); worker
+  `PRISM_DEEZER_API_BASE_URL`, `PRISM_ITUNES_API_BASE_URL`, `PRISM_TVMAZE_API_BASE_URL`,
+  `PRISM_AUDIBLE_API_BASE_URL`, `PRISM_AUDNEXUS_API_BASE_URL` and `PRISM_LRCLIB_API_BASE_URL`); worker
   tests that don't need a provider point it at a dead port.

@@ -604,6 +604,13 @@
               "null"
             ]
           },
+          "lyrics_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the lyrics came from: `file` (embedded or a `.lrc` beside the track) or `lrclib`."
+          },
           "lyrics_text": {
             "type": [
               "string",
@@ -3024,7 +3031,8 @@
           "fingerprint_audio",
           "hash_keyframes",
           "group_collections",
-          "reidentify_library"
+          "reidentify_library",
+          "fetch_lyrics"
         ]
       },
       "JoinWatchPartyRequest": {

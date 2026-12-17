@@ -2,7 +2,7 @@ use std::path::Path;
 
 use prism_core::{MediaFileRole, PrismError, Result};
 use prism_db::repos::phase2 as phase2_repo;
-use prism_media::parse_audiobook_sidecar;
+use prism_media::{parse_audiobook_path, parse_audiobook_sidecar, ParsedAudiobookName};
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
@@ -36,32 +36,34 @@ pub(super) async fn ingest_audiobook_file(
             && !rel_parent.eq_ignore_ascii_case("audiobooks")
             && !obj.filename.to_ascii_lowercase().ends_with(".m4b"));
 
-    let book_title = sidecar
+    // What the book's path says, for whatever its sidecar and tags leave out.
+    let named = parse_audiobook_path(&obj.relative_path, is_folder_book);
+    let named_title = Some(named.title.clone()).filter(|t| !t.trim().is_empty());
+    let title_from_files = sidecar
         .as_ref()
         .and_then(|s| s.title.clone())
-        .or_else(|| scan.album.clone())
-        .or_else(|| {
-            if is_folder_book {
-                Path::new(rel_parent)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .map(ToString::to_string)
-            } else {
-                None
-            }
-        })
+        .or_else(|| scan.album.clone());
+    let book_title = title_from_files
+        .clone()
+        .or(named_title)
         .unwrap_or_else(|| fallback_title.clone());
     let author = sidecar
         .as_ref()
         .and_then(|s| s.author.clone())
         .or_else(|| scan.artist.clone())
         .or_else(|| scan.album_artist.clone());
+    // An `X - Y` name whose order was a guess: the online lookup may turn it around.
+    let order_guessed = named.order_guessed && author.is_none() && title_from_files.is_none();
     let narrator = sidecar.as_ref().and_then(|s| s.narrator.clone());
     let overview = sidecar
         .as_ref()
         .and_then(|s| s.description.clone())
         .or_else(|| scan.comment.clone());
-    let year = sidecar.as_ref().and_then(|s| s.year).or(scan.year);
+    let year = sidecar
+        .as_ref()
+        .and_then(|s| s.year)
+        .or(scan.year)
+        .or(named.year);
 
     if is_folder_book {
         // Merge multi-file folder audiobook into a single virtual Audiobook item without touching files!
@@ -108,7 +110,11 @@ pub(super) async fn ingest_audiobook_file(
             }
             existing_id
         } else {
-            let ext_ids = serde_json::json!({ "prism_audiobook_folder": folder_key });
+            let ext_ids = if order_guessed {
+                serde_json::json!({ "prism_audiobook_folder": folder_key, "prism_order_guess": true })
+            } else {
+                serde_json::json!({ "prism_audiobook_folder": folder_key })
+            };
             sqlx::query(
                 r#"
                 UPDATE media_items
@@ -241,12 +247,14 @@ pub(super) async fn ingest_audiobook_file(
             1.0,
         )
         .await?;
+        fill_from_name(state, book_id, &named).await?;
         lock.release().await?;
         state.emit(ServerEvent::ItemIdentified {
             item_id: book_id,
             library_id,
             title: book_title,
         });
+        crate::online_match::enqueue(state, &[book_id]).await?;
     } else {
         // Single-file audiobook (.m4b / standalone audio book)
         sqlx::query(
@@ -261,6 +269,8 @@ pub(super) async fn ingest_audiobook_file(
                 year = COALESCE($5, year),
                 duration_ms = COALESCE($6, duration_ms),
                 poster_artifact_id = COALESCE($7, poster_artifact_id),
+                external_ids = CASE WHEN $8 THEN external_ids || '{"prism_order_guess": true}'
+                                    ELSE external_ids - 'prism_order_guess' END,
                 updated_at = NOW()
             WHERE id = $1
             "#,
@@ -272,6 +282,7 @@ pub(super) async fn ingest_audiobook_file(
         .bind(year)
         .bind(scan.duration_ms)
         .bind(poster_id)
+        .bind(order_guessed)
         .execute(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("update single-file audiobook failed: {e}")))?;
@@ -301,11 +312,41 @@ pub(super) async fn ingest_audiobook_file(
             1.0,
         )
         .await?;
+        fill_from_name(state, item_id, &named).await?;
         state.emit(ServerEvent::ItemIdentified {
             item_id,
             library_id,
             title: book_title,
         });
+        crate::online_match::enqueue(state, &[item_id]).await?;
     }
+    Ok(())
+}
+
+/// Fills what the book's tags and sidecar left empty from its path: a name never replaces them.
+async fn fill_from_name(
+    state: &crate::state::WorkerState,
+    item_id: Uuid,
+    named: &ParsedAudiobookName,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE audiobook_details
+         SET author = COALESCE(NULLIF(author, ''), $2),
+             narrator = COALESCE(NULLIF(narrator, ''), $3),
+             series_name = COALESCE(NULLIF(series_name, ''), $4),
+             series_index = CASE WHEN COALESCE(series_name, '') = '' OR series_name = $4
+                                 THEN COALESCE(series_index, $5) ELSE series_index END,
+             asin = COALESCE(NULLIF(asin, ''), $6)
+         WHERE item_id = $1",
+    )
+    .bind(item_id)
+    .bind(&named.author)
+    .bind(&named.narrator)
+    .bind(&named.series)
+    .bind(named.series_index)
+    .bind(&named.asin)
+    .execute(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("fill audiobook from its name: {e}")))?;
     Ok(())
 }

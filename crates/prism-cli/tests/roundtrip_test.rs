@@ -26,6 +26,8 @@ fn config(data_dir: &Path) -> WorkerRuntimeConfig {
         coverart_api_base_url: nowhere.clone(),
         openlibrary_api_base_url: nowhere.clone(),
         audnexus_api_base_url: nowhere.clone(),
+        audible_api_base_url: nowhere.clone(),
+        lrclib_api_base_url: nowhere.clone(),
         deezer_api_base_url: nowhere.clone(),
         itunes_api_base_url: nowhere.clone(),
         tvmaze_api_base_url: nowhere,

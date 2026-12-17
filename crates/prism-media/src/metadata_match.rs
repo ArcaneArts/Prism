@@ -354,6 +354,89 @@ pub fn judge_books(q: &BookQuery, candidates: &[BookCandidate]) -> MatchVerdict<
     MatchVerdict::Suggestions(scored)
 }
 
+// ---- Audiobooks ----------------------------------------------------------------------------------
+
+/// What a local audiobook says about itself.
+#[derive(Debug, Clone, Default)]
+pub struct AudiobookQuery {
+    pub title: String,
+    pub author: Option<String>,
+    /// The whole book's length (every part), when known.
+    pub duration_ms: Option<i64>,
+}
+
+/// The catalog's book for a local one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudiobookMatch {
+    pub product: crate::audible::AudibleProduct,
+    /// True when this edition (its narrator, chapters and cover) is the one on disk: it is the
+    /// only edition, every edition has the same narrators, or the running time picks it. When
+    /// false only what every edition shares (author, series, year) is the book's.
+    pub edition_certain: bool,
+}
+
+/// The Audible entry a local audiobook is, under the book rules: the same title by a shared
+/// author. Without a known author a title is enough only when every matching entry is by the
+/// same author, so the work is certain even if the edition isn't.
+pub fn judge_audiobooks(
+    q: &AudiobookQuery,
+    candidates: &[crate::audible::AudibleProduct],
+) -> Option<AudiobookMatch> {
+    let same_title = |c: &crate::audible::AudibleProduct| {
+        let full = match &c.subtitle {
+            Some(sub) => format!("{}: {sub}", c.title),
+            None => c.title.clone(),
+        };
+        book_title_similarity(&q.title, &c.title).max(book_title_similarity(&q.title, &full))
+            >= CONFIDENT_MIN_TITLE
+    };
+    let matching: Vec<&crate::audible::AudibleProduct> = candidates
+        .iter()
+        .filter(|c| same_title(c))
+        .filter(|c| match &q.author {
+            Some(a) => names_overlap(a, &c.authors),
+            None => true,
+        })
+        .collect();
+    let first = *matching.first()?;
+    if q.author.is_none()
+        && !matching
+            .iter()
+            .all(|c| c.authors.iter().any(|a| names_overlap(a, &first.authors)))
+    {
+        return None;
+    }
+    // A whole book's length (not a sample or one part) picks the edition within 3% or 5 minutes.
+    let by_length: Vec<&&crate::audible::AudibleProduct> = match q.duration_ms {
+        Some(d) if d >= 30 * 60_000 => matching
+            .iter()
+            .filter(|c| {
+                c.runtime_min.is_some_and(|m| {
+                    let diff = (m * 60_000 - d).abs();
+                    diff <= (d * 3 / 100).max(5 * 60_000)
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if let [only] = by_length.as_slice() {
+        return Some(AudiobookMatch {
+            product: (**only).clone(),
+            edition_certain: true,
+        });
+    }
+    let narrators = |c: &crate::audible::AudibleProduct| {
+        let mut n: Vec<String> = c.narrators.iter().map(|n| normalize_for_match(n)).collect();
+        n.sort();
+        n
+    };
+    let one_edition = matching.iter().all(|c| narrators(c) == narrators(first));
+    Some(AudiobookMatch {
+        product: first.clone(),
+        edition_certain: one_edition,
+    })
+}
+
 // ---- Majority vote across sources ---------------------------------------------------------------
 
 /// Largest length difference (ms) between two answers that name the same recording.
@@ -810,5 +893,67 @@ mod tests {
         // Alone, neither would be applied.
         let alone = tally_opinions(&q, &ops[..1]);
         assert!(!alone[0].settled(&ops[..1]));
+    }
+
+    fn product(
+        asin: &str,
+        title: &str,
+        author: &str,
+        narrator: &str,
+        min: i64,
+    ) -> crate::audible::AudibleProduct {
+        crate::audible::AudibleProduct {
+            asin: asin.into(),
+            title: title.into(),
+            subtitle: None,
+            authors: vec![author.into()],
+            narrators: vec![narrator.into()],
+            runtime_min: Some(min),
+            year: None,
+        }
+    }
+
+    #[test]
+    fn audiobooks_need_the_title_and_one_author() {
+        let hobbit = [
+            product("B1", "The Hobbit", "J.R.R. Tolkien", "Andy Serkis", 640),
+            product("B2", "The Hobbit", "J. R. R. Tolkien", "Rob Inglis", 683),
+            product("B3", "The Hobbit Companion", "Someone Else", "X", 100),
+        ];
+        let q = |author: Option<&str>, minutes: Option<i64>| AudiobookQuery {
+            title: "The Hobbit".into(),
+            author: author.map(Into::into),
+            duration_ms: minutes.map(|m| m * 60_000),
+        };
+        // Two editions by one author: the work is certain, the edition isn't.
+        let m = judge_audiobooks(&q(None, None), &hobbit).unwrap();
+        assert_eq!((m.product.asin.as_str(), m.edition_certain), ("B1", false));
+        // The running time picks the edition.
+        let m = judge_audiobooks(&q(Some("J.R.R. Tolkien"), Some(680)), &hobbit).unwrap();
+        assert_eq!((m.product.asin.as_str(), m.edition_certain), ("B2", true));
+        // Another author's book of the same name: no title-only match.
+        let mixed = [
+            product("B1", "Dune", "Frank Herbert", "Scott Brick", 1263),
+            product("B9", "Dune", "Someone Else", "X", 300),
+        ];
+        let dune = AudiobookQuery {
+            title: "Dune".into(),
+            ..Default::default()
+        };
+        assert_eq!(judge_audiobooks(&dune, &mixed), None);
+        let dune = AudiobookQuery {
+            title: "Dune".into(),
+            author: Some("Frank Herbert".into()),
+            duration_ms: None,
+        };
+        let m = judge_audiobooks(&dune, &mixed).unwrap();
+        assert_eq!((m.product.asin.as_str(), m.edition_certain), ("B1", true));
+        // A wrong author is no match at all.
+        let wrong = AudiobookQuery {
+            title: "Dune".into(),
+            author: Some("Andy Weir".into()),
+            duration_ms: None,
+        };
+        assert_eq!(judge_audiobooks(&wrong, &mixed), None);
     }
 }

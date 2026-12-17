@@ -148,6 +148,9 @@ async fn ingest_audio(
     // Music missing an artist tag, an album or a cover: looked up in the online catalogs. A track
     // whose tags name it keeps its names and only gains what is missing.
     let mut lookups: Vec<(Uuid, bool)> = Vec::new();
+    // Tracks whose tags name them but carry no synced lyrics: LRCLIB may have some. (A looked-up
+    // track asks once its lookup settles its names.)
+    let mut lyric_lookups: Vec<Uuid> = Vec::new();
     let artist_tagged = scan.artist.is_some() || scan.album_artist.is_some();
     let fully_tagged = artist_tagged && scan.title.is_some();
     let needs_lookup = !fully_tagged || scan.album.is_none() || poster_id.is_none();
@@ -174,6 +177,8 @@ async fn ingest_audio(
                 }
                 if needs_lookup {
                     lookups.push((item_id, fully_tagged));
+                } else if scan.lyrics_lrc.is_none() {
+                    lyric_lookups.push(item_id);
                 }
             }
             OwnedMediaClassification::Audiobook => {
@@ -200,6 +205,7 @@ async fn ingest_audio(
         crate::fingerprinting::on_untagged_tracks(state, obj.id, &untagged_tracks).await?;
     }
     crate::online_match::enqueue_tracks(state, &lookups).await?;
+    crate::online_match::lyrics::enqueue(state, &lyric_lookups).await?;
     Ok(true)
 }
 

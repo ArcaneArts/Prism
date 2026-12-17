@@ -28,6 +28,8 @@ pub struct MusicTrackDetailsRow {
     pub sample_rate: Option<i32>,
     pub bit_depth: Option<i32>,
     pub channels: Option<i32>,
+    /// `file` or `lrclib`.
+    pub lyrics_source: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -179,9 +181,10 @@ pub async fn upsert_music_track_details(
         INSERT INTO music_track_details (
             item_id, artist_name, album_artist, album_name, track_number, disc_number,
             replaygain_track_db, replaygain_album_db, lyrics_text, lyrics_lrc,
-            sample_rate, bit_depth, channels
+            sample_rate, bit_depth, channels, lyrics_source
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                CASE WHEN $9::text IS NOT NULL OR $10::text IS NOT NULL THEN 'file' END)
         ON CONFLICT (item_id) DO UPDATE
         SET artist_name = COALESCE(EXCLUDED.artist_name, music_track_details.artist_name),
             album_artist = COALESCE(EXCLUDED.album_artist, music_track_details.album_artist),
@@ -192,6 +195,7 @@ pub async fn upsert_music_track_details(
             replaygain_album_db = COALESCE(EXCLUDED.replaygain_album_db, music_track_details.replaygain_album_db),
             lyrics_text = COALESCE(EXCLUDED.lyrics_text, music_track_details.lyrics_text),
             lyrics_lrc = COALESCE(EXCLUDED.lyrics_lrc, music_track_details.lyrics_lrc),
+            lyrics_source = COALESCE(EXCLUDED.lyrics_source, music_track_details.lyrics_source),
             sample_rate = COALESCE(EXCLUDED.sample_rate, music_track_details.sample_rate),
             bit_depth = COALESCE(EXCLUDED.bit_depth, music_track_details.bit_depth),
             channels = COALESCE(EXCLUDED.channels, music_track_details.channels)
@@ -224,7 +228,7 @@ pub async fn get_music_track_details(
         r#"
         SELECT item_id, artist_name, album_artist, album_name, track_number, disc_number,
                replaygain_track_db, replaygain_album_db, lyrics_text, lyrics_lrc,
-               sample_rate, bit_depth, channels
+               sample_rate, bit_depth, channels, lyrics_source
         FROM music_track_details
         WHERE item_id = $1
         "#,

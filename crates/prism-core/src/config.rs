@@ -20,6 +20,12 @@ pub struct WorkerRuntimeConfig {
     pub coverart_api_base_url: Option<String>,
     pub openlibrary_api_base_url: Option<String>,
     pub audnexus_api_base_url: Option<String>,
+    /// Audible's catalog search, used to find an audiobook's ASIN for Audnexus.
+    #[serde(default)]
+    pub audible_api_base_url: Option<String>,
+    /// LRCLIB synced lyrics.
+    #[serde(default)]
+    pub lrclib_api_base_url: Option<String>,
     /// Keyless catalogs: Deezer and iTunes for music, TVmaze for TV without a TMDB key.
     pub deezer_api_base_url: Option<String>,
     pub itunes_api_base_url: Option<String>,
@@ -44,6 +50,8 @@ impl Default for WorkerRuntimeConfig {
             coverart_api_base_url: None,
             openlibrary_api_base_url: None,
             audnexus_api_base_url: None,
+            audible_api_base_url: None,
+            lrclib_api_base_url: None,
             deezer_api_base_url: None,
             itunes_api_base_url: None,
             tvmaze_api_base_url: None,

@@ -6,7 +6,8 @@ use axum::{Json, Router};
 use prism_core::{ClientTab, DetectedKind, ItemKind};
 use prism_media::{
     build_virtual_audiobook_timeline, classify_owned_media, parse_audiobook_sidecar,
-    scan_audio_file, MusicBrainzClient, OpenLibraryClient, OwnedMediaClassification,
+    scan_audio_file, AudnexusClient, MusicBrainzClient, OpenLibraryClient,
+    OwnedMediaClassification,
 };
 
 #[tokio::test]
@@ -171,7 +172,7 @@ async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
         .unwrap()
         .contains("/release/mb-rel-1234/front-500"));
 
-    let ol = OpenLibraryClient::new(Some(base.clone()), Some(base));
+    let ol = OpenLibraryClient::new(Some(base.clone()));
     let books = ol
         .search_books("The Time Machine", ItemKind::Audiobook)
         .await
@@ -181,8 +182,8 @@ async fn pure_rust_audio_audiobook_podcast_scanners_and_mock_providers() {
     assert_eq!(books[0].item_kind, ItemKind::Audiobook);
     assert_eq!(books[0].year, Some(1895));
 
-    let aud = ol
-        .lookup_audnexus_by_asin("B08G9PRS1K")
+    let aud = AudnexusClient::new(Some(base))
+        .book("B08G9PRS1K")
         .await
         .unwrap()
         .unwrap();

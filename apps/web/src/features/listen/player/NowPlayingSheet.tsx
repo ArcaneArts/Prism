@@ -20,7 +20,7 @@ const BOOKMARKABLE = new Set(["audiobook", "podcast_episode"]);
  * shifts its top edge blur upward instead of opening a separate full-screen modal.
  */
 export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
-  const { positionMs, durationMs, chapters, lyricsLrc, requestSeekMs } = useAudioStore();
+  const { positionMs, durationMs, chapters, lyricsLrc, lyricsSource, requestSeekMs } = useAudioStore();
   const { currentItem: item, activeChapter, deliveryLabel, sessionFileId, audioEl } = engine;
   const casting = useCasting({
     itemId: item?.id ?? null,
@@ -109,7 +109,7 @@ export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; co
               />
             )}
             <ChapterList chapters={chapters} activeId={activeChapter?.id ?? null} onSeek={requestSeekMs} />
-            <LyricsPanel lrc={lyricsLrc} positionMs={positionMs} onSeek={requestSeekMs} />
+            <LyricsPanel lrc={lyricsLrc} source={lyricsSource} positionMs={positionMs} onSeek={requestSeekMs} />
           </div>
         )}
       </div>

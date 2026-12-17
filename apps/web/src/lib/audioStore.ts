@@ -24,6 +24,8 @@ interface AudioPlayerState {
   expanded: boolean;
   chapters: ChapterDto[];
   lyricsLrc: string | null;
+  /** Where the lyrics came from: `file` (embedded or a `.lrc` beside the track) or `lrclib`. */
+  lyricsSource: string | null;
   activeChapterFileId: string | null;
   seekRequestMs: number | null;
   /** One-shot start of the current entry after a relaunch (see `restoreResume`). */
@@ -48,7 +50,7 @@ interface AudioPlayerState {
   setSleepTimerMinutes: (minutes: number | null) => void;
   setSleepEndOfChapter: (enabled: boolean) => void;
   setExpanded: (expanded: boolean) => void;
-  setItemMetadata: (chapters: ChapterDto[], lyricsLrc: string | null) => void;
+  setItemMetadata: (chapters: ChapterDto[], lyricsLrc: string | null, lyricsSource?: string | null) => void;
   setActiveChapterFileId: (fileId: string | null) => void;
   stop: () => void;
 }
@@ -80,6 +82,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   expanded: false,
   chapters: [],
   lyricsLrc: null,
+  lyricsSource: null,
   activeChapterFileId: null,
   seekRequestMs: null,
   resumeAtMs: null,
@@ -99,6 +102,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       skipSilence: false,
       chapters: [],
       lyricsLrc: null,
+      lyricsSource: null,
       activeChapterFileId: null,
       resumeAtMs: null,
       seekRequestMs: startOf(item) || null,
@@ -159,6 +163,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       skipSilence: false,
       chapters: [],
       lyricsLrc: null,
+      lyricsSource: null,
       activeChapterFileId: null,
       resumeAtMs: null,
     });
@@ -187,6 +192,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       skipSilence: false,
       chapters: [],
       lyricsLrc: null,
+      lyricsSource: null,
       activeChapterFileId: null,
       resumeAtMs: null,
     });
@@ -205,6 +211,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       skipSilence: false,
       chapters: [],
       lyricsLrc: null,
+      lyricsSource: null,
       activeChapterFileId: null,
       resumeAtMs: null,
     });
@@ -260,8 +267,8 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
     set({ expanded });
   },
 
-  setItemMetadata(chapters, lyricsLrc) {
-    set({ chapters, lyricsLrc });
+  setItemMetadata(chapters, lyricsLrc, lyricsSource = null) {
+    set({ chapters, lyricsLrc, lyricsSource });
   },
 
   setActiveChapterFileId(activeChapterFileId) {
@@ -279,6 +286,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       expanded: false,
       chapters: [],
       lyricsLrc: null,
+      lyricsSource: null,
       activeChapterFileId: null,
       resumeAtMs: null,
       sleepTimerEndAt: null,

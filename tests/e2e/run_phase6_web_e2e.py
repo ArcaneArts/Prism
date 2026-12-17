@@ -20,6 +20,10 @@ screenshots for review.
     3 lists the aired episode 2 as missing on its page (not episode 4, which airs later), and the
     list can be hidden; the show's featurette and a film's trailer show in their Extras rows and
     play.
+  * listen_metadata: against a mock Audnexus, iTunes directory and LRCLIB served by this script,
+    an audiobook named with its ASIN gets its narrator, series, chapters and cover (shown on its
+    page), a podcast episode its show's directory name and artwork with the number out of its
+    title, and a tagged song synced lyrics, shown in Now Playing with where they came from.
 
 The web UI is served from the worker's embedded dist: rebuild apps/web first.
 """
@@ -86,6 +90,42 @@ def make_media(media_dir: Path):
     film = media_dir / "Movies" / "Lumen (2023)"
     webm(film / "Lumen (2023).webm", 5, 360)
     webm(film / "Lumen (2023)-trailer.webm", 4, 380)
+    # Listen: an audiobook named with its ASIN, a podcast episode, a tagged song with no lyrics.
+    audio(media_dir / "Audiobooks" / f"{BOOK['author']} - {BOOK['title']} [{BOOK['asin']}].m4b",
+          120, 220, codec=["-c:a", "aac", "-b:a", "24k", "-f", "mp4"])
+    audio(media_dir / "Podcasts" / "Night Signals" / "Episode 12 - The Long Wave.mp3", 6, 250)
+    audio(media_dir / "Music" / "Lumen Choir" / "Daybreak" / "01 First Light.mp3", 8, 270,
+          tags={"artist": "Lumen Choir", "title": "First Light", "album": "Daybreak", "track": "1"})
+
+
+def audio(path: Path, seconds: int, freq: int, codec=("-c:a", "libmp3lame", "-b:a", "64k"), tags=None):
+    """A sine tone with exactly `tags`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = [arg for k, v in (tags or {}).items() for arg in ("-metadata", f"{k}={v}")]
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={seconds}", "-map_metadata", "-1",
+        *meta, *codec, str(path),
+    ], check=True)
+
+
+# What the mock Audnexus knows about the one audiobook, and LRCLIB about the one song.
+BOOK = {"asin": "B0GLASS001", "title": "The Glass Orbit", "author": "Mara Quill", "narrator": "Theo Lark",
+        "series": "Orbit Cycle"}
+SHOW_NAME = "The Night Signals Podcast"
+LYRICS = "[00:00.50]Morning breaks the glass\n[00:03.00]We sing the first light in\n"
+
+
+def cover_png() -> bytes:
+    """A 400×400 test pattern, so the screenshots show that the artwork was applied."""
+    return subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=400x400:rate=1", "-frames:v", "1",
+        "-f", "image2pipe", "-c:v", "png", "-",
+    ], check=True, capture_output=True).stdout
+
+
+PNG = cover_png()
 
 
 # The one show the mock TVmaze knows: episode 4 airs in the future.
@@ -143,6 +183,64 @@ class TvMazeMock(BaseHTTPRequestHandler):
 
     def log_message(self, *_):
         pass
+
+
+class ListenMock(BaseHTTPRequestHandler):
+    """Audnexus, the iTunes directory and LRCLIB for the listen_metadata section."""
+
+    def _json(self, body, status=200):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):  # noqa: N802
+        url = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        if url.path == f"/audnexus/books/{BOOK['asin']}":
+            return self._json({
+                "asin": BOOK["asin"], "title": BOOK["title"], "authors": [{"name": BOOK["author"]}],
+                "narrators": [{"name": BOOK["narrator"]}], "releaseDate": "2022-03-01T00:00:00.000Z",
+                "summary": "<p>A ring of glass around a dying star.</p>", "image": f"{base}/art/book.png",
+                "seriesPrimary": {"name": BOOK["series"], "position": "1"},
+            })
+        if url.path == f"/audnexus/books/{BOOK['asin']}/chapters":
+            return self._json({"asin": BOOK["asin"], "isAccurate": True, "runtimeLengthMs": 120_000, "chapters": [
+                {"title": "Opening Credits", "startOffsetMs": 0, "lengthMs": 15_000},
+                {"title": "The Ring", "startOffsetMs": 15_000, "lengthMs": 55_000},
+                {"title": "The Star", "startOffsetMs": 70_000, "lengthMs": 50_000},
+            ]})
+        if url.path == "/itunes/search":
+            if q.get("media") != "podcast":
+                return self._json({"resultCount": 0, "results": []})
+            return self._json({"resultCount": 1, "results": [{
+                "collectionId": 9001, "collectionName": SHOW_NAME, "artistName": "Night Signals Media",
+                "artworkUrl600": f"{base}/art/show.png", "primaryGenreName": "Science"}]})
+        if url.path == "/lrclib/api/get" and q.get("track_name") == "First Light":
+            return self._json({"trackName": "First Light", "artistName": "Lumen Choir", "duration": 8.0,
+                               "instrumental": False, "plainLyrics": None, "syncedLyrics": LYRICS})
+        if url.path == "/lrclib/api/search":
+            return self._json([])
+        if url.path.startswith("/art/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PNG)))
+            self.end_headers()
+            self.wfile.write(PNG)
+            return None
+        return self._json({}, 404)
+
+    def log_message(self, *_):
+        pass
+
+
+def start_listen_mock():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ListenMock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def start_tvmaze_mock():
@@ -390,11 +488,79 @@ def section_extras_missing(ctx):
     bctx.close()
 
 
+def listen_item(api, kind, title):
+    items = api("GET", f"/api/v1/listen/items?kind={kind}")
+    items = items.get("items", items) if isinstance(items, dict) else items
+    return next((x for x in items if x["title"] == title), None)
+
+
+def section_listen_metadata(ctx):
+    api = ctx["api"]
+    book = wait_until(lambda: listen_item(api, "audiobook", BOOK["title"]), 60, "the audiobook")
+
+    def book_ready():
+        d = api("GET", f"/api/v1/items/{book['id']}")
+        meta = d.get("audiobook_meta") or {}
+        return d if meta.get("narrator") and len(d["chapters"]) == 3 and d["summary"]["poster_artifact_id"] else None
+
+    detail = wait_until(book_ready, 60, "the audiobook's Audnexus details")
+    meta = detail["audiobook_meta"]
+    assert (meta["author"], meta["narrator"], meta["series_name"], meta["series_index"], meta["asin"]) == (
+        BOOK["author"], BOOK["narrator"], BOOK["series"], 1.0, BOOK["asin"]), meta
+    assert [c["title"] for c in detail["chapters"]] == ["Opening Credits", "The Ring", "The Star"], detail["chapters"]
+    assert detail["summary"]["overview"] == "A ring of glass around a dying star."
+    print("  the audiobook has its narrator, series, chapters, summary and cover from Audnexus")
+
+    episode = wait_until(lambda: listen_item(api, "podcast_episode", "The Long Wave"), 60, "the podcast episode")
+
+    def episode_ready():
+        d = api("GET", f"/api/v1/items/{episode['id']}")
+        pm = d.get("podcast_meta") or {}
+        return d if pm.get("show_name") == SHOW_NAME and d["summary"]["poster_artifact_id"] else None
+
+    ep = wait_until(episode_ready, 60, "the show's directory name and artwork")
+    assert ep["podcast_meta"]["episode_number"] == 12, ep["podcast_meta"]
+    print("  the podcast episode is under the directory's show name, with its artwork and number")
+
+    song = wait_until(lambda: listen_item(api, "track", "First Light"), 60, "the song")
+    wait_until(
+        lambda: (api("GET", f"/api/v1/items/{song['id']}").get("track_meta") or {}).get("lyrics_source") == "lrclib",
+        60, "the song's LRCLIB lyrics")
+    print("  the song has synced lyrics from LRCLIB")
+
+    bctx, page, _ = sign_in(ctx, "listen")
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-audiobooks").click()
+    page.get_by_test_id(f"audio-card-{BOOK['title']}").click(position={"x": 12, "y": 12})
+    page.get_by_test_id("audiobook-page").wait_for(timeout=10_000)
+    page.get_by_text(f"Narrated by {BOOK['narrator']}").wait_for(timeout=10_000)
+    page.get_by_text(f"{BOOK['series']}, Book 1").wait_for(timeout=10_000)
+    page.get_by_text("Chapters (3)").wait_for(timeout=10_000)
+    shot(page, "audiobook-from-audnexus")
+    print("  the audiobook's page shows its narrator, series and chapters")
+
+    page.get_by_test_id("detail-back").click()
+    page.get_by_test_id("browse-tile-songs").click()
+    page.get_by_test_id("track-row-First Light").wait_for(timeout=10_000)
+    page.get_by_test_id("track-row-First Light").locator("button").first.click()
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("now-playing-sheet").wait_for(timeout=10_000)
+    panel = page.get_by_test_id("synced-lyrics-panel")
+    panel.wait_for(timeout=10_000)
+    assert "We sing the first light in" in panel.inner_text(), panel.inner_text()
+    page.get_by_test_id("lyrics-source").wait_for(timeout=5_000)
+    shot(page, "lrclib-lyrics", reveal=panel)
+    page.get_by_test_id("mini-player-expand").click()
+    print("  Now Playing shows the song's synced lyrics and says they're from LRCLIB")
+    bctx.close()
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
     ("offline_replay", section_offline_replay),
     ("episode_names", section_episode_names),
     ("extras_missing", section_extras_missing),
+    ("listen_metadata", section_listen_metadata),
 ]
 
 
@@ -413,17 +579,22 @@ def main():
     worker_proc = None
     log_fh = None
     tvmaze = None
+    listen = None
     ok = False
     try:
         make_media(media_dir)
         tvmaze = start_tvmaze_mock()
+        listen = start_listen_mock()
         port = pick_free_port()
         env = os.environ.copy()
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
         env["PRISM_DATA_DIR"] = str(data_dir)
-        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES"):
+        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "DEEZER", "AUDIBLE"):
             env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         env["PRISM_TVMAZE_API_BASE_URL"] = f"http://127.0.0.1:{tvmaze.server_address[1]}"
+        listen_base = f"http://127.0.0.1:{listen.server_address[1]}"
+        for svc in ("AUDNEXUS", "ITUNES", "LRCLIB"):
+            env[f"PRISM_{svc}_API_BASE_URL"] = f"{listen_base}/{svc.lower()}"
         env.pop("PRISM_TMDB_API_KEY", None)
         env.pop("PRISM_ACOUSTID_API_KEY", None)
         log_fh = open(worker_log, "wb")
@@ -479,6 +650,8 @@ def main():
     finally:
         if tvmaze:
             tvmaze.shutdown()
+        if listen:
+            listen.shutdown()
         if worker_proc:
             worker_proc.send_signal(signal.SIGTERM)
             try:

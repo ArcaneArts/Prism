@@ -140,6 +140,8 @@ pub fn service_name(service: &str) -> &str {
         "coverart" => "Cover Art Archive",
         "openlibrary" => "Open Library",
         "audnexus" => "Audnexus",
+        "audible" => "Audible",
+        "lrclib" => "LRCLIB",
         "itunes" => "iTunes",
         "deezer" => "Deezer",
         "tvmaze" => "TVmaze",
@@ -164,6 +166,7 @@ pub fn job_label(job_type: &str) -> &'static str {
         "hash_keyframes" => "Hashing keyframes",
         "group_collections" => "Grouping collections",
         "reidentify_library" => "Rescanning library",
+        "fetch_lyrics" => "Finding lyrics",
         _ => "Working",
     }
 }

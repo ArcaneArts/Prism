@@ -1,8 +1,10 @@
-//! Automatic online matching for music and ebooks (Admin → Features, on by default).
+//! Automatic online matching for music, ebooks, audiobooks and podcasts (Admin → Features, on by
+//! default).
 //!
 //! Files that say too little about themselves are looked up after ingest: music missing an artist
 //! tag, an album or a cover in Deezer, iTunes and MusicBrainz ([`music`]); ebooks with no author or
-//! no cover in OpenLibrary.
+//! no cover in OpenLibrary; audiobooks in Audible and Audnexus, then Open Library, and podcast
+//! shows in the iTunes directory ([`listen`]); synced lyrics in LRCLIB ([`lyrics`]).
 //!
 //! * a **confident** match ([`prism_media::metadata_match`]) is applied: a track takes the
 //!   catalog's names, album and cover (a tagged track keeps its names); a book gains its author
@@ -14,6 +16,8 @@
 //! database, so they never read or download the file. Jobs run on their own lane, paced per
 //! service ([`prism_media::polite`]).
 
+mod listen;
+pub mod lyrics;
 mod music;
 
 pub(crate) use music::{apply_agreed, apply_chosen, candidate_from_suggestion};
@@ -109,8 +113,14 @@ pub async fn run_job(state: &WorkerState, item_id: Uuid, tagged: bool) -> Result
         return Ok(());
     }
     match item.item_kind.as_str() {
-        "track" => music::match_track(state, item_id, &item, tagged).await,
+        "track" => {
+            music::match_track(state, item_id, &item, tagged).await?;
+            // Once the track's names are settled, its lyrics.
+            lyrics::enqueue(state, &[item_id]).await
+        }
         "ebook" => match_ebook(state, item_id, &item).await,
+        "audiobook" => listen::match_audiobook(state, item_id).await,
+        "podcast_episode" => listen::match_podcast(state, item_id).await,
         _ => Ok(()),
     }
 }

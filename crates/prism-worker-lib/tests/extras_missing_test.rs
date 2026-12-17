@@ -239,6 +239,8 @@ fn nowhere_config() -> WorkerRuntimeConfig {
         coverart_api_base_url: nowhere.clone(),
         openlibrary_api_base_url: nowhere.clone(),
         audnexus_api_base_url: nowhere.clone(),
+        audible_api_base_url: nowhere.clone(),
+        lrclib_api_base_url: nowhere.clone(),
         deezer_api_base_url: nowhere.clone(),
         itunes_api_base_url: nowhere,
         ..Default::default()
@@ -399,7 +401,10 @@ async fn extras_missing_episodes_and_same_named_shows() {
         (m == want).then_some(m)
     })
     .await;
-    let season = children.as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+    let season = children.as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let season_missing: Value = h
         .get(&format!("/api/v1/items/{season}/missing-episodes"))
         .await;
