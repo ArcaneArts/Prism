@@ -4,6 +4,7 @@ import { cacheFileDecryptionKey, EncryptedS3RangeReader } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { pdfjsLib, PrismPdfEncryptedRangeTransport } from "./pdfjs";
+import { saveProgress } from "../../../../lib/progressSync";
 
 /**
  * Opens a PDF through the playback session (worker stream, direct S3, or encrypted direct S3 read
@@ -97,7 +98,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
   useEffect(() => {
     if (!doc || numPages === 0) return;
     const pct = pageNumber / numPages;
-    void prismClient.updateProgress(book.id, {
+    saveProgress(book.id, {
       position_ms: 0,
       percent_complete: pct,
       playback_rate: 1.0,

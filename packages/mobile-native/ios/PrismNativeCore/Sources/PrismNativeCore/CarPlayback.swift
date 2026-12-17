@@ -154,15 +154,29 @@ extension LoopbackDecryptServer: CarLoopback {
 /// carries a fresh token (an access token outlives neither an audiobook nor a long drive).
 public final class CarPlaybackClient: Sendable {
     public typealias SessionProvider = @Sendable () async throws -> CarSession?
+    /// Who's linked (`baseUrl|userId|profile`), known even with no signal; nil when nobody is.
+    public typealias OwnerProvider = @Sendable () async -> String?
 
     private let session: SessionProvider
     private let loopback: CarLoopback
     private let urlSession: URLSession
+    private let owner: OwnerProvider?
+    private let progressQueue: ProgressQueue?
 
-    public init(session: @escaping SessionProvider, loopback: CarLoopback, urlSession: URLSession = .shared) {
+    /// With `owner` and `progressQueue`, progress that can't reach the worker is kept and sent on
+    /// the next report or `replayProgress()`.
+    public init(
+        session: @escaping SessionProvider,
+        loopback: CarLoopback,
+        urlSession: URLSession = .shared,
+        owner: OwnerProvider? = nil,
+        progressQueue: ProgressQueue? = nil
+    ) {
         self.session = session
         self.loopback = loopback
         self.urlSession = urlSession
+        self.owner = owner
+        self.progressQueue = progressQueue
     }
 
     /// What AVPlayer plays as it is, so the worker transcodes only what it truly can't.
@@ -209,18 +223,49 @@ public final class CarPlaybackClient: Sendable {
         return CarSource(url: url, durationMs: duration, mediaFileId: fileId, delivery: delivery)
     }
 
-    /// `PUT /api/v1/progress/{item}`: keeps Continue Listening in step with the car.
-    public func reportProgress(itemId: String, positionMs: Int64, durationMs: Int64?, playbackRate: Double, completed: Bool) async throws {
-        guard let s = try await session() else { return }
+    /// `PUT /api/v1/progress/{item}`: keeps Continue Listening in step with the car. Each write
+    /// carries the time it was made here; one that can't get through (no signal on the road) is
+    /// queued and goes out, oldest first, ahead of the next one that can.
+    public func reportProgress(
+        itemId: String,
+        positionMs: Int64,
+        durationMs: Int64?,
+        playbackRate: Double,
+        completed: Bool,
+        at recordedAt: Date = Date()
+    ) async throws {
         var percent = 0.0
         if let d = durationMs, d > 0 { percent = min(1, max(0, Double(positionMs) / Double(d))) }
-        let body: [String: Any] = [
-            "position_ms": max(0, positionMs),
-            "percent_complete": completed ? 1.0 : percent,
-            "playback_rate": playbackRate,
-            "completed": completed,
-        ]
-        _ = try await call(s, method: "PUT", path: "api/v1/progress/\(itemId)", body: body)
+        let entry = PendingProgress(
+            owner: await owner?() ?? "",
+            itemId: itemId,
+            positionMs: positionMs,
+            percentComplete: completed ? 1.0 : percent,
+            playbackRate: playbackRate,
+            completed: completed,
+            recordedAt: recordedAt
+        )
+        do {
+            guard try await session() != nil else { return }
+            _ = await replayProgress()
+            try await send(entry)
+            await progressQueue?.remove(supersededBy: entry)
+        } catch {
+            guard let queue = progressQueue, !entry.owner.isEmpty, ProgressQueue.isRetryable(error) else { throw error }
+            await queue.enqueue(entry)
+        }
+    }
+
+    /// Sends progress queued while the worker was out of reach. Returns nil with nothing to send.
+    @discardableResult
+    public func replayProgress() async -> ProgressFlush? {
+        guard let queue = progressQueue, let who = await owner?(), await !queue.pending(owner: who).isEmpty else { return nil }
+        return await queue.flush(owner: who) { [self] entry in try await self.send(entry) }
+    }
+
+    private func send(_ entry: PendingProgress) async throws {
+        guard let s = try await session() else { throw CarBrowseError.notSignedIn }
+        _ = try await call(s, method: "PUT", path: "api/v1/progress/\(entry.itemId)", body: entry.body)
     }
 
     private func call(_ s: CarSession, method: String, path: String, body: [String: Any]) async throws -> [String: Any] {

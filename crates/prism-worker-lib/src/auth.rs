@@ -117,6 +117,18 @@ impl AuthUser {
         prism_db::repos::profiles::get_session_profile(state.db.pool(), self.session_id).await
     }
 
+    /// Whose progress, ratings and per-item preferences this request reads and writes: the
+    /// session's active profile.
+    pub async fn scope(
+        &self,
+        state: &WorkerState,
+    ) -> prism_core::Result<prism_db::repos::profiles::ProfileScope> {
+        Ok(prism_db::repos::profiles::ProfileScope::new(
+            self.user.id,
+            self.active_profile_id(state).await?,
+        ))
+    }
+
     /// Effective server-side content restrictions (user-level limits combined with the active
     /// kids/parental profile).
     pub async fn restrictions(

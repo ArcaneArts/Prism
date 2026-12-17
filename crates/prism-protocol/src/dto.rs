@@ -440,6 +440,13 @@ pub struct ProgressDto {
     #[serde(default)]
     pub ebook_locator: Option<EbookLocatorDto>,
     pub last_played_at: Option<DateTime<Utc>>,
+    /// When the kept write was made on its device.
+    #[serde(default)]
+    pub client_updated_at: Option<DateTime<Utc>>,
+    /// In a response to a progress write: the worker already held a newer write (by device time),
+    /// so it kept that one, which is what this carries. The client should adopt it.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -452,6 +459,10 @@ pub struct UpdateProgressRequest {
     pub selected_subtitle_stream: Option<i32>,
     #[serde(default)]
     pub ebook_locator: Option<EbookLocatorDto>,
+    /// When the write was made on the device (RFC 3339). Writes queued offline keep their original
+    /// time, so a late sync cannot rewind a newer position. Omitted means now.
+    #[serde(default)]
+    pub client_updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

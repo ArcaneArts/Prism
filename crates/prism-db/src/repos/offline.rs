@@ -8,7 +8,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
-use super::profiles::{visibility_predicate, ContentRestrictions};
+use super::profiles::{visibility_predicate, ContentRestrictions, ProfileScope};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct OfflineDeviceRow {
@@ -265,7 +265,8 @@ fn candidate_cols(subtitle: &str) -> String {
     )
 }
 
-/// What each rule kind selects. `$6` is the user, `$7` the target (or NULL), `$8` the count.
+/// What each rule kind selects. `$6` is the user, `$7` the target (or NULL), `$8` the count, `$9`
+/// the profile key whose progress counts.
 fn rule_sql(kind: &str) -> Option<String> {
     let sql = match kind {
         // The next unwatched episodes of each show in progress (most recently watched first),
@@ -276,7 +277,7 @@ fn rule_sql(kind: &str) -> Option<String> {
                  FROM media_items s
                  JOIN media_items e ON e.item_kind = 'episode'
                       AND (e.parent_id = s.id OR e.parent_id IN (SELECT id FROM media_items WHERE parent_id = s.id))
-                 LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.user_id = $6
+                 LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
                  WHERE s.item_kind = 'series' AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
                  GROUP BY s.id
              ),
@@ -287,7 +288,7 @@ fn rule_sql(kind: &str) -> Option<String> {
                  JOIN media_items e ON e.item_kind = 'episode'
                       AND (e.parent_id = sh.id OR e.parent_id IN (SELECT id FROM media_items WHERE parent_id = sh.id))
                  LEFT JOIN episode_details ed ON ed.item_id = e.id
-                 LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.user_id = $6
+                 LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
                  WHERE COALESCE(pp.completed, FALSE) = FALSE
              )
              SELECT {} FROM eps JOIN media_items mi ON mi.id = eps.id
@@ -300,7 +301,7 @@ fn rule_sql(kind: &str) -> Option<String> {
         // Audiobooks in progress, most recent first (or the target book).
         "audiobook_in_progress" => format!(
             "SELECT {} FROM media_items mi
-             LEFT JOIN playback_progress pp ON pp.item_id = mi.id AND pp.user_id = $6
+             LEFT JOIN playback_progress pp ON pp.item_id = mi.id AND pp.profile_key = $9
              WHERE mi.item_kind = 'audiobook'
                AND (mi.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL AND NOT pp.completed
                     AND (pp.position_ms > 0 OR pp.percent_complete > 0)))
@@ -321,7 +322,7 @@ fn rule_sql(kind: &str) -> Option<String> {
             "WITH shows AS (
                  SELECT DISTINCT s.id FROM media_items s
                  JOIN media_items e ON e.parent_id = s.id AND e.item_kind = 'podcast_episode'
-                 LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.user_id = $6
+                 LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
                  WHERE s.item_kind = 'podcast_show' AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
              ),
              eps AS (
@@ -357,7 +358,7 @@ fn rule_sql(kind: &str) -> Option<String> {
 pub async fn rule_candidates(
     pool: &PgPool,
     kind: &str,
-    user_id: Uuid,
+    scope: ProfileScope,
     target_id: Option<Uuid>,
     item_count: i32,
     library_ids: &[Uuid],
@@ -375,9 +376,10 @@ pub async fn rule_candidates(
         .bind(du)
         .bind(rr)
         .bind(ru)
-        .bind(user_id)
+        .bind(scope.user_id)
         .bind(target_id)
         .bind(i64::from(item_count.max(1)))
+        .bind(scope.key())
         .fetch_all(pool)
         .await
         .map_err(db_err("offline_rule_candidates"))

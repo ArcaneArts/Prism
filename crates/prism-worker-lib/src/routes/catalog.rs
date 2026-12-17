@@ -8,7 +8,7 @@ use prism_core::{
     PrismError, ProcessingState,
 };
 use prism_db::repos::profiles::{
-    self as profiles_repo, ContentRestrictions, not_duplicate_track, visibility_predicate,
+    self as profiles_repo, ContentRestrictions, ProfileScope, not_duplicate_track, visibility_predicate,
 };
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
@@ -144,6 +144,8 @@ pub fn progress_to_dto(p: &catalog_repo::ProgressRow) -> ProgressDto {
         selected_subtitle_stream: p.selected_subtitle_stream,
         ebook_locator,
         last_played_at: Some(p.last_played_at),
+        client_updated_at: Some(p.client_updated_at),
+        stale: false,
     }
 }
 
@@ -214,6 +216,7 @@ pub async fn list_library_items(
     Path(library_id): Path<Uuid>,
     Query(q): Query<LibraryItemsQuery>,
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let scope = auth.scope(&state).await?;
     if !users_repo::check_library_access(state.db.pool(), &auth.user, library_id, false).await? {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
@@ -228,7 +231,7 @@ pub async fn list_library_items(
     .await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
-        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, row.id)
+        let prog = catalog_repo::get_progress(state.db.pool(), scope, row.id)
             .await?
             .map(|p| progress_to_dto(&p));
         out.push(item_row_to_summary(row, prog, None, None));
@@ -246,6 +249,7 @@ pub async fn watch_home(
     auth: AuthUser,
     Query(q): Query<WatchHomeQuery>,
 ) -> AppResult<Json<WatchHomeResponse>> {
+    let scope = auth.scope(&state).await?;
     let mut lib_ids = state.accessible_library_ids(&auth.user).await?;
     if let Some(filter_id) = q.library_id {
         if !lib_ids.contains(&filter_id) {
@@ -322,7 +326,7 @@ pub async fn watch_home(
                mi.metadata_locked, mi.added_at, mi.updated_at
         FROM playback_progress pp
         JOIN media_items mi ON mi.id = pp.item_id
-        WHERE pp.user_id = $1
+        WHERE pp.profile_key = $1
           AND mi.library_id = ANY($2)
           AND pp.completed = FALSE
           AND pp.position_ms > 0
@@ -333,7 +337,7 @@ pub async fn watch_home(
         "#,
         vis = visibility_predicate("mi.id", 3)
     ))
-    .bind(auth.user.id)
+    .bind(scope.key())
     .bind(&lib_ids)
     .bind(rank)
     .bind(unrated)
@@ -343,7 +347,7 @@ pub async fn watch_home(
 
     let mut continue_watching = Vec::new();
     for r in &continue_rows {
-        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, r.id)
+        let prog = catalog_repo::get_progress(state.db.pool(), scope, r.id)
             .await?
             .map(|p| progress_to_dto(&p));
         continue_watching.push(item_row_to_summary(r, prog, None, None));
@@ -351,7 +355,7 @@ pub async fn watch_home(
 
     let mut recent_movies = Vec::new();
     for r in &recent_movies_rows {
-        let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, r.id)
+        let prog = catalog_repo::get_progress(state.db.pool(), scope, r.id)
             .await?
             .map(|p| progress_to_dto(&p));
         recent_movies.push(item_row_to_summary(r, prog, None, None));
@@ -384,7 +388,7 @@ pub async fn watch_home(
     .map_err(|e| PrismError::Database(format!("watch_home video podcasts failed: {e}")))?;
 
     let recent_video_podcasts =
-        enrich_summaries(&state, auth.user.id, &recent_video_podcast_rows).await?;
+        enrich_summaries(&state, scope, &recent_video_podcast_rows).await?;
 
     let collections =
         crate::routes::collections::visible_collections(&state, &auth, &lib_ids, false).await?;
@@ -409,10 +413,10 @@ pub async fn watch_home(
 
 pub(crate) async fn enrich_summary(
     state: &WorkerState,
-    user_id: Uuid,
+    scope: ProfileScope,
     row: &catalog_repo::MediaItemRow,
 ) -> AppResult<MediaItemSummaryDto> {
-    let mut out = enrich_summaries(state, user_id, std::slice::from_ref(row)).await?;
+    let mut out = enrich_summaries(state, scope, std::slice::from_ref(row)).await?;
     Ok(out.remove(0))
 }
 
@@ -421,7 +425,7 @@ pub(crate) async fn enrich_summary(
 /// input order.
 pub(crate) async fn enrich_summaries(
     state: &WorkerState,
-    user_id: Uuid,
+    scope: ProfileScope,
     rows: &[catalog_repo::MediaItemRow],
 ) -> AppResult<Vec<MediaItemSummaryDto>> {
     if rows.is_empty() {
@@ -429,7 +433,7 @@ pub(crate) async fn enrich_summaries(
     }
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let (progress, details) = tokio::try_join!(
-        catalog_repo::list_progress_for_items(state.db.pool(), user_id, &ids),
+        catalog_repo::list_progress_for_items(state.db.pool(), scope, &ids),
         phase2_repo::list_summary_details(state.db.pool(), &ids),
     )?;
     // The same item can sit in two shelves of one batch, so look up rather than take.
@@ -491,6 +495,7 @@ pub async fn listen_home(
     auth: AuthUser,
     Query(q): Query<WatchHomeQuery>,
 ) -> AppResult<Json<ListenHomeResponse>> {
+    let scope = auth.scope(&state).await?;
     let mut lib_ids = state.accessible_library_ids(&auth.user).await?;
     if let Some(filter_id) = q.library_id {
         if !lib_ids.contains(&filter_id) {
@@ -524,7 +529,7 @@ pub async fn listen_home(
                mi.metadata_locked, mi.added_at, mi.updated_at
         FROM playback_progress pp
         JOIN media_items mi ON mi.id = pp.item_id
-        WHERE pp.user_id = $1
+        WHERE pp.profile_key = $1
           AND mi.library_id = ANY($2)
           AND pp.completed = FALSE
           AND pp.position_ms > 0
@@ -535,7 +540,7 @@ pub async fn listen_home(
         "#,
         vis = visibility_predicate("mi.id", 3)
     ))
-    .bind(auth.user.id)
+    .bind(scope.key())
     .bind(&lib_ids)
     .bind(rank)
     .bind(unrated)
@@ -592,7 +597,7 @@ pub async fn listen_home(
         .iter()
         .flat_map(|rows| rows.iter().cloned())
         .collect();
-    let mut all = enrich_summaries(&state, auth.user.id, &all)
+    let mut all = enrich_summaries(&state, scope, &all)
         .await?
         .into_iter();
     let mut take = |n: usize| -> Vec<MediaItemSummaryDto> { all.by_ref().take(n).collect() };
@@ -619,6 +624,7 @@ pub async fn read_home(
     auth: AuthUser,
     Query(q): Query<WatchHomeQuery>,
 ) -> AppResult<Json<ReadHomeResponse>> {
+    let scope = auth.scope(&state).await?;
     let mut lib_ids = state.accessible_library_ids(&auth.user).await?;
     if let Some(filter_id) = q.library_id {
         if !lib_ids.contains(&filter_id) {
@@ -653,7 +659,7 @@ pub async fn read_home(
     let mut recent_epubs = Vec::new();
     let mut recent_pdfs = Vec::new();
 
-    for dto in enrich_summaries(&state, auth.user.id, &book_rows).await? {
+    for dto in enrich_summaries(&state, scope, &book_rows).await? {
         if dto.progress.as_ref().is_some_and(|p| {
             !p.completed && (p.percent_complete > 0.0 || p.ebook_locator.is_some())
         }) {
@@ -722,6 +728,7 @@ pub async fn search(
     auth: AuthUser,
     Query(query): Query<SearchQuery>,
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let scope = auth.scope(&state).await?;
     let lib_ids = state.accessible_library_ids(&auth.user).await?;
     let restrictions = auth.restrictions(&state).await?;
     let rows = catalog_repo::search_items(
@@ -732,7 +739,7 @@ pub async fn search(
         &restrictions,
     )
     .await?;
-    Ok(Json(enrich_summaries(&state, auth.user.id, &rows).await?))
+    Ok(Json(enrich_summaries(&state, scope, &rows).await?))
 }
 
 pub async fn get_item_detail(
@@ -740,6 +747,7 @@ pub async fn get_item_detail(
     auth: AuthUser,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<MediaItemDetailDto>> {
+    let scope = auth.scope(&state).await?;
     let row = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
@@ -748,7 +756,7 @@ pub async fn get_item_detail(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     ensure_item_allowed(&state, &auth, item_id).await?;
-    let prog = catalog_repo::get_progress(state.db.pool(), auth.user.id, item_id)
+    let prog = catalog_repo::get_progress(state.db.pool(), scope, item_id)
         .await?
         .map(|p| progress_to_dto(&p));
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item_id).await?;
@@ -910,6 +918,7 @@ pub async fn get_item_children(
     auth: AuthUser,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let scope = auth.scope(&state).await?;
     let parent = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
@@ -923,7 +932,7 @@ pub async fn get_item_children(
         catalog_repo::list_children_items(state.db.pool(), item_id, &restrictions).await?;
     // Album tracks and other Listen/Read children carry their artist, author or show; seasons and
     // episodes carry their numbers.
-    let out = enrich_summaries(&state, auth.user.id, &children).await?;
+    let out = enrich_summaries(&state, scope, &children).await?;
     Ok(Json(out))
 }
 
@@ -933,6 +942,7 @@ pub async fn update_progress(
     Path(item_id): Path<Uuid>,
     Json(req): Json<UpdateProgressRequest>,
 ) -> AppResult<Json<ProgressDto>> {
+    let scope = auth.scope(&state).await?;
     let item = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
@@ -943,26 +953,39 @@ pub async fn update_progress(
     }
     ensure_item_allowed(&state, &auth, item_id).await?;
     let completed = req.completed.unwrap_or(req.percent_complete >= 0.92);
-    let previous_position = catalog_repo::get_progress(state.db.pool(), auth.user.id, item_id)
+    let previous_position = catalog_repo::get_progress(state.db.pool(), scope, item_id)
         .await?
         .map(|p| p.position_ms);
     let locator_json = req
         .ebook_locator
         .as_ref()
         .and_then(|l| serde_json::to_value(l).ok());
-    let row = catalog_repo::upsert_progress(
+    let kept = catalog_repo::upsert_progress(
         state.db.pool(),
-        auth.user.id,
+        scope,
         item_id,
-        req.position_ms,
-        req.percent_complete,
-        req.playback_rate.unwrap_or(1.0),
-        completed,
-        req.selected_audio_stream,
-        req.selected_subtitle_stream,
-        locator_json.as_ref(),
+        &catalog_repo::ProgressWrite {
+            position_ms: req.position_ms,
+            percent_complete: req.percent_complete,
+            playback_rate: req.playback_rate.unwrap_or(1.0),
+            completed,
+            selected_audio_stream: req.selected_audio_stream,
+            selected_subtitle_stream: req.selected_subtitle_stream,
+            ebook_locator: locator_json.as_ref(),
+            client_updated_at: req.client_updated_at,
+        },
     )
     .await?;
+    let row = kept.row;
+    if !kept.applied {
+        // A late write (a phone or car syncing after going offline) older than what's held: keep
+        // the newer one and hand it back so the device moves to it. Nothing was played just now,
+        // so no history, heartbeat or event.
+        return Ok(Json(ProgressDto {
+            stale: true,
+            ..progress_to_dto(&row)
+        }));
+    }
 
     crate::routes::playlists::record_progress_history(
         &state,
@@ -988,7 +1011,7 @@ pub async fn update_progress(
         },
         crate::events::Audience::Profile {
             user_id: auth.user.id,
-            profile_id: auth.active_profile_id(&state).await?,
+            profile_id: scope.profile_id,
         },
     );
 

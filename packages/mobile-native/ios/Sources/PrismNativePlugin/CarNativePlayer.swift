@@ -173,6 +173,12 @@ final class CarNativePlayer {
         }
     }
 
+    /// Sends progress the car kept while it had no signal.
+    func replayProgress() {
+        let client = client
+        Task.detached { await client.replayProgress() }
+    }
+
     private func observeTime() {
         guard timeObserver == nil else { return }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 1), queue: .main) { [weak self] _ in

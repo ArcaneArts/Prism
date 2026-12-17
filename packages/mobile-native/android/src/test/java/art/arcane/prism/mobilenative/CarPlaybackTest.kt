@@ -37,6 +37,10 @@ class CarPlaybackTest {
     @Volatile private var accessToken = "a0"
     private var rotations = 0
     private val loggedOut = CopyOnWriteArrayList<String>()
+    /** No signal: connections are dropped without an answer. */
+    @Volatile private var offline = false
+    /** What progress reports get back. */
+    @Volatile private var progressStatus = 200
     private val media = ByteArray(300_000) { (it * 31 % 251).toByte() }
 
     private fun handle(req: Req): Triple<Int, Map<String, String>, ByteArray> {
@@ -79,7 +83,7 @@ class CarPlaybackTest {
                 val last = minOf(end, media.size - 1)
                 Triple(206, mapOf("Content-Range" to "bytes $start-$last/${media.size}"), media.copyOfRange(start, last + 1))
             }
-            req.method == "PUT" && req.path.startsWith("/api/v1/progress/") -> json(200, JSONObject())
+            req.method == "PUT" && req.path.startsWith("/api/v1/progress/") -> json(progressStatus, JSONObject())
             else -> json(404, JSONObject().put("message", "no route"))
         }
     }
@@ -90,6 +94,10 @@ class CarPlaybackTest {
         thread(isDaemon = true) {
             while (!server.isClosed) {
                 val sock = runCatching { server.accept() }.getOrNull() ?: break
+                if (offline) {
+                    sock.close()
+                    continue
+                }
                 thread(isDaemon = true) {
                     sock.use { s ->
                         val req = read(BufferedInputStream(s.getInputStream())) ?: return@use
@@ -281,6 +289,108 @@ class CarPlaybackTest {
         assertTrue(!c.shouldReport(25_000, playing = false, force = false))
         assertTrue("a pause, skip or seek reports at once", c.shouldReport(25_001, playing = false, force = true))
         assertTrue(!c.shouldReport(30_000, playing = true, force = false))
+    }
+
+    private fun queuedCar(store: PendingProgressStore, owner: () -> String?): CarPlaybackClient {
+        val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
+        return CarPlaybackClient(
+            { auth.session() },
+            object : CarLoopback {
+                override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = ""
+                override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = ""
+            },
+            timeoutMs = 2_000,
+            owner = owner,
+            progressQueue = ProgressQueue(store),
+        )
+    }
+
+    private fun progressPuts() = requests.filter { it.method == "PUT" }
+
+    @Test fun offlineReportsAreKeptWithTheirTimeAndReplayedOldestFirst() {
+        val store = MemoryPendingProgressStore()
+        val client = queuedCar(store) { "$base|user|main" }
+        val t0 = 1_800_000_000_000L
+
+        offline = true
+        client.reportProgress("book", 10_000, 100_000, 1f, completed = false, recordedAtMs = t0)
+        client.reportProgress("song", 2_000, 4_000, 1f, completed = false, recordedAtMs = t0 + 5_000)
+        client.reportProgress("book", 30_000, 100_000, 1f, completed = false, recordedAtMs = t0 + 10_000)
+        assertEquals(0, progressPuts().size)
+        val queued = ProgressQueue(store).pending()
+        assertEquals("only the newest write per item, oldest first", listOf("song", "book"), queued.map { it.itemId })
+        assertEquals(30_000L, queued.last().positionMs)
+
+        // Back in coverage: the next report sends the backlog first, each with its own time.
+        offline = false
+        client.reportProgress("podcast", 500, 1_000, 1f, completed = false, recordedAtMs = t0 + 60_000)
+        val sent = progressPuts()
+        assertEquals(listOf("/api/v1/progress/song", "/api/v1/progress/book", "/api/v1/progress/podcast"), sent.map { it.path })
+        assertEquals(
+            listOf("2027-01-15T08:00:05Z", "2027-01-15T08:00:10Z", "2027-01-15T08:01:00Z").map { it.removeSuffix("Z") + ".000Z" },
+            sent.map { JSONObject(it.body).getString("client_updated_at") },
+        )
+        assertEquals(30_000, JSONObject(sent[1].body).getInt("position_ms"))
+        assertEquals(0.3, JSONObject(sent[1].body).getDouble("percent_complete"), 1e-9)
+        assertTrue(ProgressQueue(store).pending().isEmpty())
+    }
+
+    @Test fun replaySendsOnlyTheLinkedProfilesWrites() {
+        val store = MemoryPendingProgressStore()
+        var owner = "$base|user|main"
+        val client = queuedCar(store) { owner }
+        offline = true
+        client.reportProgress("main-book", 1, 10, 1f, completed = false)
+        owner = "$base|user|kids"
+        client.reportProgress("kids-book", 1, 10, 1f, completed = false)
+
+        offline = false
+        assertEquals(ProgressFlush(sent = 1), client.replayProgress())
+        assertEquals(listOf("/api/v1/progress/kids-book"), progressPuts().map { it.path })
+        assertEquals("kept until that profile is linked again", listOf("$base|user|main"), ProgressQueue(store).pending().map { it.owner })
+        assertNull(client.replayProgress())
+    }
+
+    @Test fun refusedWritesAreDroppedAndBusyOnesKept() {
+        val store = MemoryPendingProgressStore()
+        val client = queuedCar(store) { "$base|user|main" }
+        offline = true
+        client.reportProgress("gone", 1, 10, 1f, completed = false)
+        offline = false
+
+        progressStatus = 503
+        assertEquals(ProgressFlush(kept = 1), client.replayProgress())
+        progressStatus = 404
+        assertEquals(ProgressFlush(dropped = 1), client.replayProgress())
+        try {
+            client.reportProgress("gone", 2, 10, 1f, completed = false)
+            fail("a refusal isn't queued")
+        } catch (e: CarBrowseException.Http) {
+            assertEquals(404, e.status)
+        }
+        assertTrue(ProgressQueue(store).pending().isEmpty())
+    }
+
+    @Test fun theQueueSurvivesARestartOnDisk() {
+        val dir = java.nio.file.Files.createTempDirectory("prism-progress").toFile()
+        try {
+            val file = java.io.File(dir, "pending.json")
+            val entry = PendingProgress("o", "i", 5, 0.5, 1.5, false, 1_800_000_000_250L)
+            ProgressQueue(FilePendingProgressStore(file)).enqueue(entry)
+            assertEquals(listOf(entry), ProgressQueue(FilePendingProgressStore(file)).pending())
+            assertEquals("2027-01-15T08:00:00.250Z", PendingProgress.timestamp(entry.recordedAtMs))
+            ProgressQueue(FilePendingProgressStore(file)).removeSupersededBy(entry)
+            assertTrue("an empty queue leaves no file", !file.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun retryableErrors() {
+        assertTrue(ProgressQueue.isRetryable(java.net.ConnectException("refused")))
+        assertTrue(ProgressQueue.isRetryable(CarBrowseException.NotSignedIn()))
+        for (s in listOf(408, 429, 500, 503)) assertTrue(ProgressQueue.isRetryable(CarBrowseException.Http(s, "")))
+        for (s in listOf(400, 403, 404)) assertTrue(!ProgressQueue.isRetryable(CarBrowseException.Http(s, "")))
     }
 
     private fun get(url: String, range: String): Pair<Int, ByteArray> {

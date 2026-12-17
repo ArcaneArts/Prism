@@ -10,6 +10,7 @@ import {
 } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
+import { saveProgress } from "../../../../lib/progressSync";
 
 export { comicViews, type ComicView } from "./comicViews";
 
@@ -171,7 +172,7 @@ export function useComic(book: MediaItemSummaryDto) {
     if (!manifest || count === 0) return;
     const pageNumber = page + 1;
     const pct = pageNumber / count;
-    void prismClient.updateProgress(book.id, {
+    saveProgress(book.id, {
       position_ms: 0,
       percent_complete: pct,
       playback_rate: 1.0,

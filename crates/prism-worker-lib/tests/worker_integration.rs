@@ -302,6 +302,7 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
             selected_audio_stream: None,
             selected_subtitle_stream: None,
             ebook_locator: None,
+            client_updated_at: None,
         })
         .send()
         .await

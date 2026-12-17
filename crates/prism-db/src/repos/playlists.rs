@@ -6,6 +6,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
+use super::profiles::ProfileScope;
 
 #[derive(Debug, Clone, FromRow)]
 pub struct PlaylistRow {
@@ -370,22 +371,24 @@ pub async fn list_collaborators(
 
 pub async fn set_item_rating(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     item_id: Uuid,
     rating: Option<i16>,
     favorite: Option<bool>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO user_item_ratings (user_id, item_id, rating, favorite) VALUES ($1, $2, $3, COALESCE($4, FALSE))
-         ON CONFLICT (user_id, item_id) DO UPDATE
+        "INSERT INTO user_item_ratings (user_id, profile_id, item_id, rating, favorite)
+         VALUES ($1, $5, $2, $3, COALESCE($4, FALSE))
+         ON CONFLICT (profile_key, item_id) DO UPDATE
             SET rating = COALESCE($3, user_item_ratings.rating),
                 favorite = COALESCE($4, user_item_ratings.favorite),
                 updated_at = NOW()",
     )
-    .bind(user_id)
+    .bind(scope.user_id)
     .bind(item_id)
     .bind(rating)
     .bind(favorite)
+    .bind(scope.profile_id)
     .execute(pool)
     .await
     .map_err(db_err("set_item_rating"))?;
@@ -394,13 +397,13 @@ pub async fn set_item_rating(
 
 pub async fn get_item_rating(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     item_id: Uuid,
 ) -> Result<Option<(Option<i16>, bool)>> {
     sqlx::query_as(
-        "SELECT rating, favorite FROM user_item_ratings WHERE user_id = $1 AND item_id = $2",
+        "SELECT rating, favorite FROM user_item_ratings WHERE profile_key = $1 AND item_id = $2",
     )
-    .bind(user_id)
+    .bind(scope.key())
     .bind(item_id)
     .fetch_optional(pool)
     .await

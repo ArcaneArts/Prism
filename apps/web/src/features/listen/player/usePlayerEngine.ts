@@ -15,6 +15,7 @@ import { useAirPlay } from "../../cast/useAirPlay";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
+import { saveProgress } from "../../../lib/progressSync";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
 
@@ -317,7 +318,7 @@ export function usePlayerEngine() {
       }
       if (state.isPlaying && state.durationMs > 0) {
         const pct = Math.min(1, state.positionMs / state.durationMs);
-        void prismClient.updateProgress(currentItem.id, {
+        saveProgress(currentItem.id, {
           position_ms: Math.floor(state.positionMs),
           percent_complete: pct,
           playback_rate: state.playbackRate,

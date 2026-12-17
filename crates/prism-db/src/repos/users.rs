@@ -348,10 +348,10 @@ pub struct UserItemPrefsRow {
     pub skip_silence: bool,
 }
 
-/// Reads per-user, per-item playback overrides, falling back to `audiobook_details.default_playback_rate`.
+/// Reads a profile's per-item playback overrides, falling back to `audiobook_details.default_playback_rate`.
 pub async fn get_user_item_prefs(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: crate::repos::profiles::ProfileScope,
     item_id: Uuid,
 ) -> Result<UserItemPrefsRow> {
     let row = sqlx::query_as::<_, UserItemPrefsRow>(
@@ -359,12 +359,12 @@ pub async fn get_user_item_prefs(
         SELECT COALESCE(p.playback_rate, a.default_playback_rate::double precision) AS playback_rate,
                COALESCE(p.skip_silence, FALSE) AS skip_silence
         FROM media_items m
-        LEFT JOIN user_item_prefs p ON p.item_id = m.id AND p.user_id = $1
+        LEFT JOIN user_item_prefs p ON p.item_id = m.id AND p.profile_key = $1
         LEFT JOIN audiobook_details a ON a.item_id = m.id
         WHERE m.id = $2
         "#,
     )
-    .bind(user_id)
+    .bind(scope.key())
     .bind(item_id)
     .fetch_optional(pool)
     .await
@@ -375,29 +375,30 @@ pub async fn get_user_item_prefs(
     }))
 }
 
-/// Upserts per-user, per-item playback overrides. `None` fields preserve their existing value.
+/// Upserts a profile's per-item playback overrides. `None` fields preserve their existing value.
 pub async fn upsert_user_item_prefs(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: crate::repos::profiles::ProfileScope,
     item_id: Uuid,
     playback_rate: Option<f64>,
     skip_silence: Option<bool>,
 ) -> Result<UserItemPrefsRow> {
     sqlx::query_as::<_, UserItemPrefsRow>(
         r#"
-        INSERT INTO user_item_prefs (user_id, item_id, playback_rate, skip_silence, updated_at)
-        VALUES ($1, $2, $3, COALESCE($4, FALSE), NOW())
-        ON CONFLICT (user_id, item_id) DO UPDATE
+        INSERT INTO user_item_prefs (user_id, profile_id, item_id, playback_rate, skip_silence, updated_at)
+        VALUES ($1, $5, $2, $3, COALESCE($4, FALSE), NOW())
+        ON CONFLICT (profile_key, item_id) DO UPDATE
         SET playback_rate = COALESCE(EXCLUDED.playback_rate, user_item_prefs.playback_rate),
             skip_silence  = COALESCE($4, user_item_prefs.skip_silence),
             updated_at    = NOW()
         RETURNING playback_rate, skip_silence
         "#,
     )
-    .bind(user_id)
+    .bind(scope.user_id)
     .bind(item_id)
     .bind(playback_rate)
     .bind(skip_silence)
+    .bind(scope.profile_id)
     .fetch_one(pool)
     .await
     .map_err(|e| PrismError::Database(format!("upsert_user_item_prefs failed: {e}")))

@@ -17,7 +17,7 @@ use axum::Json;
 use chrono::Utc;
 use prism_core::{PrismError, Result};
 use prism_db::repos::offline::{self as repo, CandidateRow, OfflineDeviceRow, PlanFileRow};
-use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions};
+use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions, ProfileScope};
 use prism_db::repos::{playlists as pl_repo, reading as reading_repo};
 use prism_protocol::{
     OfflineDeviceDto, OfflineDeviceListResponse, OfflinePlanFileDto, OfflinePlanResponse,
@@ -425,6 +425,8 @@ pub async fn plan(
         profiles_repo::resolve_restrictions(pool, auth.user.id, device.profile_id).await?;
     let requester = auth.restrictions(&state).await?;
     let libraries = state.accessible_library_ids(&auth.user).await?;
+    // "In progress" and "next up" follow the progress of the profile the device belongs to.
+    let device_scope = ProfileScope::new(auth.user.id, device.profile_id);
 
     let mut rules = Vec::new();
     for r in repo::list_rules(pool, auth.user.id, &device.device_id).await? {
@@ -437,6 +439,7 @@ pub async fn plan(
                 .ok_or_else(|| PrismError::NotFound("playlist not found".into()))?;
             let viewer = Viewer {
                 user_id: auth.user.id,
+                scope: device_scope,
                 libraries: libraries.clone(),
                 restrictions: requester.clone(),
             };
@@ -449,7 +452,7 @@ pub async fn plan(
             repo::rule_candidates(
                 pool,
                 &r.kind,
-                auth.user.id,
+                device_scope,
                 r.target_id,
                 r.item_count,
                 &libraries,

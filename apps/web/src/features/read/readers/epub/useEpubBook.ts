@@ -3,6 +3,7 @@ import type { MediaItemSummaryDto } from "@prism/api-client";
 import { cacheFileDecryptionKey, decryptAllWebCrypto, parseEpubArchive, type ParsedEpubBook } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
+import { saveProgress } from "../../../../lib/progressSync";
 
 /** Fetch the EPUB bytes the way the playback session says: worker stream, direct S3, or encrypted direct S3. */
 async function fetchEpubBytes(
@@ -125,7 +126,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
     const ch = parsed.chapters[chapterIdx];
     if (!ch) return;
     const pct = (chapterIdx + 1) / parsed.chapters.length;
-    void prismClient.updateProgress(book.id, {
+    saveProgress(book.id, {
       position_ms: 0,
       percent_complete: pct,
       playback_rate: 1.0,

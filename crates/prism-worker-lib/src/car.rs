@@ -166,6 +166,7 @@ async fn items<T>(
 where
     T: for<'a> sqlx::Encode<'a, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + 'static,
 {
+    let scope = auth.scope(state).await?;
     let (rank, unrated) = auth.restrictions(state).await?.sql_binds();
     let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(sql)
         .bind(libraries.to_vec())
@@ -175,7 +176,7 @@ where
         .fetch_all(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("car browse: {e}")))?;
-    enrich_summaries(state, auth.user.id, &rows).await
+    enrich_summaries(state, scope, &rows).await
 }
 
 /// `GET /api/v1/car/browse?node=&device_id=`.
@@ -184,6 +185,7 @@ pub async fn browse(
     auth: AuthUser,
     Query(q): Query<CarBrowseQuery>,
 ) -> AppResult<Json<CarBrowseResponse>> {
+    let scope = auth.scope(&state).await?;
     let node = CarNode::parse(q.node.as_deref()).ok_or_else(|| {
         PrismError::NotFound(format!("no car node {:?}", q.node.unwrap_or_default()))
     })?;
@@ -201,12 +203,12 @@ pub async fn browse(
         CarNode::Recent => {
             let sql = format!(
                 "SELECT {ITEM_COLS} FROM playback_progress pp JOIN media_items mi ON mi.id = pp.item_id
-                 WHERE mi.library_id = ANY($1) AND pp.user_id = $2 AND pp.completed = FALSE
+                 WHERE mi.library_id = ANY($1) AND pp.profile_key = $2 AND pp.completed = FALSE
                    AND pp.position_ms > 0 AND mi.client_tab = 'listen'
                    AND mi.item_kind IN ('track', 'audiobook', 'podcast_episode') AND {vis}
                  ORDER BY pp.last_played_at DESC LIMIT {LIST_LIMIT}"
             );
-            let list = items(&state, &auth, &sql, &libraries, auth.user.id).await?;
+            let list = items(&state, &auth, &sql, &libraries, scope.key()).await?;
             ("Recent".into(), list.iter().map(playable).collect())
         }
         CarNode::Albums => {
@@ -256,12 +258,12 @@ pub async fn browse(
         CarNode::Audiobooks => {
             let sql = format!(
                 "SELECT {ITEM_COLS} FROM media_items mi
-                 LEFT JOIN playback_progress pp ON pp.item_id = mi.id AND pp.user_id = $2
+                 LEFT JOIN playback_progress pp ON pp.item_id = mi.id AND pp.profile_key = $2
                  WHERE mi.library_id = ANY($1) AND mi.client_tab = 'listen' AND mi.item_kind = 'audiobook' AND {vis}
                  ORDER BY (pp.position_ms > 0 AND NOT pp.completed) IS TRUE DESC, pp.last_played_at DESC NULLS LAST,
                           lower(COALESCE(mi.sort_title, mi.title)) LIMIT {LIST_LIMIT}"
             );
-            let list = items(&state, &auth, &sql, &libraries, auth.user.id).await?;
+            let list = items(&state, &auth, &sql, &libraries, scope.key()).await?;
             ("Audiobooks".into(), list.iter().map(playable).collect())
         }
         CarNode::Podcasts => {
@@ -384,7 +386,7 @@ pub async fn browse(
                         .fetch_all(state.db.pool())
                         .await
                         .map_err(|e| PrismError::Database(format!("car downloads: {e}")))?;
-                    let mut list = enrich_summaries(&state, auth.user.id, &rows).await?;
+                    let mut list = enrich_summaries(&state, scope, &rows).await?;
                     list.sort_by_key(|s| s.title.to_lowercase());
                     list.iter().map(playable).collect()
                 }

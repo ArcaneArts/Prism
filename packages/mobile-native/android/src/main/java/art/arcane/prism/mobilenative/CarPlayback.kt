@@ -156,6 +156,11 @@ class CarPlaybackClient(
     private val session: () -> CarSession?,
     private val loopback: CarLoopback,
     private val timeoutMs: Int = 15_000,
+    /** Who's linked (`baseUrl|userId|profile`), known even with no signal; null when nobody is. */
+    private val owner: (() -> String?)? = null,
+    /** With [owner], progress that can't reach the worker is kept and sent on the next report or [replayProgress]. */
+    private val progressQueue: ProgressQueue? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     fun open(itemId: String, startPositionMs: Long?): CarSource {
         val s = session() ?: throw CarBrowseException.NotSignedIn()
@@ -186,16 +191,52 @@ class CarPlaybackClient(
         return CarSource(url, duration, fileId, delivery)
     }
 
-    /** `PUT /api/v1/progress/{item}`: keeps Continue Listening in step with the car. */
-    fun reportProgress(itemId: String, positionMs: Long, durationMs: Long?, playbackRate: Float, completed: Boolean) {
-        val s = session() ?: return
+    /**
+     * `PUT /api/v1/progress/{item}`: keeps Continue Listening in step with the car. Each write
+     * carries the time it was made here; one that can't get through (no signal on the road) is
+     * queued and goes out, oldest first, ahead of the next one that can.
+     */
+    fun reportProgress(
+        itemId: String,
+        positionMs: Long,
+        durationMs: Long?,
+        playbackRate: Float,
+        completed: Boolean,
+        recordedAtMs: Long = clock(),
+    ) {
         val percent = if (durationMs != null && durationMs > 0) (positionMs.toDouble() / durationMs).coerceIn(0.0, 1.0) else 0.0
-        val body = JSONObject()
-            .put("position_ms", positionMs.coerceAtLeast(0))
-            .put("percent_complete", if (completed) 1.0 else percent)
-            .put("playback_rate", playbackRate.toDouble())
-            .put("completed", completed)
-        call(s, "PUT", "/api/v1/progress/$itemId", body)
+        val entry = PendingProgress(
+            owner = owner?.invoke().orEmpty(),
+            itemId = itemId,
+            positionMs = positionMs,
+            percentComplete = if (completed) 1.0 else percent,
+            playbackRate = playbackRate.toDouble(),
+            completed = completed,
+            recordedAtMs = recordedAtMs,
+        )
+        try {
+            session() ?: return
+            replayProgress()
+            send(entry)
+            progressQueue?.removeSupersededBy(entry)
+        } catch (e: Exception) {
+            val queue = progressQueue
+            if (queue == null || entry.owner.isEmpty() || !ProgressQueue.isRetryable(e)) throw e
+            queue.enqueue(entry)
+        }
+    }
+
+    /** Sends progress queued while the worker was out of reach; null with nothing to send. */
+    fun replayProgress(): ProgressFlush? {
+        val queue = progressQueue ?: return null
+        val who = owner?.invoke() ?: return null
+        if (queue.pending(who).isEmpty()) return null
+        return queue.flush(who) { send(it) }
+    }
+
+    private fun send(entry: PendingProgress) {
+        val s = session() ?: throw CarBrowseException.NotSignedIn()
+        call(s, "PUT", "/api/v1/progress/${entry.itemId}", entry.body())
     }
 
     private fun call(s: CarSession, method: String, path: String, body: JSONObject): JSONObject {

@@ -383,11 +383,11 @@ pub async fn goal_progress(
 
 // ---- Series progress ---------------------------------------------------------------------------
 
-/// Per-series completion for ebooks and audiobooks the user can access, plus the next unfinished
-/// entry (lowest series index not completed).
+/// Per-series completion for ebooks and audiobooks the user can access, by one profile's progress,
+/// plus the next unfinished entry (lowest series index not completed).
 pub async fn series_progress(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: super::profiles::ProfileScope,
     library_ids: &[Uuid],
 ) -> Result<Vec<SeriesProgressRow>> {
     sqlx::query_as::<_, SeriesProgressRow>(
@@ -402,7 +402,7 @@ pub async fn series_progress(
         ), joined AS (
             SELECT en.*, COALESCE(p.completed, FALSE) AS done,
                    (p.item_id IS NOT NULL AND NOT p.completed AND p.percent_complete > 0) AS started
-            FROM entries en LEFT JOIN playback_progress p ON p.item_id = en.id AND p.user_id = $1
+            FROM entries en LEFT JOIN playback_progress p ON p.item_id = en.id AND p.profile_key = $1
         )
         SELECT j.series_name, j.kind,
                COUNT(*)::BIGINT AS total_items,
@@ -418,7 +418,7 @@ pub async fn series_progress(
         GROUP BY j.series_name, j.kind, nxt.id, nxt.title, nxt.series_index
         ORDER BY j.series_name, j.kind",
     )
-    .bind(user_id)
+    .bind(scope.key())
     .bind(library_ids)
     .fetch_all(pool)
     .await

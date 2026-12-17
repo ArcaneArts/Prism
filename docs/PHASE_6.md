@@ -23,7 +23,7 @@ One migration per cycle that needs one. Migrations 0001–0012 are never edited.
 
 | Migration | Area | Tables / columns |
 |---|---|---|
-| `0013_profile_state.sql` | Per-profile state | `profile_id` on `playback_progress`, `user_item_ratings` and `user_item_prefs`, with new primary keys; `playback_progress.client_updated_at` |
+| `0013_profile_state.sql` | Per-profile state | `profile_id` (NULL = main profile) and a generated `profile_key` on `playback_progress`, `user_item_ratings` and `user_item_prefs`, primary keys `(profile_key, item_id)`; `playback_progress.client_updated_at` |
 | (planned) | Video identification | Multi-episode files (one file, several episode items), extras linked to their parent item, stacked movie parts |
 | (planned) | Book and audio metadata | Narrator, series and ASIN on audiobooks; provider IDs for podcasts; fetched lyrics |
 | (planned) | Resume on launch | Per-profile, per-device last UI state (mode, tab, page, what was open and where) |
@@ -151,12 +151,54 @@ Cycles fill in the real migration names as they land.
 - Clippy (`-D warnings --tests`) on `prism-worker-lib` and `prism-worker`; the full `prism-worker-lib` suite; `pnpm typecheck`; `pnpm test`.
 
 ### Cycle 2: Per-profile state and conflict handling
-**Build:**
-- `0013_profile_state.sql`: progress, ratings and item prefs keyed by profile. Existing rows move to the account's main profile.
-- `UpdateProgressRequest.client_updated_at`; the upsert keeps a write only when it is newer. Responses tell the client when its write was stale so it can adopt the newer position.
-- Offline progress queue on the phone and car paths (web vault, native car players): writes made offline are kept with their device time and replayed on reconnect.
+**Delivered:**
+- `0013_profile_state.sql`:
+  - `playback_progress`, `user_item_ratings` and `user_item_prefs` each get a `profile_id` (NULL is the main profile, as on sessions; deleting a profile deletes its state).
+  - Each also gets a generated `profile_key`: the profile's id, or the user's for the main profile. Postgres 14 has no `NULLS NOT DISTINCT`, so the key column stands in.
+  - The primary keys are now `(profile_key, item_id)`.
+  - Existing rows have no profile, so they stay on the main profile, where they were shown before.
+  - `playback_progress.client_updated_at` was added, and existing rows take their `updated_at`.
+- Worker:
+  - Requests act as the session's profile (`AuthUser::scope`, `ProfileScope` in `prism-db`). Every home shelf, detail, browse, car, offline-rule, history, series and smart-playlist query reads that profile's progress and ratings.
+  - Smart playlists rate by the profile; play counts stay account-wide.
+  - Offline rules follow the device's profile.
+  - The admin's now-playing view shows whichever profile played last.
+- Newest wins: `UpdateProgressRequest.client_updated_at` is the time the write was made on the device. Omitted means now, and a time ahead of the worker's clock counts as now, so a fast clock can't block later writes.
+  - The upsert keeps a write only when that time is at least the held one.
+  - Otherwise the response has `stale: true` and carries the newer position. No history, heartbeat or event follows, because nothing was played just then.
+  - `ProgressDto` now carries `client_updated_at`.
+- Offline queue, with the same rules everywhere:
+  - Each write is stamped with the device's time.
+  - Writes that can't get through (no answer, 401, 408, 429, 5xx) are kept, newest per item. Refusals (403, 404) are dropped.
+  - Kept writes are replayed oldest first, only for the profile that made them, so switching profile while offline never misfiles them.
+- Where the queue runs:
+  - Web and the phone app's web layer, which covers vault playback: `ProgressQueue` in `@prism/player`, with every player and reader writing through `apps/web/src/lib/progressSync.ts`.
+    - The queue lives in `localStorage`, filed under server, user and the last profile the worker reported (remembered for offline cold starts).
+    - It's replayed on start, on the `online` event and on socket reconnect.
+    - A stale answer patches the caches with the worker's position.
+  - CarPlay: `ProgressQueue` in `PrismNativeCore`, a JSON file in Application Support.
+  - Android Auto: `ProgressQueue.kt`, a JSON file in the app's files.
+  - Both car players file writes under the car link's `baseUrl|userId|profile`, send the backlog ahead of the next report, and replay when CarPlay connects or the car service starts.
 
-**Verify:** worker tests: a kids profile's progress never reaches the main profile's Continue Watching, ratings and speed are per profile, an older write after a newer one is ignored, and a migrated database keeps every existing row. Swift and Android JVM tests for the queued replay.
+**Verification:**
+- `profile_state_test.rs`, with an admin session on the main profile and another on a kids profile:
+  - Each Continue Watching lists only its own progress, and the kids profile never sees the main profile's position on an item.
+  - Ratings and speed / skip silence are per profile.
+  - A write from 10 minutes earlier, sent after a newer one, comes back `stale` with the newer position, which stays.
+  - A write without a time is applied. A clock a day ahead is clamped and doesn't block the next write.
+  - Deleting the profile deletes its rows.
+- `profile_state_migration_test.rs`: migrations 0001–0012 run on an empty database, rows are seeded, then 0013 runs with the rest. Both progress rows (play counts, completion and the backfilled device time), the rating and the preference survive on the main profile, and the kids profile starts empty.
+- `db_integration.rs` and the smart playlist unit tests were updated for the profile-scoped API.
+- `offline_test.rs`: a kids tablet's "next episodes" rule now ignores the parent's progress (its plan is empty until the kids profile starts the shows), then keeps Dark Show restricted as before.
+- Vitest:
+  - `progressQueue.test.ts`, 9 tests: device time, the oldest-first replay surviving a restart, stopping while unreachable, dropping refusals, stale answers, replaying only the owner's writes, a newer success clearing the queue, one flush at a time, which errors retry.
+  - `progressSync.test.ts`, 3 tests: the owner (server, user, remembered profile), replay only for that profile, stale answers patched into the caches.
+- Swift `ProgressQueueTests` (5): no-signal reports kept and replayed oldest first with their times, replay only for the linked profile, 503 kept and 404 dropped, the file store surviving a restart, which errors retry. The iOS Simulator build compiles the plugin with the queue.
+- Android JVM, 5 new `CarPlaybackTest` cases (12 in all): the same five checks against a real HTTP server whose connections drop without an answer. `assembleDebug` builds.
+- `run_phase6_web_e2e.py`:
+  - `offline_replay`: the video player's write lands while online. With the browser context offline, the next write waits in `localStorage` with its time while the worker still holds the old position. Back online, it reaches the worker without a reload, keeping the time it was made, and the queue empties.
+  - `live_sync` still passes on per-profile state.
+- Clippy (`-D warnings --tests`) on `prism-db`, `prism-protocol`, `prism-worker-lib` and `prism-worker`; the full `prism-db` and `prism-worker-lib` suites; `pnpm typecheck`; `pnpm test`.
 
 ### Cycle 3: Video name parsing v2
 **Build:** in `prism_media::parser`: multi-episode files (one file, every episode it covers), anime release names with absolute numbering, date-based episodes, bare episode numbers inside season folders, specials (`S00`, `Specials/`), multi-part movie stacking, `imdbid` / `tvdb` tags, folder-name fallback for movies, and sequel numeral normalization (`II` / `2`).
@@ -226,7 +268,7 @@ Cycles fill in the real migration names as they land.
 ## 5. Completion Checklist
 - [x] **Cycle 0:** identification benchmark with a baseline, UI screenshot audit.
 - [x] **Cycle 1:** filtered, reconnecting event socket with live updates.
-- [ ] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
+- [x] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
 - [ ] **Cycle 3:** video name parsing v2.
 - [ ] **Cycle 4:** S3 video probing, extras, missing episodes.
 - [ ] **Cycle 5:** audiobook, podcast and lyrics metadata.

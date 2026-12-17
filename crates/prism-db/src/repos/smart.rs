@@ -14,10 +14,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::db_err;
-use super::profiles::ContentRestrictions;
+use super::profiles::{ContentRestrictions, ProfileScope};
 
-/// Parameters `$1..$4` are reserved: user id, library ids, max rating rank (nullable), allow unrated.
-const FIRST_RULE_PARAM: usize = 5;
+/// Parameters `$1..$5` are reserved: user id, library ids, max rating rank (nullable), allow
+/// unrated, and the profile key ratings are read from.
+const FIRST_RULE_PARAM: usize = 6;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SmartBind {
@@ -192,7 +193,7 @@ pub fn build_sql(compiled: &CompiledSmart) -> String {
          LEFT JOIN music_track_details mt ON mt.item_id = mi.id
          LEFT JOIN audiobook_details ab ON ab.item_id = mi.id
          LEFT JOIN podcast_episode_details pe ON pe.item_id = mi.id
-         LEFT JOIN user_item_ratings r ON r.user_id = $1 AND r.item_id = mi.id
+         LEFT JOIN user_item_ratings r ON r.profile_key = $5 AND r.item_id = mi.id
          LEFT JOIN LATERAL (
              SELECT COUNT(*)::BIGINT AS plays, MAX(h.ended_at) AS last_played
              FROM play_history h WHERE h.user_id = $1 AND h.item_id = mi.id
@@ -212,10 +213,11 @@ pub fn build_sql(compiled: &CompiledSmart) -> String {
     )
 }
 
-/// Evaluates a smart playlist for `user_id` over `library_ids`, returning ordered item ids.
+/// Evaluates a smart playlist for a profile over `library_ids`, returning ordered item ids. Ratings
+/// are the profile's own; play counts are the account's.
 pub async fn evaluate(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     library_ids: &[Uuid],
     restrictions: &ContentRestrictions,
     rules: &SmartRuleGroup,
@@ -230,10 +232,11 @@ pub async fn evaluate(
     let limit_param = FIRST_RULE_PARAM + compiled.binds.len();
     let sql = build_sql(&compiled).replace("$LIMIT", &format!("${limit_param}"));
     let mut q = sqlx::query_scalar::<_, Uuid>(&sql)
-        .bind(user_id)
+        .bind(scope.user_id)
         .bind(library_ids)
         .bind(restrictions.max_rank())
-        .bind(restrictions.allow_unrated);
+        .bind(restrictions.allow_unrated)
+        .bind(scope.key());
     for b in &compiled.binds {
         q = match b {
             SmartBind::Text(s) => q.bind(s.clone()),
@@ -305,7 +308,7 @@ mod tests {
         assert!(c.where_sql.starts_with("mi.item_kind = 'track' AND ("));
         assert!(c.where_sql.contains(" OR "));
         assert_eq!(c.binds.len(), 5);
-        assert!(c.where_sql.contains("$5::text") && c.where_sql.contains("$9::float8"));
+        assert!(c.where_sql.contains("$6::text") && c.where_sql.contains("$10::float8"));
         let sql = build_sql(&c);
         assert!(sql.contains("ORDER BY COALESCE(mi.year, p.year) DESC"));
     }

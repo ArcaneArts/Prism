@@ -11,6 +11,10 @@ final class StubWorkerProtocol: URLProtocol {
     nonisolated(unsafe) static var accessToken = "a0"
     nonisolated(unsafe) static var rotations = 0
     nonisolated(unsafe) static var seen: [Seen] = []
+    /// No signal: every request fails without an answer.
+    nonisolated(unsafe) static var offline = false
+    /// What progress reports get back.
+    nonisolated(unsafe) static var progressStatus = 200
     nonisolated(unsafe) static let media: [UInt8] = (0 ..< 300_000).map { UInt8(($0 * 31) % 251) }
     static let lock = NSLock()
 
@@ -33,6 +37,10 @@ final class StubWorkerProtocol: URLProtocol {
     }
 
     override func startLoading() {
+        if Self.lock.withLock({ Self.offline }) {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let path = request.url!.path
         let method = request.httpMethod ?? "GET"
         let auth = request.value(forHTTPHeaderField: "Authorization")
@@ -78,7 +86,7 @@ final class StubWorkerProtocol: URLProtocol {
                 let last = min(bounds[1], Self.media.count - 1)
                 return (206, ["Content-Range": "bytes \(bounds[0])-\(last)/\(Self.media.count)"], Data(Self.media[bounds[0] ... last]))
             }
-            if method == "PUT", path.hasPrefix("/api/v1/progress/") { return reply(200, [:]) }
+            if method == "PUT", path.hasPrefix("/api/v1/progress/") { return reply(Self.progressStatus, [:]) }
             return reply(404, ["message": "no route"])
         }
         let resp = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -126,6 +134,8 @@ final class CarPlaybackTests: XCTestCase {
             StubWorkerProtocol.accessToken = "a0"
             StubWorkerProtocol.rotations = 0
             StubWorkerProtocol.seen = []
+            StubWorkerProtocol.offline = false
+            StubWorkerProtocol.progressStatus = 200
         }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubWorkerProtocol.self]

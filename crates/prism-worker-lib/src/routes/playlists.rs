@@ -9,7 +9,7 @@ use chrono::{Duration, Utc};
 use prism_core::smart::{SmartRuleGroup, SmartSort, MAX_SMART_LIMIT};
 use prism_core::PrismError;
 use prism_db::repos::playlists::{self as pl_repo, PlaylistAccess, PlaylistRow};
-use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions};
+use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions, ProfileScope};
 use prism_db::repos::{
     catalog as catalog_repo, markers as markers_repo, phase2 as phase2_repo, smart as smart_repo,
     users as users_repo,
@@ -36,16 +36,25 @@ const MAX_MANUAL_ITEMS_PER_REQUEST: usize = 500;
 /// Viewer context for filtering playlist contents: accessible libraries + content restrictions.
 pub(crate) struct Viewer {
     pub(crate) user_id: Uuid,
+    /// The profile whose progress and ratings show (and count in smart playlists).
+    pub(crate) scope: ProfileScope,
     pub(crate) libraries: Vec<Uuid>,
     pub(crate) restrictions: ContentRestrictions,
 }
 
 impl Viewer {
     pub(crate) async fn load(state: &WorkerState, auth: &AuthUser) -> AppResult<Self> {
+        let scope = auth.scope(state).await?;
         Ok(Self {
             user_id: auth.user.id,
+            scope,
             libraries: state.accessible_library_ids(&auth.user).await?,
-            restrictions: auth.restrictions(state).await?,
+            restrictions: profiles_repo::resolve_restrictions(
+                state.db.pool(),
+                auth.user.id,
+                scope.profile_id,
+            )
+            .await?,
         })
     }
 
@@ -115,7 +124,7 @@ pub(crate) async fn smart_item_ids(
     };
     Ok(smart_repo::evaluate(
         state.db.pool(),
-        viewer.user_id,
+        viewer.scope,
         &viewer.libraries,
         &viewer.restrictions,
         &rules,
@@ -203,7 +212,7 @@ pub(crate) async fn summaries(
 ) -> AppResult<Vec<(Uuid, MediaItemSummaryDto)>> {
     let visible = viewer.visible_items(state, ids).await?;
     let rows = in_order(ids.iter().copied(), &visible);
-    let summaries = enrich_summaries(state, viewer.user_id, &rows).await?;
+    let summaries = enrich_summaries(state, viewer.scope, &rows).await?;
     Ok(rows.iter().map(|r| r.id).zip(summaries).collect())
 }
 
@@ -237,7 +246,7 @@ async fn detail(
             .filter(|e| visible.contains_key(&e.item_id))
             .collect();
         let items = in_order(rows.iter().map(|e| e.item_id), &visible);
-        let summaries = enrich_summaries(state, viewer.user_id, &items).await?;
+        let summaries = enrich_summaries(state, viewer.scope, &items).await?;
         rows.into_iter()
             .zip(summaries)
             .map(|(e, item)| PlaylistEntryDto {
@@ -365,7 +374,7 @@ pub async fn preview_smart_playlist(
     let viewer = Viewer::load(&state, &auth).await?;
     let ids = smart_repo::evaluate(
         state.db.pool(),
-        auth.user.id,
+        viewer.scope,
         &viewer.libraries,
         &viewer.restrictions,
         &req.rules,
@@ -584,7 +593,8 @@ pub async fn get_item_rating(
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<ItemRatingDto>> {
     visible_item(&state, &auth, item_id).await?;
-    let (rating, favorite) = pl_repo::get_item_rating(state.db.pool(), auth.user.id, item_id)
+    let scope = auth.scope(&state).await?;
+    let (rating, favorite) = pl_repo::get_item_rating(state.db.pool(), scope, item_id)
         .await?
         .unwrap_or((None, false));
     Ok(Json(ItemRatingDto { rating, favorite }))
@@ -602,15 +612,9 @@ pub async fn set_item_rating(
             return Err(PrismError::BadRequest("rating must be 0-5".into()).into());
         }
     }
-    pl_repo::set_item_rating(
-        state.db.pool(),
-        auth.user.id,
-        item_id,
-        req.rating,
-        req.favorite,
-    )
-    .await?;
-    let (rating, favorite) = pl_repo::get_item_rating(state.db.pool(), auth.user.id, item_id)
+    let scope = auth.scope(&state).await?;
+    pl_repo::set_item_rating(state.db.pool(), scope, item_id, req.rating, req.favorite).await?;
+    let (rating, favorite) = pl_repo::get_item_rating(state.db.pool(), scope, item_id)
         .await?
         .unwrap_or((None, false));
     Ok(Json(ItemRatingDto { rating, favorite }))
@@ -651,15 +655,15 @@ pub async fn list_history(
     .await?;
     let viewer = Viewer::load(&state, &auth).await?;
     Ok(Json(
-        history_entries(&state, auth.user.id, rows, Some(&viewer)).await?,
+        history_entries(&state, viewer.scope, rows, Some(&viewer)).await?,
     ))
 }
 
-/// History rows as entries with their titles, for `user_id` (whose progress the titles carry).
-/// With a viewer, rows for titles they can't see are left out.
+/// History rows as entries with their titles, carrying `scope`'s progress. With a viewer, rows for
+/// titles they can't see are left out.
 pub(crate) async fn history_entries(
     state: &WorkerState,
-    user_id: Uuid,
+    scope: ProfileScope,
     rows: Vec<pl_repo::PlayHistoryRow>,
     viewer: Option<&Viewer>,
 ) -> AppResult<Vec<PlayHistoryEntryDto>> {
@@ -677,7 +681,7 @@ pub(crate) async fn history_entries(
         .filter(|h| found.contains_key(&h.item_id))
         .collect();
     let items = in_order(rows.iter().map(|h| h.item_id), &found);
-    let summaries = enrich_summaries(state, user_id, &items).await?;
+    let summaries = enrich_summaries(state, scope, &items).await?;
     Ok(rows
         .into_iter()
         .zip(summaries)
@@ -895,7 +899,8 @@ pub async fn get_user_item_prefs(
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<UserItemPrefsDto>> {
     ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
-    let row = users_repo::get_user_item_prefs(state.db.pool(), auth.user.id, item_id).await?;
+    let row =
+        users_repo::get_user_item_prefs(state.db.pool(), auth.scope(&state).await?, item_id).await?;
     Ok(Json(UserItemPrefsDto {
         playback_rate: row.playback_rate,
         skip_silence: row.skip_silence,
@@ -918,7 +923,7 @@ pub async fn set_user_item_prefs(
     }
     let row = users_repo::upsert_user_item_prefs(
         state.db.pool(),
-        auth.user.id,
+        auth.scope(&state).await?,
         item_id,
         req.playback_rate,
         req.skip_silence,

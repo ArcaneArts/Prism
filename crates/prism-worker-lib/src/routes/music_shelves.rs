@@ -221,6 +221,7 @@ pub async fn get_artist(
     auth: AuthUser,
     Query(q): Query<ArtistQuery>,
 ) -> AppResult<Json<ArtistDetailResponse>> {
+    let scope = auth.scope(&state).await?;
     let mut libraries = state.accessible_library_ids(&auth.user).await?;
     if let Some(only) = q.library_id {
         libraries.retain(|l| *l == only);
@@ -250,8 +251,8 @@ pub async fn get_artist(
         track_rows
             .extend(catalog_repo::list_children_items(pool, album.id, &viewer.restrictions).await?);
     }
-    let albums = enrich_summaries(&state, auth.user.id, &album_rows).await?;
-    let tracks = enrich_summaries(&state, auth.user.id, &track_rows).await?;
+    let albums = enrich_summaries(&state, scope, &album_rows).await?;
+    let tracks = enrich_summaries(&state, scope, &track_rows).await?;
     Ok(Json(ArtistDetailResponse {
         artist: artist.into(),
         albums,
@@ -350,6 +351,7 @@ pub async fn list_items(
     auth: AuthUser,
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let scope = auth.scope(&state).await?;
     let kind = q.kind.as_deref().unwrap_or("track");
     if !["album", "track", "audiobook", "podcast_episode"].contains(&kind) {
         return Err(PrismError::BadRequest(format!("unknown kind {kind}")).into());
@@ -387,7 +389,7 @@ pub async fn list_items(
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("browse items: {e}")))?;
-    Ok(Json(enrich_summaries(&state, auth.user.id, &rows).await?))
+    Ok(Json(enrich_summaries(&state, scope, &rows).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -404,6 +406,7 @@ pub async fn podcast_show_episodes(
     auth: AuthUser,
     Query(q): Query<PodcastShowQuery>,
 ) -> AppResult<Json<Vec<MediaItemSummaryDto>>> {
+    let scope = auth.scope(&state).await?;
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
     let restrictions = auth.restrictions(&state).await?;
     let (rank, unrated) = restrictions.sql_binds();
@@ -431,5 +434,5 @@ pub async fn podcast_show_episodes(
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("podcast episodes: {e}")))?;
-    Ok(Json(enrich_summaries(&state, auth.user.id, &rows).await?))
+    Ok(Json(enrich_summaries(&state, scope, &rows).await?))
 }

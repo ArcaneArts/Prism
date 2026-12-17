@@ -166,6 +166,7 @@ pub async fn create_link(
     headers: HeaderMap,
     Json(req): Json<CreateCastLinkRequest>,
 ) -> AppResult<(StatusCode, Json<CastLinkResponse>)> {
+    let scope = auth.scope(&state).await?;
     let pool = state.db.pool();
     let item = catalog_repo::get_media_item(pool, req.item_id)
         .await?
@@ -212,7 +213,7 @@ pub async fn create_link(
     let token_hash = prism_crypto::hash_token(&token);
     let expires_at = Utc::now() + ChronoDuration::seconds(CAST_TTL_SECS);
 
-    let prog = catalog_repo::get_progress(pool, auth.user.id, item.id).await?;
+    let prog = catalog_repo::get_progress(pool, scope, item.id).await?;
     let start_ms = prog
         .filter(|p| !p.completed && p.position_ms > 0)
         .map(|p| p.position_ms);

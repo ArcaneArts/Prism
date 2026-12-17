@@ -10,6 +10,9 @@ screenshots for review.
     profile, sit on Watch home. Progress made in the first appears on the second's Continue
     watching within seconds, without a reload, carried by the event socket; the kids profile's
     page never gets it. Finishing the episode in the first takes it off the second's shelf.
+  * offline_replay: the video player keeps saving progress while the browser is offline; the
+    writes wait in local storage with the time they were made and reach the worker once it's back
+    online, without a reload.
 
 The web UI is served from the worker's embedded dist: rebuild apps/web first.
 """
@@ -30,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from run_phase2_web_e2e import pick_free_port  # noqa: E402
-from run_phase4_web_e2e import Api, wait_until  # noqa: E402
+from run_phase4_web_e2e import Api, go, wait_until  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p6-pass-123"
@@ -172,8 +175,54 @@ def section_live_sync(ctx):
         c.close()
 
 
+def section_offline_replay(ctx):
+    api = ctx["api"]
+    orbit = next(e for e in episodes_of(api, SHOW) if e["title"] == "Orbit")
+    bctx, page, _ = sign_in(ctx, "offline")
+    show = next(x for x in api("GET", "/api/v1/watch/home")["recent_series"] if x["title"] == SHOW)
+    go(page, "watch", "shows")
+    page.get_by_test_id(f"media-card-{show['title']}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    page.get_by_test_id("play-episode-S01E02").click()
+    page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
+    video = page.get_by_test_id("prism-video-element")
+    page.wait_for_function(
+        "() => { const v = document.querySelector('[data-testid=\"prism-video-element\"]'); return v && v.duration > 0; }",
+        timeout=15_000,
+    )
+    progress = lambda: (api("GET", f"/api/v1/items/{orbit['id']}")["summary"].get("progress") or {})
+
+    # Online: the player's write lands as usual.
+    video.evaluate("v => { v.pause(); v.currentTime = 1.0; }")
+    wait_until(lambda: progress().get("position_ms") == 1000, 15, "the online write")
+
+    # Offline: the next writes stay in the browser with their time.
+    bctx.set_offline(True)
+    went_offline = time.time()
+    video.evaluate("v => { v.currentTime = 3.0; }")
+    queued = wait_until(
+        lambda: (lambda q: q if q and q[0]["req"]["position_ms"] == 3000 else None)(
+            page.evaluate("() => JSON.parse(localStorage.getItem('prism_progress_queue_v1') || '[]')")),
+        15, "a queued write")
+    assert len(queued) == 1 and queued[0]["itemId"] == orbit["id"], queued
+    stamp = queued[0]["req"]["client_updated_at"]
+    assert progress().get("position_ms") == 1000, "nothing reached the worker while offline"
+    print(f"  queued offline: {queued[0]['req']['position_ms']} ms at {stamp}")
+
+    # Back online: the queue goes out without a reload and keeps its device time.
+    page.wait_for_timeout(max(0, 2000 - int((time.time() - went_offline) * 1000)))
+    bctx.set_offline(False)
+    kept = wait_until(lambda: (lambda p: p if p.get("position_ms") == 3000 else None)(progress()), 15, "the replayed write")
+    assert kept["client_updated_at"].startswith(stamp[:19]), (kept["client_updated_at"], stamp)
+    wait_until(lambda: page.evaluate("() => localStorage.getItem('prism_progress_queue_v1') === null"), 10, "an empty queue")
+    print("  replayed on reconnect with the time it was made offline")
+    page.get_by_test_id("close-player-btn").click()
+    bctx.close()
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
+    ("offline_replay", section_offline_replay),
 ]
 
 

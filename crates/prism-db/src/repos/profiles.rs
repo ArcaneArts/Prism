@@ -7,6 +7,34 @@ use uuid::Uuid;
 
 use super::db_err;
 
+/// Whose per-person state (progress, ratings, per-item preferences) a query reads or writes: one
+/// profile of one user, where `profile_id: None` is the account's main profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProfileScope {
+    pub user_id: Uuid,
+    pub profile_id: Option<Uuid>,
+}
+
+impl ProfileScope {
+    pub fn new(user_id: Uuid, profile_id: Option<Uuid>) -> Self {
+        Self {
+            user_id,
+            profile_id,
+        }
+    }
+
+    /// The account's main profile.
+    pub fn main(user_id: Uuid) -> Self {
+        Self::new(user_id, None)
+    }
+
+    /// The `profile_key` column of the per-profile tables (migration 0013): the profile's id, or
+    /// the user's id for the main profile.
+    pub fn key(&self) -> Uuid {
+        self.profile_id.unwrap_or(self.user_id)
+    }
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct UserProfileRow {
     pub id: Uuid,

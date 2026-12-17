@@ -48,7 +48,14 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("PrismOfflineVault")
         let vault = OfflineVault(directory: vaultDir)
         let loopback = LoopbackDecryptServer(vaultLookup: { vault.existingCopy(for: $0) })
-        let player = CarNativePlayer(client: CarPlaybackClient(session: Self.carSession, loopback: loopback))
+        // Progress made with no signal is kept on the phone and sent once the worker answers again.
+        let client = CarPlaybackClient(
+            session: Self.carSession,
+            loopback: loopback,
+            owner: { await CarAccount.auth.linkKey() },
+            progressQueue: ProgressQueue(store: FilePendingProgressStore.standard())
+        )
+        let player = CarNativePlayer(client: client)
         player.onError = { [weak self] message in self?.showError(message) }
         player.onChange = { [weak self] in self?.refreshUpNext() }
         return player
@@ -69,6 +76,7 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
             return list
         }
         interfaceController.setRootTemplate(CPTabBarTemplate(templates: lists), animated: false, completion: nil)
+        native.replayProgress()
         let nowPlaying = CPNowPlayingTemplate.shared
         nowPlaying.add(self)
         nowPlaying.upNextTitle = "Up Next"

@@ -395,8 +395,9 @@ pub async fn export_item_annotations(
     auth: AuthUser,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Response> {
+    let scope = auth.scope(&state).await?;
     let item = visible_item(&state, &auth, item_id).await?;
-    let summary = enrich_summary(&state, auth.user.id, &item).await?;
+    let summary = enrich_summary(&state, scope, &item).await?;
     let rows = reading_repo::list_annotations(state.db.pool(), auth.user.id, item_id, None).await?;
     let dtos: Vec<AnnotationDto> = rows.iter().map(annotation_dto).collect();
     let md = annotations_md::render_item_markdown(
@@ -412,6 +413,7 @@ pub async fn export_all_annotations(
     State(state): State<WorkerState>,
     auth: AuthUser,
 ) -> AppResult<Response> {
+    let scope = auth.scope(&state).await?;
     let viewer = Viewer::load(&state, &auth).await?;
     let rows = reading_repo::list_all_annotations(state.db.pool(), auth.user.id).await?;
     // Group (rows arrive grouped by item, most recently annotated first).
@@ -429,7 +431,7 @@ pub async fn export_all_annotations(
         .filter(|(id, _)| visible.contains_key(id))
         .collect();
     let items = in_order(groups.iter().map(|(id, _)| *id), &visible);
-    let summaries = enrich_summaries(&state, auth.user.id, &items).await?;
+    let summaries = enrich_summaries(&state, scope, &items).await?;
     let titled: Vec<(String, Option<String>, Vec<AnnotationDto>)> = groups
         .into_iter()
         .zip(summaries)
@@ -689,7 +691,7 @@ pub async fn series_progress(
 ) -> AppResult<Json<Vec<SeriesProgressDto>>> {
     let viewer = Viewer::load(&state, &auth).await?;
     let rows =
-        reading_repo::series_progress(state.db.pool(), auth.user.id, &viewer.libraries).await?;
+        reading_repo::series_progress(state.db.pool(), viewer.scope, &viewer.libraries).await?;
     Ok(Json(
         rows.into_iter()
             .map(|r| SeriesProgressDto {

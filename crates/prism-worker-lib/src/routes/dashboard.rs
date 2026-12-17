@@ -107,9 +107,12 @@ pub async fn now_playing(
     let pool = state.db.pool();
     let now = Utc::now();
     let beats: Vec<(Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT user_id, item_id, last_played_at FROM playback_progress
-         WHERE last_played_at > NOW() - make_interval(secs => $1) AND NOT completed
-         ORDER BY last_played_at DESC",
+        // One row per user and item, whichever of the account's profiles played it last.
+        "SELECT user_id, item_id, last_played_at FROM (
+             SELECT DISTINCT ON (user_id, item_id) user_id, item_id, last_played_at FROM playback_progress
+             WHERE last_played_at > NOW() - make_interval(secs => $1) AND NOT completed
+             ORDER BY user_id, item_id, last_played_at DESC
+         ) live ORDER BY last_played_at DESC",
     )
     .bind(LIVE_SECS as f64)
     .fetch_all(pool)
@@ -164,7 +167,7 @@ pub async fn now_playing(
         let (Some(user), Some(row)) = (users.get(&l.user_id), items.get(&l.item_id)) else {
             continue;
         };
-        let progress = catalog_repo::get_progress(pool, l.user_id, l.item_id).await?;
+        let progress = catalog_repo::latest_progress_any_profile(pool, l.user_id, l.item_id).await?;
         let beat = state.live.last_heartbeat(l.user_id, l.item_id);
         let auth_session = beat
             .map(|b| b.auth_session_id)

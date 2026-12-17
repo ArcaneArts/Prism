@@ -51,7 +51,15 @@ class PrismCarService : MediaLibraryService() {
         val carSession = { auth.session() ?: CarBridge.session }
         library = CarLibrary(CarBrowseClient(carSession))
         loopback = CarNativePlayback.Loopback(File(filesDir, "prism-offline-vault"))
-        native = CarNativePlayback(this, CarPlaybackClient(carSession, loopback), reports)
+        // Progress made with no signal is kept on the phone and sent once the worker answers again.
+        val playback = CarPlaybackClient(
+            carSession,
+            loopback,
+            owner = { auth.linkKey() },
+            progressQueue = ProgressQueue(FilePendingProgressStore(File(filesDir, "prism-pending-progress.json"))),
+        )
+        native = CarNativePlayback(this, playback, reports)
+        reports.execute { runCatching { playback.replayProgress() } }
         player = CarPlayer(Looper.getMainLooper(), library) { items, start, position -> main.post { playNatively(items, start, position) } }
         player.onNowPlaying(BackgroundAudioService.nowPlaying())
         BackgroundAudioService.nowPlayingListener = { info -> main.post { onWebNowPlaying(info) } }

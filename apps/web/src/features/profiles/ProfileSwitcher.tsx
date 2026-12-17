@@ -13,6 +13,7 @@ import { ManageProfilesDialog } from "./ManageProfilesDialog";
 import { ProfileAvatar, profileKind } from "./ProfileAvatar";
 import { UnlockDialog } from "./UnlockDialog";
 import { isRestricted, type UnlockTarget } from "./shared";
+import { rememberProgressProfile } from "../../lib/progressSync";
 
 interface ProfileSwitcherProps {
   user: UserDto;
@@ -57,6 +58,8 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, v
     setError(null);
     try {
       const res = await prismClient.selectProfile({ profile_id: profile?.id ?? null, pin, password });
+      // Progress queued offline from here on belongs to the new profile.
+      rememberProgressProfile(res.active_profile_id ?? null);
       qc.setQueryData(queryKeys.profiles(), res);
       setTarget(null);
       // Nothing cached under the previous profile may leak into the new one.

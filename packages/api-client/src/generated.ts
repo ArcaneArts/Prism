@@ -1407,6 +1407,11 @@ export interface components {
             profiles: components["schemas"]["ProfileDto"][];
         };
         ProgressDto: {
+            /**
+             * Format: date-time
+             * @description When the kept write was made on its device.
+             */
+            client_updated_at?: string | null;
             completed: boolean;
             ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
             /** Format: date-time */
@@ -1423,6 +1428,11 @@ export interface components {
             selected_audio_stream?: number | null;
             /** Format: int32 */
             selected_subtitle_stream?: number | null;
+            /**
+             * @description In a response to a progress write: the worker already held a newer write (by device time),
+             *     so it kept that one, which is what this carries. The client should adopt it.
+             */
+            stale?: boolean;
         };
         ProviderSettingsDto: {
             tmdb_api_key?: string | null;
@@ -1852,6 +1862,12 @@ export interface components {
             visibility?: null | components["schemas"]["PlaylistVisibility"];
         };
         UpdateProgressRequest: {
+            /**
+             * Format: date-time
+             * @description When the write was made on the device (RFC 3339). Writes queued offline keep their original
+             *     time, so a late sync cannot rewind a newer position. Omitted means now.
+             */
+            client_updated_at?: string | null;
             completed?: boolean | null;
             ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
             /** Format: float */

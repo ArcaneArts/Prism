@@ -4930,6 +4930,14 @@
           "play_count"
         ],
         "properties": {
+          "client_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the kept write was made on its device."
+          },
           "completed": {
             "type": "boolean"
           },
@@ -4979,6 +4987,10 @@
               "null"
             ],
             "format": "int32"
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "In a response to a progress write: the worker already held a newer write (by device time),\nso it kept that one, which is what this carries. The client should adopt it."
           }
         }
       },
@@ -6524,6 +6536,14 @@
           "percent_complete"
         ],
         "properties": {
+          "client_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the write was made on the device (RFC 3339). Writes queued offline keep their original\ntime, so a late sync cannot rewind a newer position. Omitted means now."
+          },
           "completed": {
             "type": [
               "boolean",

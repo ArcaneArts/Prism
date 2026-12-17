@@ -18,6 +18,7 @@ import {
   type CastSubtitleChoice,
   type ReceiverStatus,
 } from "./castTracks";
+import { saveProgress } from "../../lib/progressSync";
 
 export interface CastState {
   active: boolean;
@@ -89,7 +90,7 @@ export function useCasting(opts: {
       if (!itemId || !Number.isFinite(posSec) || durSec <= 0) return;
       const posMs = Math.max(0, Math.round(posSec * 1000));
       const pct = Math.min(1, posSec / durSec);
-      void prismClient.updateProgress(itemId, {
+      saveProgress(itemId, {
         position_ms: posMs,
         percent_complete: pct,
         playback_rate: 1,

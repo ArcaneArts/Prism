@@ -1,4 +1,4 @@
-use crate::repos::profiles::{visibility_predicate, ContentRestrictions};
+use crate::repos::profiles::{visibility_predicate, ContentRestrictions, ProfileScope};
 use chrono::{DateTime, Utc};
 use prism_core::{
     ArtifactKind, CipherSuite, ClientTab, DetectedKind, IdentificationState, ItemKind,
@@ -109,7 +109,35 @@ pub struct ProgressRow {
     pub selected_subtitle_stream: Option<i32>,
     pub ebook_locator: Option<serde_json::Value>,
     pub last_played_at: DateTime<Utc>,
+    /// When the kept write was made on its device.
+    pub client_updated_at: DateTime<Utc>,
 }
+
+/// A progress write, as a player or reader reports it.
+#[derive(Debug, Clone, Default)]
+pub struct ProgressWrite<'a> {
+    pub position_ms: i64,
+    pub percent_complete: f32,
+    pub playback_rate: f32,
+    pub completed: bool,
+    pub selected_audio_stream: Option<i32>,
+    pub selected_subtitle_stream: Option<i32>,
+    pub ebook_locator: Option<&'a serde_json::Value>,
+    /// When the write was made on the device; `None` means now. A time ahead of the worker's
+    /// clock counts as now.
+    pub client_updated_at: Option<DateTime<Utc>>,
+}
+
+/// What [`upsert_progress`] kept.
+#[derive(Debug, Clone)]
+pub struct ProgressOutcome {
+    pub row: ProgressRow,
+    /// `false` when the worker already held a newer write; `row` is that write.
+    pub applied: bool,
+}
+
+const PROGRESS_COLS: &str = "user_id, item_id, position_ms, percent_complete, playback_rate, completed, \
+    play_count, selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at, client_updated_at";
 
 #[derive(Debug, Clone, FromRow)]
 pub struct PendingJoinedRow {
@@ -858,90 +886,116 @@ pub async fn search_items(
     .map_err(|e| PrismError::Database(format!("search_items failed: {e}")))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Keeps a profile's progress write unless the worker already holds a newer one (by device time):
+/// a phone or car that syncs late cannot rewind a newer position.
 pub async fn upsert_progress(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     item_id: Uuid,
-    position_ms: i64,
-    percent_complete: f32,
-    playback_rate: f32,
-    completed: bool,
-    selected_audio_stream: Option<i32>,
-    selected_subtitle_stream: Option<i32>,
-    ebook_locator: Option<&serde_json::Value>,
-) -> Result<ProgressRow> {
-    sqlx::query_as::<_, ProgressRow>(
+    write: &ProgressWrite<'_>,
+) -> Result<ProgressOutcome> {
+    #[derive(FromRow)]
+    struct Kept {
+        #[sqlx(flatten)]
+        row: ProgressRow,
+        applied: bool,
+    }
+    let kept = sqlx::query_as::<_, Kept>(&format!(
         r#"
-        INSERT INTO playback_progress (user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count, selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at, updated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN 1 ELSE 0 END, $7, $8, $9, NOW(), NOW())
-        ON CONFLICT (user_id, item_id) DO UPDATE
-        SET position_ms = EXCLUDED.position_ms,
-            percent_complete = EXCLUDED.percent_complete,
-            playback_rate = EXCLUDED.playback_rate,
-            completed = EXCLUDED.completed,
-            play_count = playback_progress.play_count + CASE WHEN EXCLUDED.completed AND NOT playback_progress.completed THEN 1 ELSE 0 END,
-            selected_audio_stream = COALESCE(EXCLUDED.selected_audio_stream, playback_progress.selected_audio_stream),
-            selected_subtitle_stream = COALESCE(EXCLUDED.selected_subtitle_stream, playback_progress.selected_subtitle_stream),
-            ebook_locator = COALESCE(EXCLUDED.ebook_locator, playback_progress.ebook_locator),
-            last_played_at = NOW(),
-            updated_at = NOW()
-        RETURNING user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-                  selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
-        "#,
-    )
-    .bind(user_id)
+        WITH written AS (
+            INSERT INTO playback_progress (user_id, profile_id, item_id, position_ms, percent_complete, playback_rate,
+                                           completed, play_count, selected_audio_stream, selected_subtitle_stream,
+                                           ebook_locator, client_updated_at, last_played_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN 1 ELSE 0 END, $8, $9, $10,
+                    LEAST(COALESCE($11, NOW()), NOW()), NOW(), NOW())
+            ON CONFLICT (profile_key, item_id) DO UPDATE
+            SET position_ms = EXCLUDED.position_ms,
+                percent_complete = EXCLUDED.percent_complete,
+                playback_rate = EXCLUDED.playback_rate,
+                completed = EXCLUDED.completed,
+                play_count = playback_progress.play_count + CASE WHEN EXCLUDED.completed AND NOT playback_progress.completed THEN 1 ELSE 0 END,
+                selected_audio_stream = COALESCE(EXCLUDED.selected_audio_stream, playback_progress.selected_audio_stream),
+                selected_subtitle_stream = COALESCE(EXCLUDED.selected_subtitle_stream, playback_progress.selected_subtitle_stream),
+                ebook_locator = COALESCE(EXCLUDED.ebook_locator, playback_progress.ebook_locator),
+                client_updated_at = EXCLUDED.client_updated_at,
+                last_played_at = NOW(),
+                updated_at = NOW()
+            WHERE EXCLUDED.client_updated_at >= playback_progress.client_updated_at
+            RETURNING {PROGRESS_COLS}
+        )
+        SELECT {PROGRESS_COLS}, TRUE AS applied FROM written
+        UNION ALL
+        SELECT {PROGRESS_COLS}, FALSE AS applied FROM playback_progress
+        WHERE profile_key = $12 AND item_id = $3 AND NOT EXISTS (SELECT 1 FROM written)
+        "#
+    ))
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .bind(item_id)
-    .bind(position_ms)
-    .bind(percent_complete)
-    .bind(playback_rate)
-    .bind(completed)
-    .bind(selected_audio_stream)
-    .bind(selected_subtitle_stream)
-    .bind(ebook_locator)
+    .bind(write.position_ms)
+    .bind(write.percent_complete)
+    .bind(write.playback_rate)
+    .bind(write.completed)
+    .bind(write.selected_audio_stream)
+    .bind(write.selected_subtitle_stream)
+    .bind(write.ebook_locator)
+    .bind(write.client_updated_at)
+    .bind(scope.key())
     .fetch_one(pool)
     .await
-    .map_err(|e| PrismError::Database(format!("upsert_progress failed: {e}")))
+    .map_err(|e| PrismError::Database(format!("upsert_progress failed: {e}")))?;
+    Ok(ProgressOutcome {
+        row: kept.row,
+        applied: kept.applied,
+    })
 }
 
 pub async fn get_progress(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     item_id: Uuid,
 ) -> Result<Option<ProgressRow>> {
-    sqlx::query_as::<_, ProgressRow>(
-        r#"
-        SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-               selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
-        FROM playback_progress
-        WHERE user_id = $1 AND item_id = $2
-        "#,
-    )
-    .bind(user_id)
+    sqlx::query_as::<_, ProgressRow>(&format!(
+        "SELECT {PROGRESS_COLS} FROM playback_progress WHERE profile_key = $1 AND item_id = $2"
+    ))
+    .bind(scope.key())
     .bind(item_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("get_progress failed: {e}")))
 }
 
-/// One user's progress rows for many items in one query.
-pub async fn list_progress_for_items(
+/// The account's most recent progress on an item, whichever profile made it (the admin's
+/// now-playing view).
+pub async fn latest_progress_any_profile(
     pool: &PgPool,
     user_id: Uuid,
+    item_id: Uuid,
+) -> Result<Option<ProgressRow>> {
+    sqlx::query_as::<_, ProgressRow>(&format!(
+        "SELECT {PROGRESS_COLS} FROM playback_progress WHERE user_id = $1 AND item_id = $2
+         ORDER BY last_played_at DESC LIMIT 1"
+    ))
+    .bind(user_id)
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("latest_progress_any_profile failed: {e}")))
+}
+
+/// One profile's progress rows for many items in one query.
+pub async fn list_progress_for_items(
+    pool: &PgPool,
+    scope: ProfileScope,
     item_ids: &[Uuid],
 ) -> Result<Vec<ProgressRow>> {
     if item_ids.is_empty() {
         return Ok(Vec::new());
     }
-    sqlx::query_as::<_, ProgressRow>(
-        r#"
-        SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-               selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
-        FROM playback_progress
-        WHERE user_id = $1 AND item_id = ANY($2)
-        "#,
-    )
-    .bind(user_id)
+    sqlx::query_as::<_, ProgressRow>(&format!(
+        "SELECT {PROGRESS_COLS} FROM playback_progress WHERE profile_key = $1 AND item_id = ANY($2)"
+    ))
+    .bind(scope.key())
     .bind(item_ids)
     .fetch_all(pool)
     .await

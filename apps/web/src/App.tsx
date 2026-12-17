@@ -20,6 +20,7 @@ import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { applyServerEvent, catchUp, dispatchReconnected, dispatchServerEvent } from "./lib/serverEvents";
+import { rememberProgressProfile, replayProgress } from "./lib/progressSync";
 import { prismClient, useAuthStore } from "./lib/store";
 import { lazyNamed } from "./lib/lazy";
 
@@ -133,10 +134,26 @@ export function App() {
           if (!reconnected) return;
           catchUp(qc);
           dispatchReconnected();
+          void replayProgress(qc);
         },
       },
     );
   }, [hasSession, activeProfileId, qc]);
+
+  // Progress saved while offline goes out once the worker is reachable: on start (as soon as the
+  // session's profile is known), when the browser comes back online, and on reconnect above.
+  const profileKnown = restrictionsQuery.isSuccess;
+  useEffect(() => {
+    if (!hasSession || !profileKnown) return;
+    rememberProgressProfile(activeProfileId);
+    void replayProgress(qc);
+  }, [hasSession, profileKnown, activeProfileId, qc]);
+  useEffect(() => {
+    if (!hasSession) return;
+    const onOnline = () => void replayProgress(qc);
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [hasSession, qc]);
 
   // The desktop app's tray menu opens the GUI on a page ("Worker Admin…", "Pending Files…").
   useEffect(() => {

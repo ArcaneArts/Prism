@@ -108,11 +108,17 @@ impl Seed<'_> {
     }
 
     async fn progress(&self, user: Uuid, item: Uuid, completed: bool, minutes_ago: i64) {
+        self.profile_progress(user, None, item, completed, minutes_ago).await;
+    }
+
+    /// Progress on one of the user's profiles (`None` = the main profile).
+    async fn profile_progress(&self, user: Uuid, profile: Option<Uuid>, item: Uuid, completed: bool, minutes_ago: i64) {
         sqlx::query(
-            "INSERT INTO playback_progress (user_id, item_id, position_ms, percent_complete, completed, last_played_at)
-             VALUES ($1, $2, 60000, 0.3, $3, NOW() - make_interval(mins => $4::int))",
+            "INSERT INTO playback_progress (user_id, profile_id, item_id, position_ms, percent_complete, completed, last_played_at)
+             VALUES ($1, $2, $3, 60000, 0.3, $4, NOW() - make_interval(mins => $5::int))",
         )
         .bind(user)
+        .bind(profile)
         .bind(item)
         .bind(completed)
         .bind(minutes_ago as i32)
@@ -439,6 +445,19 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
         Some(json!({"kind": "next_episodes", "item_count": 2})),
     )
     .await;
+    // "Shows in progress" are the tablet's profile's own: the parent's watching doesn't count.
+    let kid_plan: OfflinePlanResponse = ok(
+        &h,
+        Method::GET,
+        &kid_token,
+        "/api/v1/offline/plan?device_id=tablet",
+        None,
+    )
+    .await;
+    assert!(titles(&kid_plan).is_empty(), "{:?}", titles(&kid_plan));
+    // The kid started both (Dark Show before the limit was set).
+    seed.profile_progress(user, Some(kid.id), sunny_eps[0], true, 30).await;
+    seed.profile_progress(user, Some(kid.id), dark_eps[0], false, 5).await;
     let kid_plan: OfflinePlanResponse = ok(
         &h,
         Method::GET,

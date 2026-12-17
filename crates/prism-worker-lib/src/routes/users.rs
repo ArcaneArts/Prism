@@ -339,7 +339,7 @@ pub async fn my_activity(
     let viewer = Viewer::load(&state, &auth).await?;
     Ok(Json(UserActivityResponse {
         stats: stats(&state, auth.user.id, profile).await?,
-        history: history_entries(&state, auth.user.id, rows, Some(&viewer)).await?,
+        history: history_entries(&state, viewer.scope, rows, Some(&viewer)).await?,
     }))
 }
 
@@ -353,6 +353,12 @@ pub async fn user_activity(
     let rows = pl_repo::list_history(state.db.pool(), user_id, None, &[], ACTIVITY_PLAYS).await?;
     Ok(Json(UserActivityResponse {
         stats: stats(&state, user_id, None).await?,
-        history: history_entries(&state, user_id, rows, None).await?,
+        history: history_entries(
+            &state,
+            prism_db::repos::profiles::ProfileScope::main(user_id),
+            rows,
+            None,
+        )
+        .await?,
     }))
 }

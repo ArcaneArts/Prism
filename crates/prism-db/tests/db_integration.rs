@@ -311,19 +311,19 @@ async fn run_full_db_suite(db: &PrismDb) {
     let loc = serde_json::json!({"cfi": "epubcfi(/6/4[ch1]!/4/2/1:0)", "page_number": 14, "total_pages": 412, "scroll_pct": 0.034});
     let prog = catalog::upsert_progress(
         pool,
-        admin.id,
+        profiles::ProfileScope::main(admin.id),
         book_item.id,
-        0,
-        0.034,
-        1.0,
-        false,
-        None,
-        None,
-        Some(&loc),
+        &catalog::ProgressWrite {
+            percent_complete: 0.034,
+            playback_rate: 1.0,
+            ebook_locator: Some(&loc),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
-    assert_eq!(prog.ebook_locator.unwrap()["page_number"], 14);
+    assert!(prog.applied);
+    assert_eq!(prog.row.ebook_locator.unwrap()["page_number"], 14);
 
     let ab_item = catalog::create_media_item(
         pool,
@@ -944,20 +944,20 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         playlists::PlaylistAccess::View
     );
 
-    playlists::set_item_rating(pool, f.admin, f.track, Some(4), None)
+    playlists::set_item_rating(pool, profiles::ProfileScope::main(f.admin), f.track, Some(4), None)
         .await
         .unwrap();
-    playlists::set_item_rating(pool, f.admin, f.track, None, Some(true))
+    playlists::set_item_rating(pool, profiles::ProfileScope::main(f.admin), f.track, None, Some(true))
         .await
         .unwrap();
     assert_eq!(
-        playlists::get_item_rating(pool, f.admin, f.track)
+        playlists::get_item_rating(pool, profiles::ProfileScope::main(f.admin), f.track)
             .await
             .unwrap(),
         Some((Some(4), true))
     );
     assert!(
-        playlists::set_item_rating(pool, f.admin, f.track, Some(9), None)
+        playlists::set_item_rating(pool, profiles::ProfileScope::main(f.admin), f.track, Some(9), None)
             .await
             .is_err()
     );
@@ -1495,10 +1495,20 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
-    catalog::upsert_progress(pool, f.admin, f.book, 0, 1.0, 1.0, true, None, None, None)
-        .await
-        .unwrap();
-    let series = reading::series_progress(pool, f.admin, &[f.lib1])
+    catalog::upsert_progress(
+        pool,
+        profiles::ProfileScope::main(f.admin),
+        f.book,
+        &catalog::ProgressWrite {
+            percent_complete: 1.0,
+            playback_rate: 1.0,
+            completed: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let series = reading::series_progress(pool, profiles::ProfileScope::main(f.admin), &[f.lib1])
         .await
         .unwrap();
     let dune = series
@@ -1511,7 +1521,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         (Some(messiah), Some(2.0))
     );
     assert!(
-        reading::series_progress(pool, f.admin, &[])
+        reading::series_progress(pool, profiles::ProfileScope::main(f.admin), &[])
             .await
             .unwrap()
             .is_empty(),
@@ -1841,13 +1851,13 @@ async fn run_smart_playlist_suite(pool: &sqlx::PgPool, user: Uuid, other_lib: Uu
         .execute(pool)
         .await
         .unwrap();
-    playlists::set_item_rating(pool, user, a, Some(5), Some(true))
+    playlists::set_item_rating(pool, profiles::ProfileScope::main(user), a, Some(5), Some(true))
         .await
         .unwrap();
-    playlists::set_item_rating(pool, user, b, Some(4), None)
+    playlists::set_item_rating(pool, profiles::ProfileScope::main(user), b, Some(4), None)
         .await
         .unwrap();
-    playlists::set_item_rating(pool, user, d, Some(2), Some(true))
+    playlists::set_item_rating(pool, profiles::ProfileScope::main(user), d, Some(2), Some(true))
         .await
         .unwrap();
 
@@ -1868,7 +1878,7 @@ async fn run_smart_playlist_suite(pool: &sqlx::PgPool, user: Uuid, other_lib: Uu
                 limit: Option<u32>,
                 r: profiles::ContentRestrictions,
                 libs: Vec<Uuid>| async move {
-        smart::evaluate(pool, user, &libs, &r, &rules, sort, limit)
+        smart::evaluate(pool, profiles::ProfileScope::main(user), &libs, &r, &rules, sort, limit)
             .await
             .unwrap()
     };

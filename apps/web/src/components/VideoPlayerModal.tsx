@@ -25,6 +25,7 @@ import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
 import { UpNextOverlay } from "./UpNextOverlay";
 import { useServerEvent } from "../lib/serverEvents";
+import { saveProgress } from "../lib/progressSync";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -293,7 +294,7 @@ export function VideoPlayerModal({
         pct = Math.min(1, video.currentTime / video.duration);
         rate = video.playbackRate;
       }
-      void prismClient.updateProgress(itemId, {
+      saveProgress(itemId, {
         position_ms: posMs,
         percent_complete: pct,
         playback_rate: rate,

@@ -105,9 +105,10 @@ pub async fn manifest(
     auth: AuthUser,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<ComicManifestResponse>> {
+    let scope = auth.scope(&state).await?;
     let comic = load_comic(&state, &auth, item_id).await?;
     let file = primary_file(&state, item_id).await?;
-    let progress_page = catalog_repo::get_progress(state.db.pool(), auth.user.id, item_id)
+    let progress_page = catalog_repo::get_progress(state.db.pool(), scope, item_id)
         .await?
         .and_then(|p| p.ebook_locator)
         .and_then(|l| l.get("page_number").and_then(|n| n.as_i64()))

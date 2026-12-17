@@ -67,6 +67,7 @@ pub async fn browse_movies(
     auth: AuthUser,
     Query(q): Query<MovieBrowseQuery>,
 ) -> AppResult<Json<MovieBrowseResponse>> {
+    let scope = auth.scope(&state).await?;
     let mut libraries = state.accessible_library_ids(&auth.user).await?;
     if let Some(id) = q.library_id {
         if !libraries.contains(&id) {
@@ -82,7 +83,7 @@ pub async fn browse_movies(
     let pool = state.db.pool();
     let genre = q.genre.as_deref().map(str::trim).filter(|g| !g.is_empty());
 
-    // $1 libraries, $2/$3 restrictions, $4 genre, $5 decade, $6 unwatched, $7 user.
+    // $1 libraries, $2/$3 restrictions, $4 genre, $5 decade, $6 unwatched, $7 profile key.
     let filtered = format!(
         "FROM media_items mi
          WHERE mi.library_id = ANY($1) AND mi.item_kind = 'movie' AND {vis}
@@ -92,7 +93,7 @@ pub async fn browse_movies(
            AND ($5::int IS NULL OR (mi.year >= $5 AND mi.year < $5 + 10))
            AND (NOT $6 OR NOT EXISTS (
                 SELECT 1 FROM playback_progress pp
-                WHERE pp.user_id = $7 AND pp.item_id = mi.id AND pp.completed))",
+                WHERE pp.profile_key = $7 AND pp.item_id = mi.id AND pp.completed))",
         vis = visibility_predicate("mi.id", 2)
     );
     let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
@@ -109,7 +110,7 @@ pub async fn browse_movies(
     .bind(genre)
     .bind(q.decade)
     .bind(q.unwatched)
-    .bind(auth.user.id)
+    .bind(scope.key())
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
@@ -122,7 +123,7 @@ pub async fn browse_movies(
         .bind(genre)
         .bind(q.decade)
         .bind(q.unwatched)
-        .bind(auth.user.id)
+        .bind(scope.key())
         .fetch_one(pool)
         .await
         .map_err(|e| PrismError::Database(format!("count movies: {e}")))?;
@@ -132,10 +133,11 @@ pub async fn browse_movies(
     let progress: HashMap<Uuid, catalog_repo::ProgressRow> =
         sqlx::query_as::<_, catalog_repo::ProgressRow>(
             "SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-                    selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at
-             FROM playback_progress WHERE user_id = $1 AND item_id = ANY($2)",
+                    selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at,
+                    client_updated_at
+             FROM playback_progress WHERE profile_key = $1 AND item_id = ANY($2)",
         )
-        .bind(auth.user.id)
+        .bind(scope.key())
         .bind(&ids)
         .fetch_all(pool)
         .await
