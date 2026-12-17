@@ -207,8 +207,10 @@ async fn the_feed_names_each_job_and_says_what_it_waits_on() {
     state.activity.touch();
     let got = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Ok(ServerEvent::JobsChanged) = events.recv().await {
-                return;
+            if let Ok(routed) = events.recv().await {
+                if matches!(routed.event, ServerEvent::JobsChanged) {
+                    return;
+                }
             }
         }
     })

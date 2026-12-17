@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AnnotationDto, CreateAnnotationRequest, UpdateAnnotationRequest } from "@prism/api-client";
 import { compareAnnotations } from "@prism/player";
 import { prismClient } from "./store";
+import { useServerEvent } from "./serverEvents";
 
-const POLL_MS = 3000;
+/** Fallback for a dropped event socket; changes normally arrive as `annotations_changed`. */
+const POLL_MS = 30_000;
 
 /**
  * Highlights / bookmarks / notes for one item, kept in sync across devices: a full fetch, then
- * incremental `since` pulls (edits + tombstones) every few seconds and right after local edits.
+ * incremental `since` pulls (edits + tombstones) when another device changes them (an
+ * `annotations_changed` event), after local edits, on focus and every 30 s as a fallback.
  */
 export function useAnnotations(itemId: string | null) {
   const [byId, setById] = useState<Map<string, AnnotationDto>>(new Map());
@@ -44,6 +47,13 @@ export function useAnnotations(itemId: string | null) {
       inFlight.current = false;
     }
   }, [itemId, merge]);
+
+  useServerEvent(
+    (evt) => {
+      if (evt.type === "annotations_changed" && evt.item_id === itemId) void pull();
+    },
+    () => void pull(),
+  );
 
   useEffect(() => {
     cursor.current = null;

@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { errorText, toast } from "@prism/ui";
 import type { DashboardRange, ListenItemKind, MovieBrowseParams } from "@prism/api-client";
-import { prismClient } from "./store";
+import { prismClient, useAuthStore } from "./store";
 
 /**
  * Single source of truth for TanStack Query keys across the web/desktop/mobile UI.
@@ -431,10 +431,13 @@ export function useProfiles() {
 }
 
 export function useRestrictions() {
+  // Asked only once signed in: before that it can only fail, and a failed answer would linger.
+  const signedIn = useAuthStore((s) => Boolean(s.accessToken));
   return useQuery({
     queryKey: queryKeys.restrictions(),
     queryFn: () => prismClient.getRestrictions(),
     staleTime: 30_000,
+    enabled: signedIn,
   });
 }
 

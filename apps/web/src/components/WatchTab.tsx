@@ -184,7 +184,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
           )}
 
           {home && home.continue_watching.length > 0 && (
-            <Row title="Continue watching">{home.continue_watching.map((i) => card(i))}</Row>
+            <Row title="Continue watching" testid="watch-continue">{home.continue_watching.map((i) => card(i))}</Row>
           )}
           {movies.length > 0 && <Row title="Movies">{movies.map((i) => card(i))}</Row>}
           {collectionsRail}

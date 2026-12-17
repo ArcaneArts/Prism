@@ -1167,21 +1167,106 @@ export class PrismClient {
     return `${wsBase}${room.ws_path}?token=${encodeURIComponent(token)}`;
   }
 
-  connectEvents(onEvent: (event: ServerEvent) => void): () => void {
-    const token = this.config.getAccessToken?.();
-    if (!token) return () => {};
-    const wsBase = this.activeBaseUrl
+  /**
+   * Listens to the worker's event socket, which carries only events for this session's user,
+   * profile and libraries. The socket reconnects after any drop, backing off from `minDelayMs` to
+   * `maxDelayMs` (with jitter). Each attempt uses the current access token, refreshed first when
+   * it has expired or the worker closed the socket because the session ended (code 4401).
+   * Returns a function that closes it for good.
+   */
+  connectEvents(onEvent: (event: ServerEvent) => void, options: EventStreamOptions = {}): () => void {
+    const minDelay = options.minDelayMs ?? 1000;
+    const maxDelay = options.maxDelayMs ?? 30_000;
+    const Socket = options.webSocket ?? WebSocket;
+    let socket: WebSocket | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+    let failures = 0;
+    let everOpened = false;
+
+    const retry = (refresh: boolean) => {
+      if (stopped) return;
+      const ceiling = Math.min(maxDelay, minDelay * 2 ** failures);
+      failures += 1;
+      timer = setTimeout(() => void open(refresh), ceiling / 2 + (Math.random() * ceiling) / 2);
+    };
+
+    const open = async (refresh: boolean) => {
+      timer = null;
+      if (stopped) return;
+      let token = this.config.getAccessToken?.() ?? null;
+      if (refresh || !token || tokenExpired(token)) {
+        token = (await this.reauthenticate()) ?? this.config.getAccessToken?.() ?? null;
+      }
+      if (stopped) return;
+      if (!token) {
+        retry(false);
+        return;
+      }
+      const ws = new Socket(`${this.eventsSocketBase()}/api/v1/ws?token=${encodeURIComponent(token)}`);
+      socket = ws;
+      ws.onopen = () => {
+        failures = 0;
+        options.onOpen?.(everOpened);
+        everOpened = true;
+      };
+      ws.onmessage = (msg) => {
+        let event: ServerEvent;
+        try {
+          event = JSON.parse(String(msg.data)) as ServerEvent;
+        } catch {
+          return; // ignore malformed frames
+        }
+        onEvent(event);
+      };
+      ws.onclose = (e) => {
+        if (socket === ws) socket = null;
+        if (stopped) return;
+        options.onClose?.();
+        retry(e.code === SESSION_ENDED_CLOSE);
+      };
+    };
+
+    void open(false);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      socket?.close();
+      socket = null;
+    };
+  }
+
+  private eventsSocketBase(): string {
+    return this.activeBaseUrl
       ? this.activeBaseUrl.replace(/^http/, "ws")
       : window.location.origin.replace(/^http/, "ws");
-    const ws = new WebSocket(`${wsBase}/api/v1/ws?token=${encodeURIComponent(token)}`);
-    ws.onmessage = (msg) => {
-      try {
-        onEvent(JSON.parse(String(msg.data)) as ServerEvent);
-      } catch {
-        // ignore malformed frames
-      }
-    };
-    return () => ws.close();
+  }
+}
+
+/** The worker closes an event socket with this code when its session ends. */
+export const SESSION_ENDED_CLOSE = 4401;
+
+export interface EventStreamOptions {
+  /** First reconnect delay (doubled after each failure). Default 1 s. */
+  minDelayMs?: number;
+  /** Longest reconnect delay. Default 30 s. */
+  maxDelayMs?: number;
+  /** Called on every open; `reconnected` is true after a drop, when events may have been missed. */
+  onOpen?: (reconnected: boolean) => void;
+  onClose?: () => void;
+  /** WebSocket constructor (tests). */
+  webSocket?: typeof WebSocket;
+}
+
+/** True when a JWT's `exp` is past (or within 10 s). Unreadable tokens count as fresh. */
+export function tokenExpired(token: string, now = Date.now()): boolean {
+  const payload = token.split(".")[1];
+  if (!payload) return false;
+  try {
+    const json = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as { exp?: unknown };
+    return typeof json.exp === "number" && json.exp * 1000 <= now + 10_000;
+  } catch {
+    return false;
   }
 }
 

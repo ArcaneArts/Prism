@@ -1,0 +1,95 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
+
+vi.mock("./store", () => ({ prismClient: {} }));
+
+import { queryKeys } from "./queries";
+import { applyProgress, applyServerEvent, dispatchServerEvent, onServerEvent } from "./serverEvents";
+
+const item = (id: string, tab = "watch", progress: unknown = null) => ({
+  id,
+  item_kind: "movie",
+  client_tab: tab,
+  title: id,
+  progress,
+});
+
+const progressEvent = (item_id: string, position_ms: number, completed = false) =>
+  ({ type: "progress_synced", user_id: "u", item_id, position_ms, percent_complete: 0.5, completed }) as const;
+
+describe("applyProgress", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("patches the item wherever it is cached and keeps everything else as it was", () => {
+    const qc = new QueryClient();
+    const other = item("b");
+    const home = { continue_watching: [item("a", "watch", { position_ms: 10, percent_complete: 0.1, completed: false, play_count: 1, playback_rate: 1 })], recent_movies: [other] };
+    qc.setQueryData(queryKeys.watchHome(null), home);
+    qc.setQueryData(queryKeys.itemDetail("a"), item("a"));
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+
+    const patch = applyProgress(qc, progressEvent("a", 5000));
+
+    const nextHome = qc.getQueryData<typeof home>(queryKeys.watchHome(null))!;
+    expect(nextHome.continue_watching[0]!.progress).toMatchObject({ position_ms: 5000, percent_complete: 0.5, play_count: 1 });
+    expect(nextHome.recent_movies).toBe(home.recent_movies);
+    expect(nextHome.recent_movies[0]).toBe(other);
+    expect(qc.getQueryData<ReturnType<typeof item>>(queryKeys.itemDetail("a"))!.progress).toMatchObject({ position_ms: 5000, play_count: 0 });
+    expect(patch).toMatchObject({ found: true, onShelf: true });
+    // Already on Continue Watching and not finished: nothing to refetch.
+    expect(invalidate).not.toHaveBeenCalled();
+  });
+
+  it("refetches only the item's home when it starts or finishes", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.listenHome(null), { continue_listening: [], recent_tracks: [item("t", "listen")] });
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    applyProgress(qc, progressEvent("t", 1000));
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.listenHomeAll()]);
+
+    invalidate.mockClear();
+    qc.setQueryData(queryKeys.watchHome(null), { continue_watching: [item("m")] });
+    applyProgress(qc, progressEvent("m", 9000, true));
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.watchHomeAll()]);
+  });
+
+  it("refetches every home for an item it hasn't seen", () => {
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    applyProgress(qc, progressEvent("unknown", 1));
+    expect(invalidate).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("applyServerEvent", () => {
+  it("coalesces a scan's burst of file events into one Pending refresh", async () => {
+    vi.useFakeTimers();
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    for (let i = 0; i < 50; i++) {
+      applyServerEvent(qc, { type: "source_file_discovered", source_id: "s", source_object_id: `o${i}`, filename: "f", relative_path: "f" });
+    }
+    expect(invalidate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.pending()]);
+    vi.useRealTimers();
+  });
+
+  it("refreshes a changed playlist", () => {
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    applyServerEvent(qc, { type: "playlist_changed", playlist_id: "p1" });
+    expect(invalidate.mock.calls.map((c) => c[0]?.queryKey)).toEqual([queryKeys.playlists(), queryKeys.playlist("p1")]);
+  });
+});
+
+describe("listeners", () => {
+  it("hands every event to subscribers until they leave", () => {
+    const seen: string[] = [];
+    const off = onServerEvent((e) => seen.push(e.type));
+    dispatchServerEvent({ type: "jobs_changed" });
+    off();
+    dispatchServerEvent({ type: "jobs_changed" });
+    expect(seen).toEqual(["jobs_changed"]);
+  });
+});

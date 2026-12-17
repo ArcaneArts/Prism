@@ -105,12 +105,50 @@ Cycles fill in the real migration names as they land.
 **Verification:** the benchmark ran twice with identical counts (no failed jobs when scored; only the periodic collection and rescan jobs were waiting). `cargo clippy -p prism-worker-lib -p prism-media -p prism-db --tests -- -D warnings` is clean. The UI audit took 248 screenshots per scheme with no page errors.
 
 ### Cycle 1: Event socket
-**Build:**
-- Per-connection filtering in `routes/ws.rs`: user- and profile-scoped events (`ProgressSynced`, `AnnotationsChanged`) go only to that user's sessions on that profile; library events (`SourceFileDiscovered`, `ItemProcessingUpdated`, `ItemIdentified`, `ScanProgress`, `MarkersUpdated`) only to users with access to the library, with kids limits applied; admin events (`JobsChanged`, `UploadProgress`, `RelayStatus`, `TranscodeStatus`) only to admins on their main profile; `PlaylistChanged` only to the owner and collaborators.
-- Client: reconnect with backoff and a fresh access token; resubscribe after a token refresh or profile switch.
-- Web: targeted cache updates (patch the item's progress instead of invalidating every home), and handlers for annotations, playlists and markers so other devices' changes show live.
+**Delivered:**
+- Every event now goes through one router task (`crates/prism-worker-lib/src/events.rs`), which works out its audience once:
+  - Progress and annotations go to the user's sessions on the profile that made the change.
+  - Scan and file events go to users who can read one of the source's libraries.
+  - Identified, processing and marker events go to readers of the item's library, with the item's rating attached.
+  - Playlist changes go to the owner and collaborators, or to everyone when the playlist is public.
+  - Jobs, uploads, transcodes and relay status go to admins on their main profile. An upload also reaches its uploader.
+  - Library lookups are cached for 10 s. A deleted playlist's audience is read before the delete.
+- `routes/ws.rs` signs the socket in with the session token. Each socket keeps a viewer (user, session, profile, admin role, content limits, readable libraries) and forwards only the events that viewer may see:
+  - A limited profile gets item events only for items its rating rules allow, and never file names.
+  - The viewer refreshes every 5 s, so a profile switch, a permission change or a new library takes effect without reconnecting. Admins see every library at once.
+  - When the session ends (logout or revocation), the socket closes with code `4401`.
+- Client (`@prism/api-client` `connectEvents`):
+  - Reconnects with jittered exponential backoff (1 s, doubling to 30 s).
+  - Reads the token fresh on every attempt. It refreshes the session first when the token is expired or about to be, or when the worker closed with `4401`.
+  - `onOpen` tells the caller whether this was a reconnect.
+- Web (`apps/web/src/lib/serverEvents.ts`):
+  - Progress is patched into every cached query that holds the item, keeping unchanged parts as they are. Only that item's tab home refetches, and only when the item joins or leaves a progress shelf.
+  - Identified, scan and pending events refetch the homes or the Pending list, at most once a second during a burst.
+  - Playlist changes refetch the playlists and that playlist. Marker changes update the item and the open player's markers.
+  - Annotation changes reload the open reader's annotations. The fallback poll there went from 3 s to 30 s.
+  - After a reconnect the homes and playlists refetch and open readers reload.
+  - The socket reopens on a profile switch.
+- Found in this cycle: the web app asked for `/api/v1/me/restrictions` on the sign-in screen and got a `401`, and the failed answer could linger after sign-in. It's now asked only once signed in.
 
-**Verify:** worker test with two users and a kids profile: each socket receives only its events. Vitest for the reconnect. Web E2E: progress made in one browser updates Continue Watching in a second browser for the same profile only.
+**Verification:**
+- `events_test.rs` opens three sockets: an admin on the main profile, the same admin on a kids profile (up to PG, nothing unrated), and Bob, who can read only the shared library. It checks:
+  - Scan events for each library reach only the users who can read it, and never the kids profile.
+  - An R-rated item's identified and marker events skip the kids profile; a G-rated one reaches it.
+  - Progress and bookmarks reach only the profile that made them.
+  - `jobs_changed` reaches only the admin on the main profile.
+  - Private playlists reach their owner, then a collaborator once added, and the delete reaches both. Public playlists reach everyone.
+  - Switching the kids session back to the main profile takes effect within the 5 s refresh.
+  - Logging out closes the socket with `4401`.
+- Unit test `events::tests::routes` (which viewer sees which route). `activity_test.rs` updated for routed events.
+- Vitest:
+  - `events.test.ts`, 6 tests: events delivered and a reconnect after a drop with the current token; backoff that grows, caps and resets once connected; a fresh token after a `4401` close; an expired token refreshed before connecting; disconnect stopping for good; reading `exp`.
+  - `serverEvents.test.ts`, 6 tests: progress patched wherever the item is cached with everything else kept as it was; only the item's home refetched when it starts or finishes; every home refetched for an item not cached; a scan's burst coalesced into one Pending refresh; a changed playlist refreshed; subscribers getting every event until they leave.
+- `run_phase6_web_e2e.py` `live_sync`: three browsers sign in as the admin, two on the main profile and one on the kids profile.
+  - Progress written from the first appears on the second's Continue watching without a reload (0.1 s locally).
+  - The kids profile's page still has no Continue watching row 3 s later.
+  - Marking the episode finished from the first takes it off the second's shelf.
+- Screenshots: the second browser's Continue watching after the live update (desktop and phone, light and dark).
+- Clippy (`-D warnings --tests`) on `prism-worker-lib` and `prism-worker`; the full `prism-worker-lib` suite; `pnpm typecheck`; `pnpm test`.
 
 ### Cycle 2: Per-profile state and conflict handling
 **Build:**
@@ -187,7 +225,7 @@ Cycles fill in the real migration names as they land.
 
 ## 5. Completion Checklist
 - [x] **Cycle 0:** identification benchmark with a baseline, UI screenshot audit.
-- [ ] **Cycle 1:** filtered, reconnecting event socket with live updates.
+- [x] **Cycle 1:** filtered, reconnecting event socket with live updates.
 - [ ] **Cycle 2:** per-profile progress, ratings and prefs; newest-wins progress; offline replay.
 - [ ] **Cycle 3:** video name parsing v2.
 - [ ] **Cycle 4:** S3 video probing, extras, missing episodes.

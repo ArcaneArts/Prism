@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Headless Playwright E2E for Prism Phase 6.
+
+One live prism-worker (embedded web UI, temp data dir, every online catalog pointed nowhere) and
+headless Chromium; Docker MinIO starts only for the sections that need S3. Each section is a
+function; `PRISM_P6_ONLY=live_sync` runs a subset while iterating, and `PRISM_P6_SHOTS=<dir>` saves
+screenshots for review.
+
+  * live_sync: three browsers signed in as the admin, two on the main profile and one on a kids
+    profile, sit on Watch home. Progress made in the first appears on the second's Continue
+    watching within seconds, without a reload, carried by the event socket; the kids profile's
+    page never gets it. Finishing the episode in the first takes it off the second's shelf.
+
+The web UI is served from the worker's embedded dist: rebuild apps/web first.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+from run_phase2_web_e2e import pick_free_port  # noqa: E402
+from run_phase4_web_e2e import Api, wait_until  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+ADMIN_PASSWORD = "prism-p6-pass-123"
+SHOW = "Starbound"
+
+
+def webm(path: Path, seconds: int, freq: int):
+    """A small VP9/Opus WebM (Playwright's Chromium has no H.264)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([
+        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", f"testsrc=duration={seconds}:size=320x180:rate=24",
+        "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={seconds}",
+        "-c:v", "libvpx-vp9", "-b:v", "200k", "-deadline", "realtime", "-cpu-used", "8",
+        "-c:a", "libopus", "-b:a", "48k", str(path),
+    ], check=True)
+
+
+def make_media(media_dir: Path):
+    # Two episodes with NFO sidecars, so they're identified with every catalog offline.
+    show_root = media_dir / "TV" / f"{SHOW} (2024) {{tmdb-77709}}"
+    season = show_root / "Season 01"
+    season.mkdir(parents=True, exist_ok=True)
+    (show_root / "tvshow.nfo").write_text(f"<tvshow><title>{SHOW}</title><tmdbid>77709</tmdbid></tvshow>")
+    for n, title, freq in ((1, "Pilot", 380), (2, "Orbit", 460)):
+        stem = f"{SHOW} - S01E0{n} - {title}"
+        webm(season / f"{stem}.webm", 4, freq)
+        (season / f"{stem}.nfo").write_text(
+            f"<episodedetails><title>{title}</title><season>1</season><episode>{n}</episode>"
+            f"<tmdbid>77709</tmdbid></episodedetails>")
+
+
+def shot(page, name, reveal=None, phone=True):
+    """Light and dark screenshots at desktop (and phone) width when PRISM_P6_SHOTS is set."""
+    out = os.environ.get("PRISM_P6_SHOTS")
+    if not out:
+        return
+    Path(out).mkdir(parents=True, exist_ok=True)
+    size = page.viewport_size
+    devices = [("desktop", size)] + ([("phone", {"width": 390, "height": 844})] if phone else [])
+    for device, viewport in devices:
+        page.set_viewport_size(viewport)
+        if reveal is not None:
+            reveal.scroll_into_view_if_needed()
+        for scheme in ("light", "dark"):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(Path(out) / f"p6-{device}-{name}-{scheme}.png"))
+    page.set_viewport_size(size)
+    page.emulate_media(color_scheme="light")
+    page.wait_for_timeout(300)
+
+
+def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD):
+    """A fresh browser context signed in through the auth screen; returns (context, page, token)."""
+    bctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
+    page = bctx.new_page()
+    page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
+    page.goto(ctx["base"], wait_until="networkidle")
+    page.get_by_test_id("auth-username").fill(username)
+    page.get_by_test_id("auth-password").fill(password)
+    page.get_by_test_id("auth-submit").click()
+    page.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    return bctx, page, session_token(page)
+
+
+def session_token(page) -> str:
+    return page.evaluate("() => JSON.parse(localStorage.getItem('prism_session_v1')).accessToken")
+
+
+def episodes_of(api, show_title):
+    """The show's episodes once the scan and offline identification have filed them."""
+    show = wait_until(
+        lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_series"] if x["title"] == show_title), None),
+        60, f"{show_title} series")
+    seasons = wait_until(lambda: api("GET", f"/api/v1/items/{show['id']}/children"), 30, f"{show_title} seasons")
+    return wait_until(
+        lambda: (lambda e: e if len(e) >= 2 else None)(api("GET", f"/api/v1/items/{seasons[0]['id']}/children")),
+        30, f"{show_title} episodes")
+
+
+def put_progress_from(page, item_id, position_ms, percent, completed=None):
+    """Progress written by this browser's session, as its player would."""
+    page.evaluate(
+        """async ([id, pos, pct, done]) => {
+            const token = JSON.parse(localStorage.getItem('prism_session_v1')).accessToken;
+            const res = await fetch(`/api/v1/progress/${id}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify({ position_ms: pos, percent_complete: pct, playback_rate: null,
+                                     completed: done, selected_audio_stream: null, selected_subtitle_stream: null }),
+            });
+            if (!res.ok) throw new Error(`progress ${res.status}`);
+        }""",
+        [item_id, position_ms, percent, completed],
+    )
+
+
+# ---- Sections ----------------------------------------------------------------------------------
+
+
+def section_live_sync(ctx):
+    api = ctx["api"]
+    pilot = next(e for e in episodes_of(api, SHOW) if e["title"] == "Pilot")
+    kids = api("POST", "/api/v1/me/profiles", {
+        "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+        "max_bitrate_bps": None, "pin": None,
+    })
+
+    phone_ctx, phone, _ = sign_in(ctx, "phone")
+    tv_ctx, tv, _ = sign_in(ctx, "tv")
+    kid_ctx, kid, kid_token = sign_in(ctx, "kid")
+    api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"], "pin": None}, token=kid_token)
+    kid.reload(wait_until="networkidle")
+    kid.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    for page in (tv, kid):
+        assert page.get_by_test_id("watch-continue").count() == 0, "nothing is in progress yet"
+    tv.wait_for_timeout(1500)  # sockets open
+
+    # Progress made on the phone reaches the TV's Continue watching without a reload.
+    started = time.time()
+    put_progress_from(phone, pilot["id"], 1500, 0.4)
+    tv.get_by_test_id("watch-continue").get_by_test_id("media-card-Pilot").wait_for(timeout=10_000)
+    print(f"  Continue watching updated on the second browser in {time.time() - started:.1f}s")
+    shot(tv, "live-continue-watching", reveal=tv.get_by_test_id("watch-continue"))
+
+    # The kids profile's page hears nothing about the main profile's progress.
+    kid.wait_for_timeout(3000)
+    assert kid.get_by_test_id("watch-continue").count() == 0, "the kids profile got the main profile's progress"
+
+    # Finishing it on the phone takes it off the TV's shelf, again without a reload.
+    put_progress_from(phone, pilot["id"], 4000, 1.0, completed=True)
+    tv.locator('[data-testid=watch-continue] [data-testid="media-card-Pilot"]').wait_for(
+        state="detached", timeout=10_000)
+    print("  finished on the phone, gone from the TV's Continue watching")
+
+    for c in (phone_ctx, tv_ctx, kid_ctx):
+        c.close()
+
+
+SECTIONS = [
+    ("live_sync", section_live_sync),
+]
+
+
+def main():
+    worker_bin = ROOT / "target" / "debug" / "prism-worker"
+    if not worker_bin.exists():
+        raise SystemExit("build the worker first: cargo build --bin prism-worker")
+    only = {s for s in os.environ.get("PRISM_P6_ONLY", "").split(",") if s}
+    test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
+    if test_data_root:
+        Path(test_data_root).mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="prism-p6-e2e-", dir=test_data_root))
+    data_dir = tmp_dir / "worker-data"
+    media_dir = tmp_dir / "media"
+    worker_log = tmp_dir / "worker.log"
+    worker_proc = None
+    log_fh = None
+    ok = False
+    try:
+        make_media(media_dir)
+        port = pick_free_port()
+        env = os.environ.copy()
+        env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
+        env["PRISM_DATA_DIR"] = str(data_dir)
+        for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE"):
+            env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
+        env.pop("PRISM_TMDB_API_KEY", None)
+        env.pop("PRISM_ACOUSTID_API_KEY", None)
+        log_fh = open(worker_log, "wb")
+        worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        base = f"http://127.0.0.1:{port}"
+        for _ in range(120):
+            try:
+                with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.25)
+        else:
+            raise RuntimeError("prism-worker failed to start")
+
+        api = Api(base)
+        auth = api("POST", "/api/v1/auth/bootstrap", {
+            "setup_token": None, "username": "admin", "display_name": "Admin",
+            "password": ADMIN_PASSWORD, "worker_display_name": "Phase 6 E2E",
+        })
+        api.token = auth["access_token"]
+        local_src = api("POST", "/api/v1/admin/sources", {
+            "name": "Local Media", "driver_kind": "local_fs", "storage_connection_id": None, "encrypt_s3": False,
+            "s3_filename_mode": "plaintext", "root_path_or_prefix": str(media_dir), "access_mode": "read_only",
+            "watch_enabled": False,
+        })
+        library = api("POST", "/api/v1/admin/libraries", {
+            "name": "Phase 6 Library", "content_type": "mixed", "description": None,
+            "default_upload_source_id": None, "default_upload_subpath": None,
+            "sources": [
+                {"source_id": local_src["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False},
+            ],
+        })
+        api.library_id = library["id"]
+
+        page_errors: list[str] = []
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            ctx = {
+                "base": base, "api": api, "browser": browser, "tmp": tmp_dir, "library": library,
+                "media_dir": media_dir, "page_errors": page_errors,
+            }
+            for name, fn in SECTIONS:
+                if only and name not in only:
+                    continue
+                print(f"=== {name} ===")
+                fn(ctx)
+            browser.close()
+        if page_errors:
+            raise AssertionError("page errors:\n" + "\n".join(page_errors))
+        ok = True
+        print("PHASE 6 PLAYWRIGHT E2E PASSED ALL CHECKS!")
+    finally:
+        if worker_proc:
+            worker_proc.send_signal(signal.SIGTERM)
+            try:
+                worker_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                worker_proc.kill()
+        if log_fh:
+            log_fh.close()
+        if not ok and worker_log.exists():
+            print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        print("[cleanup] Phase 6 E2E worker and temp files cleaned up")
+
+
+if __name__ == "__main__":
+    main()

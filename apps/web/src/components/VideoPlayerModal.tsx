@@ -24,6 +24,7 @@ import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
 import { UpNextOverlay } from "./UpNextOverlay";
+import { useServerEvent } from "../lib/serverEvents";
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -324,6 +325,15 @@ export function VideoPlayerModal({
     document.documentElement.classList.add("prism-native-video");
     return () => document.documentElement.classList.remove("prism-native-video");
   }, [mpvEngine]);
+
+  // Markers detected or edited while this plays (skip buttons, Up Next) take effect at once.
+  useServerEvent((evt) => {
+    if (evt.type !== "markers_updated" || evt.item_id !== itemId) return;
+    void prismClient
+      .listItemMarkers(itemId)
+      .then((markers) => setSession((s) => (s ? { ...s, markers } : s)))
+      .catch(() => {});
+  });
 
   // Show the Up Next countdown when an episode ends or reaches its credits marker.
   const creditsStartMs = session?.markers?.find((m) => m.marker_type === "credits")?.start_ms ?? null;

@@ -18,7 +18,8 @@ import { SearchDialog } from "./features/search";
 import { SettingsTab } from "./features/settings";
 import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv";
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
-import { invalidateMediaHomes, prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
+import { prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
+import { applyServerEvent, catchUp, dispatchReconnected, dispatchServerEvent } from "./lib/serverEvents";
 import { prismClient, useAuthStore } from "./lib/store";
 import { lazyNamed } from "./lib/lazy";
 
@@ -116,25 +117,26 @@ export function App() {
     return () => cancel(handle);
   }, [accessToken, qc]);
 
+  // Live updates. The socket reconnects by itself (with a fresh token when needed); switching
+  // profile opens a new one so the worker sends that profile's events straight away.
+  const hasSession = Boolean(accessToken);
+  const activeProfileId = restrictionsQuery.data?.profile_id ?? null;
   useEffect(() => {
-    if (!accessToken) return;
-    const disconnect = prismClient.connectEvents((evt) => {
-      if (
-        evt.type === "item_identified" ||
-        evt.type === "source_file_discovered" ||
-        evt.type === "scan_progress"
-      ) {
-        void invalidateMediaHomes(qc, true);
-      }
-      if (evt.type === "progress_synced") {
-        void invalidateMediaHomes(qc, false);
-      }
-      if (evt.type === "jobs_changed") {
-        void qc.invalidateQueries({ queryKey: ["admin-activity"] });
-      }
-    });
-    return disconnect;
-  }, [accessToken, qc]);
+    if (!hasSession) return;
+    return prismClient.connectEvents(
+      (evt) => {
+        applyServerEvent(qc, evt);
+        dispatchServerEvent(evt);
+      },
+      {
+        onOpen: (reconnected) => {
+          if (!reconnected) return;
+          catchUp(qc);
+          dispatchReconnected();
+        },
+      },
+    );
+  }, [hasSession, activeProfileId, qc]);
 
   // The desktop app's tray menu opens the GUI on a page ("Worker Admin…", "Pending Files…").
   useEffect(() => {

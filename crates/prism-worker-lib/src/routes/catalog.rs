@@ -978,13 +978,19 @@ pub async fn update_progress(
     state
         .live
         .heartbeat(auth.user.id, item_id, auth.session_id, auth.via_relay);
-    state.emit(ServerEvent::ProgressSynced {
-        user_id: auth.user.id,
-        item_id,
-        position_ms: row.position_ms,
-        percent_complete: row.percent_complete,
-        completed: row.completed,
-    });
+    state.emit_to(
+        ServerEvent::ProgressSynced {
+            user_id: auth.user.id,
+            item_id,
+            position_ms: row.position_ms,
+            percent_complete: row.percent_complete,
+            completed: row.completed,
+        },
+        crate::events::Audience::Profile {
+            user_id: auth.user.id,
+            profile_id: auth.active_profile_id(&state).await?,
+        },
+    );
 
     Ok(Json(progress_to_dto(&row)))
 }

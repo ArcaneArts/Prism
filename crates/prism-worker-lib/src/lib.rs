@@ -10,6 +10,7 @@ pub mod dashboard;
 pub mod device_auth;
 pub mod env_keys;
 pub mod error;
+pub mod events;
 pub mod fingerprinting;
 pub mod identifier;
 pub mod ingest;

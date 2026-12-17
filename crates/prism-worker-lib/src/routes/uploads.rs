@@ -281,14 +281,17 @@ pub async fn patch_upload_chunk(
     )
     .await?;
 
-    state.emit(ServerEvent::UploadProgress {
-        upload_id: session.id,
-        received_bytes: new_received,
-        total_bytes: session
-            .ciphertext_size_bytes
-            .unwrap_or(session.plaintext_size_bytes) as u64,
-        state: UploadState::Uploading,
-    });
+    state.emit_to(
+        ServerEvent::UploadProgress {
+            upload_id: session.id,
+            received_bytes: new_received,
+            total_bytes: session
+                .ciphertext_size_bytes
+                .unwrap_or(session.plaintext_size_bytes) as u64,
+            state: UploadState::Uploading,
+        },
+        crate::events::Audience::AdminsAnd(vec![session.user_id]),
+    );
 
     Response::builder()
         .status(StatusCode::NO_CONTENT)
@@ -445,12 +448,15 @@ pub async fn complete_upload(
     )
     .await?;
 
-    state.emit(ServerEvent::UploadProgress {
-        upload_id: session.id,
-        received_bytes: meta.size_bytes,
-        total_bytes: meta.size_bytes,
-        state: UploadState::Completed,
-    });
+    state.emit_to(
+        ServerEvent::UploadProgress {
+            upload_id: session.id,
+            received_bytes: meta.size_bytes,
+            total_bytes: meta.size_bytes,
+            state: UploadState::Completed,
+        },
+        crate::events::Audience::AdminsAnd(vec![session.user_id]),
+    );
 
     Ok((
         StatusCode::CREATED,

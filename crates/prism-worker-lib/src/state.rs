@@ -29,7 +29,9 @@ pub struct WorkerState {
     pub identity: WorkerIdentity,
     pub kek: KeyWrapper,
     pub config: Arc<WorkerRuntimeConfig>,
-    pub events: broadcast::Sender<ServerEvent>,
+    /// Events with their audience, for the event sockets (see [`crate::events`]).
+    pub events: broadcast::Sender<Arc<crate::events::RoutedEvent>>,
+    event_inbox: crate::events::EventInbox,
     pub transcoder: Arc<TranscodeManager>,
     pub artifacts_dir: PathBuf,
     pub transcode_dir: PathBuf,
@@ -90,6 +92,12 @@ impl WorkerState {
         };
 
         let (events, _) = broadcast::channel(512);
+        let (event_inbox, inbox_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(crate::events::run_router(
+            db.pool().clone(),
+            inbox_rx,
+            events.clone(),
+        ));
         let transcoder = Arc::new(TranscodeManager::new(transcode_dir.clone()));
         let metrics = crate::metrics::Metrics::new();
 
@@ -99,6 +107,7 @@ impl WorkerState {
             kek,
             config: Arc::new(config),
             events,
+            event_inbox,
             transcoder,
             artifacts_dir,
             transcode_dir,
@@ -113,8 +122,14 @@ impl WorkerState {
         })
     }
 
+    /// Sends an event to whoever it concerns, worked out from the event itself.
     pub fn emit(&self, event: ServerEvent) {
-        let _ = self.events.send(event);
+        self.emit_to(event, crate::events::Audience::FromEvent);
+    }
+
+    /// Sends an event to the given audience.
+    pub fn emit_to(&self, event: ServerEvent, audience: crate::events::Audience) {
+        let _ = self.event_inbox.send((event, audience));
     }
 
     pub async fn load_provider_secrets(&self) -> Result<ProviderSecrets> {

@@ -277,10 +277,16 @@ pub async fn create_annotation(
         },
     )
     .await?;
-    state.emit(ServerEvent::AnnotationsChanged {
-        user_id: auth.user.id,
-        item_id,
-    });
+    state.emit_to(
+        ServerEvent::AnnotationsChanged {
+            user_id: auth.user.id,
+            item_id,
+        },
+        crate::events::Audience::Profile {
+            user_id: auth.user.id,
+            profile_id: auth.active_profile_id(&state).await?,
+        },
+    );
     Ok((StatusCode::CREATED, Json(annotation_dto(&row))))
 }
 
@@ -301,10 +307,16 @@ pub async fn update_annotation(
         req.color.as_deref(),
     )
     .await?;
-    state.emit(ServerEvent::AnnotationsChanged {
-        user_id: auth.user.id,
-        item_id: row.item_id,
-    });
+    state.emit_to(
+        ServerEvent::AnnotationsChanged {
+            user_id: auth.user.id,
+            item_id: row.item_id,
+        },
+        crate::events::Audience::Profile {
+            user_id: auth.user.id,
+            profile_id: auth.active_profile_id(&state).await?,
+        },
+    );
     Ok(Json(annotation_dto(&row)))
 }
 
@@ -322,10 +334,16 @@ pub async fn delete_annotation(
             .map_err(|e| PrismError::Database(format!("delete_annotation: {e}")))?;
     reading_repo::delete_annotation(state.db.pool(), auth.user.id, annotation_id).await?;
     if let Some(item_id) = item_id {
-        state.emit(ServerEvent::AnnotationsChanged {
-            user_id: auth.user.id,
-            item_id,
-        });
+        state.emit_to(
+            ServerEvent::AnnotationsChanged {
+                user_id: auth.user.id,
+                item_id,
+            },
+            crate::events::Audience::Profile {
+                user_id: auth.user.id,
+                profile_id: auth.active_profile_id(&state).await?,
+            },
+        );
     }
     Ok(StatusCode::NO_CONTENT)
 }

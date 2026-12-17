@@ -466,8 +466,13 @@ pub async fn delete_playlist(
     if access != PlaylistAccess::Owner {
         return Err(PrismError::Forbidden("only the owner can delete a playlist".into()).into());
     }
+    // Its members can't be looked up once it's gone.
+    let members = crate::events::playlist_route(state.db.pool(), playlist_id).await?;
     pl_repo::delete_playlist(state.db.pool(), playlist_id).await?;
-    state.emit(ServerEvent::PlaylistChanged { playlist_id });
+    state.emit_to(
+        ServerEvent::PlaylistChanged { playlist_id },
+        crate::events::Audience::Route(members),
+    );
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
