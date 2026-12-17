@@ -64,7 +64,10 @@ pub async fn apply_owned_media_identification(
             title = $5,
             sort_title = $6,
             year = COALESCE($7, year),
-            external_ids = $8,
+            -- The chosen catalog's id replaces the old match's; Prism's own markers stay.
+            external_ids = (SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb)
+                              FROM jsonb_each(media_items.external_ids) e
+                             WHERE e.key LIKE 'prism\_%') || $8,
             metadata_locked = $9,
             updated_at = NOW()
         WHERE id = $1
@@ -83,12 +86,17 @@ pub async fn apply_owned_media_identification(
     .await
     .map_err(|e| PrismError::Database(format!("apply owned-media identification failed: {e}")))?;
 
+    let person = req
+        .person
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
     match target_kind {
         ItemKind::Track => {
             phase2_repo::upsert_music_track_details(
                 state.db.pool(),
                 item.id,
-                None,
+                person,
                 None,
                 None,
                 req.episode_number,
@@ -105,38 +113,45 @@ pub async fn apply_owned_media_identification(
             crate::analysis::enqueue_loudness_for_item(state, item.id).await?;
         }
         ItemKind::Album => {
-            phase2_repo::upsert_music_album_details(
-                state.db.pool(),
-                item.id,
-                "Unknown Artist",
-                Some("album"),
-                None,
-                if req.provider == "musicbrainz" {
-                    Some(req.external_id.as_str())
-                } else {
-                    None
-                },
-                None,
-                None,
+            let mbid = (req.provider == "musicbrainz").then_some(req.external_id.as_str());
+            sqlx::query(
+                "INSERT INTO music_album_details (item_id, artist_name, release_type, musicbrainz_release_id)
+                 VALUES ($1, COALESCE($2, 'Unknown Artist'), 'album', $3)
+                 ON CONFLICT (item_id) DO UPDATE
+                 SET artist_name = COALESCE($2, music_album_details.artist_name),
+                     musicbrainz_release_id = COALESCE($3, music_album_details.musicbrainz_release_id)",
             )
-            .await?;
+            .bind(item.id)
+            .bind(person)
+            .bind(mbid)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("identify album: {e}")))?;
+            // The album's songs follow its name and artist.
+            sqlx::query(
+                "UPDATE music_track_details
+                 SET album_name = $2, album_artist = COALESCE($3, album_artist)
+                 WHERE item_id IN (SELECT id FROM media_items WHERE parent_id = $1)",
+            )
+            .bind(item.id)
+            .bind(&title)
+            .bind(person)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("identify album songs: {e}")))?;
         }
         ItemKind::Audiobook => {
-            phase2_repo::upsert_audiobook_details(
-                state.db.pool(),
-                item.id,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                1,
-                1.0,
+            // Chapters, parts and the rest read from the files stay.
+            sqlx::query(
+                "INSERT INTO audiobook_details (item_id, author) VALUES ($1, $2)
+                 ON CONFLICT (item_id) DO UPDATE
+                 SET author = COALESCE($2, audiobook_details.author)",
             )
-            .await?;
+            .bind(item.id)
+            .bind(person)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("identify audiobook: {e}")))?;
         }
         ItemKind::PodcastEpisode => {
             phase2_repo::upsert_podcast_episode_details(
@@ -152,23 +167,19 @@ pub async fn apply_owned_media_identification(
             .await?;
         }
         ItemKind::Ebook => {
+            // The format, DRM and contents read from the file stay.
             let fmt = if first_ext == "pdf" { "pdf" } else { "epub" };
-            phase2_repo::upsert_ebook_details(
-                state.db.pool(),
-                item.id,
-                fmt,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                false,
-                &serde_json::json!([]),
+            sqlx::query(
+                "INSERT INTO ebook_details (item_id, format, author) VALUES ($1, $2, $3)
+                 ON CONFLICT (item_id) DO UPDATE
+                 SET author = COALESCE($3, ebook_details.author)",
             )
-            .await?;
+            .bind(item.id)
+            .bind(fmt)
+            .bind(person)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| PrismError::Database(format!("identify ebook: {e}")))?;
         }
         _ => {}
     }
@@ -185,10 +196,56 @@ pub async fn apply_owned_media_identification(
     .await
     .map_err(|e| PrismError::Database(format!("mark objects ready failed: {e}")))?;
 
+    if let Some((fingerprint, url)) = chosen_cover(state, req).await {
+        match crate::identifier::cache_remote_artwork(
+            state,
+            &fingerprint,
+            prism_core::ArtifactKind::Poster,
+            &url,
+        )
+        .await
+        {
+            Ok(poster) => {
+                sqlx::query("UPDATE media_items SET poster_artifact_id = $2 WHERE id = $1")
+                    .bind(item.id)
+                    .bind(poster)
+                    .execute(state.db.pool())
+                    .await
+                    .map_err(|e| PrismError::Database(format!("set chosen cover: {e}")))?;
+            }
+            Err(e) => {
+                tracing::warn!(item_id = %item.id, error = %e, "chosen cover download failed")
+            }
+        }
+    }
+
     state.emit(ServerEvent::ItemIdentified {
         item_id: item.id,
         library_id: item.library_id,
         title,
     });
     Ok(item.id)
+}
+
+/// The cover of the chosen release or book, looked up by its id (never a URL from the client).
+async fn chosen_cover(state: &WorkerState, req: &IdentifyItemRequest) -> Option<(String, String)> {
+    match (req.provider.as_str(), req.item_kind) {
+        ("musicbrainz", ItemKind::Album) => {
+            let art = crate::routes::identify::build_musicbrainz_client(state)
+                .release_art(&req.external_id)
+                .await
+                .ok()?;
+            let first = art.into_iter().next()?;
+            Some((format!("musicbrainz:cover:{}", req.external_id), first.url))
+        }
+        ("openlibrary", ItemKind::Ebook | ItemKind::Audiobook) => {
+            let covers = crate::routes::identify::build_openlibrary_client(state)
+                .work_covers(&req.external_id)
+                .await
+                .ok()?;
+            let first = covers.into_iter().next()?;
+            Some((format!("openlibrary:cover:{}", req.external_id), first.url))
+        }
+        _ => None,
+    }
 }

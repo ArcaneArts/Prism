@@ -1,5 +1,5 @@
 use prism_core::{ItemKind, PrismError, Result};
-use prism_protocol::IdentifyCandidateDto;
+use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto};
 use serde::Deserialize;
 
 use crate::metadata_match::BookCandidate;
@@ -66,7 +66,7 @@ impl OpenLibraryClient {
                     item_kind,
                     title: d.title,
                     year: d.first_publish_year,
-                    overview: author.map(|a| format!("Author: {a}")),
+                    overview: author.as_ref().map(|a| format!("Author: {a}")),
                     poster_url,
                     backdrop_url: None,
                     confidence,
@@ -74,7 +74,36 @@ impl OpenLibraryClient {
                     episode_number: None,
                     episode_title: None,
                     origin_country: Vec::new(),
+                    person: author,
                 }
+            })
+            .collect())
+    }
+
+    /// A work's covers (its editions' covers, as Open Library lists them on the work).
+    pub async fn work_covers(&self, work_id: &str) -> Result<Vec<ArtworkCandidateDto>> {
+        let id = work_id.trim_start_matches("/works/");
+        let url = url::Url::parse(&format!("{}/works/{id}.json", self.ol_base))
+            .map_err(|e| PrismError::Internal(format!("invalid OpenLibrary URL: {e}")))?;
+        let work: OlWork = crate::polite::get(SERVICE, &self.http, url)
+            .await
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Internal(format!("OpenLibrary JSON error: {e}")))?;
+        Ok(work
+            .covers
+            .into_iter()
+            .filter(|c| *c > 0)
+            .take(20)
+            .map(|c| ArtworkCandidateDto {
+                slot: ArtworkSlot::Poster,
+                url: format!("{}/b/id/{c}-L.jpg", self.covers_base),
+                source: "Open Library".into(),
+                width: None,
+                height: None,
             })
             .collect())
     }
@@ -172,4 +201,10 @@ struct OlSearchDoc {
 struct OlSearchResponse {
     #[serde(default)]
     docs: Vec<OlSearchDoc>,
+}
+
+#[derive(Deserialize)]
+struct OlWork {
+    #[serde(default)]
+    covers: Vec<i64>,
 }

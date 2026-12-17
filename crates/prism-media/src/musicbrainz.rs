@@ -1,5 +1,5 @@
 use prism_core::{ItemKind, PrismError, Result};
-use prism_protocol::IdentifyCandidateDto;
+use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto};
 use serde::Deserialize;
 
 use crate::metadata_match::RecordingCandidate;
@@ -33,6 +33,36 @@ impl MusicBrainzClient {
                 .trim_end_matches('/')
                 .to_string(),
         }
+    }
+
+    /// A release's front covers from the Cover Art Archive (none when it has no art).
+    pub async fn release_art(&self, mbid: &str) -> Result<Vec<ArtworkCandidateDto>> {
+        let url = reqwest::Url::parse(&format!("{}/release/{mbid}", self.caa_base))
+            .map_err(|e| PrismError::Internal(format!("invalid Cover Art Archive URL: {e}")))?;
+        let resp = crate::polite::get(SERVICE, &self.http, url)
+            .await
+            .map_err(|e| PrismError::Provider(format!("Cover Art Archive failed: {e}")))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        let art: CaaRelease = resp
+            .error_for_status()
+            .map_err(|e| PrismError::Provider(format!("Cover Art Archive HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Provider(format!("Cover Art Archive decode failed: {e}")))?;
+        Ok(art
+            .images
+            .into_iter()
+            .filter(|i| i.front || i.types.iter().any(|t| t == "Front"))
+            .map(|i| ArtworkCandidateDto {
+                slot: ArtworkSlot::Poster,
+                url: i.thumbnails.large.unwrap_or(i.image),
+                source: "Cover Art Archive".into(),
+                width: None,
+                height: None,
+            })
+            .collect())
     }
 
     pub async fn search_releases(
@@ -82,7 +112,7 @@ impl MusicBrainzClient {
                     item_kind: ItemKind::Album,
                     title: r.title,
                     year,
-                    overview: artist_credit.map(|a| format!("Artist: {a}")),
+                    overview: artist_credit.as_ref().map(|a| format!("Artist: {a}")),
                     poster_url,
                     backdrop_url: None,
                     confidence: score.clamp(0.1, 1.0),
@@ -90,6 +120,7 @@ impl MusicBrainzClient {
                     episode_number: None,
                     episode_title: None,
                     origin_country: Vec::new(),
+                    person: artist_credit,
                 }
             })
             .collect())
@@ -123,7 +154,7 @@ impl MusicBrainzClient {
                     item_kind: ItemKind::Track,
                     title: r.title,
                     year,
-                    overview: artist_name.map(|a| format!("Artist: {a}")),
+                    overview: artist_name.as_ref().map(|a| format!("Artist: {a}")),
                     poster_url,
                     backdrop_url: None,
                     confidence: score.clamp(0.1, 1.0),
@@ -131,6 +162,7 @@ impl MusicBrainzClient {
                     episode_number: None,
                     episode_title: None,
                     origin_country: Vec::new(),
+                    person: artist_name,
                 }
             })
             .collect())
@@ -262,4 +294,27 @@ struct MbRecordingSummary {
 struct MbRecordingSearchResponse {
     #[serde(default)]
     recordings: Vec<MbRecordingSummary>,
+}
+
+#[derive(Deserialize)]
+struct CaaRelease {
+    #[serde(default)]
+    images: Vec<CaaImage>,
+}
+
+#[derive(Deserialize)]
+struct CaaImage {
+    image: String,
+    #[serde(default)]
+    front: bool,
+    #[serde(default)]
+    types: Vec<String>,
+    #[serde(default)]
+    thumbnails: CaaThumbnails,
+}
+
+#[derive(Deserialize, Default)]
+struct CaaThumbnails {
+    #[serde(default)]
+    large: Option<String>,
 }

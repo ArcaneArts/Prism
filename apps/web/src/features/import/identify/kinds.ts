@@ -1,12 +1,13 @@
-import { BookHeadphones, BookOpen, Film, Mic, Music, Tv, type LucideIcon } from "lucide-react";
+import { BookHeadphones, BookOpen, Disc3, Film, Mic, Music, Tv, type LucideIcon } from "lucide-react";
 import type { IdentifyCandidateDto } from "@prism/api-client";
 
-export type IdentifySearchKind = "movie" | "tv" | "track" | "audiobook" | "podcast" | "ebook";
+export type IdentifySearchKind = "movie" | "tv" | "track" | "album" | "audiobook" | "podcast" | "ebook";
 
 export const KIND_TABS: { id: IdentifySearchKind; label: string; icon: LucideIcon }[] = [
   { id: "movie", label: "Movie", icon: Film },
   { id: "tv", label: "TV", icon: Tv },
   { id: "track", label: "Music", icon: Music },
+  { id: "album", label: "Album", icon: Disc3 },
   { id: "audiobook", label: "Audiobook", icon: BookHeadphones },
   { id: "podcast", label: "Podcast", icon: Mic },
   { id: "ebook", label: "Ebook", icon: BookOpen },
@@ -16,14 +17,16 @@ export const QUERY_PLACEHOLDER: Record<IdentifySearchKind, string> = {
   movie: "Movie title",
   tv: "Series title",
   track: "Track title",
+  album: "Album title",
   audiobook: "Audiobook title",
-  podcast: "Episode title",
+  podcast: "Podcast name",
   ebook: "Book title",
 };
 
 /** Kinds whose search can be narrowed by a person: the artist for music, the author for books. */
 export const PERSON_LABEL: Partial<Record<IdentifySearchKind, string>> = {
   track: "Artist",
+  album: "Artist",
   audiobook: "Author",
   ebook: "Author",
 };
@@ -51,8 +54,9 @@ export function kindForItem(itemKind: string | null | undefined, filename: strin
     case "season":
       return "tv";
     case "track":
-    case "album":
       return "track";
+    case "album":
+      return "album";
     case "audiobook":
       return "audiobook";
     case "podcast_episode":
@@ -71,6 +75,8 @@ export function itemKindFor(kind: IdentifySearchKind): IdentifyCandidateDto["ite
       return "episode";
     case "track":
       return "track";
+    case "album":
+      return "album";
     case "audiobook":
       return "audiobook";
     case "podcast":
@@ -93,6 +99,8 @@ export function queryFromFilename(filename: string): string {
 
 export const PROVIDER_LABEL: Record<string, string> = {
   acoustid: "AcoustID",
+  audible: "Audible",
+  itunes_podcast: "iTunes",
   keyframe_hash: "Keyframes",
   musicbrainz: "MusicBrainz",
   openlibrary: "Open Library",

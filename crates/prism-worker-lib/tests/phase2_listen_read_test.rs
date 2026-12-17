@@ -621,6 +621,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                         year: Some(2025),
                         season_number: None,
                         episode_number: None,
+                        person: None,
                     }),
                 })
                 .send()

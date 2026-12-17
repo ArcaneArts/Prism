@@ -112,6 +112,7 @@ pub async fn run_audio_job(
             year: m.year,
             season_number: None,
             episode_number: None,
+            person: None,
         };
         fp_repo::upsert_suggestion(
             pool,

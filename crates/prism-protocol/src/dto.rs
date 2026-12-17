@@ -600,6 +600,9 @@ pub struct MediaItemDetailDto {
     /// order. Their `subtitle` says what kind each is.
     #[serde(default)]
     pub extras: Vec<MediaItemSummaryDto>,
+    /// Edited or matched by hand: rescans and online matching leave its details alone.
+    #[serde(default)]
+    pub metadata_locked: bool,
 }
 
 /// An aired episode the provider lists that the library doesn't have.
@@ -698,6 +701,18 @@ pub struct PendingObjectDto {
     /// The strongest suggestion, offered for one-click accept.
     #[serde(default)]
     pub top_suggestion: Option<crate::IdentifySuggestionDto>,
+    /// Files that belong together (one show's episodes, one album's songs) share a key, so
+    /// Pending can list them as a group and identify them at once.
+    #[serde(default)]
+    pub group_key: Option<String>,
+    /// The group's name: the show, or the album and its artist.
+    #[serde(default)]
+    pub group_label: Option<String>,
+    /// The season and episode the file's name gives, for a show's episodes.
+    #[serde(default)]
+    pub season_number: Option<i32>,
+    #[serde(default)]
+    pub episode_number: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -727,6 +742,9 @@ pub struct IdentifyCandidateDto {
     /// says. Tells same-named shows apart (`The Office (UK)` and `The Office (US)`).
     #[serde(default)]
     pub origin_country: Vec<String>,
+    /// The artist (music) or author (books), when the catalog names one.
+    #[serde(default)]
+    pub person: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -744,6 +762,9 @@ pub struct IdentifyItemRequest {
     pub year: Option<i32>,
     pub season_number: Option<i32>,
     pub episode_number: Option<i32>,
+    /// The chosen candidate's artist or author (`IdentifyCandidateDto::person`).
+    #[serde(default)]
+    pub person: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

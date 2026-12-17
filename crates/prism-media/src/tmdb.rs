@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use prism_core::{ItemKind, PrismError, Result};
-use prism_protocol::IdentifyCandidateDto;
+use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto};
 use serde::Deserialize;
 
 use crate::parser::ParsedVideoName;
@@ -259,6 +259,23 @@ struct TmdbEpisodeDetailJson {
     still_path: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct TmdbImagesJson {
+    #[serde(default)]
+    posters: Vec<TmdbImageJson>,
+    #[serde(default)]
+    backdrops: Vec<TmdbImageJson>,
+}
+
+#[derive(Deserialize)]
+struct TmdbImageJson {
+    file_path: String,
+    #[serde(default)]
+    width: Option<i32>,
+    #[serde(default)]
+    height: Option<i32>,
+}
+
 impl TmdbClient {
     pub fn new(api_key: String, custom_api_base: Option<String>) -> Self {
         let api_base = custom_api_base
@@ -337,6 +354,7 @@ impl TmdbClient {
                     episode_number: None,
                     episode_title: None,
                     origin_country: Vec::new(),
+                    person: None,
                 }
             })
             .collect();
@@ -396,11 +414,52 @@ impl TmdbClient {
                     episode_number,
                     episode_title: None,
                     origin_country: r.origin_country,
+                    person: None,
                 }
             })
             .collect();
         candidates.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
         Ok(candidates)
+    }
+
+    /// A film's or show's posters and backdrops (English or textless first, as TMDB orders them),
+    /// at most 20 of each.
+    pub async fn images(&self, kind: ItemKind, tmdb_id: &str) -> Result<Vec<ArtworkCandidateDto>> {
+        let path = if kind == ItemKind::Movie { "movie" } else { "tv" };
+        let d: TmdbImagesJson = self
+            .build_request(format!("{}/{path}/{tmdb_id}/images", self.api_base))
+            .query(&[("include_image_language", "en,null")])
+            .send()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB images failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| PrismError::Provider(format!("TMDB images HTTP error: {e}")))?
+            .json()
+            .await
+            .map_err(|e| PrismError::Provider(format!("TMDB images decode failed: {e}")))?;
+        // Backdrops are wide: ask for a larger rendition than the posters' w500.
+        let wide = self.image_base.replace("/w500", "/w1280");
+        let mut out = Vec::new();
+        for (slot, list, base) in [
+            (ArtworkSlot::Poster, d.posters, self.image_base.as_str()),
+            (ArtworkSlot::Backdrop, d.backdrops, wide.as_str()),
+        ] {
+            for img in list.into_iter().take(20) {
+                let url = if img.file_path.starts_with("http") {
+                    img.file_path
+                } else {
+                    format!("{base}{}", img.file_path)
+                };
+                out.push(ArtworkCandidateDto {
+                    slot,
+                    url,
+                    source: "TMDB".into(),
+                    width: img.width,
+                    height: img.height,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub async fn get_movie_details(&self, tmdb_id: &str) -> Result<TmdbMovieDetails> {
@@ -585,6 +644,7 @@ impl TmdbClient {
                 episode_number: None,
                 episode_title: None,
                 origin_country: r.origin_country,
+                person: None,
             }
         };
         Ok((
@@ -863,6 +923,7 @@ mod rating_tests {
             episode_number: None,
             episode_title: None,
             origin_country: Vec::new(),
+            person: None,
         }
     }
 

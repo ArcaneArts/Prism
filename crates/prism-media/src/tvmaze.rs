@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use prism_core::{ItemKind, PrismError, Result};
-use prism_protocol::IdentifyCandidateDto;
+use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto};
 use regex::Regex;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -117,6 +117,10 @@ struct ShowImage {
 #[derive(Deserialize)]
 struct ImageUrl {
     url: String,
+    #[serde(default)]
+    width: Option<i32>,
+    #[serde(default)]
+    height: Option<i32>,
 }
 
 fn cache() -> &'static Mutex<HashMap<String, serde_json::Value>> {
@@ -176,6 +180,34 @@ impl TvMazeClient {
             .map_err(|e| PrismError::Provider(format!("TVmaze decode failed: {e}")))
     }
 
+    /// The show's posters and backgrounds, largest rendition first.
+    pub async fn images(&self, id: &str) -> Result<Vec<ArtworkCandidateDto>> {
+        let mut list: Vec<ShowImage> = self.get(&format!("/shows/{id}/images"), &[]).await?;
+        // The show's main poster and background first.
+        list.sort_by_key(|i| !i.main);
+        Ok(list
+            .into_iter()
+            .filter_map(|mut i| {
+                let slot = match i.kind.as_deref()? {
+                    "poster" => ArtworkSlot::Poster,
+                    "background" => ArtworkSlot::Backdrop,
+                    _ => return None,
+                };
+                let r = i
+                    .resolutions
+                    .remove("original")
+                    .or_else(|| i.resolutions.remove("medium"))?;
+                Some(ArtworkCandidateDto {
+                    slot,
+                    url: r.url,
+                    source: "TVmaze".into(),
+                    width: r.width,
+                    height: r.height,
+                })
+            })
+            .collect())
+    }
+
     /// Shows matching `query`, scored like TMDB results so the same confidence rules apply.
     pub async fn search_tv(
         &self,
@@ -212,6 +244,7 @@ impl TvMazeClient {
                     episode_number,
                     episode_title: None,
                     origin_country,
+                    person: None,
                 }
             })
             .collect();
@@ -341,6 +374,7 @@ impl TvMazeClient {
             episode_number: None,
             episode_title: None,
             origin_country,
+            person: None,
         }))
     }
 

@@ -49,6 +49,12 @@ struct DzTrack {
 }
 
 #[derive(Deserialize)]
+struct DzAlbumCover {
+    #[serde(default)]
+    cover_xl: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct DzAlbumDetail {
     #[serde(default)]
     release_date: Option<String>,
@@ -138,6 +144,14 @@ impl DeezerClient {
             c.album_artist = album_artist;
         }
         Ok(())
+    }
+
+    /// An album's cover at its largest size.
+    pub async fn album_cover(&self, album_id: &str) -> Result<Option<String>> {
+        let url = reqwest::Url::parse(&format!("{}/album/{album_id}", self.base))
+            .map_err(|e| prism_core::PrismError::Internal(format!("invalid Deezer URL: {e}")))?;
+        let album: DzAlbumCover = web::get_json(SERVICE, &self.http, url).await?;
+        Ok(album.cover_xl.filter(|u| !u.is_empty()))
     }
 
     /// The artist's picture, when Deezer knows an artist by exactly this name.

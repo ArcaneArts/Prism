@@ -6,6 +6,7 @@ pub mod music;
 pub mod openapi;
 pub mod phase3;
 pub mod phase4;
+pub mod review;
 pub mod watch_party;
 
 pub use activity::*;
@@ -15,6 +16,7 @@ pub use music::*;
 pub use openapi::PrismApiDoc;
 pub use phase3::*;
 pub use phase4::*;
+pub use review::*;
 pub use watch_party::*;
 
 /// For PATCH fields that can be cleared: absent leaves the value (`None`), `null` clears it

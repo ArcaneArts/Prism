@@ -2,14 +2,15 @@ import { AlertTriangle, BookOpen, FileText, Library, X } from "lucide-react";
 import type { BookshelfDto, MediaItemSummaryDto } from "@prism/api-client";
 import { Badge, IconButton, Menu, MenuItem, PosterCard } from "@prism/ui";
 import { runAction } from "../../lib/queries";
+import { TitleMenu } from "../detail/edit/TitleMenu";
 import { prismClient } from "../../lib/store";
 import { bookFormat, coverUrl, useRefreshShelves } from "./read";
 
 /**
  * A book cover with its title and author below (docs/CARD_TEXT.md: for books the words matter as
  * much as the cover, and covers are often missing or typographic). Poster shape, since book covers
- * are portrait. With `shelves`, the corner holds the add-to-shelf menu, or the remove button while
- * a shelf is open.
+ * are portrait. The corner holds the title menu (Edit details, Fix match) for the main profile and,
+ * with `shelves`, the add-to-shelf menu, or the remove button while a shelf is open.
  */
 export function BookCard({
   book,
@@ -47,7 +48,12 @@ export function BookCard({
           )}
         </div>
       }
-      corner={shelves && <ShelfControl book={book} shelves={shelves} activeShelfId={activeShelfId ?? null} />}
+      corner={
+        <div className="flex gap-1">
+          <TitleMenu item={book} variant="card" />
+          {shelves && <ShelfControl book={book} shelves={shelves} activeShelfId={activeShelfId ?? null} />}
+        </div>
+      }
       testid={`book-card-${book.title}`}
     />
   );

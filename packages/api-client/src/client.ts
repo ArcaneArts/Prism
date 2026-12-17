@@ -71,6 +71,12 @@ export type IdentifyProbeRequest = Schemas["IdentifyProbeRequest"];
 export type IdentifyProbeResponse = Schemas["IdentifyProbeResponse"];
 export type IdentifyCandidateDto = Schemas["IdentifyCandidateDto"];
 export type IdentifyItemRequest = Schemas["IdentifyItemRequest"];
+export type UpdateItemMetadataRequest = Schemas["UpdateItemMetadataRequest"];
+export type ArtworkSlot = Schemas["ArtworkSlot"];
+export type ArtworkCandidateDto = Schemas["ArtworkCandidateDto"];
+export type SuggestionPickDto = Schemas["SuggestionPickDto"];
+export type IdentifyGroupRequest = Schemas["IdentifyGroupRequest"];
+export type BulkResultDto = Schemas["BulkResultDto"];
 export type PlaybackSessionResponse = Schemas["PlaybackSessionResponse"];
 export type CreatePlaybackSessionRequest = Schemas["CreatePlaybackSessionRequest"];
 export type S3DecryptionParamsDto = Schemas["S3DecryptionParamsDto"];
@@ -562,6 +568,26 @@ export class PrismClient {
       `/api/v1/items/${encodeURIComponent(itemId)}/identify`,
       req
     );
+  }
+
+  // Review tools: the metadata editor and Pending bulk actions
+  /** Saves edits (absent fields stay, `null` clears) and locks the item unless `locked` is false. */
+  updateItemMetadata(itemId: string, req: UpdateItemMetadataRequest): Promise<MediaItemDetailDto> {
+    return this.request("PATCH", `/api/v1/items/${encodeURIComponent(itemId)}/metadata`, req);
+  }
+  /** Covers and backdrops the item's catalogs offer. */
+  itemArtwork(itemId: string): Promise<ArtworkCandidateDto[]> {
+    return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/artwork`);
+  }
+  /** Stores one of the offered pictures; set it with `updateItemMetadata`. */
+  fetchItemArtwork(itemId: string, url: string): Promise<{ artifact_id: string }> {
+    return this.request("POST", `/api/v1/items/${encodeURIComponent(itemId)}/artwork`, { url });
+  }
+  applyPendingSuggestions(picks: SuggestionPickDto[]): Promise<BulkResultDto> {
+    return this.request("POST", "/api/v1/pending/apply-suggestions", { picks });
+  }
+  identifyPendingGroup(req: IdentifyGroupRequest): Promise<BulkResultDto> {
+    return this.request("POST", "/api/v1/pending/identify-group", req);
   }
 
   // Playback & Transcoding

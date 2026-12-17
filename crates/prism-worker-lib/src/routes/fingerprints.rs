@@ -99,7 +99,7 @@ pub async fn analyze(
 
 /// The object must belong to a library the caller can read (as for the Pending list, which
 /// restricted profiles never see).
-async fn ensure_object_visible(
+pub(crate) async fn ensure_object_visible(
     state: &WorkerState,
     auth: &AuthUser,
     source_object_id: Uuid,
@@ -165,12 +165,18 @@ pub async fn apply_suggestion(
     auth: AuthUser,
     Path((source_object_id, suggestion_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    ensure_object_visible(&state, &auth, source_object_id).await?;
+    let identified = apply_one_suggestion(&state, &auth, source_object_id, suggestion_id).await?;
+    Ok(Json(json!({ "item_ids": identified, "identified": true })))
+}
+
+/// The pending items holding a file, in libraries `auth` can write to. Refused when there are
+/// none the caller may change.
+pub(crate) async fn writable_pending_items(
+    state: &WorkerState,
+    auth: &AuthUser,
+    source_object_id: Uuid,
+) -> AppResult<Vec<Uuid>> {
     let pool = state.db.pool();
-    let suggestion = fp_repo::get_suggestion(pool, suggestion_id)
-        .await?
-        .filter(|s| s.source_object_id == source_object_id)
-        .ok_or_else(|| PrismError::NotFound("suggestion not found".into()))?;
     let items: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT DISTINCT i.id, i.library_id FROM media_files mf JOIN media_items i ON i.id = mf.item_id
          WHERE mf.source_object_id = $1 AND i.identification_state IN ('pending', 'uncategorized')",
@@ -191,6 +197,21 @@ pub async fn apply_suggestion(
         )
         .into());
     }
-    let identified = fingerprinting::apply_suggestion(&state, &suggestion, &writable).await?;
-    Ok(Json(json!({ "item_ids": identified, "identified": true })))
+    Ok(writable)
+}
+
+/// Applies one suggestion for a file the caller can see and write.
+pub(crate) async fn apply_one_suggestion(
+    state: &WorkerState,
+    auth: &AuthUser,
+    source_object_id: Uuid,
+    suggestion_id: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    ensure_object_visible(state, auth, source_object_id).await?;
+    let suggestion = fp_repo::get_suggestion(state.db.pool(), suggestion_id)
+        .await?
+        .filter(|s| s.source_object_id == source_object_id)
+        .ok_or_else(|| PrismError::NotFound("suggestion not found".into()))?;
+    let writable = writable_pending_items(state, auth, source_object_id).await?;
+    Ok(fingerprinting::apply_suggestion(state, &suggestion, &writable).await?)
 }

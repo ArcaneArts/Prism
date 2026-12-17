@@ -21,6 +21,7 @@ import {
   runtime,
   totalLength,
 } from "./parts";
+import { TitleMenu } from "./edit/TitleMenu";
 import { seriesLabel } from "./seriesLabel";
 
 /** A track's artist when it differs from the album's (compilations, features); else nothing. */
@@ -73,7 +74,12 @@ export function AlbumPage({ item, detail }: { item: MediaItemSummaryDto; detail?
           ) : undefined
         }
         meta={[item.year, tracks ? plural(tracks.length, "song") : null, totalLength(tracks), detail?.genres.slice(0, 3).join(", ")]}
-        actions={<PlayShuffle items={tracks} />}
+        actions={
+          <>
+            <PlayShuffle items={tracks} />
+            <TitleMenu item={item} detail={detail} />
+          </>
+        }
       />
       <DetailBody>
         {!tracks ? (
@@ -194,7 +200,12 @@ export function AudiobookPage({ item, detail }: { item: MediaItemSummaryDto; det
           detail?.genres.slice(0, 3).join(", "),
         ]}
         overview={detail?.summary.overview ?? item.overview}
-        actions={<PlayButton label={resume ? "Resume" : "Listen"} testid="play-audiobook-btn" onClick={() => play()} />}
+        actions={
+          <>
+            <PlayButton label={resume ? "Resume" : "Listen"} testid="play-audiobook-btn" onClick={() => play()} />
+            <TitleMenu item={item} detail={detail} />
+          </>
+        }
       />
       <DetailBody>
         {chapters.length > 0 && (

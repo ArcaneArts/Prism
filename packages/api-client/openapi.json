@@ -480,6 +480,21 @@
           }
         }
       },
+      "ApplySuggestionsRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/pending/apply-suggestions`.",
+        "required": [
+          "picks"
+        ],
+        "properties": {
+          "picks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuggestionPickDto"
+            }
+          }
+        }
+      },
       "ArtifactKind": {
         "type": "string",
         "enum": [
@@ -555,6 +570,49 @@
             "format": "int64"
           }
         }
+      },
+      "ArtworkCandidateDto": {
+        "type": "object",
+        "description": "Artwork a catalog offers for an item (`GET /api/v1/items/{id}/artwork`).",
+        "required": [
+          "slot",
+          "url",
+          "source"
+        ],
+        "properties": {
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "slot": {
+            "$ref": "#/components/schemas/ArtworkSlot"
+          },
+          "source": {
+            "type": "string",
+            "description": "The catalog: \"TMDB\", \"TVmaze\", \"Cover Art Archive\", \"Open Library\", \"Audible\", \"iTunes\",\n\"Deezer\"."
+          },
+          "url": {
+            "type": "string"
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "ArtworkSlot": {
+        "type": "string",
+        "description": "Whether a picture is the cover (portrait or square) or the wide backdrop.",
+        "enum": [
+          "poster",
+          "backdrop"
+        ]
       },
       "AudioTrackMetaDto": {
         "type": "object",
@@ -892,6 +950,45 @@
           },
           "prefix": {
             "type": "string"
+          }
+        }
+      },
+      "BulkFailureDto": {
+        "type": "object",
+        "required": [
+          "source_object_id",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "source_object_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "BulkResultDto": {
+        "type": "object",
+        "description": "What a bulk action did: the files it identified and the ones it couldn't, with why.",
+        "required": [
+          "identified",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkFailureDto"
+            }
+          },
+          "identified": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },
@@ -2555,6 +2652,18 @@
           }
         }
       },
+      "FetchArtworkRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/items/{id}/artwork`: stores one of the item's candidates (the URL must be one\nthe last `GET` offered) and returns its picture id, to set with the metadata `PATCH`.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "GenreSummaryDto": {
         "type": "object",
         "description": "A genre in Listen > Browse, with up to four covers from it.",
@@ -2663,6 +2772,13 @@
               "null"
             ]
           },
+          "person": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The artist (music) or author (books), when the catalog names one."
+          },
           "poster_url": {
             "type": [
               "string",
@@ -2681,6 +2797,47 @@
           },
           "title": {
             "type": "string"
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "IdentifyGroupRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/pending/identify-group`: names every file of a group (one show's episodes) as\none title. Each episode keeps the season and episode its name gave it.",
+        "required": [
+          "source_object_ids",
+          "provider",
+          "external_id",
+          "item_kind"
+        ],
+        "properties": {
+          "external_id": {
+            "type": "string"
+          },
+          "item_kind": {
+            "$ref": "#/components/schemas/ItemKind"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "source_object_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "year": {
             "type": [
@@ -2711,6 +2868,13 @@
           },
           "item_kind": {
             "$ref": "#/components/schemas/ItemKind"
+          },
+          "person": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The chosen candidate's artist or author (`IdentifyCandidateDto::person`)."
           },
           "provider": {
             "type": "string"
@@ -3593,6 +3757,10 @@
               "type": "string"
             }
           },
+          "metadata_locked": {
+            "type": "boolean",
+            "description": "Edited or matched by hand: rescans and online matching leave its details alone."
+          },
           "original_title": {
             "type": [
               "string",
@@ -4366,8 +4534,29 @@
             "type": "string",
             "format": "date-time"
           },
+          "episode_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
           "filename": {
             "type": "string"
+          },
+          "group_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Files that belong together (one show's episodes, one album's songs) share a key, so\nPending can list them as a group and identify them at once."
+          },
+          "group_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The group's name: the show, or the album and its artist."
           },
           "guess_artist": {
             "type": [
@@ -4417,6 +4606,14 @@
           },
           "relative_path": {
             "type": "string"
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The season and episode the file's name gives, for a show's episodes."
           },
           "size_bytes": {
             "type": "integer",
@@ -6209,6 +6406,24 @@
           }
         }
       },
+      "SuggestionPickDto": {
+        "type": "object",
+        "description": "One Pending file and the suggestion to accept for it.",
+        "required": [
+          "source_object_id",
+          "suggestion_id"
+        ],
+        "properties": {
+          "source_object_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "suggestion_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "TocEntryDto": {
         "type": "object",
         "required": [
@@ -6459,6 +6674,130 @@
               "boolean",
               "null"
             ]
+          }
+        }
+      },
+      "UpdateItemMetadataRequest": {
+        "type": "object",
+        "description": "`PATCH /api/v1/items/{id}/metadata`. Absent fields stay; `null` clears one that can be empty.\nFields that don't belong to the item's kind are refused.\n\nSaving locks the item (`metadata_locked`), so rescans and online matching leave it alone,\nunless `locked` says otherwise. A request with only `locked` just sets the lock.",
+        "properties": {
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Songs and albums."
+          },
+          "author": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Audiobooks and ebooks."
+          },
+          "backdrop_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "disc_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "episode_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "locked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "narrator": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Audiobooks."
+          },
+          "original_title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Films and shows."
+          },
+          "overview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "poster_artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "A stored picture (`POST /api/v1/images` or `POST /api/v1/items/{id}/artwork`)."
+          },
+          "season_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "series_index": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float"
+          },
+          "series_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Audiobooks and ebooks."
+          },
+          "show_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Podcast episodes."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "track_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Songs."
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },

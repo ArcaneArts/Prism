@@ -225,6 +225,7 @@ async fn suggest_from_item(
                 year: r.year,
                 season_number: None,
                 episode_number: None,
+                person: None,
             };
             (
                 req,
@@ -248,6 +249,7 @@ async fn suggest_from_item(
                 year: r.series_year,
                 season_number: Some(s),
                 episode_number: Some(e),
+                person: None,
             };
             (
                 req,

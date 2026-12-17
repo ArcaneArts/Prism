@@ -156,6 +156,10 @@ export interface components {
             code: string;
             message: string;
         };
+        /** @description `POST /api/v1/pending/apply-suggestions`. */
+        ApplySuggestionsRequest: {
+            picks: components["schemas"]["SuggestionPickDto"][];
+        };
         /** @enum {string} */
         ArtifactKind: "poster" | "backdrop" | "thumb" | "trickplay" | "trickplay_vtt" | "waveform" | "picture";
         /** @description One artist: their albums, newest first, and every track on them. */
@@ -182,6 +186,25 @@ export interface components {
             /** Format: int64 */
             track_count: number;
         };
+        /** @description Artwork a catalog offers for an item (`GET /api/v1/items/{id}/artwork`). */
+        ArtworkCandidateDto: {
+            /** Format: int32 */
+            height?: number | null;
+            slot: components["schemas"]["ArtworkSlot"];
+            /**
+             * @description The catalog: "TMDB", "TVmaze", "Cover Art Archive", "Open Library", "Audible", "iTunes",
+             *     "Deezer".
+             */
+            source: string;
+            url: string;
+            /** Format: int32 */
+            width?: number | null;
+        };
+        /**
+         * @description Whether a picture is the cover (portrait or square) or the wide backdrop.
+         * @enum {string}
+         */
+        ArtworkSlot: "poster" | "backdrop";
         AudioTrackMetaDto: {
             album_artist?: string | null;
             album_name?: string | null;
@@ -266,6 +289,16 @@ export interface components {
         BrowseSourceResponse: {
             entries: components["schemas"]["BrowseEntryDto"][];
             prefix: string;
+        };
+        BulkFailureDto: {
+            error: string;
+            /** Format: uuid */
+            source_object_id: string;
+        };
+        /** @description What a bulk action did: the files it identified and the ones it couldn't, with why. */
+        BulkResultDto: {
+            failed: components["schemas"]["BulkFailureDto"][];
+            identified: string[];
         };
         CarBrowseResponse: {
             children: components["schemas"]["CarNodeDto"][];
@@ -742,6 +775,13 @@ export interface components {
             online_metadata_enabled?: boolean;
             tmdb_collection_grouping_enabled: boolean;
         };
+        /**
+         * @description `POST /api/v1/items/{id}/artwork`: stores one of the item's candidates (the URL must be one
+         *     the last `GET` offered) and returns its picture id, to set with the metadata `PATCH`.
+         */
+        FetchArtworkRequest: {
+            url: string;
+        };
         /** @description A genre in Listen > Browse, with up to four covers from it. */
         GenreSummaryDto: {
             /** Format: int64 */
@@ -772,6 +812,8 @@ export interface components {
              */
             origin_country?: string[];
             overview?: string | null;
+            /** @description The artist (music) or author (books), when the catalog names one. */
+            person?: string | null;
             poster_url?: string | null;
             provider: string;
             /** Format: int32 */
@@ -780,11 +822,26 @@ export interface components {
             /** Format: int32 */
             year?: number | null;
         };
+        /**
+         * @description `POST /api/v1/pending/identify-group`: names every file of a group (one show's episodes) as
+         *     one title. Each episode keeps the season and episode its name gave it.
+         */
+        IdentifyGroupRequest: {
+            external_id: string;
+            item_kind: components["schemas"]["ItemKind"];
+            provider: string;
+            source_object_ids: string[];
+            title?: string | null;
+            /** Format: int32 */
+            year?: number | null;
+        };
         IdentifyItemRequest: {
             /** Format: int32 */
             episode_number?: number | null;
             external_id: string;
             item_kind: components["schemas"]["ItemKind"];
+            /** @description The chosen candidate's artist or author (`IdentifyCandidateDto::person`). */
+            person?: string | null;
             provider: string;
             /** Format: int32 */
             season_number?: number | null;
@@ -1020,6 +1077,8 @@ export interface components {
             extras?: components["schemas"]["MediaItemSummaryDto"][];
             files: components["schemas"]["MediaFileDto"][];
             genres: string[];
+            /** @description Edited or matched by hand: rescans and online matching leave its details alone. */
+            metadata_locked?: boolean;
             original_title?: string | null;
             people: components["schemas"]["CreditDto"][];
             podcast_meta?: null | components["schemas"]["PodcastEpisodeMetaDto"];
@@ -1259,7 +1318,16 @@ export interface components {
             detected_kind: components["schemas"]["DetectedKind"];
             /** Format: date-time */
             discovered_at: string;
+            /** Format: int32 */
+            episode_number?: number | null;
             filename: string;
+            /**
+             * @description Files that belong together (one show's episodes, one album's songs) share a key, so
+             *     Pending can list them as a group and identify them at once.
+             */
+            group_key?: string | null;
+            /** @description The group's name: the show, or the album and its artist. */
+            group_label?: string | null;
             guess_artist?: string | null;
             guess_title?: string | null;
             /** Format: uuid */
@@ -1270,6 +1338,11 @@ export interface components {
             processing_error?: string | null;
             processing_state: components["schemas"]["ProcessingState"];
             relative_path: string;
+            /**
+             * Format: int32
+             * @description The season and episode the file's name gives, for a show's episodes.
+             */
+            season_number?: number | null;
             /** Format: int64 */
             size_bytes: number;
             /** Format: uuid */
@@ -1783,6 +1856,13 @@ export interface components {
             language?: string | null;
             url: string;
         };
+        /** @description One Pending file and the suggestion to accept for it. */
+        SuggestionPickDto: {
+            /** Format: uuid */
+            source_object_id: string;
+            /** Format: uuid */
+            suggestion_id: string;
+        };
         TocEntryDto: {
             href?: string | null;
             /** Format: int32 */
@@ -1858,6 +1938,52 @@ export interface components {
             loudness_analysis_enabled?: boolean | null;
             online_metadata_enabled?: boolean | null;
             tmdb_collection_grouping_enabled?: boolean | null;
+        };
+        /**
+         * @description `PATCH /api/v1/items/{id}/metadata`. Absent fields stay; `null` clears one that can be empty.
+         *     Fields that don't belong to the item's kind are refused.
+         *
+         *     Saving locks the item (`metadata_locked`), so rescans and online matching leave it alone,
+         *     unless `locked` says otherwise. A request with only `locked` just sets the lock.
+         */
+        UpdateItemMetadataRequest: {
+            /** @description Songs and albums. */
+            artist?: string | null;
+            /** @description Audiobooks and ebooks. */
+            author?: string | null;
+            /** Format: uuid */
+            backdrop_artifact_id?: string | null;
+            /** Format: int32 */
+            disc_number?: number | null;
+            /** Format: int32 */
+            episode_number?: number | null;
+            locked?: boolean | null;
+            /** @description Audiobooks. */
+            narrator?: string | null;
+            /** @description Films and shows. */
+            original_title?: string | null;
+            overview?: string | null;
+            /**
+             * Format: uuid
+             * @description A stored picture (`POST /api/v1/images` or `POST /api/v1/items/{id}/artwork`).
+             */
+            poster_artifact_id?: string | null;
+            /** Format: int32 */
+            season_number?: number | null;
+            /** Format: float */
+            series_index?: number | null;
+            /** @description Audiobooks and ebooks. */
+            series_name?: string | null;
+            /** @description Podcast episodes. */
+            show_name?: string | null;
+            title?: string | null;
+            /**
+             * Format: int32
+             * @description Songs.
+             */
+            track_number?: number | null;
+            /** Format: int32 */
+            year?: number | null;
         };
         /** @description Absent fields stay as they are; `null` clears the description, picture or color. */
         UpdateLibraryRequest: {

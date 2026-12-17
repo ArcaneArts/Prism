@@ -20,6 +20,7 @@ mod listen;
 pub mod lyrics;
 mod music;
 
+pub(crate) use listen::{apply_chosen_audiobook, apply_chosen_podcast};
 pub(crate) use music::{apply_agreed, apply_chosen, candidate_from_suggestion};
 
 use prism_core::{ArtifactKind, ItemKind, JobType, PrismError, Result};
@@ -193,6 +194,7 @@ async fn suggest_book(
         year: c.year,
         season_number: None,
         episode_number: None,
+        person: None,
     };
     fp_repo::upsert_suggestion(
         state.db.pool(),

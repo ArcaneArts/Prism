@@ -24,6 +24,12 @@ screenshots for review.
     an audiobook named with its ASIN gets its narrator, series, chapters and cover (shown on its
     page), a podcast episode its show's directory name and artwork with the number out of its
     title, and a tagged song synced lyrics, shown in Now Playing with where they came from.
+  * review_tools: Pending lists a show's unmatched episodes and a folder's untagged songs as
+    groups. One click accepts a group's suggestions (the mock iTunes suggests each song), another
+    every confident one left, and "Identify show" files a whole group under the show picked in the
+    search. On the show's page, Fix match re-files it under the other show of that name, and Edit
+    details takes a poster the catalog offers. A film's title, summary and backdrop (uploaded) are
+    edited and locked.
 
 The web UI is served from the worker's embedded dist: rebuild apps/web first.
 """
@@ -96,6 +102,11 @@ def make_media(media_dir: Path):
     audio(media_dir / "Podcasts" / "Night Signals" / "Episode 12 - The Long Wave.mp3", 6, 250)
     audio(media_dir / "Music" / "Lumen Choir" / "Daybreak" / "01 First Light.mp3", 8, 270,
           tags={"artist": "Lumen Choir", "title": "First Light", "album": "Daybreak", "track": "1"})
+    # Review tools: a show's episodes under a name no catalog knows, and untagged songs.
+    for n in (1, 2):
+        webm(media_dir / "Downloads" / f"{PENDING_SHOW.replace(' ', '.')}.S01E0{n}.webm", 4, 600 + n * 20)
+    for i, (title, (_, folder)) in enumerate(SONGS.items()):
+        audio(media_dir / "Music" / folder / f"{title}.mp3", 6, 700 + i * 30)
 
 
 def audio(path: Path, seconds: int, freq: int, codec=("-c:a", "libmp3lame", "-b:a", "64k"), tags=None):
@@ -128,16 +139,30 @@ def cover_png() -> bytes:
 PNG = cover_png()
 
 
-# The one show the mock TVmaze knows: episode 4 airs in the future.
+# The show extras_missing is about: episode 4 airs in the future.
 MOCK_SHOW = {
     "id": 501, "name": "Comet Watch", "premiered": "2018-02-01",
     "episodes": [(1, 1, "First Light", "2018-02-01"), (1, 2, "Perihelion", "2018-02-08"),
                  (1, 3, "Tail", "2018-02-15"), (1, 4, "Return", "2099-01-01")],
 }
+# review_tools: two shows of one name, a decade apart, each with pictures to pick from. The files
+# are named after neither ("Lighthouse Keepers"), so they wait in Pending.
+LAMPLIGHTERS = "The Lamplighters"
+MOCK_SHOWS = {
+    501: MOCK_SHOW,
+    502: {"id": 502, "name": LAMPLIGHTERS, "premiered": "2010-04-01", "images": True,
+          "episodes": [(1, 1, "Wick", "2010-04-01"), (1, 2, "Flame", "2010-04-08")]},
+    503: {"id": 503, "name": LAMPLIGHTERS, "premiered": "2021-09-01", "images": True,
+          "episodes": [(1, 1, "Dusk", "2021-09-01"), (1, 2, "Ember", "2021-09-08")]},
+}
+PENDING_SHOW = "Lighthouse Keepers"
+# Untagged songs the mock iTunes knows by title: two in one folder, one on its own.
+SONGS = {"Paper Moons": (7001, "Downloads"), "Salt Harbor": (7002, "Downloads"), "Copper Sky": (7003, "Singles")}
+SONG_ARTIST = "Harbor Lights"
 
 
 class TvMazeMock(BaseHTTPRequestHandler):
-    """Just enough of TVmaze for one show: search, the show, its episodes."""
+    """Just enough of TVmaze for a few shows: search, the show, its episodes and pictures."""
 
     def _json(self, body, status=200):
         data = json.dumps(body).encode()
@@ -148,37 +173,59 @@ class TvMazeMock(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     @staticmethod
-    def _show():
-        return {"id": MOCK_SHOW["id"], "name": MOCK_SHOW["name"], "premiered": MOCK_SHOW["premiered"],
+    def _show(show):
+        return {"id": show["id"], "name": show["name"], "premiered": show["premiered"],
                 "summary": "", "status": "Ended", "genres": [], "rating": {"average": 8.0}, "image": None,
                 "network": {"name": "Net", "country": {"code": "US"}}}
 
     @staticmethod
-    def _episode(season, number, name, airdate):
-        return {"id": MOCK_SHOW["id"] * 1000 + season * 100 + number, "name": name, "season": season,
+    def _episode(show, season, number, name, airdate):
+        return {"id": show["id"] * 1000 + season * 100 + number, "name": name, "season": season,
                 "number": number, "airdate": airdate, "runtime": 1, "summary": "", "image": None}
+
+    def _images(self, show):
+        if not show.get("images"):
+            return []
+        base = f"http://127.0.0.1:{self.server.server_address[1]}/art/{show['id']}"
+
+        def image(kind, name, main, w, h):
+            return {"type": kind, "main": main,
+                    "resolutions": {"original": {"url": f"{base}-{name}.png", "width": w, "height": h}}}
+
+        return [image("poster", "poster", True, 400, 600), image("poster", "poster-alt", False, 400, 600),
+                image("background", "background", True, 1280, 720), image("banner", "banner", False, 758, 140)]
 
     def do_GET(self):  # noqa: N802
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         parts = [p for p in url.path.split("/") if p]
-        known = str(MOCK_SHOW["id"])
         if parts == ["search", "shows"]:
             words = q.get("q", "").lower().split()
-            hit = bool(words) and all(w in MOCK_SHOW["name"].lower().split() for w in words)
-            return self._json([{"score": 1.0, "show": self._show()}] if hit else [])
-        if len(parts) >= 2 and parts[0] == "shows" and parts[1] == known:
+            hits = [s for s in MOCK_SHOWS.values()
+                    if words and all(w in s["name"].lower().split() for w in words)]
+            return self._json([{"score": 1.0, "show": self._show(s)} for s in hits])
+        if url.path.startswith("/art/"):
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(PNG)))
+            self.end_headers()
+            self.wfile.write(PNG)
+            return None
+        show = MOCK_SHOWS.get(int(parts[1])) if len(parts) >= 2 and parts[0] == "shows" and parts[1].isdigit() else None
+        if show:
             rest = parts[2:]
             if not rest:
-                return self._json(self._show())
-            if rest in (["images"], ["akas"]):
+                return self._json(self._show(show))
+            if rest == ["images"]:
+                return self._json(self._images(show))
+            if rest == ["akas"]:
                 return self._json([])
             if rest == ["episodes"]:
-                return self._json([self._episode(*e) for e in MOCK_SHOW["episodes"]])
+                return self._json([self._episode(show, *e) for e in show["episodes"]])
             if rest == ["episodebynumber"]:
                 key = (int(q.get("season", 0)), int(q.get("number", 0)))
-                found = next((e for e in MOCK_SHOW["episodes"] if (e[0], e[1]) == key), None)
-                return self._json(self._episode(*found) if found else {}, 200 if found else 404)
+                found = next((e for e in show["episodes"] if (e[0], e[1]) == key), None)
+                return self._json(self._episode(show, *found) if found else {}, 200 if found else 404)
         return self._json({}, 404)
 
     def log_message(self, *_):
@@ -214,6 +261,15 @@ class ListenMock(BaseHTTPRequestHandler):
                 {"title": "The Star", "startOffsetMs": 70_000, "lengthMs": 50_000},
             ]})
         if url.path == "/itunes/search":
+            if q.get("media") == "music":
+                hit = SONGS.get(q.get("term", ""))
+                if not hit:
+                    return self._json({"resultCount": 0, "results": []})
+                return self._json({"resultCount": 1, "results": [{
+                    "trackId": hit[0], "trackName": q["term"], "artistName": SONG_ARTIST,
+                    "collectionId": 7100, "collectionName": "Tidewater", "trackTimeMillis": 6000,
+                    "trackNumber": hit[0] - 7000, "releaseDate": "2020-05-01T07:00:00Z",
+                    "artworkUrl100": f"{base}/art/tidewater/100x100bb.png", "primaryGenreName": "Folk"}]})
             if q.get("media") != "podcast":
                 return self._json({"resultCount": 0, "results": []})
             return self._json({"resultCount": 1, "results": [{
@@ -276,6 +332,7 @@ def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD):
     page = bctx.new_page()
     page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
     page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
+    page.on("response", lambda r: print(f"[{label}:http] {r.status} {r.request.method} {r.url}") if r.status >= 400 else None)
     page.goto(ctx["base"], wait_until="networkidle")
     page.get_by_test_id("auth-username").fill(username)
     page.get_by_test_id("auth-password").fill(password)
@@ -555,12 +612,155 @@ def section_listen_metadata(ctx):
     bctx.close()
 
 
+def pending_by_name(api):
+    return {o["filename"]: o for o in api("GET", "/api/v1/pending")}
+
+
+def series_named(api, title):
+    return next((x for x in api("GET", "/api/v1/watch/home")["recent_series"] if x["title"] == title), None)
+
+
+def section_review_tools(ctx):
+    api = ctx["api"]
+    episodes = [f"{PENDING_SHOW.replace(' ', '.')}.S01E0{n}.webm" for n in (1, 2)]
+    songs = [f"{t}.mp3" for t in SONGS]
+
+    def all_waiting():
+        p = pending_by_name(api)
+        if not all(f in p for f in episodes) or not all(p.get(f, {}).get("top_suggestion") for f in songs):
+            return None
+        return p
+
+    pending = wait_until(all_waiting, 90, "the show's episodes and the songs' suggestions in Pending")
+    assert {pending[f]["group_label"] for f in episodes} == {PENDING_SHOW}, [pending[f] for f in episodes]
+    assert [pending[f]["episode_number"] for f in episodes] == [1, 2]
+    folders = {pending[f]["group_label"] for f in songs}
+    assert folders == {"Downloads", "Singles"}, folders
+    print("  Pending groups the episodes by show and the songs by folder, each song with a suggestion")
+
+    bctx, page, _ = sign_in(ctx, "review")
+    go(page, "settings", "import")
+    page.get_by_test_id("pending-refresh-btn").click()
+    show_group = page.get_by_test_id(f"pending-group-{PENDING_SHOW}")
+    show_group.wait_for(timeout=15_000)
+    page.get_by_test_id("pending-group-Downloads").wait_for(timeout=10_000)
+    # Copper Sky is alone in its folder: a row, not a group.
+    assert page.get_by_test_id("pending-group-Singles").count() == 0
+    confident = page.get_by_test_id("pending-accept-confident")
+    assert "Accept 3 confident" == confident.get_attribute("aria-label"), confident.get_attribute("aria-label")
+    shot(page, "pending-groups", reveal=show_group)
+
+    # One group's suggestions, then every confident one left.
+    page.get_by_test_id("pending-group-accept-Downloads").click()
+    page.get_by_test_id("pending-group-Downloads").wait_for(state="detached", timeout=15_000)
+    page.get_by_text("Identified 2 titles").wait_for(timeout=10_000)
+    assert confident.get_attribute("aria-label") == "Accept 1 confident"
+    confident.click()
+    page.get_by_test_id("pending-row-Copper Sky.mp3").wait_for(state="detached", timeout=15_000)
+    for title in SONGS:
+        song = wait_until(lambda t=title: listen_item(api, "track", t), 30, f"the song {title}")
+        meta = api("GET", f"/api/v1/items/{song['id']}")["track_meta"]
+        assert meta["artist_name"] == SONG_ARTIST and meta["album_name"] == "Tidewater", meta
+    print("  accepting the Downloads group, then every confident suggestion, files all three songs")
+
+    # The whole show at once, under the show picked in the search.
+    page.get_by_test_id(f"pending-group-identify-{PENDING_SHOW}").click()
+    page.get_by_test_id("identify-modal").wait_for(timeout=5_000)
+    page.get_by_test_id("identify-search-input").fill("Lamplighters")
+    page.get_by_test_id("identify-search-btn").click()
+    page.get_by_test_id("identify-result-503").wait_for(timeout=10_000)
+    shot(page, "identify-show-group", phone=False)
+    page.get_by_test_id("identify-result-502").click()
+    show_group.wait_for(state="detached", timeout=20_000)
+    show = wait_until(lambda: series_named(api, LAMPLIGHTERS), 30, "the identified show")
+    detail = api("GET", f"/api/v1/items/{show['id']}")
+    assert detail["external_ids"].get("tvmaze") == "502" and show["year"] == 2010, (detail["external_ids"], show)
+    seasons = api("GET", f"/api/v1/items/{show['id']}/children")
+    eps = api("GET", f"/api/v1/items/{seasons[0]['id']}/children")
+    assert sorted((e["episode_number"], e["title"]) for e in eps) == [(1, "Wick"), (2, "Flame")], eps
+    print("  Identify show files both episodes under The Lamplighters (2010), with their names")
+
+    # Fix match: the other show of that name. The episodes move, keeping their numbers.
+    go(page, "watch", "shows")
+    page.get_by_test_id(f"media-card-{LAMPLIGHTERS}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    page.get_by_test_id("title-menu").click()
+    shot(page, "title-menu", phone=False)
+    page.get_by_test_id("title-menu-fix").click()
+    page.get_by_test_id("identify-modal").wait_for(timeout=5_000)
+    assert page.get_by_test_id("identify-search-input").input_value() == LAMPLIGHTERS
+    page.get_by_test_id("identify-search-btn").click()
+    page.get_by_test_id("identify-result-503").click()
+    page.get_by_text(f"Matched to {LAMPLIGHTERS}").wait_for(timeout=15_000)
+    page.get_by_test_id("play-episode-S01E02").wait_for(timeout=10_000)
+    fixed = wait_until(
+        lambda: (lambda s: s if s and api("GET", f"/api/v1/items/{s['id']}")["external_ids"].get("tvmaze") == "503" else None)(
+            series_named(api, LAMPLIGHTERS)),
+        30, "the show re-filed under 503")
+    assert fixed["year"] == 2021, fixed
+    seasons = api("GET", f"/api/v1/items/{fixed['id']}/children")
+    eps = api("GET", f"/api/v1/items/{seasons[0]['id']}/children")
+    assert sorted((e["episode_number"], e["title"]) for e in eps) == [(1, "Dusk"), (2, "Ember")], eps
+    assert api("GET", f"/api/v1/items/{fixed['id']}")["metadata_locked"] is True
+    page.get_by_text("2021").first.wait_for(timeout=10_000)
+    print("  Fix match re-files the show under The Lamplighters (2021); the page follows it")
+
+    # Edit details: a poster the catalog offers.
+    before = api("GET", f"/api/v1/items/{fixed['id']}")["summary"]["poster_artifact_id"]
+    page.get_by_test_id("title-menu").click()
+    page.get_by_test_id("title-menu-edit").click()
+    editor = page.get_by_test_id("metadata-editor")
+    editor.wait_for(timeout=5_000)
+    options = page.get_by_test_id("artwork-option-poster")
+    options.first.wait_for(timeout=10_000)
+    assert options.count() == 2, options.count()
+    assert page.get_by_test_id("artwork-option-backdrop").count() == 1
+    options.nth(1).click()
+    assert options.nth(1).get_attribute("aria-pressed") == "true"
+    shot(page, "metadata-editor-show")
+    page.get_by_test_id("metadata-editor-save").click()
+    editor.wait_for(state="detached", timeout=15_000)
+    after = api("GET", f"/api/v1/items/{fixed['id']}")["summary"]["poster_artifact_id"]
+    assert after and after != before, (before, after)
+    print("  Edit details puts the catalog's other poster on the show")
+
+    # A film: new title and summary, an uploaded backdrop, and the lock that keeps them.
+    film = wait_until(
+        lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == "Lumen"), None),
+        60, "the film")
+    go(page, "watch", "movies")
+    page.get_by_test_id("media-card-Lumen").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-title").wait_for(timeout=10_000)
+    page.get_by_test_id("title-menu").click()
+    page.get_by_test_id("title-menu-edit").click()
+    editor.wait_for(timeout=5_000)
+    lock = page.get_by_test_id("metadata-editor-lock")
+    assert not lock.is_checked()
+    page.get_by_test_id("edit-field-title").fill("Lumen: The Long Cut")
+    page.get_by_test_id("edit-field-overview").fill("A lighthouse keeper's last winter, in full.")
+    assert lock.is_checked(), "editing turns the lock on"
+    page.get_by_test_id("artwork-file-backdrop").set_input_files(
+        files=[{"name": "backdrop.png", "mimeType": "image/png", "buffer": PNG}])
+    page.get_by_test_id("artwork-backdrop").get_by_text("Chosen").wait_for(timeout=10_000)
+    shot(page, "metadata-editor-film")
+    page.get_by_test_id("metadata-editor-save").click()
+    editor.wait_for(state="detached", timeout=15_000)
+    page.get_by_test_id("detail-title").filter(has_text="Lumen: The Long Cut").wait_for(timeout=10_000)
+    d = api("GET", f"/api/v1/items/{film['id']}")
+    assert d["summary"]["title"] == "Lumen: The Long Cut" and d["summary"]["overview"].startswith("A lighthouse"), d["summary"]
+    assert d["summary"]["backdrop_artifact_id"] and d["metadata_locked"] is True, d["summary"]
+    shot(page, "edited-film")
+    print("  the film's new title, summary and uploaded backdrop are saved and locked")
+    bctx.close()
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
     ("offline_replay", section_offline_replay),
     ("episode_names", section_episode_names),
     ("extras_missing", section_extras_missing),
     ("listen_metadata", section_listen_metadata),
+    ("review_tools", section_review_tools),
 ]
 
 

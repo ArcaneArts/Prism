@@ -141,6 +141,7 @@ pub(super) async fn match_audiobook(state: &WorkerState, item_id: Uuid) -> Resul
                     asin: &asin,
                     certain,
                     swapped,
+                    replace: false,
                     product: product.as_ref(),
                     book: nexus.as_ref(),
                 },
@@ -186,6 +187,8 @@ struct Found<'a> {
     certain: bool,
     /// The book's `X - Y` name was read the wrong way round.
     swapped: bool,
+    /// Picked by hand (Fix match): the catalog's values replace the book's own.
+    replace: bool,
     product: Option<&'a AudibleProduct>,
     book: Option<&'a AudnexusBook>,
 }
@@ -227,7 +230,7 @@ async fn apply_audiobook(
         .or_else(|| f.product.and_then(|p| p.year));
     let summary = f.book.and_then(AudnexusBook::plain_summary);
 
-    if f.swapped {
+    if f.swapped || f.replace {
         if let Some(t) = &catalog_title {
             sqlx::query("UPDATE media_items SET title = $2, sort_title = $3 WHERE id = $1")
                 .bind(item_id)
@@ -245,16 +248,21 @@ async fn apply_audiobook(
         "UPDATE audiobook_details
          SET author = CASE WHEN $2 OR COALESCE(author, '') = '' THEN COALESCE($3, author)
                            ELSE author END,
-             narrator = CASE WHEN COALESCE(narrator, '') = '' AND $4 THEN $5 ELSE narrator END,
-             series_name = CASE WHEN COALESCE(series_name, '') = '' THEN $6 ELSE series_name END,
-             series_index = CASE WHEN COALESCE(series_name, '') = '' OR series_index IS NULL
+             narrator = CASE WHEN ($10 OR COALESCE(narrator, '') = '') AND $4
+                             THEN COALESCE($5, CASE WHEN $10 THEN NULL ELSE narrator END)
+                             ELSE narrator END,
+             series_name = CASE WHEN $10 OR COALESCE(series_name, '') = '' THEN $6
+                                ELSE series_name END,
+             series_index = CASE WHEN $10 THEN $7
+                                 WHEN COALESCE(series_name, '') = '' OR series_index IS NULL
                                  THEN COALESCE($7, series_index) ELSE series_index END,
-             asin = CASE WHEN COALESCE(asin, '') = '' AND $4 THEN $8 ELSE asin END,
-             publisher = CASE WHEN COALESCE(publisher, '') = '' AND $4 THEN $9 ELSE publisher END
+             asin = CASE WHEN ($10 OR COALESCE(asin, '') = '') AND $4 THEN $8 ELSE asin END,
+             publisher = CASE WHEN ($10 OR COALESCE(publisher, '') = '') AND $4 THEN $9
+                              ELSE publisher END
          WHERE item_id = $1",
     )
     .bind(item_id)
-    .bind(f.swapped)
+    .bind(f.swapped || f.replace)
     .bind(&authors)
     .bind(certain)
     .bind(&narrators)
@@ -262,13 +270,16 @@ async fn apply_audiobook(
     .bind(series.as_ref().and_then(|s| s.index()))
     .bind(f.asin)
     .bind(f.book.and_then(|b| b.publisher_name.clone()))
+    .bind(f.replace)
     .execute(pool)
     .await
     .map_err(|e| PrismError::Database(format!("fill audiobook details: {e}")))?;
     sqlx::query(
         "UPDATE media_items
-         SET year = CASE WHEN $2 THEN COALESCE(year, $3) ELSE year END,
-             overview = CASE WHEN COALESCE(overview, '') = '' THEN $4 ELSE overview END,
+         SET year = CASE WHEN $2 AND $6 THEN COALESCE($3, year)
+                         WHEN $2 THEN COALESCE(year, $3) ELSE year END,
+             overview = CASE WHEN $6 OR COALESCE(overview, '') = '' THEN COALESCE($4, overview)
+                             ELSE overview END,
              external_ids = external_ids || $5
          WHERE id = $1",
     )
@@ -281,13 +292,15 @@ async fn apply_audiobook(
     } else {
         json!({})
     })
+    .bind(f.replace)
     .execute(pool)
     .await
     .map_err(|e| PrismError::Database(format!("fill audiobook item: {e}")))?;
 
-    if certain && !row.has_cover {
+    if certain && (f.replace || !row.has_cover) {
         if let Some(url) = f.book.and_then(|b| b.image.clone()) {
-            set_cover(state, item_id, &format!("audnexus:cover:{}", f.asin), &url).await;
+            let fingerprint = format!("audnexus:cover:{}", f.asin);
+            set_cover(state, item_id, &fingerprint, &url, f.replace).await;
         }
     }
     // A single file with no chapters of its own takes Audnexus's when the lengths agree.
@@ -390,6 +403,7 @@ async fn open_library_fallback(
                 item_id,
                 &format!("openlibrary:cover:{}", work.work_id),
                 url,
+                false,
             )
             .await;
         }
@@ -418,7 +432,13 @@ async fn emit_changed(state: &WorkerState, item_id: Uuid) {
 
 /// Gives the item this artwork when it has none. The image is downloaded once per `fingerprint`;
 /// a failed download leaves the item as it is.
-async fn set_cover(state: &WorkerState, item_id: Uuid, fingerprint: &str, url: &str) {
+async fn set_cover(
+    state: &WorkerState,
+    item_id: Uuid,
+    fingerprint: &str,
+    url: &str,
+    replace: bool,
+) {
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM content_artifacts WHERE content_fingerprint = $1 AND artifact_kind = $2",
     )
@@ -440,11 +460,13 @@ async fn set_cover(state: &WorkerState, item_id: Uuid, fingerprint: &str, url: &
     match artifact {
         Ok(id) => {
             let _ = sqlx::query(
-                "UPDATE media_items SET poster_artifact_id = COALESCE(poster_artifact_id, $2)
+                "UPDATE media_items
+                 SET poster_artifact_id = CASE WHEN $3 THEN $2 ELSE COALESCE(poster_artifact_id, $2) END
                  WHERE id = $1",
             )
             .bind(item_id)
             .bind(id)
+            .bind(replace)
             .execute(state.db.pool())
             .await;
         }
@@ -556,9 +578,109 @@ pub(super) async fn match_podcast(state: &WorkerState, item_id: Uuid) -> Result<
     .map_err(|e| PrismError::Database(format!("store podcast id: {e}")))?;
     if !has_cover {
         if let Some(url) = answer.get("artwork_url").and_then(Value::as_str) {
-            set_cover(state, item_id, &format!("itunes:podcast:{id}"), url).await;
+            set_cover(state, item_id, &format!("itunes:podcast:{id}"), url, false).await;
         }
     }
     emit_changed(state, item_id).await;
+    Ok(())
+}
+
+/// Fix match with an Audible book picked by hand: its details replace the book's own (narrator,
+/// series, cover and chapters too, since the reader chose this edition).
+pub(crate) async fn apply_chosen_audiobook(
+    state: &WorkerState,
+    item_id: Uuid,
+    asin: &str,
+) -> Result<()> {
+    let book: BookRow = sqlx::query_as(
+        "SELECT mi.title, mi.duration_ms, mi.external_ids,
+                mi.poster_artifact_id IS NOT NULL AS has_cover,
+                ad.author, ad.asin,
+                (SELECT COUNT(*) FROM media_chapters c WHERE c.item_id = mi.id) AS chapters,
+                (SELECT COUNT(*) FROM media_files f WHERE f.item_id = mi.id) AS parts
+         FROM media_items mi JOIN audiobook_details ad ON ad.item_id = mi.id
+         WHERE mi.id = $1",
+    )
+    .bind(item_id)
+    .fetch_optional(state.db.pool())
+    .await
+    .map_err(|e| PrismError::Database(format!("load audiobook: {e}")))?
+    .ok_or_else(|| PrismError::NotFound("audiobook not found".into()))?;
+    let nexus = build_audnexus_client(state)
+        .book(asin)
+        .await?
+        .ok_or_else(|| PrismError::NotFound(format!("Audible has no book {asin}")))?;
+    apply_audiobook(
+        state,
+        item_id,
+        &book,
+        Found {
+            asin,
+            certain: true,
+            swapped: false,
+            replace: true,
+            product: None,
+            book: Some(&nexus),
+        },
+    )
+    .await
+}
+
+/// Fix match with a podcast picked by hand: the show's episodes in this library (those filed under
+/// `old_show`, or just this one) take its name, and with an iTunes `collection_id` its id and
+/// artwork.
+pub(crate) async fn apply_chosen_podcast(
+    state: &WorkerState,
+    item_id: Uuid,
+    collection_id: Option<&str>,
+    name: &str,
+    old_show: Option<&str>,
+) -> Result<()> {
+    let pool = state.db.pool();
+    let library_id: Uuid = sqlx::query_scalar("SELECT library_id FROM media_items WHERE id = $1")
+        .bind(item_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("podcast library: {e}")))?;
+    let episodes: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT mi.id FROM media_items mi JOIN podcast_episode_details ped ON ped.item_id = mi.id
+         WHERE mi.id = $1
+            OR (mi.library_id = $2 AND $3::text IS NOT NULL AND LOWER(ped.show_name) = LOWER($3))",
+    )
+    .bind(item_id)
+    .bind(library_id)
+    .bind(old_show)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("podcast episodes: {e}")))?;
+    sqlx::query("UPDATE podcast_episode_details SET show_name = $2 WHERE item_id = ANY($1)")
+        .bind(&episodes)
+        .bind(name)
+        .execute(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("rename podcast show: {e}")))?;
+    sqlx::query(
+        "UPDATE media_items
+         SET external_ids = CASE WHEN $2::text IS NULL THEN external_ids - 'itunes_podcast'
+                                 ELSE external_ids || jsonb_build_object('itunes_podcast', $2::text) END,
+             metadata_locked = TRUE, identification_state = 'manual', updated_at = NOW()
+         WHERE id = ANY($1)",
+    )
+    .bind(&episodes)
+    .bind(collection_id)
+    .execute(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("store podcast id: {e}")))?;
+    if let Some(id) = collection_id {
+        if let Some(url) = build_itunes_client(state).artwork(id).await? {
+            let fingerprint = format!("itunes:podcast:{id}");
+            for episode in &episodes {
+                set_cover(state, *episode, &fingerprint, &url, true).await;
+            }
+        }
+    }
+    for episode in episodes {
+        emit_changed(state, episode).await;
+    }
     Ok(())
 }

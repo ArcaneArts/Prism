@@ -431,6 +431,7 @@ async fn passive_identification_trickplay_and_import_all_flow() {
         year: search_hits[0].year,
         season_number: None,
         episode_number: None,
+        person: None,
     })
     .send()
     .await
@@ -572,6 +573,7 @@ async fn passive_identification_trickplay_and_import_all_flow() {
                     year: Some(1968),
                     season_number: None,
                     episode_number: None,
+                    person: None,
                 }),
             })
             .send()

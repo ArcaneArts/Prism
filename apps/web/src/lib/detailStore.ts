@@ -30,6 +30,8 @@ interface DetailState {
   setAccent: (accent: { color: string; on: string } | null) => void;
   push: (route: DetailRoute) => void;
   pop: () => void;
+  /** Swaps the top page for another without moving (a title re-filed under a new id). */
+  replaceTop: (route: DetailRoute) => void;
   /** Back to the section root (sidebar click, mode switch); `restore` its scroll position. */
   clear: (restore?: boolean) => void;
 }
@@ -61,6 +63,11 @@ export const useDetailStore = create<DetailState>((set, get) => ({
     const rest = stack.slice(0, -1);
     set({ stack: rest, ...(rest.length === 0 && { accent: null }) });
     restoreScroll(rest.length > 0 ? (rest[rest.length - 1]!.scrollY ?? 0) : rootScrollY);
+  },
+  replaceTop: (route) => {
+    const { stack } = get();
+    if (stack.length === 0) return;
+    set({ stack: [...stack.slice(0, -1), route] });
   },
   clear: (restore = true) => {
     const { stack, rootScrollY } = get();

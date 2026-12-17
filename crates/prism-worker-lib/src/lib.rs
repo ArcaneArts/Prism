@@ -32,8 +32,8 @@ pub mod worker_loop;
 
 use std::net::SocketAddr;
 
-use axum::Router;
 use axum::routing::{delete, get, head, patch, post, put};
+use axum::Router;
 use prism_core::{PrismError, Result, WorkerRuntimeConfig};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -106,6 +106,14 @@ pub fn build_router(state: WorkerState) -> Router {
         .route("/api/v1/car/browse", get(car::browse))
         .route("/api/v1/pending", get(routes::pending::list_pending))
         .route(
+            "/api/v1/pending/apply-suggestions",
+            post(routes::pending::apply_suggestions),
+        )
+        .route(
+            "/api/v1/pending/identify-group",
+            post(routes::pending::identify_group),
+        )
+        .route(
             "/api/v1/pending/{source_object_id}/suggestions",
             get(routes::fingerprints::list_suggestions),
         )
@@ -117,6 +125,14 @@ pub fn build_router(state: WorkerState) -> Router {
         .route(
             "/api/v1/items/{item_id}",
             get(routes::catalog::get_item_detail),
+        )
+        .route(
+            "/api/v1/items/{item_id}/metadata",
+            patch(routes::item_edit::update_metadata),
+        )
+        .route(
+            "/api/v1/items/{item_id}/artwork",
+            get(routes::item_edit::artwork_candidates).post(routes::item_edit::fetch_artwork),
         )
         .route(
             "/api/v1/items/{item_id}/children",
@@ -252,8 +268,7 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route(
             "/api/v1/items/{id}/prefs",
-            get(routes::playlists::get_user_item_prefs)
-                .put(routes::playlists::set_user_item_prefs),
+            get(routes::playlists::get_user_item_prefs).put(routes::playlists::set_user_item_prefs),
         )
         .route(
             "/api/v1/admin/loudness/analyze",

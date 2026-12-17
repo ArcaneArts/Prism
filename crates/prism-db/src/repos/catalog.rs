@@ -156,6 +156,8 @@ pub struct PendingJoinedRow {
     pub item_kind: Option<String>,
     pub guess_title: Option<String>,
     pub guess_artist: Option<String>,
+    /// A song's album tag, to group one album's songs.
+    pub guess_album: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -828,7 +830,9 @@ pub async fn list_pending_objects_for_libraries(
                       FROM music_track_details t WHERE t.item_id = m.item_id),
                    (SELECT e.author FROM ebook_details e WHERE e.item_id = m.item_id),
                    (SELECT a.author FROM audiobook_details a WHERE a.item_id = m.item_id)
-               ) AS guess_artist
+               ) AS guess_artist,
+               (SELECT NULLIF(t.album_name, '') FROM music_track_details t
+                 WHERE t.item_id = m.item_id) AS guess_album
         FROM source_objects so
         JOIN library_sources ls ON ls.source_id = so.source_id
         LEFT JOIN (

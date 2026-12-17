@@ -8,10 +8,10 @@
 use prism_core::{PrismError, ProcessingState, RelPath, Result};
 use prism_db::repos::{catalog as catalog_repo, storage as storage_repo};
 use prism_media::{
-    TmdbClient, compute_opensubtitles_hash, compute_opensubtitles_hash_from_file, probe_local_file,
+    compute_opensubtitles_hash, compute_opensubtitles_hash_from_file, probe_local_file, TmdbClient,
 };
 use prism_protocol::ServerEvent;
-use prism_storage::{StorageDriver, compute_fast_fingerprint_bytes};
+use prism_storage::{compute_fast_fingerprint_bytes, StorageDriver};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -21,6 +21,7 @@ mod apply;
 mod artifacts;
 mod episodes;
 mod extras;
+mod refile;
 mod sources;
 mod video;
 
@@ -31,6 +32,7 @@ pub use apply::apply_identification_to_item;
 pub(crate) use apply::attach_genres;
 pub(crate) use artifacts::cache_remote_artwork;
 use artifacts::ensure_trickplay_artifacts;
+pub use refile::refile_series;
 
 pub async fn build_tmdb_client(state: &WorkerState) -> Result<Option<TmdbClient>> {
     let secrets = state.load_provider_secrets().await?;

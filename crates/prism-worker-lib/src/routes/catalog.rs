@@ -1,14 +1,15 @@
-use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
+use axum::Json;
 use prism_core::{
     ClientTab, DetectedKind, IdentificationState, ItemKind, LibraryAccessLevel, MediaFileRole,
     PrismError, ProcessingState,
 };
 use prism_db::repos::profiles::{
-    self as profiles_repo, ContentRestrictions, ProfileScope, not_duplicate_track, visibility_predicate,
+    self as profiles_repo, not_duplicate_track, visibility_predicate, ContentRestrictions,
+    ProfileScope,
 };
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
@@ -396,8 +397,7 @@ pub async fn watch_home(
     .await
     .map_err(|e| PrismError::Database(format!("watch_home video podcasts failed: {e}")))?;
 
-    let recent_video_podcasts =
-        enrich_summaries(&state, scope, &recent_video_podcast_rows).await?;
+    let recent_video_podcasts = enrich_summaries(&state, scope, &recent_video_podcast_rows).await?;
 
     let collections =
         crate::routes::collections::visible_collections(&state, &auth, &lib_ids, false).await?;
@@ -606,9 +606,7 @@ pub async fn listen_home(
         .iter()
         .flat_map(|rows| rows.iter().cloned())
         .collect();
-    let mut all = enrich_summaries(&state, scope, &all)
-        .await?
-        .into_iter();
+    let mut all = enrich_summaries(&state, scope, &all).await?.into_iter();
     let mut take = |n: usize| -> Vec<MediaItemSummaryDto> { all.by_ref().take(n).collect() };
     let continue_listening = take(continue_rows.len());
     let recent_albums = take(album_rows.len());
@@ -926,6 +924,7 @@ pub async fn get_item_detail(
         podcast_meta,
         ebook_meta,
         extras,
+        metadata_locked: row.metadata_locked,
     }))
 }
 

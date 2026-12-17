@@ -367,12 +367,57 @@ Cycles fill in the real migration names as they land.
   The three tracks were incomplete only because they had no lyrics. Provider requests in one TMDB run: Audible 16, Audnexus 16 books and 10 chapter lists, iTunes podcasts 13, LRCLIB 50 `get` and 47 `search`.
 
 ### Cycle 6: Review tools
-**Build:**
-- Metadata editor on every detail page: edit title, year, overview and the kind's fields; choose artwork from provider candidates or upload one; lock the item (`metadata_locked`).
-- "Fix match" from every detail page, not just Pending.
-- Pending bulk actions: accept every confident suggestion, group rows by show or album, identify a group at once.
+**Delivered:**
+- **Metadata editor** (`PATCH /api/v1/items/{id}/metadata`, `routes/item_edit.rs`):
+  - Every field is optional, and `null` clears it. Title, year and overview are shared. Each kind adds its own: movie and show the original title; audiobook and ebook the author and series (audiobooks also the narrator); album the artist; song the artist and track and disc numbers; podcast episode the show and its season and episode numbers. A field of another kind is a 400 ("artist isn't a field of audiobooks").
+  - An album's new title or artist carries to its songs' album name and album artist.
+  - An edit locks the item (`metadata_locked`) unless the request says `locked: false`, so Rescan all and online matching leave it alone. A request with only `locked` locks or unlocks.
+  - It runs in one transaction, sends `ItemIdentified` on the event socket and returns the item's new detail (which now carries `metadata_locked`).
+- **Artwork** (`GET` and `POST /api/v1/items/{id}/artwork`):
+  - The pictures are offered by the catalogs the item is matched in: TMDB images (posters and backdrops), TVmaze show images (posters and backgrounds, not banners), the Cover Art Archive for a MusicBrainz release, Deezer and iTunes album or podcast covers, Audnexus for an Audible book, and Open Library's work covers.
+  - `POST` fetches one of them and caches it like any artwork. Only a URL the last `GET` offered (kept a day in `provider_lookups`) is fetched, so the worker never downloads an address a client made up.
+  - An upload goes through the existing `POST /api/v1/images`. The editor saves either kind as `poster_artifact_id` or `backdrop_artifact_id`.
+- **Fix match** (`POST /api/v1/items/{id}/identify`, from every detail page):
+  - A show re-files every episode under the picked show (`identifier::refile_series`), keeping season and episode numbers. Its extras move too, the new show is locked, and the old show and seasons are deleted once empty.
+  - Owned media keeps Prism's own `prism_*` keys in `external_ids` and replaces the catalog ids, and keeps chapters, abridged, DRM and format. The candidate's `person` (new on `IdentifyCandidateDto` and `IdentifyItemRequest`) sets the author or artist.
+  - An album takes the new artist, and its songs follow. A MusicBrainz album takes its Cover Art Archive cover, and an Open Library book its work's cover. Covers are looked up by id, never taken from the client.
+  - An audiobook searches Audible first, then Open Library. Picking an Audible book applies its Audnexus details in full, replacing what was there.
+  - A podcast searches the iTunes directory, plus a "File it under this name" choice for a show the directory doesn't list. Either renames the show for all of its episodes. An iTunes pick also sets the directory id and artwork, and locks the episodes.
+  - Without a TMDB key, the TV search now uses TVmaze, so a keyless worker can still fix a show.
+- **Pending bulk actions**:
+  - `GET /api/v1/pending` gives each file a `group_key` and `group_label`. A show's episodes group by the show's comparable name (with the season and episode the name gives); songs group by album tag and artist, or else by folder. A song whose "album" is its own title (an untagged single) goes by folder.
+  - `POST /api/v1/pending/apply-suggestions` accepts the named (file, suggestion) pairs.
+  - `POST /api/v1/pending/identify-group` names a group's files as one title. Each episode is filed under the show with its own season and episode, and a file with no episode number is reported as failed.
+  - Both take at most 500 files and answer `{identified, failed: [{source_object_id, error}]}`, so one bad file doesn't stop the rest.
+- **Web**:
+  - The title menu (`…` next to Play) on movie, show, album, audiobook and podcast pages, and on book cards, has Edit details and Fix match. It is shown only on the main profile.
+  - The editor shows the kind's fields, the catalog's posters and backdrops next to the current one, Upload, and the lock switch. Editing a field turns the lock on, unless you set it yourself.
+  - Fix match opens the Identify search for the title's kind. After a show is re-filed or a podcast renamed, the page moves to the new title.
+  - Pending lists groups under their name and file count. A group can accept its suggestions ("Accept 2") or, for a show, be identified at once ("Identify show"). "Accept N confident" accepts every suggestion that is at least 80% sure. The toast names the first failure.
+- Decisions:
+  - Editing locks by default: someone who fixed a title by hand doesn't want the next rescan to undo it.
+  - The worker only fetches artwork the catalogs offered for this item, to avoid server-side request forgery through the picker.
+  - A show is fixed as a whole (all its episodes), because fixing one episode at a time leaves the show split.
+  - Books keep their reader on a click, so their Edit details and Fix match sit in a menu on the card rather than on a page.
+  - No migration: `metadata_locked` already existed, and the offered artwork lives in `provider_lookups`.
 
-**Verify:** worker tests for edits, locks surviving Rescan all, and bulk apply; web E2E for the editor and bulk actions; screenshots.
+**Verification:**
+- `crates/prism-worker-lib/tests/review_tools_test.rs` (new; mock TVmaze, Audnexus and Audible):
+  - Editor: an audiobook's title, author, narrator and series are saved and locked. Artwork offers Audnexus's cover, and an un-offered URL is refused (400). `artist` on an audiobook is refused. An uploaded picture becomes the cover. An edit with `locked: false` stays unlocked.
+  - Fix match: the TV search finds TVmaze shows without a TMDB key. A show re-filed under another one moves both episodes (keeping their numbers) and its featurette, is locked, and the old show is gone.
+  - Pending: `night.bazaar.s01e01`–`e03` share one group ("night bazaar") with their season and episode. Accepting the third file's suggestion in bulk files it, while an unknown suggestion in the same request is reported as failed. `identify-group` files the other two under Night Market, each with its own episode.
+  - Rescan all keeps the locked edits and redoes the unlocked one. `{locked: false}` unlocks.
+- `cargo test -p prism-worker-lib --lib routes::pending`: episodes group by show across folders and name styles; songs by album and artist, else by folder; an untagged single by folder.
+- `apps/web`: `editFields.test.ts` (only changed fields are sent, empty means `null`, numbers are checked, the title is required) and `pendingGroups.test.ts` (grouping, episode order, one pick per file, the failure toast).
+- `tests/e2e/run_phase6_web_e2e.py` section `review_tools`. The mock TVmaze knows two shows called "The Lamplighters", and the mock iTunes knows three untagged songs:
+  - Pending shows "Lighthouse Keepers · 2 files" and "Downloads · 2 files". "Accept 2" files the folder's songs, then "Accept 1 confident" the last one, each under its iTunes artist and album.
+  - "Identify show" files both episodes under The Lamplighters (2010) with their episode names.
+  - On the show's page, Fix match re-files it under The Lamplighters (2021). The page follows it, its episodes are renamed, and it is locked.
+  - Edit details puts the catalog's second poster on the show.
+  - The film Lumen gets a new title and summary and an uploaded backdrop, and is locked.
+  - The E2E now prints any failed request. Screenshots `pending-groups`, `identify-show-group`, `title-menu`, `metadata-editor-show`, `metadata-editor-film` and `edited-film`, at desktop and phone, light and dark. The whole phase 6 E2E passes.
+- Full `cargo test` for `prism-protocol`, `prism-media`, `prism-db` and `prism-worker-lib` (with Docker MinIO and an external Postgres): 203 passed. Clippy `-D warnings --tests` is clean on the workspace. `pnpm typecheck`, `pnpm test` and the web build pass.
+- Benchmark: unchanged at TMDB 313 correct / 1 incomplete / 19 pending / 31 wrong, keyless 307 / 5 / 19 / 33. Ingest only changed for picked matches. One of three runs had the Heat trailer waiting in Pending in keyless mode (a timing flake in extras adoption; wrong didn't change). The other two matched the baseline exactly.
 
 ### Cycle 7: Resume on launch and link renewal
 **Build:**
@@ -416,7 +461,7 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 3:** video name parsing v2.
 - [x] **Cycle 4:** S3 video probing, extras, missing episodes.
 - [x] **Cycle 5:** audiobook, podcast and lyrics metadata.
-- [ ] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
+- [x] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
 - [ ] **Cycle 7:** resume on launch; presigned-link renewal.
 - [ ] **Cycle 8:** one scrub bar for every player.
 - [ ] **Cycle 9:** UI audit fixes and first-run setup.

@@ -157,6 +157,19 @@ impl ITunesClient {
         }
     }
 
+    /// The artwork of an album or podcast by its iTunes id, at 1000 px.
+    pub async fn artwork(&self, id: &str) -> Result<Option<String>> {
+        let mut url = reqwest::Url::parse(&format!("{}/lookup", self.base))
+            .map_err(|e| prism_core::PrismError::Internal(format!("invalid iTunes URL: {e}")))?;
+        url.query_pairs_mut().append_pair("id", id);
+        let resp: LookupResponse = web::get_json(SERVICE, &self.http, url).await?;
+        Ok(resp.results.into_iter().find_map(|r| {
+            r.artwork_url600
+                .map(|u| u.replace("600x600bb", "1000x1000bb"))
+                .or_else(|| r.artwork_url100.as_deref().map(large_artwork))
+        }))
+    }
+
     /// Songs matching `artist title`.
     pub async fn find_songs(
         &self,
@@ -271,4 +284,19 @@ mod tests {
             "https://is1.mzstatic.com/x/cover.jpg/1000x1000bb.jpg"
         );
     }
+}
+
+#[derive(Deserialize)]
+struct LookupResponse {
+    #[serde(default)]
+    results: Vec<LookupResult>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LookupResult {
+    #[serde(default)]
+    artwork_url600: Option<String>,
+    #[serde(default)]
+    artwork_url100: Option<String>,
 }

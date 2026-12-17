@@ -6,6 +6,7 @@ use crate::events::ServerEvent;
 use crate::music::*;
 use crate::phase3::*;
 use crate::phase4::*;
+use crate::review::*;
 use crate::watch_party::*;
 
 #[derive(OpenApi)]
@@ -244,6 +245,16 @@ use crate::watch_party::*;
         ReadingDirection,
         ComicPageDto,
         ComicManifestResponse,
+        // Phase 6: review tools
+        UpdateItemMetadataRequest,
+        ArtworkSlot,
+        ArtworkCandidateDto,
+        FetchArtworkRequest,
+        SuggestionPickDto,
+        ApplySuggestionsRequest,
+        IdentifyGroupRequest,
+        BulkFailureDto,
+        BulkResultDto,
     ))
 )]
 pub struct PrismApiDoc;

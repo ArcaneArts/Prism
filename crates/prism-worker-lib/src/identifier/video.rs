@@ -81,6 +81,7 @@ pub(super) async fn identify_video(
                     episode_number: None,
                     episode_title: None,
                     origin_country: Vec::new(),
+                    person: None,
                 };
                 matched_any = if parsed.inferred_kind == ItemKind::Episode {
                     // Tagged episodes need no provider; absolute numbers and dates need TMDB.
@@ -199,6 +200,7 @@ async fn apply_nfo_match(
         year: nfo.year.or(parsed.year),
         season_number: nfo.season_number.or(parsed.season_number),
         episode_number: nfo.episode_number.or(parsed.episode_number),
+        person: None,
     };
     let mut matched_any = false;
     for (item_id, _) in pending_items {
@@ -509,6 +511,7 @@ fn request_for(best: &IdentifyCandidateDto, parsed: &ParsedVideoName) -> Identif
         year: best.year,
         season_number: parsed.season_number,
         episode_number: parsed.episode_number,
+        person: None,
     }
 }
 
@@ -678,6 +681,7 @@ async fn apply_episodes(
                 year: best.year,
                 season_number: Some(*season),
                 episode_number: Some(*episode),
+                person: None,
             };
             if apply_identification_to_item(state, *item_id, &req, false)
                 .await
@@ -753,6 +757,7 @@ async fn identify_without_tmdb(
                 year: parsed.year,
                 season_number: None,
                 episode_number: None,
+                person: None,
             };
             Ok(apply_to_all(state, pending_items, &req).await)
         }

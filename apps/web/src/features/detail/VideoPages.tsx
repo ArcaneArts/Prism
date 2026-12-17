@@ -6,6 +6,7 @@ import { useAudioStore } from "../../lib/audioStore";
 import { useItemChildren, useMissingEpisodes, usePodcastEpisodes } from "../../lib/queries";
 import { toQueueItem } from "../listen/audio";
 import { AddToCollection } from "../watch/collections/AddToCollection";
+import { TitleMenu } from "./edit/TitleMenu";
 import { CastAndCrew, ExtrasRow, PartOf, Versions } from "./TitleExtras";
 import { DetailFrame, DetailHero, RatingChip } from "./DetailHero";
 import {
@@ -94,6 +95,7 @@ export function MoviePage({ item, detail, onPlayVideo }: { item: MediaItemSummar
               <HeroIconButton icon={RotateCcw} label="Play from the beginning" testid="detail-restart-btn" onClick={() => onPlayVideo({ id: item.id, title: item.title, startPositionMs: 0 })} />
             )}
             <AddToCollection item={item} variant="hero" />
+            <TitleMenu item={item} detail={detail} />
           </>
         }
       />
@@ -164,6 +166,7 @@ export function ShowPage({
           <>
             {next && <PlayButton label={`${inProgress(next) ? "Resume" : "Play"} ${shortCode(next)}`} onClick={() => play(next)} />}
             <AddToCollection item={item} variant="hero" />
+            <TitleMenu item={item} detail={detail} />
           </>
         }
       />
@@ -259,6 +262,7 @@ export function PodcastPage({ item, detail, onPlayVideo }: { item: MediaItemSumm
       video={Boolean(item.is_video_podcast)}
       episodes={episodes}
       onPlayVideo={onPlayVideo}
+      menu={<TitleMenu item={item} detail={detail} />}
     />
   );
 }
@@ -267,6 +271,7 @@ export function PodcastPage({ item, detail, onPlayVideo }: { item: MediaItemSumm
 export function PodcastShowPage({ show, seed, onPlayVideo }: { show: string; seed?: MediaItemSummaryDto; onPlayVideo: PlayVideo }) {
   const episodes = usePodcastEpisodes(show).data;
   const withArt = episodes?.find((e) => e.poster_artifact_id) ?? seed;
+  const anEpisode = seed ?? episodes?.[0];
   return (
     <PodcastView
       title={show}
@@ -276,6 +281,7 @@ export function PodcastShowPage({ show, seed, onPlayVideo }: { show: string; see
       video={false}
       episodes={episodes}
       onPlayVideo={onPlayVideo}
+      menu={anEpisode ? <TitleMenu item={anEpisode} podcastEpisode={anEpisode} query={show} /> : null}
     />
   );
 }
@@ -291,7 +297,9 @@ function PodcastView({
   video: videoShow,
   episodes,
   onPlayVideo,
+  menu,
 }: {
+  menu?: React.ReactNode;
   title: string;
   author?: string | null;
   overview?: string | null;
@@ -325,9 +333,12 @@ function PodcastView({
         meta={[episodes ? plural(episodes.length, "episode") : null, genres?.slice(0, 3).join(", ")]}
         overview={overview}
         actions={
-          episodes && episodes.length > 0 ? (
-            <PlayButton label={resume ? "Resume" : "Play latest"} onClick={() => play(resume ?? episodes[0]!)} />
-          ) : undefined
+          <>
+            {episodes && episodes.length > 0 && (
+              <PlayButton label={resume ? "Resume" : "Play latest"} onClick={() => play(resume ?? episodes[0]!)} />
+            )}
+            {menu}
+          </>
         }
       />
       <DetailBody>

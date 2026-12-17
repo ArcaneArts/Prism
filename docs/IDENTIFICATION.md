@@ -113,6 +113,26 @@ with no usable title. Each row shows what ingest made of the file (title and art
 its strongest suggestion as a one-click accept. Identify opens the full search, prefilled from the
 parsed title and artist or author, never the raw file name. Accepting marks the item `manual`.
 
+Files that belong together are listed as a group: a show's episodes by the show's name, and songs
+by album tag and artist, or else by folder. A group can accept all its suggestions at once, and a
+show's group can be identified as one show ("Identify show"): each episode is filed with the
+season and episode its name gives. "Accept N confident" accepts every suggestion at least 80% sure.
+A bulk action reports the files it couldn't identify and still files the rest.
+
+## 4a. Fixing a title
+
+Every detail page has Edit details and Fix match (in the `…` menu; for books, on the card), for
+the main profile:
+
+- **Edit details** changes the title, year, summary and the kind's own fields (author, narrator,
+  series, artist, show, numbers), and the poster or backdrop: one the matched catalogs offer, or
+  an upload. Saving locks the item (`metadata_locked`) unless the lock is switched off, so Rescan
+  all and online matching leave it alone.
+- **Fix match** searches the catalog again. A show is re-filed whole: every episode moves to the
+  picked show with its season and episode, and so do its extras. A podcast is renamed for all its
+  episodes, to the directory's show or to the name typed. Without a TMDB key, shows are searched
+  on TVmaze.
+
 ## 5. Scanning, rescanning and removing
 
 A library's page (Admin > Libraries, then the library) holds the controls, for the library and for

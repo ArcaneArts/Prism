@@ -8,7 +8,14 @@ import { KIND_TABS, PERSON_LABEL, QUERY_PLACEHOLDER, inferIdentifyKind, itemKind
 import { SuggestionList } from "./SuggestionList";
 
 export interface IdentifyDialogProps {
+  /** Shown beside the title: the file, or the title being fixed. */
   filename: string;
+  /** Heading; "Identify" for a file, "Fix match" for a title. */
+  heading?: string;
+  /** Only these kinds can be searched (one hides the kind buttons). */
+  kinds?: IdentifySearchKind[];
+  /** Fixing a whole show: TV results name the show, with no season or episode to pick. */
+  wholeShow?: boolean;
   initialKind?: IdentifySearchKind;
   /** Prefilled search: the title ingest parsed, not the raw file name. */
   initialQuery?: string;
@@ -23,6 +30,9 @@ export interface IdentifyDialogProps {
 
 export function IdentifyDialog({
   filename,
+  heading = "Identify",
+  kinds,
+  wholeShow = false,
   initialKind,
   initialQuery = "",
   initialPerson = "",
@@ -31,7 +41,9 @@ export function IdentifyDialog({
   sourceObjectId,
   onApplySuggestion,
 }: IdentifyDialogProps) {
-  const [kind, setKind] = useState<IdentifySearchKind>(initialKind ?? inferIdentifyKind(filename));
+  const [kind, setKind] = useState<IdentifySearchKind>(initialKind ?? kinds?.[0] ?? inferIdentifyKind(filename));
+  const tabs = kinds ? KIND_TABS.filter((t) => kinds.includes(t.id)) : KIND_TABS;
+  const pickEpisode = kind === "tv" && !wholeShow;
   const [query, setQuery] = useState(initialQuery);
   const [person, setPerson] = useState(initialPerson);
   const [season, setSeason] = useState("1");
@@ -60,9 +72,9 @@ export function IdentifyDialog({
   function pick(cand: IdentifyCandidateDto) {
     onSelect({
       ...cand,
-      item_kind: itemKindFor(kind),
-      season_number: kind === "tv" ? Number(season) || 1 : null,
-      episode_number: kind === "tv" ? Number(episode) || 1 : null,
+      item_kind: kind === "tv" && wholeShow ? "series" : itemKindFor(kind),
+      season_number: pickEpisode ? Number(season) || 1 : null,
+      episode_number: pickEpisode ? Number(episode) || 1 : null,
     });
   }
 
@@ -73,7 +85,7 @@ export function IdentifyDialog({
       size="lg"
       title={
         <span className="flex min-w-0 items-baseline gap-2">
-          Identify <span className="truncate text-xs font-normal text-muted-foreground">{filename}</span>
+          {heading} <span className="truncate text-xs font-normal text-muted-foreground">{filename}</span>
         </span>
       }
       onSubmit={handleSearch}
@@ -82,8 +94,8 @@ export function IdentifyDialog({
       data-testid="identify-modal"
     >
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {KIND_TABS.map((t) => (
+        <div className={tabs.length > 1 || pickEpisode ? "flex flex-wrap items-center gap-1.5" : "hidden"}>
+          {tabs.length > 1 && tabs.map((t) => (
             <Button
               key={t.id}
               type="button"
@@ -99,7 +111,7 @@ export function IdentifyDialog({
               <t.icon className="h-3.5 w-3.5" /> {t.label}
             </Button>
           ))}
-          {kind === "tv" && (
+          {pickEpisode && (
             <div className="ml-auto flex items-center gap-1.5 text-xs">
               <span>S</span>
               <Input aria-label="Season" className="h-8 w-14" value={season} onChange={(e) => setSeason(e.target.value)} />

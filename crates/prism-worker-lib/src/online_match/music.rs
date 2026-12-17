@@ -561,6 +561,7 @@ async fn suggest_recording(
         year: c.year,
         season_number: None,
         episode_number: None,
+        person: None,
     };
     let source = match c.provider.as_str() {
         "musicbrainz" => "MusicBrainz",
