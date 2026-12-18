@@ -66,7 +66,7 @@ os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, without_resume  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, plain_start  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
 
@@ -159,6 +159,8 @@ def shot(ctx, page, name, reveal=None, phone=True):
     devices = [("desktop", size)] + ([("phone", {"width": 390, "height": 844})] if phone else [])
     for device, viewport in devices:
         page.set_viewport_size(viewport)
+        # (Some views change layout at phone width; Now Playing goes full screen.)
+        page.wait_for_timeout(300)
         if reveal is not None:
             reveal.scroll_into_view_if_needed()
         for scheme in ("light", "dark"):
@@ -956,7 +958,8 @@ def section_ux_fixes(ctx):
     fill = page.get_by_test_id("audio-speed-select").evaluate("el => getComputedStyle(el).backgroundColor")
     assert fill == "rgba(0, 0, 0, 0)", f"speed select has a fill: {fill}"
     shot(ctx, page, "now-playing-row", phone=False)
-    page.get_by_test_id("mini-player-expand").click()
+    # Phones show Now Playing full-screen; it closes from its top.
+    page.get_by_test_id("now-playing-collapse").click()
     print("[ok] Phone Now Playing: Cast sits on the row with Sleep; the selects have no fill over the artwork tint")
 
     # ---- Dashboard: a book in Now playing; Time played has a unit ----
@@ -1298,7 +1301,7 @@ def main():
         })
 
         with sync_playwright() as p:
-            browser = without_resume(p.chromium.launch(headless=True))
+            browser = plain_start(p.chromium.launch(headless=True))
             bctx = browser.new_context(viewport={"width": 1400, "height": 900})
             page = bctx.new_page()
             page.on("console", lambda m: print(f"[admin:{m.type}] {m.text}") if m.type == "error" else None)

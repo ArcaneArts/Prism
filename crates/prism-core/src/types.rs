@@ -119,10 +119,29 @@ pub enum DetectedKind {
     Subtitle,
     Artwork,
     Sidecar,
+    /// Known not to be media: system files, partial downloads, playlists, logs, text, archives.
+    /// Kept indexed (so nothing is hidden) but never waits in Pending.
+    Other,
     Unknown,
 }
 
 impl DetectedKind {
+    /// The kind for a file name: [`Self::from_extension`], except that names that are never
+    /// media (`.DS_Store`, AppleDouble `._` copies, `Thumbs.db`, `desktop.ini`, other dotfiles)
+    /// are [`Self::Other`] whatever their extension.
+    pub fn from_file_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with('.')
+            || matches!(lower.as_str(), "thumbs.db" | "desktop.ini" | "ehthumbs.db")
+        {
+            return Self::Other;
+        }
+        match lower.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => Self::from_extension(ext),
+            _ => Self::Unknown,
+        }
+    }
+
     pub fn from_extension(ext: &str) -> Self {
         match ext.to_ascii_lowercase().as_str() {
             "mp4" | "mkv" | "webm" | "mov" | "avi" | "m4v" | "ts" | "m2ts" | "mpg" | "mpeg"
@@ -134,6 +153,11 @@ impl DetectedKind {
             "jpg" | "jpeg" | "png" | "webp" | "avif" => Self::Artwork,
             // `json`: audiobook `metadata.json`, yt-dlp `.info.json`.
             "nfo" | "opf" | "lrc" | "json" => Self::Sidecar,
+            // Downloads in progress, playlists and rip logs, text, archives and databases.
+            "part" | "!qb" | "crdownload" | "partial" | "download" | "tmp" | "cue" | "log"
+            | "m3u" | "m3u8" | "pls" | "txt" | "md" | "rtf" | "doc" | "docx" | "url" | "lnk"
+            | "ini" | "db" | "sqlite" | "sfv" | "md5" | "sha1" | "torrent" | "zip" | "rar"
+            | "7z" | "tar" | "gz" | "exe" | "dmg" | "xml" | "html" | "htm" => Self::Other,
             _ => Self::Unknown,
         }
     }
@@ -146,6 +170,7 @@ impl DetectedKind {
             Self::Subtitle => "subtitle",
             Self::Artwork => "artwork",
             Self::Sidecar => "sidecar",
+            Self::Other => "other",
             Self::Unknown => "unknown",
         }
     }
@@ -471,5 +496,86 @@ impl JobState {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DetectedKind;
+
+    #[test]
+    fn system_files_and_dotfiles_are_never_media() {
+        for name in [
+            ".DS_Store",
+            "._Movie (2020).mkv",
+            "Thumbs.db",
+            "desktop.ini",
+            ".localized",
+            ".nomedia",
+        ] {
+            assert_eq!(
+                DetectedKind::from_file_name(name),
+                DetectedKind::Other,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn downloads_playlists_text_and_archives_are_other() {
+        for name in [
+            "Joker.2019.HDR.2160p.WEB.H265-DEFLATE.mkv.part",
+            "Movie.2020.1080p.mkv.!qB",
+            "Album.mp3.crdownload",
+            "Discovery.cue",
+            "Discovery.log",
+            "Discovery.m3u",
+            "readme.txt",
+            "archive.zip",
+            "metadata.db",
+        ] {
+            assert_eq!(
+                DetectedKind::from_file_name(name),
+                DetectedKind::Other,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn media_and_sidecars_keep_their_kinds() {
+        assert_eq!(
+            DetectedKind::from_file_name("Heat (1995).MKV"),
+            DetectedKind::Video
+        );
+        assert_eq!(
+            DetectedKind::from_file_name("01 - One More Time.mp3"),
+            DetectedKind::Audio
+        );
+        assert_eq!(
+            DetectedKind::from_file_name("Batman 050.cbz"),
+            DetectedKind::Ebook
+        );
+        assert_eq!(
+            DetectedKind::from_file_name("Heat (1995).en.srt"),
+            DetectedKind::Subtitle
+        );
+        assert_eq!(
+            DetectedKind::from_file_name("poster.jpg"),
+            DetectedKind::Artwork
+        );
+        assert_eq!(
+            DetectedKind::from_file_name("Gladiator (2000).nfo"),
+            DetectedKind::Sidecar
+        );
+        // Not known either way: a person decides, so it waits in Pending.
+        assert_eq!(
+            DetectedKind::from_file_name("README"),
+            DetectedKind::Unknown
+        );
+        assert_eq!(
+            DetectedKind::from_file_name("Disc.iso"),
+            DetectedKind::Unknown
+        );
     }
 }

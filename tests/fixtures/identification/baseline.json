@@ -20,8 +20,8 @@
       "correct": 14
     },
     "ignore": {
-      "correct": 9,
-      "pending": 15
+      "correct": 21,
+      "pending": 3
     },
     "movie": {
       "correct": 78,
@@ -65,8 +65,8 @@
       "correct": 14
     },
     "ignore": {
-      "correct": 9,
-      "pending": 15
+      "correct": 21,
+      "pending": 3
     },
     "movie": {
       "correct": 84

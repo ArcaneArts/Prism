@@ -37,20 +37,23 @@ def go(page, mode, section=None):
         page.get_by_test_id(f"{mode}-sub-{section}").click()
 
 
-RESUME_OFF_SCRIPT = "try { localStorage.setItem('prism_resume_on_launch', 'off'); } catch {}"
+# Resume on launch (Phase 6) would reopen another browser's last page or player in a new one, and
+# first-run setup (Phase 6) would stand in for the app while a server has no libraries yet. Both
+# have their own E2E (`run_phase6_web_e2e.py`); these suites start plain, as Settings and "Set up
+# later" would.
+PLAIN_START_SCRIPT = (
+    "try { localStorage.setItem('prism_resume_on_launch', 'off');"
+    " localStorage.setItem('prism_setup_done:' + location.origin, 'e2e'); } catch {}"
+)
 
 
-def without_resume(browser):
-    """Every context starts where the app starts, not where another browser left off.
-
-    Resume on launch (Phase 6) would reopen another browser's last page or player in a new one; it
-    has its own E2E (`run_phase6_web_e2e.py`), so these suites turn it off in Settings' place.
-    """
+def plain_start(browser):
+    """Every context starts where the app starts: no resumed player or book, no first-run setup."""
     new_context = browser.new_context
 
     def make(*args, **kwargs):
         ctx = new_context(*args, **kwargs)
-        ctx.add_init_script(RESUME_OFF_SCRIPT)
+        ctx.add_init_script(PLAIN_START_SCRIPT)
         return ctx
 
     browser.new_context = make
@@ -384,7 +387,7 @@ def main():
 
         # 4. Run headless Chromium Playwright E2E across Watch, Listen, Read, and Unified Import All!
         with sync_playwright() as p:
-            browser = without_resume(p.chromium.launch(headless=True))
+            browser = plain_start(p.chromium.launch(headless=True))
             context = browser.new_context()
             page = context.new_page()
 

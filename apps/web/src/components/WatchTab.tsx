@@ -61,6 +61,9 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     return id ? prismClient.absoluteUrl(`/api/v1/artifacts/${id}`) : null;
   }
 
+  /** Under a card's title: a podcast episode's show, else the year (never the raw kind). */
+  const cardSubtitle = (item: MediaItemSummaryDto) =>
+    item.item_kind === "podcast_episode" ? item.author_or_artist?.trim() || "Podcast" : (item.year ?? undefined);
   const play = (item: MediaItemSummaryDto) =>
     onPlayItem({ id: item.id, title: item.title, startPositionMs: item.progress?.position_ms });
   const openSeries = openTitle;
@@ -69,7 +72,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
     <PosterCard
       key={item.id}
       title={item.title}
-      subtitle={item.year ?? item.item_kind}
+      subtitle={cardSubtitle(item)}
       meta={item.rating_community ? `★ ${item.rating_community.toFixed(1)}` : undefined}
       art={posterUrl(item)}
       placeholderIcon={item.item_kind === "series" ? Tv : item.item_kind === "podcast_episode" ? Mic : Film}

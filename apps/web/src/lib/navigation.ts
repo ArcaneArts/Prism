@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { setAccentVars, stopAccentFade } from "./accentFade";
 import {
   BookOpen,
   Clapperboard,
@@ -31,10 +32,13 @@ export type Mode = "watch" | "listen" | "read" | "settings" | "admin";
 export interface Accent {
   color: string;
   on: string;
+  /** The focus ring, when the accent itself would read as an error there (Watch's red). */
+  ring?: string;
 }
 
 const PRISM: Accent = { color: "#8b5cf6", on: "#ffffff" };
-const WATCH: Accent = { color: "#e3242b", on: "#ffffff" }; // red
+// Red; a focused field ringed in red reads as an error, so Watch's focus ring is neutral.
+const WATCH: Accent = { color: "#e3242b", on: "#ffffff", ring: "color-mix(in oklab, var(--color-foreground) 55%, transparent)" };
 const LISTEN: Accent = { color: "#1ed760", on: "#04140b" }; // Spotify green
 const READ: Accent = { color: "#3b82f6", on: "#ffffff" }; // blue
 
@@ -99,7 +103,6 @@ export const MODES: ModeDef[] = [
       { id: "offline", label: "Offline", icon: Download },
       { id: "watch", label: "Watch", icon: Film },
       { id: "listen", label: "Listen", icon: Headphones },
-      { id: "read", label: "Read", icon: BookOpen },
       // Main profile only (App drops it for kids / parental profiles).
       { id: "import", label: "Import", icon: Import },
     ],
@@ -124,16 +127,24 @@ export function accentFor(mode: Mode): Accent {
   return modeDef(mode).accent;
 }
 
-/** Sets the app-wide accent; index.css crossfades `--accent` / `--accent-on` between values. */
+/**
+ * Sets the app-wide accent (`--accent`, `--accent-on`, `--accent-ring`) on the root. On a detail
+ * page (`prism-detail`) the color crossfades to the artwork's (`setAccentVars`); elsewhere it snaps
+ * under the page's blur-in.
+ */
 export function applyAccent(accent: Accent | null) {
-  const root = document.documentElement.style;
-  if (accent) {
-    root.setProperty("--accent", accent.color);
-    root.setProperty("--accent-on", accent.on);
-  } else {
-    root.removeProperty("--accent");
-    root.removeProperty("--accent-on");
+  const root = document.documentElement;
+  const style = root.style;
+  if (!accent) {
+    stopAccentFade(root);
+    style.removeProperty("--accent");
+    style.removeProperty("--accent-on");
+    style.removeProperty("--accent-ring");
+    return;
   }
+  if (accent.ring) style.setProperty("--accent-ring", accent.ring);
+  else style.removeProperty("--accent-ring");
+  setAccentVars(root, accent, root.classList.contains("prism-detail"));
 }
 
 /** Where `prism:navigate` (the desktop tray) and older tab names land. */

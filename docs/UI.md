@@ -42,8 +42,14 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
 
 Each mode has one accent, set as `--accent` / `--accent-on` on `:root` by
 `applyAccent(accentFor(mode))` in `apps/web/src/lib/navigation.ts`. Sections inside a mode
-keep its color. Both variables are registered with `@property` so a mode change crossfades over
-450ms.
+keep its color. Both are registered with `@property` as colors. A mode change snaps them under the
+page's blur-in. On a detail page, `applyAccent` crossfades to the artwork's color over 450 ms, and
+the audio bar crossfades to each song's color, both a frame at a time (`lib/accentFade.ts`). Never
+give them a CSS transition: Chromium's renderer crashed when the window resized mid-transition (a
+phone turning as a page opens or a song starts).
+
+Focus rings use `--accent-ring` when a mode sets one, else the accent. Watch sets a neutral one
+(the foreground at 55%), so a focused empty field doesn't read as an error in red.
 
 | Mode | Accent |
 | --- | --- |
@@ -82,7 +88,7 @@ applied as `data-theme` on `<html>`: by an inline script in `index.html` before 
 
 | Component | Use it for |
 | --- | --- |
-| `Button`, `ActionButton`, `IconButton` | Actions. `ActionButton` collapses to an icon on phones; `IconButton` always has an `aria-label`. |
+| `Button`, `ActionButton`, `IconButton` | Actions. `ActionButton` collapses to an icon on phones; `IconButton` always has an `aria-label`. A disabled default button turns muted gray at full opacity rather than a faded accent. |
 | `Dialog` | Any form or detail view over the page. A bottom flyout on phones (with a grabber; a swipe down closes it once its content is scrolled to the top, and it sits above the on-screen keyboard), a centered card on wider screens. No border: the panel's fill and the backdrop make the edge. Escape, X and the backdrop close it, the first field gets focus, `onSubmit` wraps the body in a form, `error` shows above the footer. Set `dismissible={false}` on long multi-field forms (Add storage, Add user, New profile, New playlist) so a stray tap or swipe can't throw the edits away; they still close from Cancel, X and Escape. |
 | `Sheet` | Full-screen surfaces: the video player and the readers. |
 | `Menu`, `MenuItem`, `MenuLabel`, `MenuSeparator` | Dropdowns. Portaled with fixed positioning so nothing clips them; arrow keys move between items. `selected` makes an item a checked radio item. |
@@ -124,7 +130,7 @@ features import from there, not from the files inside.
 | `features/read/readers/` | `BookReader` (picks EPUB, PDF or comic), `ReaderChrome` (bar, footer, notes panel placement), `AnnotationsPanel`, `SelectionToolbar`; `epub/` (`EpubReader`, `useEpubBook`, `useEpubSelection`, `ChapterArticle`, `EpubPanels`: contents, search, appearance); `pdf/` (`PdfReader`, `usePdfDocument`, `usePdfSelection`, `PdfPageView`, `pdfjs.ts`); `comic/` (`ComicReader`, `useComic`, `comicViews`) |
 | `features/import/` | `pending/` (`PendingSection`, `PendingRow`: the parsed guess, the top suggestion as a one-click accept), `upload/` (`UploadSection`, `UploadRow`, `useUploadQueue`, `uploadFile`: identify before upload, then encrypted or direct-to-S3 parts), `identify/` (`IdentifyDialog`, prefilled from the parsed title and artist or author; `SuggestionList`, `CandidateList`, `kinds.ts`), `CoverThumb` |
 
-| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog`, `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`) and `CastReceiverDialog` (the receiver URL to register and the Cast app ID), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
+| `features/admin/` | `AdminTab` (shell: header actions and which dialog is open), `shared.tsx` (`useSubmit`, `DialogFooter`, `RowAction`, `RemoveDialog`, content types); `settings/` (`IntegrationsList` with `TmdbDialog`, `RelayDialog`, `MetricsDialog` (turns `/metrics` on, shows the scrape token once and a sample `prometheus.yml`) and `CastReceiverDialog` (the receiver URL to register and the Cast app ID), `FeatureSettings` with the online-matching, AcoustID, keyframe, intro, loudness and collection switches and `AcoustIdDialog`, `DesktopWorkerCard`); `libraries/` (`LibrariesGrid`, `LibraryCard`, `LibraryPage` with Add storage, Scan, Rescan all (with progress), Edit and Remove, `LibraryDialog` (name and type, then opens the page), `ReidentifyDialog`, `look.ts`: kind names, item counts, the library's color); `storage/` (`StorageList`: a library's storage with each location's files and size, the "Download cloud files" switch, the S3 CORS test, and Remove, which only takes shared storage out of this library; `AddStorageDialog`, and `storageForm.tsx`: `StorageFields`, `useStorageDraft` and `addStorage`, shared with first-run setup); `users/` (`UsersList` with presence, `UserPage`, `UserAccess`: role, status, limits and per-library access; `UserDialog`); `dashboard/` (`DashboardView`, `ColumnChart` and `ShareBar`) |
 | `components/AppearanceDialog.tsx` | Name, picture (upload, remove) and color (swatches, a picker, or Auto) for a library, a user, or your own account |
 | `features/account/` | `MyProfilePage` (the account menu's Profile), and the parts the admin user page shares: `DevicesSection`, `ActivitySection` (stats and history), `PasswordDialog` (change or reset), `Presence` (dot and label), `format.ts` |
 | `features/offline/` | `OfflineSection` (Settings → Offline: per-device rules, space used, planned and skipped files, `Sync now` on desktop and mobile), `OfflineDialogs` (add/edit rule, edit device name and GB budget, remove device), `offline.ts` (`useSyncNow`, `useBackgroundSync` for the phone's native sync) |
@@ -132,7 +138,8 @@ features import from there, not from the files inside.
 | `castReceiver/` | The Cast receiver page: `receiver.ts` (CAF LOAD and ERROR hooks, fallback to the worker), `resolve.ts` (direct link lookup), `sw.ts` (service worker that decrypts ranges), `main.ts` |
 | `features/tv/` | `TvApp` and `TvAuthScreen` (10-foot layout for `?tv=1` and Android TV Leanback), `LinkDeviceDialog` (Settings → General and `?link_code=` QR deep link), `spatialNav.ts` and `useSpatialNav.ts` (2D D-pad focus), `tvMode.ts` |
 | `features/search/` | `SearchDialog` (global search across Watch, Listen and Read, opened from the header button or `⌘K` / `/`, with scope tabs, `ArrowUp`/`ArrowDown`/`Enter` keyboard navigation and quick-play buttons) |
-| `features/settings/` | `SettingsTab` (General, Offline, the per-mode pages, and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
+| `features/settings/` | `SettingsTab` (General, Offline, Watch: skip intros and credits, and the player engine in the desktop app; Listen: volume leveling by track, by album or off; and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
+| `features/setup/` | `FirstRunSetup` (an optional TMDB key, a library with its first storage, the first scan's counts and activity) and `useFirstRunSetup` (shown to an admin on the main profile while the server has no libraries, until finished or put off on that browser). See [SERVER_ADMIN.md §14](./SERVER_ADMIN.md#14-first-run-setup). |
 | `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
@@ -170,6 +177,13 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   the header, and a `ProgressiveBlur` with the accent tint tapers in from the text side (left on
   wide screens, bottom on phones). Without one (albums, artists, podcasts, genres, audiobooks): the
   cover sits sharp over a wide blur of itself.
+- The still fades in only once it has loaded and fits (`heroArt.ts` `backdropFits`): at least 1.2
+  times wider than tall, and at least 1280 px wide or 40% of the window's width, whichever is less.
+  A portrait, small or broken still gives the cover form instead, so a poster is never stretched
+  across a wide hero.
+- Detail pages show a title's Extras (featurettes, trailers, deleted scenes) and, for a show,
+  Missing episodes per season (aired, not in the library; hideable). Edit details and Fix match are
+  in the title's `…` menu.
 - Hero text: kicker (kind), title (`h1`, `detail-title`), byline, facts joined with dots, the
   play pill plus round icon buttons (shuffle, start over), the overview (tap to expand) and
   credits when the catalog had them. Below: episodes as rows (still, words, progress; the words
@@ -193,6 +207,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
 - The audio queue and position are saved in `localStorage` while audio is current. Opening the app
   again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
+- Now Playing: on phones (below 640 px) it takes the whole screen, over the page, the audio bar and
+  the tab bar, with a chevron at the top to close it (`now-playing-collapse`). Wider screens open
+  it above the bar.
 
 ### Comics & EPUB reader
 
@@ -201,6 +218,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   over scrolled text at both edges. Archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`)
   are inlined from the EPUB zip, EPUB 2 `toc.ncx` and `#fragment` anchors highlight and scroll to a
   single active section, and corrupt or DRM-encrypted archives show an explicit format error.
+  On phones, Contents and Search open over a scrim; a tap on it closes them.
 - Read's library has a Comics filter (shown once there's a comic). Comic covers are the first
   page, with the format badge (CBZ, CBR, CB7) like other books.
 - The reader uses the shared `ReaderBar` and `ReaderFooter`: zoom, fit, two pages (wide screens

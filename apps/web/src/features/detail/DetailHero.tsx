@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { ArtPlaceholder, ProgressiveBlur, accentFromHex, cn, useArtworkAccent } from "@prism/ui";
 import { useDetailStore } from "../../lib/detailStore";
+import { backdropFits } from "./heroArt";
 
 /** Tint over the blurred side of a backdrop, so the text reads on any still. */
 const HERO_TINT = "color-mix(in oklab, color-mix(in oklab, var(--accent) 26%, var(--color-background)) 80%, transparent)";
@@ -75,14 +76,39 @@ export interface DetailHeroProps {
 }
 
 export function DetailHero(props: DetailHeroProps) {
-  return props.backdrop ? <BackdropHero {...props} backdrop={props.backdrop} /> : <CoverHero {...props} />;
+  // A backdrop that turned out too small, portrait or broken: the cover hero instead.
+  const [unfit, setUnfit] = useState<string | null>(null);
+  const backdrop = props.backdrop && props.backdrop !== unfit ? props.backdrop : null;
+  return backdrop ? (
+    <BackdropHero key={backdrop} {...props} backdrop={backdrop} onUnfit={() => setUnfit(backdrop)} />
+  ) : (
+    <CoverHero {...props} />
+  );
 }
 
-/** Full-bleed still; the text side blurs and tints it (the left on wide screens, the bottom on phones). */
-function BackdropHero({ backdrop, ...text }: DetailHeroProps & { backdrop: string }) {
+/**
+ * Full-bleed still; the text side blurs and tints it (the left on wide screens, the bottom on
+ * phones). The still fades in once it's known to fit (see {@link backdropFits}).
+ */
+function BackdropHero({ backdrop, onUnfit, ...text }: DetailHeroProps & { backdrop: string; onUnfit: () => void }) {
+  const [shown, setShown] = useState(false);
   return (
     <section className={cn("relative isolate flex min-h-[min(82vh,44rem)] items-end overflow-hidden bg-[var(--detail-bg)]", UNDER_SIDEBAR)}>
-      <img src={backdrop} alt="" className="absolute inset-0 -z-20 h-full w-full object-cover object-[center_25%]" />
+      <img
+        src={backdrop}
+        alt=""
+        onLoad={(e) => {
+          const img = e.currentTarget;
+          if (backdropFits(img.naturalWidth, img.naturalHeight, window.innerWidth)) setShown(true);
+          else onUnfit();
+        }}
+        onError={onUnfit}
+        className={cn(
+          "absolute inset-0 -z-20 h-full w-full object-cover object-[center_25%] transition-opacity duration-500",
+          shown ? "opacity-100" : "opacity-0",
+        )}
+        data-testid="detail-backdrop"
+      />
       <ProgressiveBlur direction="right" fade="100%" maxBlur={28} tint={HERO_TINT} className="absolute inset-y-0 left-0 -z-10 hidden w-[70%] md:block" />
       <ProgressiveBlur direction="up" fade="100%" maxBlur={28} tint={HERO_TINT} className="absolute inset-x-0 bottom-0 -z-10 h-[75%] md:hidden" />
       <div className="absolute inset-x-0 bottom-0 -z-10 h-40 bg-gradient-to-b from-transparent to-[var(--detail-bg)]" />

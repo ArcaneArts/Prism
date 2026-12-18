@@ -70,11 +70,8 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
         }
         let rel_str = obj.relative_path.as_str();
         let filename = obj.relative_path.file_name().unwrap_or(rel_str).to_string();
-        let detected_kind = obj
-            .relative_path
-            .extension()
-            .map(DetectedKind::from_extension)
-            .unwrap_or(DetectedKind::Unknown);
+        // `.DS_Store`, `._` copies, partial downloads and the like are `Other`: indexed, never Pending.
+        let detected_kind = DetectedKind::from_file_name(&filename);
 
         // Skip PrismCrypt blobs that were not uploaded via Prism's key table only? No: still index
         // them as discovered so nothing is silently hidden.

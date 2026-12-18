@@ -27,7 +27,7 @@ export function Transport({ variant }: { variant: "bar" | "sheet" }) {
         className={bar ? "h-9 w-9 rounded-full" : "h-12 w-12 rounded-full"}
         onClick={togglePlay}
         aria-label={isPlaying ? "Pause" : "Play"}
-        data-testid={bar ? "mini-player-toggle" : undefined}
+        data-testid={bar ? "mini-player-toggle" : "now-playing-toggle"}
       >
         {isPlaying ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
       </Button>

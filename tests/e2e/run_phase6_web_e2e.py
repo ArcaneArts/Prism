@@ -37,6 +37,18 @@ screenshots for review.
   * link_renewal: Docker MinIO behind a plain S3 source and a worker handing out 20 s links. A film
     played straight from MinIO renews its link before it runs out and keeps playing past it, while
     the first link is refused by then.
+  * scrubbing: the audio bar, Now Playing and the video player's bar scrub by mouse drag, finger
+    drag and tap (phone width, touch events) and keys, seeking once on release; the video bar shows
+    trickplay frames while dragging and ticks the intro.
+  * audit_fixes: Cycle 0's screenshot defects, fixed: Settings > Watch and > Listen save the
+    playback preferences (no Read page); Watch's focus ring isn't its red and a disabled button is
+    muted; Movies' filters sit under the heading at phone and tablet widths; a square backdrop
+    gives the cover hero and a wide one fills it (and resizing while the page recolors doesn't
+    crash the tab); phone Now Playing covers the screen and closes; phone EPUB contents have a scrim.
+  * first_run_setup: a second, empty worker. The new account gets setup instead of the app; "Set up
+    later" puts it off for good on that browser. Another browser goes through it: a TMDB key, a
+    library on a folder of songs, a book, a clip and junk, and the first scan's counts (four titles,
+    one to look at, the junk in neither), then "Open Prism" for good.
 
 Every browser but the one testing a new device starts from a launch state of its own (Watch home,
 nothing open), so what one section leaves open doesn't follow the next one in.
@@ -72,6 +84,7 @@ from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import Api, go, wait_until  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
+WORKER_BIN = ROOT / "target" / "debug" / "prism-worker"
 ADMIN_PASSWORD = "prism-p6-pass-123"
 SHOW = "Starbound"
 # Resume on launch: a film and an album (MP3: this Chromium plays no AAC) long enough to rewind
@@ -348,6 +361,8 @@ def shot(page, name, reveal=None, phone=True):
     devices = [("desktop", size)] + ([("phone", {"width": 390, "height": 844})] if phone else [])
     for device, viewport in devices:
         page.set_viewport_size(viewport)
+        # (Some views change layout at phone width; Now Playing goes full screen.)
+        page.wait_for_timeout(300)
         if reveal is not None:
             reveal.scroll_into_view_if_needed()
         for scheme in ("light", "dark"):
@@ -378,6 +393,7 @@ def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=Fa
     page = bctx.new_page()
     page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
     page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
+    page.on("crash", lambda _: print(f"[{label}] THE PAGE CRASHED", flush=True))
     page.on("response", lambda r: print(f"[{label}:http] {r.status} {r.request.method} {r.url}") if r.status >= 400 else None)
     page.goto(ctx["base"], wait_until="networkidle")
     page.get_by_test_id("auth-username").fill(username)
@@ -1222,6 +1238,351 @@ def section_link_renewal(ctx):
         subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+AUDIT_SIZES = (("phone", 390, 844), ("tablet", 820, 1180), ("desktop", 1280, 900), ("wide", 1920, 1080))
+PHONE_SIZE = (("phone", 390, 844),)
+
+
+def shot_at(page, name, sizes=AUDIT_SIZES):
+    """Light and dark screenshots at the given widths (all four audit widths by default) when
+    PRISM_P6_SHOTS is set."""
+    out = os.environ.get("PRISM_P6_SHOTS")
+    if not out:
+        return
+    Path(out).mkdir(parents=True, exist_ok=True)
+    size = page.viewport_size
+    for device, width, height in sizes:
+        page.set_viewport_size({"width": width, "height": height})
+        for scheme in ("light", "dark"):
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(Path(out) / f"p6-{device}-{name}-{scheme}.png"))
+    page.set_viewport_size(size)
+    page.emulate_media(color_scheme="light")
+    page.wait_for_timeout(300)
+
+
+def wide_png() -> bytes:
+    """A 1920×1080 still: wide and sharp enough to be a detail page's backdrop."""
+    return subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=1", "-frames:v", "1",
+        "-f", "image2pipe", "-c:v", "png", "-",
+    ], check=True, capture_output=True).stdout
+
+
+def same_color(page, a, b):
+    """Whether two CSS colors (custom properties allowed) compute to the same color on the page."""
+    return page.evaluate(
+        """([a, b]) => {
+             const probe = (c) => { const el = document.createElement('div'); el.style.color = c;
+               document.body.appendChild(el); const v = getComputedStyle(el).color; el.remove(); return v; };
+             return probe(a) === probe(b);
+           }""",
+        [a, b],
+    )
+
+
+def section_audit_fixes(ctx):
+    """Cycle 0's screenshot defects, fixed: real Watch and Listen settings, a calm focus ring and
+    disabled button on Watch, tidy Movies filters at phone and tablet widths, a backdrop only when
+    it fits, phone Now Playing over everything, and a scrim behind the phone EPUB contents."""
+    api = ctx["api"]
+    wait_until(lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == FILM), None),
+               60, "the film")
+    wait_until(lambda: listen_item(api, "track", LONG_ALBUM["title"]), 60, "the song")
+    bctx, page, _ = sign_in(ctx, "audit")
+
+    # Settings: Watch and Listen pages that save the account's playback preferences; no Read page.
+    before = api("GET", "/api/v1/me/preferences/playback")
+    try:
+        go(page, "settings", "watch")
+        page.get_by_test_id("settings-watch").wait_for(timeout=5_000)
+        assert page.get_by_test_id("settings-sub-read").count() == 0, "Settings still has a Read page"
+        assert page.get_by_test_id("settings-playback-engine").count() == 0, "a browser has no player engine to pick"
+        page.get_by_test_id("settings-auto-skip-intro").click()
+        wait_until(lambda: api("GET", "/api/v1/me/preferences/playback")["auto_skip_intro"] != before["auto_skip_intro"],
+                   10, "Skip intros to save")
+        shot_at(page, "settings-watch", (("desktop", 1280, 900), *PHONE_SIZE))
+        go(page, "settings", "listen")
+        page.get_by_test_id("settings-listen").wait_for(timeout=5_000)
+        page.get_by_test_id("settings-normalization-album").click()
+        wait_until(lambda: api("GET", "/api/v1/me/preferences/playback")["normalization"] == "album", 10,
+                   "album normalization to save")
+        page.reload(wait_until="networkidle")
+        page.get_by_test_id("settings-listen").wait_for(timeout=15_000)
+        selected = page.get_by_test_id("settings-normalization-album")
+        assert selected.get_attribute("aria-checked") == "true", selected.evaluate("e => e.outerHTML")
+        shot_at(page, "settings-listen", (("desktop", 1280, 900), *PHONE_SIZE))
+        print("  Settings > Watch saves Skip intros and Settings > Listen saves album normalization; no Read page")
+    finally:
+        api("PUT", "/api/v1/me/preferences/playback", before)
+
+    # Watch: focus rings in a neutral tone instead of the red accent; disabled buttons look disabled.
+    go(page, "watch", "home")
+    page.get_by_test_id("join-watch-party-open").click()
+    invite = page.get_by_test_id("join-watch-party-input")
+    invite.focus()
+    ring = invite.evaluate("i => getComputedStyle(i).getPropertyValue('--tw-ring-color')")
+    assert ring and not same_color(page, ring, "var(--accent)"), f"Watch's focus ring is its red accent: {ring}"
+    join = page.get_by_test_id("join-watch-party-btn")
+    assert join.is_disabled()
+    look = join.evaluate("b => ({ opacity: getComputedStyle(b).opacity, bg: getComputedStyle(b).backgroundColor })")
+    assert look["opacity"] == "1" and same_color(page, look["bg"], "var(--color-muted)"), look
+    shot_at(page, "join-party", (("desktop", 1280, 900), *PHONE_SIZE))
+    page.keyboard.press("Escape")
+    go(page, "listen")
+    # (What `ring-ring` resolves to; Listen keeps its accent.)
+    assert same_color(page, "var(--accent-ring, var(--accent))", "var(--accent)"), "Listen's focus ring should be its accent"
+    print("  Watch's focus ring isn't its red accent, and the disabled Join button is muted at full opacity")
+
+    # Movies at phone and tablet widths: the heading on its own row, the filters under it, and the
+    # sort select with its direction button together.
+    go(page, "watch", "movies")
+    page.get_by_test_id("movies-filters").wait_for(timeout=10_000)
+    for width, height in ((390, 844), (820, 1180), (1280, 900)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(300)
+        heading = page.get_by_test_id("movies-all").locator("h2").bounding_box()
+        filters = page.get_by_test_id("movies-filters").bounding_box()
+        sort = page.get_by_test_id("movies-sort").bounding_box()
+        order = page.get_by_test_id("movies-order").bounding_box()
+        assert abs((sort["y"] + sort["height"] / 2) - (order["y"] + order["height"] / 2)) < 4 and order["x"] > sort["x"], (width, sort, order)
+        if width < 1024:
+            assert filters["y"] >= heading["y"] + heading["height"] - 1, (width, heading, filters)
+    page.set_viewport_size({"width": 1400, "height": 900})
+    shot_at(page, "movies-filters", (*PHONE_SIZE, ("tablet", 820, 1180)))
+    print("  Movies: filters under the heading at phone and tablet widths, sort and direction on one row")
+
+    # A film's page: a square still doesn't stretch across the hero (the cover hero instead); a wide
+    # one does.
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("movie-page").wait_for(timeout=10_000)
+    editor = page.get_by_test_id("metadata-editor")
+    for name, picture, fits in (("square.png", PNG, False), ("wide.png", wide_png(), True)):
+        page.get_by_test_id("title-menu").click()
+        page.get_by_test_id("title-menu-edit").click()
+        editor.wait_for(timeout=5_000)
+        page.get_by_test_id("artwork-file-backdrop").set_input_files(
+            files=[{"name": name, "mimeType": "image/png", "buffer": picture}])
+        page.get_by_test_id("artwork-backdrop").get_by_text("Chosen").wait_for(timeout=10_000)
+        page.get_by_test_id("metadata-editor-save").click()
+        editor.wait_for(state="detached", timeout=15_000)
+        if fits:
+            page.wait_for_function(
+                """() => { const img = document.querySelector('[data-testid="detail-backdrop"]');
+                           return img && img.complete && getComputedStyle(img).opacity === '1'; }""", timeout=10_000)
+        else:
+            page.get_by_test_id("detail-cover").wait_for(timeout=10_000)
+            assert page.get_by_test_id("detail-backdrop").count() == 0, "a square backdrop is still stretched"
+        # The new artwork recolors the page. The window resizing mid-fade (a phone turning) crashed
+        # Chromium's renderer while the fade was a CSS transition on :root.
+        page.screenshot()
+        page.set_viewport_size({"width": 1600, "height": 1000})
+        page.wait_for_timeout(500)
+        page.screenshot()
+        page.set_viewport_size({"width": 1400, "height": 900})
+        if not fits:
+            shot_at(page, "detail-square-backdrop", (("wide", 1920, 1080),))
+    shot_at(page, "detail-wide-backdrop", (("wide", 1920, 1080), *PHONE_SIZE))
+    print("  a 400x400 backdrop gives the cover hero; a 1920x1080 one fades in across the hero")
+
+    # Phone Now Playing: over the whole screen, with no audio bar or page under it, and a way out.
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-albums").click()
+    page.get_by_test_id(f"audio-card-{LONG_ALBUM['album']}").click(position={"x": 12, "y": 12})
+    page.get_by_test_id("album-page").wait_for(timeout=10_000)
+    # The page fades to the album's color, and the bar that play brings up to the song's: the window
+    # resizing during either fade must not crash the tab (it did while they were CSS transitions).
+    for width in (1200, 1400):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.screenshot()
+    page.get_by_test_id("detail-play-btn").click()
+    for width in (1200, 1400):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.screenshot()
+    play_until(page, "prism-audio-element", 1)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_test_id("mini-player-expand").click()
+    sheet = page.locator('[data-testid="mini-player"][data-expanded="true"]')
+    sheet.wait_for(timeout=5_000)
+    box = sheet.bounding_box()
+    assert box["x"] == 0 and box["y"] == 0 and box["width"] == 390 and box["height"] == 844, box
+    assert page.get_by_test_id("mini-player-scrub").count() == 0, "the audio bar is still under Now Playing"
+    assert page.get_by_test_id("now-playing-scrub").is_visible()
+    hit = page.evaluate("() => document.elementFromPoint(195, 600)?.closest('[data-testid=\"mini-player\"]') !== null")
+    assert hit, "something sits over phone Now Playing"
+    shot_at(page, "now-playing-full", PHONE_SIZE)
+    page.get_by_test_id("now-playing-collapse").click()
+    sheet.wait_for(state="detached", timeout=5_000)
+    page.get_by_test_id("mini-player-scrub").wait_for(timeout=5_000)
+    page.get_by_test_id("mini-player-toggle").click()
+    print("  phone Now Playing covers the screen (no audio bar under it) and its chevron closes it")
+
+    # Phone EPUB contents: a scrim over the page, and a tap on it closes the panel.
+    page.set_viewport_size({"width": 1400, "height": 900})
+    go(page, "read", "library")
+    page.get_by_test_id(f"book-card-{PAPER_BOOK}").first.click()
+    viewport = '[data-testid="epub-content-viewport"]'
+    page.wait_for_function(f"() => document.querySelector('{viewport}')?.innerText.includes('Chapter')", timeout=15_000)
+    page.get_by_test_id("epub-toc-btn").click()
+    assert not page.get_by_test_id("epub-panel-scrim").is_visible(), "the scrim is for phones"
+    page.get_by_test_id("epub-toc-btn").click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_test_id("epub-toc-btn").click()
+    scrim = page.get_by_test_id("epub-panel-scrim")
+    scrim.wait_for(timeout=5_000)
+    shot_at(page, "epub-contents", PHONE_SIZE)
+    scrim.click(position={"x": 380, "y": 420})
+    scrim.wait_for(state="detached", timeout=5_000)
+    page.get_by_test_id("close-epub-btn").click()
+    page.set_viewport_size({"width": 1400, "height": 900})
+    print("  phone EPUB contents sit over a scrim; tapping it closes them")
+    bctx.close()
+
+
+SETUP_ALBUM = {"artist": "Northern Shore", "album": "Low Tide", "title": "Grey Water"}
+SETUP_JUNK = (".DS_Store", "Thumbs.db", "readme.txt", "Videos/clip_0002.webm.part",
+              "Music/Northern Shore/Low Tide/rip.log", "Music/Northern Shore/Low Tide/Low Tide.m3u")
+
+
+def make_setup_media(root: Path):
+    """What the owner points first-run setup at: an album of two tagged songs, a book, a clip no
+    catalog will name, and the junk a real folder carries."""
+    album = root / "Music" / SETUP_ALBUM["artist"] / SETUP_ALBUM["album"]
+    audio(album / "01 Grey Water.mp3", 5, 310, tags={**SETUP_ALBUM, "track": "1"})
+    audio(album / "02 Salt Air.mp3", 5, 330, tags={**SETUP_ALBUM, "title": "Salt Air", "track": "2"})
+    make_epub(root / "Books" / "Field Notes.epub", "Field Notes", None, [
+        ("Shore", "Notes from the shore."), ("Hills", "Notes from the hills."),
+    ])
+    webm(root / "Videos" / "clip_0001.webm", 3, 350)
+    for junk in SETUP_JUNK:
+        path = root / junk
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"not media\n")
+
+
+def start_worker(base_env, data_dir: Path, log_path: Path):
+    """A prism-worker on a free port with a data dir of its own; returns (process, log, base URL)."""
+    port = pick_free_port()
+    env = {**base_env, "PRISM_BIND_ADDR": f"127.0.0.1:{port}", "PRISM_DATA_DIR": str(data_dir)}
+    log_fh = open(log_path, "wb")
+    proc = subprocess.Popen([str(WORKER_BIN)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(120):
+        try:
+            with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
+                if r.status == 200:
+                    return proc, log_fh, base
+        except Exception:
+            time.sleep(0.25)
+    stop_worker(proc, log_fh)
+    raise RuntimeError(f"prism-worker failed to start; log tail:\n{log_path.read_bytes()[-4000:].decode(errors='replace')}")
+
+
+def stop_worker(proc, log_fh):
+    proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    log_fh.close()
+
+
+def section_first_run_setup(ctx):
+    """An empty worker: the owner goes from creating the account through setup (a TMDB key, a
+    library on a folder, the first scan's progress) into the app. "Set up later" puts it off on
+    that browser; another browser gets it again while the server has no libraries."""
+    tmp = ctx["tmp"]
+    media = tmp / "setup-media"
+    make_setup_media(media)
+    proc, log_fh, base = start_worker(ctx["worker_env"], tmp / "setup-worker-data", tmp / "setup-worker.log")
+    try:
+        def browser(label):
+            bctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 900})
+            page = bctx.new_page()
+            page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
+            page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
+            page.on("crash", lambda _: print(f"[{label}] THE PAGE CRASHED", flush=True))
+            page.goto(base, wait_until="networkidle")
+            return bctx, page
+
+        # The account is created on the auth screen; setup stands in for the app.
+        first, page = browser("setup-later")
+        page.get_by_test_id("auth-username").fill("owner")
+        page.get_by_test_id("auth-display-name").fill("Owner")
+        page.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+        page.get_by_test_id("auth-submit").click()
+        setup = page.get_by_test_id("first-run-setup")
+        setup.wait_for(timeout=15_000)
+        assert setup.get_attribute("data-step") == "metadata"
+        assert page.get_by_test_id("desktop-sidebar").count() == 0, "the app shows behind setup"
+        page.get_by_test_id("setup-skip").click()
+        page.get_by_test_id("desktop-sidebar").wait_for(timeout=10_000)
+        page.reload(wait_until="networkidle")
+        page.get_by_test_id("desktop-sidebar").wait_for(timeout=15_000)
+        page.wait_for_timeout(1_000)
+        assert setup.count() == 0, "setup came back after Set up later"
+        first.close()
+        print("  setup follows the new account; Set up later opens the app and stays put off after a reload")
+
+        # Another browser, same empty server: setup again, this time all the way through.
+        second, page = browser("setup")
+        page.get_by_test_id("auth-username").fill("owner")
+        page.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+        page.get_by_test_id("auth-submit").click()
+        page.locator('[data-testid="first-run-setup"][data-step="metadata"]').wait_for(timeout=15_000)
+        save = page.get_by_test_id("setup-tmdb-save")
+        assert save.is_disabled(), "Save is enabled with no key"
+        shot_at(page, "setup-metadata")
+        page.get_by_test_id("setup-tmdb-key").fill("e2e-tmdb-key")
+        save.click()
+        page.locator('[data-testid="first-run-setup"][data-step="media"]').wait_for(timeout=10_000)
+        api = Api(base)
+        api.token = session_token(page)
+        assert api("GET", "/api/v1/admin/settings/providers")["tmdb_configured"] is True
+        print("  the TMDB key saved from the first step")
+
+        add = page.get_by_test_id("setup-add-library")
+        assert add.is_disabled(), "Add library is enabled with no folder"
+        page.get_by_test_id("setup-library-name").fill("Home Media")
+        page.get_by_test_id("admin-source-kind-folder").click()
+        page.get_by_test_id("admin-source-root").fill(str(media))
+        shot_at(page, "setup-media")
+        add.click()
+        page.get_by_test_id("setup-scan").wait_for(timeout=15_000)
+        page.locator('[data-testid="setup-scan"][data-done="true"]').wait_for(timeout=120_000)
+        counts = {k: page.get_by_test_id(f"setup-{k}").inner_text() for k in ("files", "title-count", "pending")}
+        summary = page.get_by_test_id("setup-titles").inner_text()
+        print(f"  first scan: {counts}, '{summary}'")
+        # The album, its two songs and the book; the clip no catalog knows waits for a look, and the
+        # junk is neither a title nor Pending.
+        assert counts["title-count"] == "4", counts
+        assert counts["pending"] == "1", counts
+        assert int(counts["files"]) >= 4, counts
+        for part in ("1 album", "2 songs", "1 book"):
+            assert part in summary, summary
+        libraries = api("GET", "/api/v1/libraries")
+        assert [lib["name"] for lib in libraries] == ["Home Media"], libraries
+        shot_at(page, "setup-scan-done")
+
+        page.get_by_test_id("setup-done").click()
+        page.get_by_test_id("desktop-sidebar").wait_for(timeout=10_000)
+        assert where(page)[0] == "watch", where(page)
+        page.reload(wait_until="networkidle")
+        page.get_by_test_id("desktop-sidebar").wait_for(timeout=15_000)
+        page.wait_for_timeout(1_000)
+        assert page.get_by_test_id("first-run-setup").count() == 0, "setup came back after Open Prism"
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-albums").click()
+        page.get_by_test_id(f"audio-card-{SETUP_ALBUM['album']}").first.wait_for(timeout=10_000)
+        second.close()
+        print("  Open Prism lands on Watch, setup doesn't come back, and the album is in Listen")
+    finally:
+        stop_worker(proc, log_fh)
+
+
+
 SECTIONS = [
     ("live_sync", section_live_sync),
     ("offline_replay", section_offline_replay),
@@ -1232,12 +1593,13 @@ SECTIONS = [
     ("resume_on_launch", section_resume_on_launch),
     ("link_renewal", section_link_renewal),
     ("scrubbing", section_scrubbing),
+    ("audit_fixes", section_audit_fixes),
+    ("first_run_setup", section_first_run_setup),
 ]
 
 
 def main():
-    worker_bin = ROOT / "target" / "debug" / "prism-worker"
-    if not worker_bin.exists():
+    if not WORKER_BIN.exists():
         raise SystemExit("build the worker first: cargo build --bin prism-worker")
     only = {s for s in os.environ.get("PRISM_P6_ONLY", "").split(",") if s}
     test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
@@ -1256,10 +1618,7 @@ def main():
         make_media(media_dir)
         tvmaze = start_tvmaze_mock()
         listen = start_listen_mock()
-        port = pick_free_port()
         env = os.environ.copy()
-        env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
-        env["PRISM_DATA_DIR"] = str(data_dir)
         for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "DEEZER", "AUDIBLE"):
             env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         env["PRISM_TVMAZE_API_BASE_URL"] = f"http://127.0.0.1:{tvmaze.server_address[1]}"
@@ -1269,18 +1628,7 @@ def main():
         env["PRISM_PLAYBACK_LINK_TTL_SECS"] = str(LINK_TTL_SECS)
         env.pop("PRISM_TMDB_API_KEY", None)
         env.pop("PRISM_ACOUSTID_API_KEY", None)
-        log_fh = open(worker_log, "wb")
-        worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
-        base = f"http://127.0.0.1:{port}"
-        for _ in range(120):
-            try:
-                with urllib.request.urlopen(f"{base}/api/v1/info", timeout=2) as r:
-                    if r.status == 200:
-                        break
-            except Exception:
-                time.sleep(0.25)
-        else:
-            raise RuntimeError("prism-worker failed to start")
+        worker_proc, log_fh, base = start_worker(env, data_dir, worker_log)
 
         api = Api(base)
         auth = api("POST", "/api/v1/auth/bootstrap", {
@@ -1307,7 +1655,7 @@ def main():
             browser = p.chromium.launch(headless=True)
             ctx = {
                 "base": base, "api": api, "browser": browser, "tmp": tmp_dir, "library": library,
-                "media_dir": media_dir, "page_errors": page_errors,
+                "media_dir": media_dir, "page_errors": page_errors, "worker_env": env,
             }
             for name, fn in SECTIONS:
                 if only and name not in only:
@@ -1325,13 +1673,7 @@ def main():
         if listen:
             listen.shutdown()
         if worker_proc:
-            worker_proc.send_signal(signal.SIGTERM)
-            try:
-                worker_proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                worker_proc.kill()
-        if log_fh:
-            log_fh.close()
+            stop_worker(worker_proc, log_fh)
         if not ok and worker_log.exists():
             print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
         shutil.rmtree(tmp_dir, ignore_errors=True)

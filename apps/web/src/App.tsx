@@ -16,6 +16,7 @@ import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { ProfileSwitcher } from "./features/profiles";
 import { SearchDialog } from "./features/search";
 import { SettingsTab } from "./features/settings";
+import { FirstRunSetup, useFirstRunSetup } from "./features/setup";
 import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv";
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
@@ -157,6 +158,11 @@ export function App() {
   // for this profile on this device (from the worker on a device with nothing saved).
   const [device] = useState(() => ({ id: localDeviceId(), platform: localDeviceDefaults().platform }));
   const serverUrl = useAuthStore((s) => s.serverUrl);
+  // An admin's first visit to a server with no libraries: setup instead of empty pages.
+  const setup = useFirstRunSetup({
+    serverUrl,
+    eligible: hasSession && Boolean(user) && isAdmin && profileKnown && !onSubProfile && !tvMode,
+  });
   const restoreView = useCallback((state: LaunchState | null) => {
     if (!state) {
       setActivePlayback(null);
@@ -274,8 +280,14 @@ export function App() {
     return () => cancel(handle);
   }, [signedIn]);
   // Each mode tints the whole app (buttons, progress bars, highlights); a detail page tints it
-  // with its artwork instead.
-  const activeAccent = signedIn ? (detail && detailAccent ? { ...accentFor(mode), ...detailAccent } : accentFor(mode)) : null;
+  // with its artwork instead. First-run setup, like sign-in, is in Prism's own violet.
+  const activeAccent = !signedIn
+    ? null
+    : setup.open
+      ? accentFor("settings")
+      : detail && detailAccent
+        ? { ...accentFor(mode), ...detailAccent }
+        : accentFor(mode);
   useEffect(() => {
     applyAccent(activeAccent);
   }, [activeAccent]);
@@ -292,6 +304,20 @@ export function App() {
     return (
       <EffectsProvider paused={false}>
         <AuthScreen />
+      </EffectsProvider>
+    );
+  }
+
+  if (setup.open) {
+    return (
+      <EffectsProvider paused={false}>
+        <FirstRunSetup
+          onDone={() => {
+            setup.finish();
+            go("watch");
+          }}
+        />
+        <Toaster />
       </EffectsProvider>
     );
   }

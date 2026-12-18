@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, without_resume  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, plain_start  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p4-pass-123"
@@ -1116,7 +1116,7 @@ def main():
         })
 
         with sync_playwright() as p:
-            browser = without_resume(p.chromium.launch(headless=True))
+            browser = plain_start(p.chromium.launch(headless=True))
             bctx = browser.new_context(viewport={"width": 1400, "height": 900})
             page = bctx.new_page()
             page.on("console", lambda m: print(f"[admin:{m.type}] {m.text}") if m.type == "error" else None)

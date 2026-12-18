@@ -20,7 +20,16 @@ const BOOKMARKABLE = new Set(["audiobook", "podcast_episode"]);
  * Lives directly inside the unified {@link MiniPlayer} bar so expanding grows the bar taller and
  * shifts its top edge blur upward instead of opening a separate full-screen modal.
  */
-export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: string | null }) {
+export function NowPlayingSheet({
+  engine,
+  coverUrl,
+  fill = false,
+}: {
+  engine: PlayerEngine;
+  coverUrl: string | null;
+  /** The whole screen (phones): it scrolls in what's left, rather than growing up from the bar. */
+  fill?: boolean;
+}) {
   const { positionMs, durationMs, chapters, lyricsLrc, lyricsSource, requestSeekMs } = useAudioStore();
   const { currentItem: item, activeChapter, deliveryLabel, sessionFileId, audioEl } = engine;
   const casting = useCasting({
@@ -42,10 +51,16 @@ export function NowPlayingSheet({ engine, coverUrl }: { engine: PlayerEngine; co
 
   return (
     <div
-      className="prism-rise-in overflow-y-auto px-4 pb-4 pt-5 md:px-6 md:pb-5 md:pt-6"
-      style={{
-        maxHeight: "min(28rem, calc(100dvh - 8.5rem - var(--app-inset-top) - var(--prism-bottom-bar, 0px)))",
-      }}
+      className={
+        fill
+          ? "prism-rise-in relative min-h-0 flex-1 overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-2"
+          : "prism-rise-in overflow-y-auto px-4 pb-4 pt-5 md:px-6 md:pb-5 md:pt-6"
+      }
+      style={
+        fill
+          ? undefined
+          : { maxHeight: "min(28rem, calc(100dvh - 8.5rem - var(--app-inset-top) - var(--prism-bottom-bar, 0px)))" }
+      }
       data-testid="now-playing-sheet"
     >
       <div

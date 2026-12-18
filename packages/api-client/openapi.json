@@ -2298,6 +2298,7 @@
           "subtitle",
           "artwork",
           "sidecar",
+          "other",
           "unknown"
         ]
       },

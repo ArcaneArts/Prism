@@ -155,6 +155,14 @@ each storage location it files from:
 A failed background job runs again after 30 s, 2 min and 8 min before it is marked failed
 (`worker_loop::retry_delay_secs`).
 
+**Files that aren't media.** A scan or upload names each file's kind from its name
+(`DetectedKind::from_file_name`). System files (`.DS_Store` and other dot files, `Thumbs.db`,
+`desktop.ini`), unfinished downloads (`.part`, `.!qB`, `.crdownload`), and sidecars, playlists,
+documents, checksums and archives (`.cue`, `.log`, `.m3u`, `.txt`, `.xml`, `.db`,
+`.md5`, `.torrent`, `.zip`, …) are `other`: they are listed with the storage's files but never
+probed, filed or shown in Pending. Before, they sat in Pending as unknown files. A rescan updates
+files an older scan called unknown.
+
 ## Cloud-only files
 
 A synced folder (iCloud Drive and similar) can hold placeholders whose contents are not on disk.

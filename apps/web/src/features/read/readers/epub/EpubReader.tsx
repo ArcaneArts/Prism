@@ -265,6 +265,16 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
 
         {showAppearance && <AppearanceBar value={look} onChange={setLook} />}
 
+        {/* Phones: the drawer slides over the page, which dims behind it and closes it on a tap. */}
+        {(panel === "toc" || panel === "search") && parsed && (
+          <button
+            type="button"
+            aria-label="Close panel"
+            className="absolute inset-0 z-[9] bg-black/40 backdrop-blur-[2px] prism-fade-in sm:hidden"
+            onClick={() => setPanel(null)}
+            data-testid="epub-panel-scrim"
+          />
+        )}
         {panel === "toc" && parsed && (
           <TocPanel book={parsed} activeTocIndex={activeTocIdx} surfaceClass={surfaceClass} onGo={goToToc} />
         )}

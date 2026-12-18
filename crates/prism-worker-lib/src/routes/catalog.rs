@@ -105,6 +105,7 @@ pub(crate) fn parse_detected_kind(s: &str) -> DetectedKind {
         "subtitle" => DetectedKind::Subtitle,
         "artwork" => DetectedKind::Artwork,
         "sidecar" => DetectedKind::Sidecar,
+        "other" => DetectedKind::Other,
         _ => DetectedKind::Unknown,
     }
 }

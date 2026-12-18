@@ -377,7 +377,27 @@ gives this device's state, else the newest from the same kind of device, else th
 so a new install or a cleared browser opens where the profile last was. Each device can turn it off
 in Settings > General > Startup ("Open where I left off").
 
-## 14. Tests
+## 14. First-run setup
+
+The first time an admin signs in to a server with no libraries (on the main profile), the web app
+shows setup instead of empty pages (`features/setup/`):
+
+1. **Metadata.** What Prism looks up online and with what: shows, music, books, audiobooks and
+   podcasts need no account; movies need a free TMDB key for posters, summaries and cast, and
+   without one keep the title and year from their file names until a key is added and the library
+   rescanned. The key is optional (Skip) and saved first, so the first scan already uses it.
+2. **Your media.** A library's name and type, and its first storage: a folder on the server or an
+   S3 bucket, the same fields as Admin > Libraries > Add storage. Adding it creates the library
+   and starts the scan.
+3. **First scan.** Files found, titles filed (albums, songs, shows, movies, books, audiobooks,
+   podcasts) and how many need a look in Pending, with what the queue is doing now. It counts as
+   done once nothing is left to do now; lookups waiting to retry a service that didn't answer
+   don't hold it up, and are named. Prism carries on in the background either way.
+
+"Open Prism" or "Set up later" puts setup away on that browser (`prism_setup_done:<server>` in
+local storage). Another browser sees it again only while the server still has no libraries.
+
+## 15. Tests
 
 - `crates/prism-worker-lib/tests/activity_test.rs`, `collections_test.rs`,
   `users_test.rs` (admin actions, owner protection, member 403s, presence, activity) and

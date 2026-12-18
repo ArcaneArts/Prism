@@ -93,8 +93,9 @@ export function MoviesView({
       )}
 
       <section className="space-y-4" data-testid="movies-all">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-          <h2 className="text-lg font-semibold">
+        {/* The heading has its own line until there's room for every filter beside it. */}
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:gap-4">
+          <h2 className="shrink-0 text-lg font-semibold">
             All movies
             {first && (
               <span className="ml-2 text-sm font-normal tabular-nums text-muted-foreground" data-testid="movies-total">
@@ -102,7 +103,7 @@ export function MoviesView({
               </span>
             )}
           </h2>
-          <div className="flex flex-1 flex-wrap items-center gap-2 sm:justify-end">
+          <div className="flex flex-1 flex-wrap items-center gap-2 lg:justify-end" data-testid="movies-filters">
             <Pill on={prefs.unwatched} onClick={() => set({ unwatched: !prefs.unwatched })} testid="movies-unwatched">
               Unwatched
             </Pill>
@@ -136,31 +137,34 @@ export function MoviesView({
                 </option>
               ))}
             </Select>
-            <Select
-              compact
-              className="w-auto"
-              aria-label="Sort by"
-              value={prefs.sort}
-              onChange={(e) => {
-                const next = e.target.value as Sort;
-                set({ sort: next, order: defaultOrder(next) });
-              }}
-              data-testid="movies-sort"
-            >
-              {SORTS.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.label}
-                </option>
-              ))}
-            </Select>
-            <IconButton
-              icon={prefs.order === "asc" ? ArrowUpNarrowWide : ArrowDownWideNarrow}
-              label={prefs.order === "asc" ? sort.asc : sort.desc}
-              size="sm"
-              onClick={() => set({ order: prefs.order === "asc" ? "desc" : "asc" })}
-              data-testid="movies-order"
-              data-order={prefs.order}
-            />
+            {/* Sort and its direction stay together when the row wraps. */}
+            <div className="flex shrink-0 items-center gap-1">
+              <Select
+                compact
+                className="w-auto"
+                aria-label="Sort by"
+                value={prefs.sort}
+                onChange={(e) => {
+                  const next = e.target.value as Sort;
+                  set({ sort: next, order: defaultOrder(next) });
+                }}
+                data-testid="movies-sort"
+              >
+                {SORTS.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.label}
+                  </option>
+                ))}
+              </Select>
+              <IconButton
+                icon={prefs.order === "asc" ? ArrowUpNarrowWide : ArrowDownWideNarrow}
+                label={prefs.order === "asc" ? sort.asc : sort.desc}
+                size="sm"
+                onClick={() => set({ order: prefs.order === "asc" ? "desc" : "asc" })}
+                data-testid="movies-order"
+                data-order={prefs.order}
+              />
+            </div>
           </div>
         </div>
 

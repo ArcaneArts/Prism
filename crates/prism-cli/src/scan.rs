@@ -49,15 +49,11 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
         if name.starts_with('.') {
             continue;
         }
-        let ext = Path::new(&name)
-            .extension()
-            .and_then(|x| x.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let detected = DetectedKind::from_extension(&ext);
+        let detected = DetectedKind::from_file_name(&name);
         if matches!(
             detected,
             DetectedKind::Unknown
+                | DetectedKind::Other
                 | DetectedKind::Artwork
                 | DetectedKind::Sidecar
                 | DetectedKind::Subtitle

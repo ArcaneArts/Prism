@@ -670,7 +670,7 @@ export interface components {
         /** @enum {string} */
         DeliveryMode: "s3_direct" | "worker_stream" | "worker_hls";
         /** @enum {string} */
-        DetectedKind: "video" | "audio" | "ebook" | "subtitle" | "artwork" | "sidecar" | "unknown";
+        DetectedKind: "video" | "audio" | "ebook" | "subtitle" | "artwork" | "sidecar" | "other" | "unknown";
         DeviceCodeApproveRequest: {
             /** @description `false` declines the request. */
             approve: boolean;

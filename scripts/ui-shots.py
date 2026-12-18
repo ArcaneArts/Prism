@@ -249,7 +249,9 @@ def seed(api: Api, media: Path, extra: list[Path]) -> dict:
 def session_script(base: str, auth: dict) -> str:
     session = {"serverUrl": base, "accessToken": auth["access_token"], "refreshToken": auth["refresh_token"],
                "workerId": None, "user": auth["user"]}
-    return f"localStorage.setItem('prism_session_v1', {json.dumps(json.dumps(session))})"
+    # Each viewport starts where the app starts, not where the last one left a player or book open.
+    return (f"localStorage.setItem('prism_session_v1', {json.dumps(json.dumps(session))});"
+            " localStorage.setItem('prism_resume_on_launch', 'off');")
 
 
 def go(page, mode: str, section: str):
@@ -323,7 +325,7 @@ def shoot_player(page, name: str, out: Path):
     page.get_by_test_id("synced-lyrics-panel").wait_for(timeout=8000)
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / f"{name}-listen-now-playing-track.png"))
-    page.get_by_test_id("mini-player-expand").click()
+    close_now_playing(page)
     go(page, "listen", "music")
     page.get_by_test_id("browse-tile-audiobooks").click()
     page.get_by_test_id("audio-card-The Time Machine").click(position={"x": 12, "y": 12})
@@ -332,9 +334,21 @@ def shoot_player(page, name: str, out: Path):
     page.get_by_test_id("now-playing-chapters").wait_for(timeout=8000)
     page.wait_for_timeout(500)
     page.screenshot(path=str(out / f"{name}-listen-now-playing-audiobook.png"))
-    page.get_by_test_id("mini-player-toggle").click()
-    page.get_by_test_id("mini-player-expand").click()
+    # Phones show Now Playing full-screen, with its own play button and a close button at the top.
+    if page.get_by_test_id("now-playing-collapse").count():
+        page.get_by_test_id("now-playing-toggle").click()
+    else:
+        page.get_by_test_id("mini-player-toggle").click()
+    close_now_playing(page)
     page.get_by_test_id("now-playing-sheet").wait_for(state="detached", timeout=5000)
+
+
+def close_now_playing(page):
+    """Phones close the full-screen Now Playing from its top; wider screens from the bar."""
+    if page.get_by_test_id("now-playing-collapse").count():
+        page.get_by_test_id("now-playing-collapse").click()
+    else:
+        page.get_by_test_id("mini-player-expand").click()
 
 
 def shoot_readers(page, name: str, out: Path):

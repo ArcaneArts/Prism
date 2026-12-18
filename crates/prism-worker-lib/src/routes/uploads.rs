@@ -348,10 +348,7 @@ pub async fn complete_upload(
         .file_name()
         .unwrap_or(&session.relative_path)
         .to_string();
-    let detected_kind = rel
-        .extension()
-        .map(DetectedKind::from_extension)
-        .unwrap_or(DetectedKind::Unknown);
+    let detected_kind = DetectedKind::from_file_name(&filename);
 
     let (so_row, _) = catalog_repo::upsert_discovered_object(
         state.db.pool(),

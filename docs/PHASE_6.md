@@ -505,13 +505,47 @@ Cycles fill in the real migration names as they land.
 - `pnpm typecheck`, `pnpm test` (`packages/ui` 51 tests) and the web build pass. No Rust or identification change, so no cargo run or benchmark.
 
 ### Cycle 9: UI audit fixes and first-run setup
-**Build:**
-- The defects from Cycle 0's screenshots.
-- Detail pages: Extras and Missing sections (from Cycle 4), and the editor entry point (from Cycle 6).
-- First-run setup after bootstrap: add a library and a storage location, set a TMDB key (optional, with what it adds), watch the first scan's progress.
+**Delivered:**
+- **Cycle 0's screenshot defects:**
+  - Phone Now Playing takes the whole screen (`MiniPlayer`, below 640 px): one surface over the page, the audio bar and the tab bar, washed with the artwork's color, with a chevron at the top to close it. The page's own cover no longer shows beside it, and the bar no longer cuts off Lyrics. Its seek bar came in Cycle 8.
+  - Movies at phone and tablet widths: "All movies" has its own row with the filters under it, and the sort select keeps its direction button beside it. Wide screens keep one row.
+  - Watch's podcast episode cards name their show (as Listen's rows do), or "Podcast", instead of the raw kind `podcast_episode`. No Watch card shows a raw kind any more.
+  - Settings > Watch: Skip intros and Skip credits switches (the account's playback preferences, which the video player already used), and the player engine choice in the desktop app. Settings > Listen: volume leveling by track, by album or off. The empty Read page is gone.
+  - Detail pages show a backdrop only when it fits (`heroArt.ts` `backdropFits`): it must be at least 1.2 times wider than tall, and at least 1280 px wide or 40% of the window, whichever is less. Otherwise (a poster served as a backdrop, a small or broken image) the page uses the cover hero, so nothing is stretched across a 1920 px hero.
+  - Watch's focus ring is a neutral gray (`--accent-ring`) instead of its red, so the focused, empty invite field in Join a watch party doesn't look like an error. A disabled default button is muted gray at full opacity instead of a faded accent.
+  - Phone EPUB contents and search open over a scrim, and a tap on it closes them.
+  - Non-media files leave Pending (`DetectedKind::Other`, from `DetectedKind::from_file_name`): system files (`.DS_Store` and other dot files, `Thumbs.db`, `desktop.ini`), unfinished downloads (`.part`, `.!qB`, `.crdownload`), and playlists, rip logs, text, checksums, archives and databases (`.cue`, `.log`, `.m3u`, `.txt`, `.zip`, `.db`, …). Scans, uploads and `prism scan` use it; such files are listed with their storage but never probed, filed or counted as pending. A rescan reclassifies files an older scan called unknown.
+- **Extras, Missing and the editor:** the Extras and Missing episodes sections came with Cycle 4 and Edit details and Fix match with Cycle 6, on every detail page; nothing was left for this cycle.
+- **First-run setup** (`apps/web/src/features/setup/`). An admin on the main profile of a server with no libraries gets setup in place of the app, right after creating the account or on the first sign-in:
+  1. Metadata: what Prism looks up and what needs a key. Movies need a free TMDB key for posters, summaries and cast; without one they keep the title and year from the file name until a key is added and the library rescanned. The key is optional and saved first, so the first scan uses it.
+  2. Your media: a library's name and type and its first storage, a folder or an S3 bucket, with the same fields as Add storage (now `storageForm.tsx`, shared by both).
+  3. First scan: files found, titles filed by kind, how many wait in Pending, and what the queue is doing, kept live. It's done once nothing is left to do now. Lookups waiting to retry a service that didn't answer don't hold it up; the done line says how many.
+  "Open Prism" or "Set up later" puts it away on that browser (`prism_setup_done:<server>`). Another browser sees it only while the server still has no libraries. Like sign-in, it's in Prism's violet rather than Watch's red.
+- **Fix: a Chromium renderer crash.** A detail page crossfaded the accent to the artwork's color with a CSS transition of `--accent` on `:root`, and the audio bar did the same on its own element for each song. Resizing the window during either fade (a phone turning as a page opens or a song starts, or the audit's screenshots) crashed the tab in Chromium, headless and full. `lib/accentFade.ts` now does both 450 ms crossfades a frame at a time (`setAccentVars`, and `useAccentVars` for the bar), starting from the current computed color and keeping a running fade when the same accent is set again. Elsewhere, and with reduced motion, the accent snaps.
+- Test plumbing: the Phase 2–5 web E2E suites and `run_web_e2e.py` set up their servers through the API or Admin, so their browsers start plain, with no resume and no first-run setup (`without_resume` became `plain_start`). The phone screenshot helpers wait for the layout to settle after resizing, since Now Playing changes layout at phone width.
 
-**Verify:** web E2E for first-run setup on an empty worker; screenshots at all four widths in both schemes.
-
+**Verification:**
+- `tests/e2e/run_phase6_web_e2e.py`:
+  - Section `audit_fixes`:
+    - Settings > Watch: Skip intros saves to the account's playback preferences, and a browser gets no player engine choice. Settings > Listen: "Album" leveling saves and is still picked after a reload. There is no Settings > Read.
+    - Watch: the focused invite field's ring isn't the red accent, while Listen's ring is its accent. The disabled Join button is at full opacity with the muted fill.
+    - Movies at 390, 820 and 1280 px: the sort select and its direction button share a row, and below 1024 px the filters sit under "All movies".
+    - A film's page: after a 400×400 backdrop is uploaded it shows the cover hero and no backdrop; after a 1920×1080 one, the backdrop fades in. Each time the window is resized while the page recolors, and again as an album's page opens and as its song starts.
+    - Phone Now Playing covers the whole 390×844 screen, with no audio bar under it and nothing over it, and its chevron brings the bar back.
+    - Phone EPUB contents open over a scrim (none on desktop), and a tap on it closes them.
+  - Section `first_run_setup`, on a second, empty worker:
+    - The account created on the sign-in screen goes straight to setup, with no app behind it. "Set up later" opens the app, and a reload doesn't bring setup back.
+    - A second browser signing in gets setup again. Save is disabled until a key is typed, and the saved key shows as configured on the worker. Add library is disabled until a folder is given.
+    - A folder holding two tagged songs, an EPUB, an unknown clip and six junk files (`.DS_Store`, `Thumbs.db`, `readme.txt`, a `.part`, a rip `.log`, an `.m3u`): the scan step reaches done with 10 files, 4 titles ("1 album, 2 songs, 1 book") and 1 to look at, the clip. The junk counts as neither.
+    - "Open Prism" lands on Watch, a reload stays in the app, and the album is in Listen.
+  - The crash: with the page's CSS transition put back, the section's page died at the second backdrop's resize. A later full run with only the page fixed died resizing while the bar faded. With both fixed, `audit_fixes` passed three runs in a row, and the four-width audit runs through detail pages without a crash.
+  - Screenshots at desktop and phone, light and dark: `settings-watch`, `settings-listen`, `join-party`, `movies-filters` (phone and tablet), `detail-square-backdrop` and `detail-wide-backdrop` (1920 px), `now-playing-full` and `epub-contents` (phone). `setup-metadata`, `setup-media` and `setup-scan-done` at all four widths.
+  - The whole phase 6 E2E passes (11 sections).
+- `apps/web` `heroArt.test.ts` (4 tests: a wide, big-enough still; a portrait poster and a thumbnail on a wide window refused; a smaller window asks less, never more than 1280 px; an image with no size refused) and `accent.test.ts` (7 tests: snaps off detail pages; on one, fades a frame at a time and ends on the color itself; keeps a running fade for the same accent; fades on from where an interrupted fade had got to; snaps with reduced motion; fades the bar's element on its own; ring set and cleared). `prism-core` has 3 tests for `from_file_name`: system files and dot files, downloads, playlists, text and archives, and media and sidecars keeping their kinds.
+- Identification benchmark (two identical runs, after a first run that scored Heat's folder before its files were processed): with a TMDB key, 325 correct, 1 incomplete, 7 pending and 31 wrong; keyless, 319, 5, 7 and 33. Non-media files went from 9 correct and 15 pending to 21 correct and 3 pending in both modes; the 3 left are sample clips. No kind has more wrong answers. `baseline.json` has the new ignore counts.
+- UI audit (`scripts/ui-shots.py`) at all four widths: 248 screenshots per scheme, no page errors. Checked against Cycle 0's list: phone Now Playing, the Movies filters, Watch's podcast cards, Settings > Watch, the wide detail hero (the mock's poster-shaped backdrop now gives the cover hero), Join a watch party and phone EPUB contents. A phone retake after the podcast card change shows "Systems Live" under the episode. The remaining "2 pending" are a song and a clip that need a person.
+- `cargo clippy -p prism-core -p prism-cli -p prism-worker-lib --tests -- -D warnings` is clean. `cargo test` on those crates: 120 passed; `s3_ingest_test`, `identify_and_import_test` and `sidecar_subtitles_test` pass against Docker MinIO.
+- `pnpm typecheck`, `pnpm test` (`apps/web` 77, `packages/ui` 51, `packages/player` 82) and the web build pass. `run_web_e2e.py` and the Phase 2–5 web E2E suites pass on their first run.
 ### Cycle 10: Acceptance, docs and screenshots
 **Build:**
 - `tests/e2e/run_phase6_acceptance.sh`, chaining `run_phase5_acceptance.sh`, then Phase 6's worker suites, the benchmark, `tests/e2e/run_phase6_web_e2e.py` and the disk and cleanup audit.
@@ -537,5 +571,5 @@ Cycles fill in the real migration names as they land.
 - [x] **Cycle 6:** metadata editor, Fix match, Pending bulk actions.
 - [x] **Cycle 7:** resume on launch; presigned-link renewal.
 - [x] **Cycle 8:** one scrub bar for every player.
-- [ ] **Cycle 9:** UI audit fixes and first-run setup.
+- [x] **Cycle 9:** UI audit fixes and first-run setup.
 - [ ] **Cycle 10:** `run_phase6_acceptance.sh` green, docs and screenshots.

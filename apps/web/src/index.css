@@ -83,13 +83,16 @@
 }
 
 /*
- * Accent: set per mode/section from lib/navigation.ts (applyAccent). Registered as <color> so a
- * change can crossfade. `primary`, `ring` and the `tint-*` shades all derive from it.
+ * Accent: set per mode/section from lib/navigation.ts (applyAccent). Registered as <color> so its
+ * computed value is a plain color to fade from. `primary`, `ring` and the `tint-*` shades all
+ * derive from it.
  *
- * It only crossfades on a detail page (`prism-detail`), where the artwork's color arrives after
- * the page opens. An inherited property animating on :root restyles every element on the page
- * every frame; on a mode switch, with a whole tab of shelves showing, that stalled the switch for
- * half a second. There the accent snaps instead, under the page's blur-in.
+ * Never put a CSS transition on it: Chromium's renderer crashed when the window resized while it
+ * was transitioning. lib/accentFade.ts crossfades it frame by frame instead: on a detail page,
+ * where the artwork's color arrives after the page opens, and on the audio bar when the song
+ * changes. Elsewhere it snaps under the page's blur-in: an inherited property changing on :root
+ * restyles every element on the page every frame, and on a mode switch with a whole tab of shelves
+ * showing that stalled the switch for half a second.
  */
 @property --accent {
   syntax: "<color>";
@@ -109,22 +112,11 @@
   /* Space to keep clear at the top: the notch/status bar on phones, the title bar on desktop. */
   --app-inset-top: max(env(safe-area-inset-top), var(--titlebar-h));
 }
-:root.prism-detail {
-  transition:
-    --accent 450ms ease,
-    --accent-on 450ms ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  :root,
-  :root.prism-detail {
-    transition: none;
-  }
-}
 
 @theme inline {
   --color-primary: var(--accent);
   --color-primary-foreground: var(--accent-on);
-  --color-ring: var(--accent);
+  --color-ring: var(--accent-ring, var(--accent));
   /* Toward white on dark, toward black on light, so tinted text stays readable on both. */
   --color-tint-200: color-mix(in oklab, var(--accent) 45%, var(--tint-ink));
   --color-tint-300: color-mix(in oklab, var(--accent) 65%, var(--tint-ink));

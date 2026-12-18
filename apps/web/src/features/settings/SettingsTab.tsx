@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { BookOpen, Film, Headphones, History, Pencil, SunMoon, Tv, Users } from "lucide-react";
+import { AudioLines, Film, History, Pencil, SkipForward, SunMoon, Tv, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
-import { Button, EmptyState, List, ListRow, Segmented, Switch } from "@prism/ui";
+import { Button, List, ListRow, Segmented, Switch, errorText, toast } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
 import { OfflineSection } from "../offline";
 import { ManageProfilesDialog, ProfileAvatar, profileKind } from "../profiles";
 import { LinkDeviceDialog } from "../tv";
 import { AppearanceDialog } from "../../components/AppearanceDialog";
+import { usePlaybackPreferences } from "../../components/SkipMarkerOverlay";
 import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
 import { useProfiles } from "../../lib/queries";
@@ -33,31 +34,105 @@ const ENGINES: { id: PlayerEngineKind; label: string }[] = [
   { id: "mpv", label: "mpv" },
 ];
 
+const NORMALIZATION: { id: string; label: string }[] = [
+  { id: "track", label: "Track" },
+  { id: "album", label: "Album" },
+  { id: "off", label: "Off" },
+];
+
+function SettingIcon({ icon: Icon }: { icon: typeof Film }) {
+  return (
+    <span className="grid size-10 place-items-center rounded-full bg-tint-950 text-tint-300">
+      <Icon className="size-5" />
+    </span>
+  );
+}
+
+/** Saves a playback preference for the account (every device), saying so if it couldn't. */
+function useSavePref() {
+  const { prefs, update } = usePlaybackPreferences();
+  const save = (patch: Parameters<typeof update>[0]) =>
+    update(patch).catch((err: unknown) => toast(`Couldn't save: ${errorText(err)}`, "error"));
+  return { prefs, save };
+}
+
+/** Skipping intros and credits (for the account), and the player engine on the desktop app. */
 function WatchSettings() {
   const engine = usePlayerEnginePref();
+  const { prefs, save } = useSavePref();
   return (
     <div className="space-y-8" data-testid="settings-watch">
       <List title="Playback">
         <ListRow
-          leading={
-            <span className="grid size-10 place-items-center rounded-full bg-tint-950 text-tint-300">
-              <Film className="size-5" />
-            </span>
-          }
-          title="Player engine"
-          detail="mpv plays HEVC, AV1 and MKV directly"
+          leading={<SettingIcon icon={SkipForward} />}
+          title="Skip intros"
+          detail="Jump past a show's opening by itself"
           trailing={
-            <Segmented
-              options={ENGINES.map((e) => ({
-                value: e.id,
-                label: e.label,
-                testid: `settings-engine-${e.id}`,
-              }))}
-              value={engine}
-              onChange={setPlayerEnginePref}
+            <Switch
+              checked={prefs?.auto_skip_intro ?? false}
+              disabled={!prefs}
+              onChange={(e) => void save({ auto_skip_intro: e.currentTarget.checked })}
+              aria-label="Skip intros"
+              data-testid="settings-auto-skip-intro"
             />
           }
-          data-testid="settings-playback-engine"
+        />
+        <ListRow
+          leading={<SettingIcon icon={SkipForward} />}
+          title="Skip credits"
+          detail="Go on to what's next when credits roll"
+          trailing={
+            <Switch
+              checked={prefs?.auto_skip_credits ?? false}
+              disabled={!prefs}
+              onChange={(e) => void save({ auto_skip_credits: e.currentTarget.checked })}
+              aria-label="Skip credits"
+              data-testid="settings-auto-skip-credits"
+            />
+          }
+        />
+        {isDesktopRuntime() && (
+          <ListRow
+            leading={<SettingIcon icon={Film} />}
+            title="Player engine"
+            detail="mpv plays HEVC, AV1 and MKV directly"
+            trailing={
+              <Segmented
+                options={ENGINES.map((e) => ({
+                  value: e.id,
+                  label: e.label,
+                  testid: `settings-engine-${e.id}`,
+                }))}
+                value={engine}
+                onChange={setPlayerEnginePref}
+              />
+            }
+            data-testid="settings-playback-engine"
+          />
+        )}
+      </List>
+    </div>
+  );
+}
+
+/** Evening out loudness between songs (for the account). */
+function ListenSettings() {
+  const { prefs, save } = useSavePref();
+  return (
+    <div className="space-y-8" data-testid="settings-listen">
+      <List title="Playback">
+        <ListRow
+          leading={<SettingIcon icon={AudioLines} />}
+          title="Even out volume"
+          detail="Per track, or keep an album's own dynamics"
+          trailing={
+            <Segmented
+              options={NORMALIZATION.map((n) => ({ value: n.id, label: n.label, testid: `settings-normalization-${n.id}` }))}
+              value={prefs?.normalization ?? "track"}
+              onChange={(normalization) => void save({ normalization })}
+            />
+          }
+          data-testid="settings-normalization"
         />
       </List>
     </div>
@@ -186,14 +261,7 @@ function GeneralSettings({ user }: { user: UserDto }) {
   );
 }
 
-/** Watch, Listen and Read each get their own page here; their options land as they're built. */
-const MODE_PAGES: Record<string, { label: string; icon: typeof Film }> = {
-  watch: { label: "Watch", icon: Film },
-  listen: { label: "Listen", icon: Headphones },
-  read: { label: "Read", icon: BookOpen },
-};
-
-/** Settings: General (the root), per-mode pages, and Import (main profile only). */
+/** Settings: General (the root), Offline, Watch, Listen, and Import (main profile only). */
 export function SettingsTab({
   section,
   user,
@@ -215,14 +283,7 @@ export function SettingsTab({
       </div>
     );
   }
-  if (section === "watch" && isDesktopRuntime()) {
-    return <WatchSettings />;
-  }
-  const page = MODE_PAGES[section];
-  if (page) {
-    return (
-      <EmptyState icon={page.icon} title={`No ${page.label} settings yet`} testid={`settings-${section}`} />
-    );
-  }
+  if (section === "watch") return <WatchSettings />;
+  if (section === "listen") return <ListenSettings />;
   return <GeneralSettings user={user} />;
 }
