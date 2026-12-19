@@ -28,7 +28,6 @@ One migration per cycle that needs one. Migrations 0001–0012 are never edited.
 | `0015_listen_metadata.sql` | Audiobook, podcast and lyrics metadata | `provider_lookups` (cached directory answers, such as a podcast's show); `music_track_details.lyrics_source` (`file` or `lrclib`) and `lyrics_checked_at`. Narrator, series and ASIN already had columns |
 | `0016_launch_state.sql` | Resume on launch | `launch_states` (`profile_key`, `device_id`, `platform`, the client's `state` JSON, `client_updated_at`): each profile's last app state per device |
 
-Cycles fill in the real migration names as they land.
 
 ---
 
@@ -547,11 +546,57 @@ Cycles fill in the real migration names as they land.
 - `cargo clippy -p prism-core -p prism-cli -p prism-worker-lib --tests -- -D warnings` is clean. `cargo test` on those crates: 120 passed; `s3_ingest_test`, `identify_and_import_test` and `sidecar_subtitles_test` pass against Docker MinIO.
 - `pnpm typecheck`, `pnpm test` (`apps/web` 77, `packages/ui` 51, `packages/player` 82) and the web build pass. `run_web_e2e.py` and the Phase 2–5 web E2E suites pass on their first run.
 ### Cycle 10: Acceptance, docs and screenshots
-**Build:**
-- `tests/e2e/run_phase6_acceptance.sh`, chaining `run_phase5_acceptance.sh`, then Phase 6's worker suites, the benchmark, `tests/e2e/run_phase6_web_e2e.py` and the disk and cleanup audit.
-- Docs: this file, `PLAN.md`, `IDENTIFICATION.md`, `UI.md`, `SERVER_ADMIN.md`.
+**Delivered:**
+- `tests/e2e/run_phase6_acceptance.sh` runs the Phase 5 acceptance (which runs Phases 1–4, with the Android, iOS Simulator and Apple TV builds and tests), then every Phase 6 check:
+  - Clippy `-D warnings --tests` on the crates Phase 6 changed.
+  - `launch_and_renew_test` and `s3_ingest_test` against Docker MinIO (link renewal, S3 video probing).
+  - The Phase 6 worker suites (`events_test`, `profile_state_test`, `episode_names_test`, `extras_missing_test`, `listen_metadata_test`, `review_tools_test`, plus the updated `activity_test` and `offline_test`), `profile_state_migration_test`, `listen_providers_test`, and the `prism-media`, `prism-core` and `prism-worker-lib` unit tests.
+  - The identification benchmark, TMDB key and keyless. It fails when any kind has more wrong answers than `baseline.json`, and prints its report.
+  - `pnpm typecheck`, `pnpm test` and the web build, then all eleven sections of `run_phase6_web_e2e.py` against the rebuilt worker.
+  - The disk budget and the cleanup audit: no `prism-test-*` Docker resources, no stray worker, relay or test Postgres processes, the test data removed and the working tree unchanged.
+  - `PRISM_SKIP_PHASE5=1` skips the earlier phases while iterating, and `PRISM_P6_SHOTS=<dir>` keeps the E2E's screenshots.
+- Docs:
+  - `IDENTIFICATION.md`: the video, audiobook and podcast name rules (Cycles 3 and 5); searching, episodes and ties between same-named titles; S3 video probing; extras and missing episodes; the benchmark and its rule.
+  - `SERVER_ADMIN.md`: S3 video probing (§1 still said video on S3 wasn't probed), per-profile state and newest-wins progress, which events each socket gets, and the Phase 6 migrations and tests.
+  - `UI.md`: the Settings pages as they are now, resume on launch in place of the audio-only resume, the shared `Scrubber`, live cache updates and the offline progress queue.
+  - `PLAN.md`: per-profile progress and `launch_states` in the data model, the Phase 6 routes, the filtered event socket and Phase 6's status.
 
-**Verify:** the full un-skipped `bash tests/e2e/run_phase6_acceptance.sh` passes end to end; the benchmark's final table compared with Cycle 0's.
+**Final benchmark**, Cycle 0 → Cycle 10 (TMDB key / keyless where they differ):
+
+| Kind | Files | Correct | Incomplete | Pending | Wrong |
+|---|---:|---:|---:|---:|---:|
+| audiobook | 23 | 5 → 23 | 8 → 0 | 0 | 10 → 0 |
+| comic | 7 | 4 | 0 | 0 | 3 |
+| ebook | 25 | 11 | 1 | 2 | 11 |
+| episode | 78 | 34 → 78 | 5 → 0 | 39 → 0 | 0 |
+| extra | 14 | 0 → 14 | 0 | 14 → 0 | 0 |
+| ignore | 24 | 9 → 21 | 0 | 15 → 3 | 0 |
+| movie | 84 | 65 / 63 → 84 / 78 | 0 / 4 | 19 / 5 → 0 | 0 / 12 → 0 / 2 |
+| pending | 36 | 27 / 24 → 27 | 0 | 0 | 9 / 12 → 9 |
+| podcast | 16 | 8 → 16 | 0 | 0 | 8 → 0 |
+| subtitle | 3 | 3 | 0 | 0 | 0 |
+| track | 54 | 41 → 44 | 3 → 0 | 2 | 8 |
+| **All** | **364** | **207 / 202 → 325 / 319** | **17 / 21 → 1 / 5** | **91 / 77 → 7** | **49 / 64 → 31 / 33** |
+
+Every kind has fewer or the same wrong answers as at Cycle 0: 49 → 31 with a TMDB key and 64 → 33 keyless. Correct went from 207 / 202 to 325 / 319, and Pending from 91 / 77 to 7. What's still wrong is music, ebooks and comics, which Phase 6 didn't take on (Cycle 0's findings):
+- 9 junk files filed as media instead of waiting in Pending: six recordings such as `Track 07.mp3` and `Voice 001.m4a`, plus `book.epub`, `ebook (1).epub` and a scanned PDF.
+- 8 tracks: a disc folder read as the album (3), placeholder tags winning over a good path, a `1-01` prefix kept, "- Remaster" and "(Official Video)" kept, and a single filed instead of its album.
+- 11 ebooks titled from their file names with the author or noise left in, and 3 comics not titled as issues ("Batman 050 (2018) (Digital) (Zone-Empire)" for "Batman #50").
+- Keyless only: the 2 nickname folders from Cycle 3. Its 4 films with no year anywhere are incomplete.
+
+**Verification:**
+- `bash tests/e2e/run_phase6_acceptance.sh`, un-skipped, on 2026-12-18:
+  - Phases 1, 2 and 3 passed in full, each with a clean cleanup audit. Phase 4 passed through the tvOS Simulator build (TVOS.3).
+  - It stopped at TVOS.4, the Apple TV on-screen smoke test. `xcodebuild` reported "CoreSimulator is out of date. Current version (1171.7.0) is older than build version (1174.21.0)", and then that no "Apple TV 4K (3rd generation) (at 1080p)" simulator matched.
+  - The cause is the Mac, not Phase 6. Xcode was updated to 27.2 on Dec 13, but its system components weren't installed: `/Library/Developer/PrivateFrameworks/CoreSimulator.framework` is still the October 1171.7, so no simulator can boot. Installing them (`sudo xcodebuild -runFirstLaunch`, or accepting Xcode's prompt) installs system software and needs the owner's password, so it waits for the owner. The same smoke test passed in Phase 5's acceptance.
+- Everything after that step ran next:
+  - Phase 4's web E2E (P4.10) passed.
+  - `PRISM_SKIP_PHASE4=1 bash tests/e2e/run_phase6_acceptance.sh` passed. That covers Phase 5's checks (workspace clippy and `cargo test`, its MinIO suites, Vitest, the build, the plist checks and all seven Phase 5 E2E sections) and every Phase 6 check, each with a clean audit: no `prism-test-*` Docker resources, no stray processes, the test data removed and the tree unchanged.
+  - Phase 6's cargo steps: 151 tests passed and none failed, with `launch_and_renew_test` and `s3_ingest_test` running against MinIO. Clippy was clean.
+  - Vitest: `apps/web` 77, `packages/ui` 51, `packages/player` 82, `packages/api-client` 11 and `packages/mobile-native` 12.
+  - The benchmark matched Cycle 9's counts exactly in both modes (the table above), and no kind went past `baseline.json`.
+  - All 11 sections of `run_phase6_web_e2e.py` passed, and the disk check read 20 KiB.
+- Screenshots: the run saved 118 (`PRISM_P6_SHOTS`), every Phase 6 screen at desktop and phone and the setup steps and detail heroes at tablet and wide, in light and dark. Checked against each cycle's notes: missing episodes and extras, the metadata editor, video scrubbing with its trickplay frame, phone Now Playing full screen while dragging, the EPUB contents scrim, and setup's done step at desktop and phone. While dragging on a phone, the scrub bubble sits over the source badge just above the bar, as a tooltip does.
 
 ---
 

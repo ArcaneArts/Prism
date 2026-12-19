@@ -16,8 +16,38 @@ the file name. Placeholder values count as missing: a link in a tag (web rips pu
 
 When tags leave gaps, the name fills them.
 
-- **Video:** `prism_media::parser` reads titles, years, `SxxEyy` and release noise; an `.nfo` next
-  to the file wins over the name.
+- **Video:** `prism_media::parser` reads the title, year, season and episode, and strips release
+  noise. An `.nfo` next to the file wins over the name: its TMDB id is used as it is, and without
+  one its title names the search.
+  - **Episodes.** `S01E01` and `1x01`; multi-episode files (`S01E01-E02`, `S02E12E13`, and
+    `S01E01-E03` for three), which get one item per episode on the same file; anime release names
+    (`[Group] Show - 12 [1080p][ABCD1234]`: the group, checksum and release details go, and a
+    number with no season is an absolute episode); daily shows (`Show.2024.03.14`, an air date);
+    bare numbers inside a season folder (`05 - Title`, `Episode 6`, `101`, `[4.13]`, `S4.E15`);
+    and specials (`S00E01`, or a numbered file in `Specials/`).
+  - **The show's name** comes from the nearest folder that isn't a season, specials or extras
+    folder, or a grouping such as `TV`, `Downloads` or `Anime`. Inside `Show/Season N/` the folder
+    leads and the file's name is the fallback, so `GoT.S08E04` is Game of Thrones. Elsewhere the
+    file's name leads.
+  - **Films.** The year is the last one after a title (`Blade.Runner.2049.2017`, `1917.2019`).
+    Stacked parts (`- cd1`, `- pt2`) are parts of one film. A `Title (Year)` folder names the film,
+    and a file name that says nothing (`movie`, `VIDEO_TS`, `title_t00`) uses the folder alone.
+    `{tmdb-…}`, `[imdbid-tt…]` and `[tvdbid-…]` tags give the id.
+  - **Extras** are read from extras folders (`Featurettes/`, `Behind The Scenes/`, …), suffixes
+    (`-trailer`, `-featurette`, `-commentary`) and anime tags (`NCOP`, `NCED`); see "Extras and
+    missing episodes" below. Samples, files in personal folders (`Home Videos`, `DCIM`,
+    `Screen Recordings`) and recordings (`Zoom Meeting 2021-03-04`) wait in Pending.
+  - **Titles compare** with accents folded, apostrophes dropped, `&` read as `and`, and sequel
+    numerals alike (`II` = `2`), so "Pans Labyrinth", "Amelie" and "Rocky 2" match.
+- **Audiobooks:** `prism_media::parse_audiobook_path` reads `Author/Title/` and
+  `Author/Series/Title/` folders (skipping generic ones such as `Audiobooks` and `CD 1`), and in a
+  name `Author - Title`, `Title by Author`, `Series N - Title`, `Book N - Title`, `YYYY - Title`,
+  `[B0…]` (an ASIN) and `(Narrated by X)` or `{X}`. When both sides of `X - Y` look like a person's
+  name, the order is a guess and the online lookup tries it both ways. Tags still win.
+- **Podcasts:** the show is the album tag, else the nearest folder that isn't generic or a season
+  (`prism_media::parse_podcast_path`). Episode titles lose the show's name or initials, dates (kept
+  as the published date) and `S01 Episode 01`, `#400` and `Ep` prefixes, which become the episode
+  and season numbers.
 - **Music:** `prism_media::audio_name` reads `Artist - Title`, featured artists (moved into the
   title as `(feat. ...)`), track numbers and `Artist/Album/NN Title` folders. It strips download
   damage (`.mp3.mp3`, `_1504125383286` timestamps, ` (1)` copy markers) and upload noise
@@ -97,6 +127,44 @@ the file (`prism_media::metadata_match::tally_opinions`):
 Each suggestion's evidence names the sources that agree ("The AcoustID fingerprint + Deezer + the
 file name agree") or says the fingerprint stands alone and what the file says instead.
 
+### Video: searching, episodes and ties
+
+- Films and shows are searched on TMDB when a key is set, and shows on TVmaze without one. Each of
+  the name's title queries (the file's or folder's name, then the other one, then their other
+  numeral spellings; at most four) is searched until one gives a confident match. When none does,
+  the top results' other names (TMDB alternative titles, TVmaze AKAs) are compared too, so
+  `Sousou no Frieren` finds "Frieren: Beyond Journey's End". A film needs a year for that.
+- IMDb and TVDB ids go through TMDB's `/find`, or TVmaze's lookup without a key.
+- Absolute episode numbers are counted through the show's regular seasons (TMDB's seasons, or
+  TVmaze's episode list without a key). Air dates are looked up in TMDB's season lists, or TVmaze's
+  episodes by date, and two episodes on one date leave the file in Pending. A `{tmdb-…}` show
+  folder on a worker with no key files numbered episodes, but an absolute number or a date there
+  waits in Pending.
+- Ties between same-named titles:
+  - A country tag in a show's name (`The Office (UK)`, `[US]`, a trailing `US`) keeps only shows
+    from that country.
+  - When only one of the shows has the file's season and episode, that one is chosen.
+  - A feature-length film with no year is matched by running time when exactly one same-titled
+    film is within 6% or 4 minutes of it.
+  - Otherwise the file waits in Pending.
+- Video on S3 is probed at identification, so its running time is known: from a temporary sparse
+  copy holding the first and last 16 MiB (files up to 32 MiB are copied whole), decrypted when the
+  source is encrypted and deleted right after ffprobe.
+
+### Extras and missing episodes
+
+- An extra is attached to its film or show (`item_kind = 'extra'` with `parent_id`) and listed in
+  the title's Extras row. Its label comes from its anime tag (`NCOP1` is "Creditless opening 1"),
+  then its suffix (`-trailer`), then its extras folder, then a phrase in its name, else "Extra".
+- The parent is the one matched film or show with a file in the extra's title folder (the path
+  without its trailing extras and season folders). A folder holding two titles, or none yet,
+  leaves the extra in Pending, and it is attached when a title there is matched, by a scan or by
+  hand. Samples are never attached.
+- Extras take their parent's rating, so Kids limits apply, and stay out of search and child lists.
+- Missing episodes: each provider season's episode list is cached for a week
+  (`provider_season_episodes`). `GET /api/v1/items/{id}/missing-episodes` (a show or a season)
+  lists the aired episodes, in seasons the library holds, that it doesn't have.
+
 ### Video without a TMDB key
 
 TMDB is used whenever a key is set. Without one, episodes are looked up on **TVmaze** (no key)
@@ -175,6 +243,24 @@ A synced folder (iCloud Drive and similar) can hold placeholders whose contents 
 - Online lookups and Rescan all read only the database and the file name, so they never download.
 - Video scrub thumbnails (trickplay) are made after a file is identified, so a long video gets its
   name right away.
+
+## Benchmark
+
+Every identification change is scored before it lands. `tests/fixtures/identification/` holds 364
+real-world paths across every kind with the answer each should get, and
+`crates/prism-worker-lib/tests/identification_bench_test.rs` (ignored by default) writes them as
+real files, serves every catalog from one local mock, scans them with a real worker and grades each
+file correct, incomplete, pending, wrong or missing, once with a TMDB key and once without. It
+fails when any kind has more wrong answers than `baseline.json`, so a change that files more
+things wrongly doesn't land.
+
+```
+cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture
+```
+
+`PRISM_BENCH_REPORT=<file>` also writes the tables as Markdown. The fixtures'
+[README](../tests/fixtures/identification/README.md) explains the rest, and
+[`PHASE_6.md`](./PHASE_6.md) records each cycle's numbers.
 
 ## Provider etiquette
 

@@ -6,8 +6,11 @@ for these screens are in [`UI.md`](./UI.md); this file covers how each one works
 
 Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
 `0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
-fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links), and
-`0012_user_item_prefs.sql` (per-user, per-item playback speed and skip silence).
+fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links),
+`0012_user_item_prefs.sql` (per-item playback speed and skip silence), `0013_profile_state.sql`
+(progress, ratings and those preferences per profile, and the device time of each progress write)
+and `0016_launch_state.sql` (where each profile was on each device). `0014` and `0015` hold
+identification caches, covered in [`IDENTIFICATION.md`](./IDENTIFICATION.md).
 
 ---
 
@@ -28,8 +31,10 @@ fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast link
   each library page shows a compact copy for its own jobs.
 - **Files on S3:** the worker reads tags and book metadata from a temp copy under
   `data_dir/tmp/analysis/`, decrypted when the source is encrypted, and deletes it as soon as
-  identification ends. Music on S3 is filed by its tags like local music. Video on S3 isn't
-  probed at identification; it's filed by its file name and NFO.
+  identification ends. Music on S3 is filed by its tags like local music. Video on S3 is probed
+  at identification from a sparse copy holding only the first and last 16 MiB (files up to 32 MiB
+  are copied whole), so its running time is known without downloading the film. No scrub
+  thumbnails are made from that copy.
 
 ## 2. Collections
 
@@ -119,6 +124,32 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   `DELETE /api/v1/me/sessions/{id}`, `GET /api/v1/me/activity`.
 - A sub-profile sees only its own history and stats; devices and password are the main
   profile's.
+- Progress, ratings and each title's speed and skip silence belong to the profile, so every
+  profile has its own Continue Watching, resume points and ratings. The main profile kept what the
+  account had before profiles had their own. Admin and account settings stay on the user.
+- **Newest wins.** Each progress write carries the time it was made on the device. The worker
+  keeps it only if it isn't older than what it holds, and otherwise answers `stale: true` with the
+  newer position, so a phone or car that syncs late can't rewind a newer spot. A device clock
+  ahead of the worker's counts as the worker's time. Writes made offline wait on the device (in
+  local storage on the web and in the apps, in a file for CarPlay and Android Auto) and are sent
+  oldest first, only for the profile that made them.
+
+### Live updates
+
+`GET /api/v1/ws` sends each signed-in session only the events it may see (`events.rs` works out
+each event's audience once; `routes/ws.rs` checks it per socket):
+
+- Progress and bookmarks go to the profile that made them.
+- Scan and file events go to people who can open one of the storage's libraries. Item events
+  (identified, processing, markers) go to people who can open the item's library, and a Kids or
+  parental profile gets them only for titles its limits allow, and never file names.
+- Playlist changes go to the owner and collaborators, or everyone for a public playlist.
+- Jobs, uploads, transcodes and relay status go to admins on their main profile; an upload also
+  reaches its uploader.
+
+Each socket rechecks who it belongs to every 5 s, so a profile switch, a new library or a changed
+permission applies without reconnecting. Signing out closes it with code `4401`. Clients reconnect
+by themselves (1 s, doubling to 30 s) with a fresh token.
 
 ### Presence
 
@@ -433,3 +464,12 @@ local storage). Another browser sees it again only while the server still has no
   back; another user, another profile, a title the Kids profile may no longer play, and a signed-out
   session refused). `run_phase6_web_e2e.py` sections `resume_on_launch` and `link_renewal` do it in
   the browser.
+- `crates/prism-worker-lib/tests/events_test.rs`: which sockets get which events (libraries,
+  Kids limits, profiles, admins, playlists), a profile switch within 5 s and `4401` on sign-out.
+  `profile_state_test.rs`: progress, ratings and preferences per profile, stale writes refused,
+  a clock ahead clamped. `crates/prism-db/tests/profile_state_migration_test.rs`: rows from before
+  0013 land on the main profile. `run_phase6_web_e2e.py` sections `live_sync`, `offline_replay`
+  and `first_run_setup` do it in the browser.
+- `tests/e2e/run_phase6_acceptance.sh` runs the Phase 5 acceptance (which runs Phases 1–4), then
+  every Phase 6 check (clippy, the Phase 6 worker suites with Docker MinIO, the identification
+  benchmark, Vitest, the web build and `run_phase6_web_e2e.py`), then the disk and cleanup audit.

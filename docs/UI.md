@@ -16,9 +16,11 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
   other profiles; hidden when there are none), Settings, Manage profiles (main profile only) and
   Sign out.
-- Settings: General (account and profiles), Offline (per-device auto-sync rules, space budget and
-  planned files), one page each for Watch, Listen and Read (empty until they have options), and
-  Import (Pending above Upload; main profile only, so a kids or parental profile never sees it).
+- Settings: General (account, profiles, and Startup's "Open where I left off"), Offline
+  (per-device auto-sync rules, space budget and planned files), Watch (skip intros and credits;
+  the player engine in the desktop app), Listen (volume leveling), and Import (Pending above
+  Upload; main profile only, so a kids or parental profile never sees it). A mode with no options
+  has no page.
   Content comes in through sources and libraries; there's no separate Import mode.
 - Admin: Server (settings), Libraries and Users. Libraries is a grid of wide cards, one per
   library: its picture over a blur of itself in the library's color, its size, item count and
@@ -98,6 +100,7 @@ applied as `data-theme` on `<html>`: by an inline script in `index.html` before 
 | `List`, `ListRow`, `ListAvatarButton`, `SectionHeader`, `Toolbar` | Any row-based view: pending files, tracks, playlists, settings and admin lists. Flat tiles, see [Lists](#lists). |
 | `PosterCard`, `Rail`, `MediaGrid`, `ArtPlaceholder` | Artwork-first media. `PosterCard` keeps its title on the art over a blur tinted from the artwork, details on hover, and lifts with an artwork-colored outline and play button; `shape="circle"` for artists, an array of `art` for a 2×2 playlist mosaic. See [CARD_TEXT.md](CARD_TEXT.md). `ArtPlaceholder` gives missing art a stable per-title gradient. |
 | `EmptyState`, `Skeleton`, `ProgressBar` | Empty, loading and progress states. |
+| `Scrubber` | Every player's seek bar: the audio bar's top edge (`line`), Now Playing (`sheet`), and the HTML5 video and mpv players (`overlay`). Drag with a mouse, finger or pen, with a time bubble (a trickplay frame on video) that seeks once on release; a tap jumps; a mouse hover previews. Arrows move 5 s (30 s with Shift), Page Up/Down a tenth, Home/End the ends. Chapter and marker ticks. Its hit area is taller than the line, more so on phones, with `touch-action: none`. Its math is in `lib/scrub.ts`. |
 | `BarBlur`, `ProgressiveBlur` | Edge blur: a blur whose radius thins out at an edge. `BarBlur` is a blurred bar's material. See [EDGE_BLUR.md](EDGE_BLUR.md). |
 | `Toaster`, `toast`, `errorText` | Transient feedback. Put `errorText(err)` in a dialog's `error` when the user can fix it, and in a toast otherwise. |
 | `PageActionsSlot`, `PageActions` | Header actions, portaled into the app header. |
@@ -205,8 +208,12 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
   and episodes resume from their saved position, and remember their own playback speed and
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
-- The audio queue and position are saved in `localStorage` while audio is current. Opening the app
-  again brings the bar back paused at that spot; closing the bar or playing a video forgets it.
+- The app opens where it was left, per profile and device (`lib/launchState.ts`, see
+  [SERVER_ADMIN.md §13](./SERVER_ADMIN.md#13-playback-links-and-resume-on-launch)): the mode,
+  section and open pages, the audio bar's queue, spot, speed, shuffle and repeat, and the video or
+  book in front. Audio or video that was playing comes back paused 5 s earlier; paused, it comes
+  back where it was. Nothing starts by itself. Settings > General > Startup turns it off per
+  device.
 - Now Playing: on phones (below 640 px) it takes the whole screen, over the page, the audio bar and
   the tab bar, with a chevron at the top to close it (`now-playing-collapse`). Wider screens open
   it above the bar.
@@ -293,7 +300,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
 - When an item has trickplay sprites (`trickplay_vtt_artifact_id`), both the HTML5 player
   (`TrickplayScrubBar`) and `MpvStage` display cropped `160×90` sprite frames and timestamps above
-  the timeline while hovering or scrubbing.
+  the timeline while hovering or dragging. Both timelines are the shared `Scrubber`.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`
   floats a 10-second countdown card for the next episode in the season (or episode 1 of the next
   season) with `Play now` and `Cancel`.
@@ -461,6 +468,11 @@ Keeping a switch smooth with a big library:
 - **The data is already there.** Once the app is idle it prefetches the Watch, Listen and Read
   home pages into the query cache (`prefetchMediaHomes`), so a first switch renders shelves at
   once instead of loading them in.
+- **Live updates patch the cache.** `lib/serverEvents.ts` writes a progress event into every
+  cached query that holds the item and refetches only that tab's home, and only when the item
+  joins or leaves a progress shelf. Scan and identification bursts refetch at most once a second.
+  Players and readers write progress through `lib/progressSync.ts`, which queues it while offline
+  and replays it on start, on reconnect and when the browser comes back online.
 - **The accent snaps on a mode switch.** `--accent` is an inherited registered property: animating
   it on `:root` restyles every element each frame, which stalled switches for half a second. It
   crossfades only on detail pages (`html.prism-detail`), where the artwork's color arrives late.
