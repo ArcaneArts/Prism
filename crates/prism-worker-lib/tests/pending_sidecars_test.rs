@@ -15,6 +15,53 @@ fn pending_names(list: &Value) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn pending_is_playable_by_filename_with_probing_paused() {
+    let media = tempfile::tempdir().unwrap();
+    let harness = Harness::start(media.path(), None).await;
+    harness
+        .worker
+        .state
+        .jobs_paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let path = media.path().join("Unsorted.mp3");
+    common::write_mp3(&path, &[]);
+    let original = std::fs::read(&path).unwrap();
+    harness.scan().await;
+    let pending: Vec<prism_protocol::PendingObjectDto> = harness.get("/api/v1/pending").await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].filename, "Unsorted.mp3");
+    assert_eq!(
+        pending[0].processing_state,
+        prism_core::ProcessingState::Discovered
+    );
+    let session = harness
+        .post(
+            "/api/v1/playback/session",
+            serde_json::json!({
+                "item_id": pending[0].item_id.expect("immediate item ID"),
+                "capabilities": {
+                    "video_codecs": [], "audio_codecs": ["mp3"], "containers": ["mp3"],
+                    "supports_s3_direct_decrypt": false
+                }
+            }),
+        )
+        .await;
+    let url = session["stream_url"].as_str().unwrap();
+    let response = harness
+        .http
+        .get(format!("{}{url}", harness.base))
+        .bearer_auth(&harness.token)
+        .header("Range", "bytes=0-255")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), &original[..256]);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    harness.worker.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn metadata_json_is_a_sidecar_not_pending() {
     let media = tempfile::tempdir().unwrap();

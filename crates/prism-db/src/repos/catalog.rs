@@ -426,6 +426,28 @@ pub async fn get_file_encryption_key(
     .map_err(|e| PrismError::Database(format!("get_file_encryption_key failed: {e}")))
 }
 
+async fn existing_item_for_object<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
+    library_id: Uuid,
+    object_id: Uuid,
+) -> Result<Option<(Uuid, Uuid)>> {
+    sqlx::query_as(
+        r#"
+        SELECT mf.item_id, mf.id
+        FROM media_files mf
+        JOIN media_items mi ON mi.id = mf.item_id
+        WHERE mf.source_object_id = $1 AND mi.library_id = $2
+        ORDER BY mf.created_at, mf.id
+        LIMIT 1
+        "#,
+    )
+    .bind(object_id)
+    .bind(library_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(|error| PrismError::Database(format!("lookup existing media_file failed: {error}")))
+}
+
 /// Ensures a newly discovered `source_object` has an immediately playable `media_item` +
 /// `media_file` entry inside `library_id` (showing by filename in Pending Processing!).
 pub async fn ensure_pending_item_for_object(
@@ -433,22 +455,23 @@ pub async fn ensure_pending_item_for_object(
     library_id: Uuid,
     object: &SourceObjectRow,
 ) -> Result<(Uuid, Uuid)> {
-    let existing: Option<(Uuid, Uuid)> = sqlx::query_as(
-        r#"
-        SELECT mf.item_id, mf.id
-        FROM media_files mf
-        JOIN media_items mi ON mi.id = mf.item_id
-        WHERE mf.source_object_id = $1 AND mi.library_id = $2
-        LIMIT 1
-        "#,
-    )
-    .bind(object.id)
-    .bind(library_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| PrismError::Database(format!("lookup existing media_file failed: {e}")))?;
+    if let Some(pair) = existing_item_for_object(pool, library_id, object.id).await? {
+        return Ok(pair);
+    }
 
-    if let Some(pair) = existing {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| PrismError::Database(format!("begin pending item failed: {error}")))?;
+    sqlx::query("SELECT id FROM source_objects WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(object.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| PrismError::Database(format!("lock discovered object failed: {error}")))?;
+    if let Some(pair) = existing_item_for_object(&mut *tx, library_id, object.id).await? {
+        tx.commit().await.map_err(|error| {
+            PrismError::Database(format!("release discovered object failed: {error}"))
+        })?;
         return Ok(pair);
     }
 
@@ -461,11 +484,6 @@ pub async fn ensure_pending_item_for_object(
     let item_id = prism_core::new_id();
     let file_id = prism_core::new_id();
     let sort_title = object.filename.to_ascii_lowercase();
-
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
 
     sqlx::query(
         r#"
@@ -862,6 +880,7 @@ pub async fn list_pending_objects_for_libraries(
         WHERE ls.library_id = ANY($1)
           AND so.is_missing = FALSE
           AND so.detected_kind IN ('video', 'audio', 'ebook', 'unknown')
+          AND (m.item_id IS NOT NULL OR so.detected_kind = 'unknown')
           -- Not processed, not filed, or filed without an identity (e.g. "Untitled PDF").
           AND (so.processing_state <> 'ready' OR m.client_tab = 'pending' OR m.item_id IS NULL
                OR m.identification_state = 'uncategorized')

@@ -14,14 +14,14 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: playback and Cast stage entire S3 inputs. Phase 6 tested direct link renewal. | Replace staging with bounded reads. Measure raw/encrypted MinIO bytes, far seeks and cancellation; check CORS fallback and zero worker/relay media bytes on direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: scan, Pending and Import All have earlier E2Es. | Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts, versions and permissions. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Scan and Import All have earlier E2Es. | Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts, versions and permissions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. The first Phase 7 rerun stopped earlier in Phase 1, step 4: `playback_and_transcode_test` saw a Pending movie with no item ID. | Repair the discovery race, rerun `bash tests/e2e/run_phase6_acceptance.sh` unskipped, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. The first Phase 7 rerun stopped earlier in Phase 1, step 4: `playback_and_transcode_test` saw a Pending movie with no item ID. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` unskipped after Cycle 3, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
 
@@ -48,6 +48,23 @@ without errors. The 11 worker tests from Cycle 1 passed again with disposable Mi
 embedded Postgres. `cargo clippy -p prism-transcode -p prism-worker-lib --all-targets -- -D warnings`
 passed. A stream-copy seek past EOF can still replay the preceding keyframe. Test it with
 seek and duration handling, separately from the empty full-encode case.
+
+## Cycle 3: immediate Pending playback
+
+The first regression test saw `fresh.mkv` before it had an item. A second reproduced
+different item and file IDs for concurrent attachments of the same movie to one library.
+Pending now lists playable kinds only with their own library's file link. Unknown files
+remain visible. The scanner sends discovery events after linking all attached libraries.
+Scan and upload reuse existing links and serialize creation on the source object, without
+forbidding intentional multi-episode links.
+
+`cargo test -p prism-db --test db_integration` passed on embedded and Docker Postgres 16.
+Three concurrent attempts per kind (video, audio, ebook) returned one pair of IDs per
+library, with distinct items in the second library. `pending_sidecars_test` received
+HTTP 206 and the exact first 256 bytes of a generated MP3 with background jobs paused.
+`playback_and_transcode_test` passed twice with MinIO. It checks the first Pending file,
+waits for actual H.264 and AAC probe results instead of a fixed sleep, and confirms remux.
+`cargo clippy -p prism-worker-lib -p prism-db --tests -- -D warnings` passed.
 
 ## Encoding baseline
 

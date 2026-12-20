@@ -479,6 +479,76 @@ async fn run_full_db_suite(db: &PrismDb) {
         },
     )
     .await;
+    pending_discovery(pool, src_movies.id, lib1.id, lib2.id).await;
+}
+
+async fn pending_discovery(pool: &sqlx::PgPool, source: Uuid, first: Uuid, other: Uuid) {
+    let libraries = [first, other];
+    for (name, kind) in [
+        ("fresh.mkv", DetectedKind::Video),
+        ("fresh.flac", DetectedKind::Audio),
+        ("fresh.pdf", DetectedKind::Ebook),
+        ("notes.xyz", DetectedKind::Unknown),
+    ] {
+        let (object, _) = catalog::upsert_discovered_object(
+            pool,
+            source,
+            name,
+            name,
+            name,
+            1024,
+            None,
+            Some("1"),
+            kind,
+        )
+        .await
+        .unwrap();
+        let pending = || async {
+            catalog::list_pending_objects_for_libraries(pool, &libraries)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|row| row.source_object_id == object.id)
+                .collect::<Vec<_>>()
+        };
+        let unlinked = pending().await;
+        if kind == DetectedKind::Unknown {
+            assert_eq!(unlinked.len(), 2);
+            assert!(unlinked.iter().all(|row| row.item_id.is_none()));
+            continue;
+        }
+        assert!(
+            unlinked.is_empty(),
+            "{name} was offered before it had a playable item"
+        );
+        let link = || catalog::ensure_pending_item_for_object(pool, first, &object);
+        let (scan, upload, retry) = tokio::join!(link(), link(), link());
+        let pair = scan.unwrap();
+        assert_eq!(upload.unwrap(), pair);
+        assert_eq!(retry.unwrap(), pair);
+        let visible = pending().await;
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].library_id, Some(first));
+        assert_eq!(visible[0].item_id, Some(pair.0));
+        assert_eq!(visible[0].processing_state, "discovered");
+        assert_eq!(visible[0].guess_title.as_deref(), Some(name));
+        let second = catalog::ensure_pending_item_for_object(pool, other, &object)
+            .await
+            .unwrap();
+        assert_ne!(pair.0, second.0);
+        let both = pending().await;
+        assert_eq!(both.len(), 2);
+        assert!(both
+            .iter()
+            .any(|row| row.library_id == Some(other) && row.item_id == Some(second.0)));
+        let files: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE source_object_id = $1")
+                .bind(object.id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(files, 2);
+    }
 }
 
 struct Phase3Fixtures {

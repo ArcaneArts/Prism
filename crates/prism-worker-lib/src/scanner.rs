@@ -92,6 +92,17 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
         )
         .await?;
 
+        let playable = matches!(
+            detected_kind,
+            DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
+        );
+        if playable {
+            for library in &attached_libs {
+                catalog_repo::ensure_pending_item_for_object(state.db.pool(), library.id, &so_row)
+                    .await?;
+            }
+        }
+
         if is_new_or_changed {
             newly_discovered += 1;
             state.emit(ServerEvent::SourceFileDiscovered {
@@ -108,17 +119,7 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
             subtitles.push(so_row.clone());
         }
 
-        // Immediately expose playable media items (video, audio, ebook) in every attached library!
-        if matches!(
-            detected_kind,
-            DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
-        ) {
-            for lib in &attached_libs {
-                let _ =
-                    catalog_repo::ensure_pending_item_for_object(state.db.pool(), lib.id, &so_row)
-                        .await?;
-            }
-
+        if playable {
             // New and changed files are probed; so is a file whose processing never finished
             // (it failed, or the worker stopped mid-way), unless it is already queued.
             if is_new_or_changed {

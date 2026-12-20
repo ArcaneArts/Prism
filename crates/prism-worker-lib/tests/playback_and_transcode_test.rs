@@ -6,8 +6,8 @@ use prism_protocol::{
     AuthResponse, BootstrapRequest, ClientCapabilitiesDto, CompleteUploadPartDto,
     CompleteUploadRequest, CreateLibraryRequest, CreatePlaybackSessionRequest, CreateSourceRequest,
     CreateStorageConnectionRequest, CreateUploadRequest, LibraryDto, LibrarySourceAttachmentDto,
-    PendingObjectDto, PlaybackSessionResponse, PresignUploadPartResponse, SourceDto,
-    StorageConnectionDto, UploadSessionResponse,
+    MediaItemDetailDto, PendingObjectDto, PlaybackSessionResponse, PresignUploadPartResponse,
+    SourceDto, StorageConnectionDto, UploadSessionResponse,
 };
 use prism_worker_lib::PrismWorkerHandle;
 
@@ -129,7 +129,6 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         .await
         .unwrap();
 
-    // Wait for background scan + probe to complete on the MKV & MP4 fixtures
     let mut pending: Vec<PendingObjectDto>;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -156,8 +155,34 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         .item_id
         .unwrap();
 
-    // Wait a moment for ffprobe job to finish populating container/codecs
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    loop {
+        let detail: MediaItemDetailDto = http
+            .get(format!("{base}/api/v1/items/{mkv_item_id}"))
+            .bearer_auth(&admin.access_token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let video = detail
+            .files
+            .iter()
+            .find(|file| file.filename.ends_with(".mkv"))
+            .expect("the first Pending response must point to a real file");
+        if video.video_codec.as_deref() == Some("h264")
+            && video.audio_codec.as_deref() == Some("aac")
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "missing probe data: {video:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 
     // 1. Request playback on MKV with web capabilities (mp4/webm only) -> MUST trigger WorkerHls Remux!
     let hls_session: PlaybackSessionResponse = http
@@ -186,6 +211,11 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         .await
         .unwrap();
     assert_eq!(hls_session.delivery, DeliveryMode::WorkerHls);
+    assert!(
+        hls_session.decision_reason.contains("remux"),
+        "{}",
+        hls_session.decision_reason
+    );
     assert!(hls_session.stream_url.ends_with("/index.m3u8"));
 
     let m3u8 = http
