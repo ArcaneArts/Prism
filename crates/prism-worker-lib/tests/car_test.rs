@@ -455,4 +455,5 @@ async fn car_tree_branches_order_downloads_and_profiles() {
         .await
         .unwrap();
     assert_eq!(anon.status().as_u16(), 401);
+    h.worker.shutdown().await;
 }

@@ -169,4 +169,5 @@ async fn state_is_per_profile_and_the_newest_write_wins() {
     .await
     .unwrap();
     assert_eq!(left, 0);
+    h.worker.shutdown().await;
 }

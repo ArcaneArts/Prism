@@ -458,4 +458,5 @@ async fn cast_links_carry_token_scoped_webvtt_subtitles() {
         reqwest::get(&track.url).await.unwrap().status(),
         StatusCode::UNAUTHORIZED
     );
+    h.worker.shutdown().await;
 }

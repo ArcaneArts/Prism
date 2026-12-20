@@ -614,4 +614,5 @@ async fn editor_fix_match_and_pending_bulk_actions() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["metadata_locked"], false);
     assert_eq!(body["summary"]["title"], "The Glass Orbit (Edited)");
+    h.worker.shutdown().await;
 }

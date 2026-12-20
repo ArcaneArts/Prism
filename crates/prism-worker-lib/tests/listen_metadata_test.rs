@@ -544,4 +544,5 @@ async fn audiobooks_podcasts_and_lyrics_come_from_keyless_catalogs() {
     assert_eq!(phm.chapters, 3, "Audnexus chapters survive a rescan");
     let hello = lyrics("Hello").await.unwrap();
     assert_eq!(hello.1.as_deref(), Some("lrclib"));
+    h.worker.shutdown().await;
 }

@@ -337,4 +337,5 @@ async fn multi_episode_anime_and_daily_show_files_are_filed_per_episode() {
         ids_after, ids_before,
         "re-identify keeps the episodes' items"
     );
+    h.worker.shutdown().await;
 }

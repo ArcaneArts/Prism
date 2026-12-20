@@ -14,7 +14,6 @@ const PG_DB_NAME: &str = "prism";
 /// Manages a private embedded real PostgreSQL subprocess inside `<data_dir>/pgdata`.
 pub struct EmbeddedPostgres {
     bin_dir: PathBuf,
-    pgdata_dir: PathBuf,
     port: u16,
     child: Option<Child>,
 }
@@ -54,23 +53,6 @@ impl EmbeddedPostgres {
             }
         }
 
-        // Clean stale postmaster.pid if the old process is no longer alive.
-        let pid_file = pgdata_dir.join("postmaster.pid");
-        if pid_file.exists() {
-            let _ = Command::new(bin_dir.join("pg_ctl"))
-                .arg("-D")
-                .arg(&pgdata_dir)
-                .arg("status")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| {
-                    if !s.success() {
-                        let _ = fs::remove_file(&pid_file);
-                    }
-                });
-        }
-
         let port = pick_free_port()?;
         let log_file = OpenOptions::new()
             .create(true)
@@ -108,7 +90,6 @@ impl EmbeddedPostgres {
 
         let mut instance = Self {
             bin_dir,
-            pgdata_dir,
             port,
             child: Some(child),
         };
@@ -169,28 +150,48 @@ impl EmbeddedPostgres {
     }
 
     pub fn stop_sync(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let pg_ctl = self.bin_dir.join("pg_ctl");
-            let stopped = Command::new(&pg_ctl)
-                .arg("-D")
-                .arg(&self.pgdata_dir)
-                .arg("-m")
-                .arg("fast")
-                .arg("-w")
-                .arg("-t")
-                .arg("10")
-                .arg("stop")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-
-            if !stopped {
-                warn!("pg_ctl fast stop unsuccessful; killing embedded postgres child");
-                let _ = child.kill();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        for (signal, seconds) in [("INT", 10), ("QUIT", 2)] {
+            if child_exited(&mut child) {
+                return;
             }
-            let _ = child.wait();
+            let result = Command::new(self.bin_dir.join("pg_ctl"))
+                .args(["kill", signal, &child.id().to_string()])
+                .output();
+            if !matches!(result, Ok(ref output) if output.status.success()) {
+                warn!(
+                    signal,
+                    pid = child.id(),
+                    "failed to signal embedded postgres"
+                );
+                continue;
+            }
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            while Instant::now() < deadline {
+                if child_exited(&mut child) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            warn!(
+                signal,
+                pid = child.id(),
+                "embedded postgres shutdown timed out"
+            );
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn child_exited(child: &mut Child) -> bool {
+    match child.try_wait() {
+        Ok(status) => status.is_some(),
+        Err(error) => {
+            warn!(%error, pid = child.id(), "lost embedded postgres child handle");
+            true
         }
     }
 }

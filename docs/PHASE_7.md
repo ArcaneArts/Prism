@@ -13,7 +13,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Encoder and session lifetime | Partial: `session.rs` owns cleanup and idle expiry. `ffmpeg.rs` monitors startup, progress and exit. See Cycle 2. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
-| Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
+| Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. | Protect originals against duplicate uploads. Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
@@ -147,6 +147,25 @@ requests. Inspected the queue at 390, 820, 1280 and 1920 px in both themes with 
 motion (`PRISM_P7_SHOTS` sets the output directory). `pnpm typecheck`, `pnpm test` and
 all five `upload_access_test` cases with MinIO passed, including the encrypted source
 response and subprofile denial. `pnpm generate:api` reproduced both generated files.
+
+## Cycle 8: stop only the worker's own PostgreSQL process
+
+Serial Phase 5 acceptance still exhausted shared memory IDs in `cast_test`. Removing a
+temporary cluster before shutdown made `pg_ctl stop -D` fail. Killing the child then left a
+56-byte segment allocated on macOS. The opposite failure was worse: a rejected second
+start stopped the first worker's healthy database (SQLSTATE `57P01`). PostgreSQL now
+manages its own lock file. Prism sends fast shutdown to its live child by PID, waits for
+exit and escalates only on failure or timeout. Seven tests now shut down the worker before
+removing the cluster.
+
+`RUST_TEST_THREADS=1 cargo test -p prism-db -p prism-cli` passed. `embedded_lifecycle_test`
+checked an existing connection and persisted data after a rejected start and restart, a
+moved cluster and the actual macOS shared memory ID after directory removal. Car, Cast,
+episode names, Listen metadata, profile state, review tools and strict all-target Clippy
+for `prism-db` and `prism-worker-lib` passed. The set of allocated IDs was unchanged.
+`cargo test -p prism-worker-lib --test perf_probe_test -- --ignored --nocapture` seeded
+21,200 items in 1.2 s. Debug home p50/p95 over 25 requests: Watch 62.8/79.9 ms, Listen
+102.4/128.0 ms, Read 28.6/33.6 ms. This is a baseline, not a speedup claim.
 
 ## Encoding baseline
 

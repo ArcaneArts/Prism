@@ -186,4 +186,5 @@ async fn perf_probe_hot_paths() {
             size as f64 / 1024.0
         );
     }
+    h.worker.shutdown().await;
 }
