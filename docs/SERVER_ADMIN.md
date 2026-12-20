@@ -126,6 +126,16 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Resume there, even after a worker restart. Finish only after sending the declared
     length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
     If the staging file lost bytes or the digest differs, cancel and start again.
+  - For S3, grant the worker `s3:ListMultipartUploadParts` and expose `ETag` in bucket
+    CORS. Use the returned `chunk_size_bytes` to split the stored bytes, including the
+    encryption header and tags. The default grows beyond 5 MiB to fit 10,000 parts.
+    Number parts from 1. Only the last can be short. A single direct PUT of the entire
+    file also works if the bucket accepts it. A raw empty file needs one empty PUT.
+    Send each part number and its current ETag to `/complete`. On 409, re-upload missing
+    or incorrect parts and retry with the updated receipts. The worker checks S3's part
+    list without downloading the file. If you use `PATCH` instead, keep each part within
+    16 MiB. After the worker acknowledges all bytes, you can omit receipts. To switch
+    between direct PUT and `PATCH`, cancel and start a new session.
   - The worker checks the uploader and destination again on resume, part signing and finish.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin

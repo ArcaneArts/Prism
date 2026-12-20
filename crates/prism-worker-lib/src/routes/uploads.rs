@@ -17,13 +17,16 @@ use prism_protocol::{
     CompleteUploadRequest, CreateUploadRequest, IdentifyItemRequest, PresignUploadPartResponse,
     S3DecryptionParamsDto, ServerEvent, UploadSessionResponse, UploadTargetDto,
 };
-use prism_storage::{PartReceipt, StorageDriver, UploadHandle};
+use prism_storage::{StorageDriver, UploadHandle};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::identifier::apply_identification_to_item;
 use crate::state::{ResolvedDriver, WorkerState};
+
+mod multipart;
+use multipart::Multipart;
 
 const DEFAULT_UPLOAD_CHUNK_BYTES: u32 = 5 * 1024 * 1024; // 5 MiB (S3 multipart minimum)
 pub(crate) const MAX_UPLOAD_CHUNK_BYTES: u32 = 16 * 1024 * 1024;
@@ -166,13 +169,6 @@ pub async fn create_upload(
         source.driver_kind == "s3" && source.encrypt_s3 && source.s3_filename_mode == "object_id";
     let plaintext_size = i64::try_from(req.plaintext_size_bytes)
         .map_err(|_| PrismError::BadRequest("upload is too large".into()))?;
-    let chunk_size = req.chunk_size_bytes.unwrap_or(DEFAULT_UPLOAD_CHUNK_BYTES);
-    if chunk_size == 0
-        || chunk_size > i32::MAX as u32
-        || (source.driver_kind != "s3" && chunk_size > MAX_UPLOAD_CHUNK_BYTES)
-    {
-        return Err(PrismError::BadRequest("invalid upload chunk size".into()).into());
-    }
 
     let (file_key_opt, wrapped_key_opt, salt_opt, enc_chunk_size_opt, ct_size_opt) =
         if source.driver_kind == "s3" && source.encrypt_s3 {
@@ -196,6 +192,19 @@ pub async fn create_upload(
 
     let driver = state.resolve_source_driver(&source).await?;
     let direct_s3_multipart = matches!(driver, ResolvedDriver::S3(_));
+    let chunk_size = if direct_s3_multipart {
+        Multipart::new(
+            ct_size_opt.unwrap_or(plaintext_size) as u64,
+            req.chunk_size_bytes,
+        )?
+        .chunk_bytes
+    } else {
+        let size = req.chunk_size_bytes.unwrap_or(DEFAULT_UPLOAD_CHUNK_BYTES);
+        if !(1..=MAX_UPLOAD_CHUNK_BYTES).contains(&size) {
+            return Err(PrismError::BadRequest("invalid upload chunk size".into()).into());
+        }
+        size
+    };
     let pre_id_json = req
         .pre_identified
         .as_ref()
@@ -302,6 +311,7 @@ pub async fn presign_upload_part(
         )
         .into());
     };
+    Multipart::for_session(&session)?.part_size(part_number)?;
     let handle = upload_handle(&session)?;
     let now = Utc::now();
     let seconds = (session.expires_at - now).num_seconds().min(3600);
@@ -313,6 +323,7 @@ pub async fn presign_upload_part(
         .presign_put_part(&handle, part_number, ttl)
         .await?
         .ok_or_else(|| PrismError::Storage("failed to presign upload part".into()))?;
+    catalog_repo::UploadMutation::reserve_direct(state.db.pool(), &session).await?;
 
     Ok(Json(PresignUploadPartResponse {
         part_number,
@@ -356,17 +367,7 @@ pub async fn patch_upload_chunk(
     let handle = upload_handle(&session)?;
     let driver = state.resolve_source_driver(&target.source).await?;
     let part_number = if matches!(driver, ResolvedDriver::S3(_)) {
-        let chunk = i64::from(session.chunk_size_bytes);
-        if session.received_bytes % chunk != 0
-            || (received < total && (size != chunk || size < i64::from(DEFAULT_UPLOAD_CHUNK_BYTES)))
-        {
-            return Err(PrismError::BadRequest(
-                "S3 requires aligned, full non-final parts of at least 5 MiB".into(),
-            )
-            .into());
-        }
-        u32::try_from(session.received_bytes / chunk + 1)
-            .map_err(|_| PrismError::BadRequest("too many upload parts".into()))?
+        Multipart::for_session(&session)?.proxy_part(offset, size as u64)?
     } else {
         1
     };
@@ -435,17 +436,6 @@ async fn finalize_upload(
         .into());
     }
 
-    let parts: Vec<PartReceipt> = req
-        .parts
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| PartReceipt {
-            part_number: p.part_number,
-            etag: p.etag,
-            size_bytes: 0,
-        })
-        .collect();
-
     let rel = RelPath::parse(&session.relative_path)?;
     let filename = rel
         .file_name()
@@ -459,6 +449,18 @@ async fn finalize_upload(
         );
     }
     let driver = state.resolve_source_driver(&source).await?;
+    let parts = if let ResolvedDriver::S3(s3) = &driver {
+        let plan = Multipart::for_session(&session)?;
+        let stored = s3.list_upload_parts(&handle).await?;
+        plan.verify(
+            &stored,
+            req.parts.unwrap_or_default(),
+            session.received_bytes as u64,
+        )?;
+        stored
+    } else {
+        Vec::new()
+    };
     let publication =
         catalog_repo::UploadPublication::begin(state.db.pool(), &session, &filename, detected_kind)
             .await?;

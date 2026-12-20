@@ -315,6 +315,16 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
         .trim_matches('"')
         .to_string();
 
+    let stored = tv_s3.list_upload_parts(&handle).await.unwrap();
+    assert_eq!(stored.len(), 2);
+    for (part, number, size, etag) in [
+        (&stored[0], 1, part1_data.len(), &etag1),
+        (&stored[1], 2, part2_data.len(), &etag2),
+    ] {
+        assert_eq!(part.part_number, number);
+        assert_eq!(part.size_bytes, size as u64);
+        assert_eq!(part.etag.trim_matches('"'), etag);
+    }
     let mp_meta = tv_s3
         .complete_upload(
             &handle,
@@ -337,6 +347,9 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
         mp_meta.size_bytes,
         (part1_data.len() + part2_data.len()) as u64
     );
+    let published = tv_s3.stat(&mp_key).await.unwrap();
+    assert_eq!(published.size_bytes, mp_meta.size_bytes);
+    assert_eq!(published.etag_or_mtime, mp_meta.etag_or_mtime);
 
     // Cleanup objects
     movies_s3.delete(&obj_key).await.unwrap();

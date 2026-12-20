@@ -4,6 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use aws_credential_types::Credentials;
 use aws_sdk_s3::config::Region;
+use aws_sdk_s3::error::ProvideErrorMetadata;
 use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
@@ -18,6 +19,9 @@ use crate::driver::{
     DirEntry, ObjectMeta, PartReceipt, PresignHeaders, StorageCapabilities, StorageDriver,
     UploadHandle,
 };
+
+mod multipart;
+pub use multipart::MAX_UPLOAD_PARTS;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct S3Credentials {
@@ -528,7 +532,13 @@ impl StorageDriver for S3Driver {
             })
             .collect();
 
-        self.client
+        let size_bytes = parts.iter().try_fold(0u64, |total, part| {
+            total
+                .checked_add(part.size_bytes)
+                .ok_or_else(|| PrismError::BadRequest("multipart upload size overflow".into()))
+        })?;
+        let response = self
+            .client
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(&key)
@@ -543,6 +553,11 @@ impl StorageDriver for S3Driver {
             .await
             .map_err(|err| {
                 if matches!(
+                    err.as_service_error().and_then(|error| error.code()),
+                    Some("InvalidPart" | "InvalidPartOrder" | "EntityTooSmall" | "NoSuchUpload")
+                ) {
+                    PrismError::Conflict("S3 upload parts changed or expired".into())
+                } else if matches!(
                     err.raw_response().map(|res| res.status().as_u16()),
                     Some(409 | 412)
                 ) {
@@ -552,7 +567,14 @@ impl StorageDriver for S3Driver {
                 }
             })?;
 
-        self.stat(&handle.relative_path).await
+        Ok(ObjectMeta {
+            relative_path: handle.relative_path.clone(),
+            size_bytes,
+            etag_or_mtime: response
+                .e_tag()
+                .map(|etag| etag.trim_matches('"').to_owned()),
+            last_modified: None,
+        })
     }
 
     async fn abort_upload(&self, handle: &UploadHandle) -> Result<()> {

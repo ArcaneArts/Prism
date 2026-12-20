@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans and local upload resume verified in Cycles 9–10. | Verify S3 receipts and sizes, retry interrupted multipart jobs and clean up stale uploads. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume and S3 multipart retry verified in Cycles 9–11. | Clean up stale uploads, recover interrupted publication and test browser retries. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
@@ -212,6 +212,25 @@ one got 204 and the other 409. Only the winner's bytes were published. The live 
 reproduction now returns 409 for stale offsets and premature completion, with no file
 published. `python3 -u tests/e2e/run_phase7_web_e2e.py` verified two browser PATCH requests
 at offsets 0 and 5,242,880 and compared the whole MP4 on disk.
+
+## Cycle 11: verify S3 parts before publishing
+
+On `ef7ee83` the worker returned 201 and created an item after receiving only the first
+5 MiB of an encrypted two-part upload. It also signed part zero. The worker now checks
+each part's number, stored length and ETag against S3's paginated `ListParts` response.
+The first signed URL or accepted `PATCH` reserves that transfer method so a signed PUT
+cannot replace a chunk acknowledged by the worker.
+
+With disposable MinIO, `cargo test -p prism-worker-lib --test multipart_upload_test`
+verified 409 for partial uploads, an oversized tail, stale, missing and duplicate receipts
+and mixed transfer methods. No object or catalog row appeared. After a worker restart
+the client repaired the tail, submitted receipts in reverse order and read back all
+5,243,392 plaintext bytes. The raw proxy case compared both chunks and a separate direct
+upload stored an empty object. `cargo test -p prism-worker-lib --lib routes::uploads`
+checks the 10,000-part boundary without allocating a large file. `s3_ingest_test` caught
+a compatibility issue with the 40 MB single-PUT fixture. A single part with the exact
+stored length and matching receipt now works too. Storage conformance, 17 worker
+integration cases, the encrypted CLI backup/restore and strict Clippy passed.
 
 ## Encoding baseline
 

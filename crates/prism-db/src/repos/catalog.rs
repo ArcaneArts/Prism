@@ -1346,11 +1346,15 @@ impl UploadMutation {
             .begin()
             .await
             .map_err(|err| PrismError::Database(format!("begin upload change: {err}")))?;
+        let first_chunk = next == UploadState::Uploading
+            && session.received_bytes == 0
+            && received.is_some_and(|bytes| bytes > 0);
         let updated = sqlx::query(
             "UPDATE upload_sessions
              SET received_bytes = COALESCE($2, received_bytes), state = $3,
                  error_message = NULL, updated_at = NOW()
              WHERE id = $1 AND state IN ('pending', 'uploading')
+               AND (NOT $6 OR state = 'pending')
                AND ($3 = 'aborted' OR (received_bytes = $4 AND target_library_id = $5
                     AND expires_at > clock_timestamp()))",
         )
@@ -1359,6 +1363,7 @@ impl UploadMutation {
         .bind(next.as_str())
         .bind(session.received_bytes)
         .bind(session.target_library_id)
+        .bind(first_chunk)
         .execute(&mut *tx)
         .await
         .map_err(|err| PrismError::Database(format!("reserve upload change: {err}")))?;
@@ -1370,6 +1375,21 @@ impl UploadMutation {
 
     pub async fn append(pool: &PgPool, session: &UploadSessionRow, received: i64) -> Result<Self> {
         Self::begin(pool, session, UploadState::Uploading, Some(received)).await
+    }
+
+    pub async fn reserve_direct(pool: &PgPool, session: &UploadSessionRow) -> Result<()> {
+        if session.received_bytes != 0 {
+            return Err(PrismError::Conflict(
+                "continue this upload with PATCH".into(),
+            ));
+        }
+        if session.state == "pending" {
+            Self::begin(pool, session, UploadState::Uploading, Some(0))
+                .await?
+                .commit()
+                .await?;
+        }
+        Ok(())
     }
 
     pub async fn cancel(pool: &PgPool, session: &UploadSessionRow) -> Result<Self> {
