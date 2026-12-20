@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use prism_core::{PrismError, Result};
+use prism_core::{PrismError, Result, TranscodeSettings};
 use tokio::fs;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
@@ -39,6 +39,7 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                 .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
         }
     }
+    let segment_secs = TranscodeSettings::default().hls_segment_duration_secs;
     match req.mode {
         TranscodeMode::Remux => {
             cmd.args(["-c:v", "copy", "-c:a", "copy"]);
@@ -53,17 +54,21 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
             cmd.args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
                 .args(["-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v"])
                 .arg(format!("{kbps}k"))
+                .args(["-flags:v", "+cgop", "-force_key_frames:v"])
+                .arg(format!("expr:gte(t,n_forced*{segment_secs})"))
                 .args(["-c:a", "aac", "-b:a", "160k", "-ac", "2"]);
         }
     }
-    cmd.args(["-f", "hls", "-hls_time", "4", "-hls_list_size", "0"])
+    let flags = if req.mode == TranscodeMode::FullVideo {
+        "temp_file+independent_segments"
+    } else {
+        "temp_file"
+    };
+    cmd.args(["-f", "hls", "-hls_time"])
+        .arg(segment_secs.to_string())
+        .args(["-hls_list_size", "0"])
         .args(["-hls_playlist_type", "event", "-hls_segment_type", "fmp4"])
-        .args([
-            "-hls_flags",
-            "temp_file",
-            "-hls_fmp4_init_filename",
-            "init.mp4",
-        ])
+        .args(["-hls_flags", flags, "-hls_fmp4_init_filename", "init.mp4"])
         .arg("-hls_segment_filename")
         .arg(output.join("seg_%05d.m4s"))
         .arg(output.join("index.m3u8"))

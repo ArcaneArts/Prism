@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. See baseline below. | Check chosen tracks, codec/profile, channels, subtitles, HDR and strictest total bitrate. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycle 13 verified independent full-video segments and sync after seeking. | Check chosen tracks, codec/profile, channels, subtitles, HDR and strictest total bitrate. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: `session.rs` owns cleanup and idle expiry. `ffmpeg.rs` monitors startup, progress and exit. See Cycle 2. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -249,6 +249,21 @@ each retry deadline, restored staging and retried through the admin API. A sessi
 expiry changed while queued kept its file. The same run passed 14 other worker cases,
 five storage tests, `prism-cli`'s sealed backup round trip and strict all-target Clippy
 for the worker library, storage and database crates.
+
+## Cycle 13: cut full-video HLS on keyframes
+
+On `4c90f3b`, `cargo test --locked -p prism-transcode --test encoding -- --nocapture`
+produced three segments of 10.417, 10.417 and 3.167 seconds for a 24 s, 24 fps clip.
+The muxer waited for the next keyframe. The H.264 encoder now starts a closed GOP at
+each four-second target. The same clip produced six four-second segments. Starting
+6.25 s into the 24000/1001 fps fixture produced four 4.004 s segments and a 1.752 s tail.
+
+FFmpeg and ffprobe 8.1.2 decoded each segment with its init file and both whole playlists.
+Decode timestamps increased, adjacent video boundaries differed by less than 2 ms and
+audio and video starts and ends agreed within 50 ms at both 48 and 44.1 kHz. All ten
+transcode tests, 12 worker cases including Cast and remote seeking, and strict all-target
+Clippy for both crates passed. This covers one rendition. Stream copy still uses the
+source keyframes. Total bitrate enforcement remains open.
 
 ## Encoding baseline
 

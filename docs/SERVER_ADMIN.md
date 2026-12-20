@@ -454,6 +454,10 @@ new range requests elsewhere in the object. The S3 endpoint must honor byte rang
 The worker closes the input when FFmpeg exits, even while it keeps segments for replay.
 Compatible direct S3 playback still goes straight from the bucket to the client.
 
+When the worker encodes video, it starts each HLS segment with a keyframe near the
+four-second boundary. Remuxing and audio conversion keep the original video keyframes,
+so their segments can be longer.
+
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job. Completed segments stay available
 for seeking until the session stops or goes 15 minutes without a successful asset read.

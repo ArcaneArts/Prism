@@ -1,0 +1,166 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use prism_transcode::{TranscodeInput, TranscodeManager, TranscodeMode, TranscodeRequest};
+use tokio::time::{sleep, timeout};
+
+fn output(command: &mut Command) -> String {
+    let result = command.output().unwrap();
+    assert!(
+        result.status.success() && result.stderr.is_empty(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+fn movie(dir: &Path, rate: &str, audio_rate: u32) -> PathBuf {
+    let path = dir.join("input.mp4");
+    output(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=size=640x360:rate={rate}:duration=24"))
+            .args(["-f", "lavfi", "-i"])
+            .arg(format!(
+                "sine=frequency=440:sample_rate={audio_rate}:duration=24"
+            ))
+            .args([
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&path),
+    );
+    path
+}
+
+async fn finished_playlist(dir: &Path) -> String {
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let text = fs::read_to_string(dir.join("index.m3u8")).unwrap();
+            if text.trim_end().ends_with("#EXT-X-ENDLIST") {
+                return text;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("HLS never finished")
+}
+
+fn decode(path: &Path) {
+    output(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+            .arg(path)
+            .args(["-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]),
+    );
+}
+
+fn timeline(path: &Path, stream: &str) -> (f64, f64) {
+    let packets = output(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                stream,
+                "-show_entries",
+                "packet=pts_time,dts_time,duration_time,flags",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path),
+    );
+    let mut first = None;
+    let mut end = 0.0_f64;
+    let mut last_decode = f64::NEG_INFINITY;
+    for line in packets.lines().filter(|line| !line.is_empty()) {
+        let mut fields = line.split(',');
+        let pts: f64 = fields.next().unwrap().parse().unwrap();
+        let dts: f64 = fields.next().unwrap().parse().unwrap();
+        let duration: f64 = fields.next().unwrap().parse().unwrap();
+        if first.is_none() && stream == "v:0" {
+            assert!(
+                fields.next().unwrap().contains('K'),
+                "not a keyframe: {line}"
+            );
+        }
+        first.get_or_insert(pts);
+        assert!(dts > last_decode, "{stream} DTS went backwards: {line}");
+        last_decode = dts;
+        end = end.max(pts + duration);
+    }
+    (first.unwrap(), end)
+}
+
+async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64) {
+    let scratch = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(scratch.path().into());
+    let session_id = prism_core::new_id();
+    let dir = manager
+        .start_session(TranscodeRequest {
+            session_id,
+            input: TranscodeInput::Local(movie(scratch.path(), rate, audio_rate)),
+            mode: TranscodeMode::FullVideo,
+            start_position_ms: Some(start_ms),
+            max_bitrate_bps: Some(300_000),
+        })
+        .await
+        .unwrap();
+    let playlist = finished_playlist(&dir).await;
+    let durations: Vec<f64> = playlist
+        .lines()
+        .filter_map(|line| line.strip_prefix("#EXTINF:"))
+        .map(|value| value.split_once(',').unwrap().0.parse().unwrap())
+        .collect();
+    let expected = 24.0 - start_ms as f64 / 1000.0;
+    eprintln!("{rate} fps, {start_ms} ms: {durations:?}");
+    assert_eq!(
+        durations.len(),
+        (expected / 4.0).ceil() as usize,
+        "{playlist}"
+    );
+    assert!(playlist.contains("#EXT-X-INDEPENDENT-SEGMENTS"));
+    let init = fs::read(dir.join("init.mp4")).unwrap();
+    let part = scratch.path().join("part.mp4");
+    let mut elapsed = 0.0;
+    let mut previous_end: Option<f64> = None;
+    for (index, duration) in durations.iter().enumerate() {
+        elapsed += duration;
+        let boundary = (4.0 * (index + 1) as f64).min(expected);
+        assert!((elapsed - boundary).abs() < 0.05, "{playlist}");
+        let name = format!("seg_{index:05}.m4s");
+        assert!(playlist.lines().any(|line| line == name));
+        let bytes = fs::read(dir.join(name)).unwrap();
+        fs::write(&part, [init.as_slice(), bytes.as_slice()].concat()).unwrap();
+        let (start, end) = timeline(&part, "v:0");
+        if let Some(last) = previous_end {
+            assert!((start - last).abs() < 0.002, "{last} -> {start}");
+        }
+        previous_end = Some(end);
+        decode(&part);
+    }
+    let path = dir.join("index.m3u8");
+    decode(&path);
+    let (video_start, video_end) = timeline(&path, "v:0");
+    let (audio_start, audio_end) = timeline(&path, "a:0");
+    assert!((video_start - audio_start).abs() < 0.05);
+    assert!((video_end - audio_end).abs() < 0.05);
+    assert!((video_end - video_start - expected).abs() < 0.05);
+    manager.stop_session(session_id).await;
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn full_encode_has_independent_four_second_segments_and_synced_audio() {
+    check_boundaries("24", 48_000, 0).await;
+    check_boundaries("24000/1001", 44_100, 6_250).await;
+}
