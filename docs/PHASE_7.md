@@ -1,0 +1,43 @@
+# Phase 7: finish and verify the roadmap
+
+Start: `a431607`. [Plan](./PLAN.md) and Phases [1](./PHASE_1.md), [2](./PHASE_2.md),
+[3](./PHASE_3.md), [4](./PHASE_4.md), [5](./PHASE_5.md) and [6](./PHASE_6.md) remain the
+scope. Earlier passes are evidence for those builds only. **Verified** applies to the named
+flow, **partial** means work or proof remains, **unbuilt** means the feature is missing and
+**blocked** identifies a specific dependency. See Git history for delivery.
+
+| Flow | Implementation and evidence | Remaining work and next test |
+|---|---|---|
+| HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. See baseline below. | Check chosen tracks, codec/profile, channels, subtitles, HDR and strictest total bitrate. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Encoder and session lifetime | Partial: `session.rs` uses software H.264, an EVENT playlist and an idle reaper with no worker caller. | Test bad input, cancellation, stalls, disk limits, restart and shutdown. Exercise each supported hardware encoder, tone mapping and software recovery. Compare the dashboard with output. |
+| Remote media | Partial: playback and Cast stage entire S3 inputs. Phase 6 tested direct link renewal. | Replace staging with bounded reads. Measure raw/encrypted MinIO bytes, far seeks and cancellation; check CORS fallback and zero worker/relay media bytes on direct play. |
+| Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
+| Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
+| Library safety and ingestion | Partial: scan, Pending and Import All have earlier E2Es. | Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts, versions and permissions. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
+| Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
+| Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
+| Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
+| Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
+| Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
+| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` unskipped, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+
+## Cycle 1: private HLS sessions
+
+The worker now records successful opens only. It rechecks access on every asset, without
+loading all the file's probe data for each segment. The owner can release a stream even if
+the title becomes unavailable. Dashboard stop and Cast receivers have separate authorization.
+
+With disposable MinIO and embedded Postgres, 11 tests passed:
+`cargo test -p prism-worker-lib --test launch_and_renew_test --test dashboard_test --test playback_and_transcode_test --test profiles_collections_test --test cast_test --test cast_receiver_test`.
+`cargo clippy -p prism-worker-lib -p prism-db --tests -- -D warnings` passed.
+
+## Encoding baseline
+
+At `a431607`, a 24 s `testsrc2` clip (640×360 at 24 fps, sine audio) using the full-video
+command at a requested 300,000 bps produced **663,964 bps** in media segments. The command
+set `libx264` veryfast to 500k plus stereo AAC at 160k. With a four-second HLS target the
+three fMP4 segments lasted 10.417, 10.417 and 3.167 seconds. FFmpeg reported non-monotonic
+audio timestamps at both boundaries during decode. Recheck with the same source and measure
+the actual segment bytes and timestamps, not the requested encoder rates.

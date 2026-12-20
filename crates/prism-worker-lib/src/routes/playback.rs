@@ -22,6 +22,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
+use crate::dashboard::OpenedPlayback;
 use crate::error::AppResult;
 use crate::routes::catalog::guess_mime_from_filename;
 use crate::state::{ResolvedDriver, WorkerState};
@@ -142,16 +143,15 @@ pub async fn create_playback_session(
 
     let decision = decide_playback(&profile, &effective_caps);
     let session_id = prism_core::new_id();
-    record_opened(
-        &state,
+    let opened = playback_record(
         &auth,
+        restrictions.profile_id,
         session_id,
         &item,
         primary_file,
         &decision,
         effective_caps.max_bitrate_bps,
-    )
-    .await?;
+    );
 
     // Collect external sidecar subtitle tracks attached to this item
     let markers = crate::markers::marker_dtos(&state, item.id).await?;
@@ -188,7 +188,7 @@ pub async fn create_playback_session(
     let rel_key = RelPath::parse(&primary_file.storage_key)?;
     let driver = state.resolve_source_driver(&source).await?;
 
-    match decision {
+    let response = match decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
                 return Err(
@@ -196,7 +196,7 @@ pub async fn create_playback_session(
                 );
             };
             let link = sign_s3_link(&state, s3, primary_file).await?;
-            Ok(Json(PlaybackSessionResponse {
+            PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::S3Direct,
@@ -206,10 +206,10 @@ pub async fn create_playback_session(
                 subtitles,
                 duration_ms: item.duration_ms,
                 decision_reason: reason,
-                markers: markers.clone(),
-            }))
+                markers,
+            }
         }
-        PlaybackDecision::WorkerDirectStream { reason } => Ok(Json(PlaybackSessionResponse {
+        PlaybackDecision::WorkerDirectStream { reason } => PlaybackSessionResponse {
             session_id,
             media_file_id: primary_file.id,
             delivery: DeliveryMode::WorkerStream,
@@ -219,8 +219,8 @@ pub async fn create_playback_session(
             subtitles,
             duration_ms: item.duration_ms,
             decision_reason: reason,
-            markers: markers.clone(),
-        })),
+            markers,
+        },
         PlaybackDecision::WorkerHls { mode, reason } => {
             let (input_path, cleanup_input) = match driver {
                 ResolvedDriver::Local(local) => (local.resolve_existing(&rel_key)?, false),
@@ -266,7 +266,7 @@ pub async fn create_playback_session(
                 })
                 .await?;
 
-            Ok(Json(PlaybackSessionResponse {
+            PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::WorkerHls,
@@ -276,22 +276,24 @@ pub async fn create_playback_session(
                 subtitles,
                 duration_ms: item.duration_ms,
                 decision_reason: reason,
-                markers: markers.clone(),
-            }))
+                markers,
+            }
         }
-    }
+    };
+    state.live.opened(opened);
+    Ok(Json(response))
 }
 
 /// Notes how this playback is delivered, for the dashboard's "now playing".
-async fn record_opened(
-    state: &WorkerState,
+fn playback_record(
     auth: &AuthUser,
+    profile_id: Option<Uuid>,
     session_id: Uuid,
     item: &catalog_repo::MediaItemRow,
     file: &catalog_repo::MediaFileJoinedRow,
     decision: &PlaybackDecision,
     cap: Option<i64>,
-) -> AppResult<()> {
+) -> OpenedPlayback {
     let file_bitrate = file.bitrate_bps;
     let (delivery, transcode_mode, bitrate_bps) = match decision {
         PlaybackDecision::DirectS3 { .. } => ("s3_direct", None, file_bitrate),
@@ -307,10 +309,10 @@ async fn record_opened(
             ),
         },
     };
-    state.live.opened(crate::dashboard::OpenedPlayback {
+    OpenedPlayback {
         session_id,
         user_id: auth.user.id,
-        profile_id: auth.active_profile_id(state).await?,
+        profile_id,
         auth_session_id: auth.session_id,
         item_id: item.id,
         library_id: item.library_id,
@@ -321,20 +323,14 @@ async fn record_opened(
         via_relay: auth.via_relay,
         opened_at: Utc::now(),
         renewed_at: None,
-    });
-    Ok(())
+    }
 }
 
-/// `POST /api/v1/playback/session/{id}/renew`: a fresh signed link for an S3-direct session, so a
-/// client keeps playing past the old link's expiry (or resumes after a long pause) without
-/// starting over. Only the user and profile that opened the session can renew it, and only while
-/// the title is still theirs to play: a revoked sign-in fails authentication, a session forgotten
-/// after 12 idle hours is gone, and a profile that may no longer play the title is refused.
-pub async fn renew_playback_session(
-    State(state): State<WorkerState>,
-    auth: AuthUser,
-    Path(session_id): Path<Uuid>,
-) -> AppResult<Json<RenewedPlaybackDto>> {
+async fn owned_playback(
+    state: &WorkerState,
+    auth: &AuthUser,
+    session_id: Uuid,
+) -> AppResult<OpenedPlayback> {
     let opened = state
         .live
         .live_session(session_id)
@@ -342,30 +338,56 @@ pub async fn renew_playback_session(
         .ok_or_else(|| {
             PrismError::NotFound("playback session not found or expired; start a new one".into())
         })?;
-    if auth.active_profile_id(&state).await? != opened.profile_id {
+    if auth.active_profile_id(state).await? != opened.profile_id {
         return Err(
             PrismError::Forbidden("this playback was opened by another profile".into()).into(),
         );
     }
+    Ok(opened)
+}
+
+async fn ensure_session_access(
+    state: &WorkerState,
+    auth: &AuthUser,
+    opened: &OpenedPlayback,
+) -> AppResult<()> {
+    let pool = state.db.pool();
+    if !users_repo::check_library_access(pool, &auth.user, opened.library_id, false).await? {
+        return Err(PrismError::Forbidden("no access to library".into()).into());
+    }
+    let limits = crate::routes::catalog::ensure_item_allowed(state, auth, opened.item_id).await?;
+    if limits.profile_id != opened.profile_id {
+        return Err(PrismError::Forbidden("playback profile changed".into()).into());
+    }
+    if !catalog_repo::playback_file_attached(
+        pool,
+        opened.library_id,
+        opened.item_id,
+        opened.media_file_id,
+    )
+    .await?
+    {
+        return Err(PrismError::NotFound("the session's file is gone".into()).into());
+    }
+    Ok(())
+}
+
+pub async fn renew_playback_session(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(session_id): Path<Uuid>,
+) -> AppResult<Json<RenewedPlaybackDto>> {
+    let opened = owned_playback(&state, &auth, session_id).await?;
     if opened.delivery != "s3_direct" {
         return Err(PrismError::BadRequest(
             "only direct S3 playback has a link that expires".into(),
         )
         .into());
     }
-    let item = catalog_repo::get_media_item(state.db.pool(), opened.item_id)
+    ensure_session_access(&state, &auth, &opened).await?;
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), opened.media_file_id)
         .await?
-        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
-    if !users_repo::check_library_access(state.db.pool(), &auth.user, item.library_id, false)
-        .await?
-    {
-        return Err(PrismError::Forbidden("no access to library".into()).into());
-    }
-    crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
-    let files = catalog_repo::list_media_files_for_item(state.db.pool(), item.id).await?;
-    let file = files
-        .iter()
-        .find(|f| f.id == opened.media_file_id)
+        .filter(|file| file.item_id == opened.item_id)
         .ok_or_else(|| PrismError::NotFound("the session's file is gone".into()))?;
     let source = storage_repo::get_source(state.db.pool(), file.source_id)
         .await?
@@ -373,7 +395,7 @@ pub async fn renew_playback_session(
     let ResolvedDriver::S3(s3) = state.resolve_source_driver(&source).await? else {
         return Err(PrismError::BadRequest("the session's file is no longer on S3".into()).into());
     };
-    let link = sign_s3_link(&state, s3, file).await?;
+    let link = sign_s3_link(&state, s3, &file).await?;
     state.live.renewed(session_id);
     Ok(Json(RenewedPlaybackDto {
         session_id,
@@ -383,11 +405,25 @@ pub async fn renew_playback_session(
     }))
 }
 
+async fn owned_transcode(
+    state: &WorkerState,
+    auth: &AuthUser,
+    session_id: Uuid,
+) -> AppResult<OpenedPlayback> {
+    let opened = owned_playback(state, auth, session_id).await?;
+    if opened.delivery != "transcode" {
+        return Err(PrismError::NotFound("transcode session not found".into()).into());
+    }
+    Ok(opened)
+}
+
 pub async fn serve_transcode_asset(
     State(state): State<WorkerState>,
     auth: AuthUser,
     Path((session_id, filename)): Path<(Uuid, String)>,
 ) -> AppResult<Response> {
+    let opened = owned_transcode(&state, &auth, session_id).await?;
+    ensure_session_access(&state, &auth, &opened).await?;
     let path = state
         .transcoder
         .resolve_segment_path(session_id, &filename)
@@ -412,17 +448,19 @@ pub async fn serve_transcode_asset(
         .map_err(|e| PrismError::Internal(format!("build HLS response failed: {e}")))?;
     res.extensions_mut().insert(crate::dashboard::TrafficTag {
         user_id: Some(auth.user.id),
-        library_id: state.live.session(session_id).map(|p| p.library_id),
+        library_id: Some(opened.library_id),
         kind: "transcode",
     });
+    state.live.renewed(session_id);
     Ok(res)
 }
 
 pub async fn stop_transcode_session(
     State(state): State<WorkerState>,
-    _auth: AuthUser,
+    auth: AuthUser,
     Path(session_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
+    owned_transcode(&state, &auth, session_id).await?;
     state.transcoder.stop_session(session_id).await;
     Ok(StatusCode::NO_CONTENT)
 }

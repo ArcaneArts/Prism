@@ -237,7 +237,6 @@ pub struct OpenedPlayback {
     pub bitrate_bps: Option<i64>,
     pub via_relay: bool,
     pub opened_at: DateTime<Utc>,
-    /// The last time its link was renewed: a renewed session is still in use.
     pub renewed_at: Option<DateTime<Utc>>,
 }
 
@@ -287,7 +286,6 @@ impl LivePlayback {
             .cloned()
     }
 
-    /// Notes that a session's link was renewed, so it isn't forgotten while still playing.
     pub fn renewed(&self, session_id: Uuid) {
         let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(o) = opened.get_mut(&session_id) {
@@ -309,11 +307,6 @@ impl LivePlayback {
                 at: Utc::now(),
             },
         );
-    }
-
-    pub fn session(&self, session_id: Uuid) -> Option<OpenedPlayback> {
-        let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
-        opened.get(&session_id).cloned()
     }
 
     /// The newest session a user opened for a title.

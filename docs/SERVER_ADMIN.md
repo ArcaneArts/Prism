@@ -399,6 +399,12 @@ pause or a book left open keeps working. The worker re-checks everything a new s
 - A signed-out session fails sign-in (401). Sessions unused for 12 hours are forgotten (404:
   start a new one). A renewal counts as use.
 
+**Worker HLS.** Each playlist, initialization file and segment requires a valid sign-in for
+the account and profile that started playback. The worker checks library access, the title's
+current rating and the file's membership again on each request. A successful read counts as
+use. Only that profile can stop its session through the player, even after it loses access to
+the title. Administrators can still stop a transcode from the dashboard.
+
 **Resume on launch.** The apps keep what they showed and had open for each profile on each device:
 the mode, section and pages, the audio bar's queue and spot, and the video or book in front. It
 is saved in the browser or app and, every 15 s while it changes (and as the app closes), on the

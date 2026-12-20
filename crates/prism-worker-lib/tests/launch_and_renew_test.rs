@@ -290,6 +290,15 @@ async fn wait_filed(h: &Harness, title: &str) -> String {
 }
 
 async fn open_session(h: &Harness, token: &str, item: &str) -> (StatusCode, Value) {
+    open_with_container(h, token, item, "mp4").await
+}
+
+async fn open_with_container(
+    h: &Harness,
+    token: &str,
+    item: &str,
+    container: &str,
+) -> (StatusCode, Value) {
     call(
         h,
         Method::POST,
@@ -299,11 +308,103 @@ async fn open_session(h: &Harness, token: &str, item: &str) -> (StatusCode, Valu
             json!({"item_id": item, "media_file_id": null, "start_position_ms": null,
                     "audio_stream_index": null, "subtitle_stream_index": null,
                     "capabilities": {"video_codecs": ["h264"], "audio_codecs": ["aac"],
-                                     "containers": ["mp4"], "supports_s3_direct_decrypt": true,
+                                     "containers": [container], "supports_s3_direct_decrypt": true,
                                      "max_bitrate_bps": null}}),
         ),
     )
     .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hls_access_follows_the_opening_profile_and_current_permissions() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let (kid, mut profile) = kids_session(&worker, true).await;
+    let member = worker
+        .post(
+            "/api/v1/admin/users",
+            json!({"username": "guest", "display_name": "Guest", "password": "guest-password-1",
+                   "is_admin": false}),
+        )
+        .await;
+    let permissions = format!(
+        "/api/v1/admin/users/{}/permissions",
+        member["id"].as_str().unwrap()
+    );
+    let read = json!({"permissions": [{"library_id": worker.library.id,
+        "access_level": "read", "can_delete": false, "can_download": false}]});
+    worker.put(&permissions, read.clone()).await;
+    let guest = login(&worker, "guest", "guest-password-1", "guest-laptop").await;
+
+    let (status, opened) = open_with_container(&worker, &kid, &item, "mkv").await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(opened["delivery"], "worker_hls");
+    let session = format!(
+        "/api/v1/transcode/{}",
+        opened["session_id"].as_str().unwrap()
+    );
+    for (token, expected) in [
+        (&guest, StatusCode::NOT_FOUND),
+        (&worker.token, StatusCode::FORBIDDEN),
+    ] {
+        for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
+            let path = format!("{session}/{asset}");
+            assert_eq!(
+                call(&worker, Method::GET, token, &path, None).await.0,
+                expected,
+                "{asset}"
+            );
+        }
+        assert_eq!(
+            call(&worker, Method::DELETE, token, &session, None).await.0,
+            expected
+        );
+    }
+    let segment = format!("{session}/seg_00000.m4s");
+    assert_eq!(
+        call(&worker, Method::GET, &kid, &segment, None).await.0,
+        StatusCode::OK
+    );
+    profile["allow_unrated"] = json!(false);
+    let profile_path = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
+    worker.put(&profile_path, profile).await;
+    assert_eq!(
+        call(&worker, Method::GET, &kid, &segment, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&worker, Method::DELETE, &kid, &session, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+
+    let (status, opened) = open_with_container(&worker, &guest, &item, "mkv").await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(opened["delivery"], "worker_hls");
+    let playlist = opened["stream_url"].as_str().unwrap();
+    assert_eq!(
+        call(&worker, Method::GET, &guest, playlist, None).await.0,
+        StatusCode::OK
+    );
+    worker.put(&permissions, json!({"permissions": []})).await;
+    assert_eq!(
+        call(&worker, Method::GET, &guest, playlist, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    worker.put(&permissions, read).await;
+    let file_id: uuid::Uuid = opened["media_file_id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("DELETE FROM media_files WHERE id = $1")
+        .bind(file_id)
+        .execute(worker.worker.state.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&worker, Method::GET, &guest, playlist, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    worker.worker.shutdown().await;
 }
 
 async fn renew(h: &Harness, token: &str, session: &str) -> (StatusCode, Value) {

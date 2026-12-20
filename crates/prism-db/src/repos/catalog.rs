@@ -725,6 +725,24 @@ pub async fn attach_subtitle_file(
     Ok(written)
 }
 
+pub async fn playback_file_attached(
+    pool: &PgPool,
+    library_id: Uuid,
+    item_id: Uuid,
+    file_id: Uuid,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM media_files f JOIN media_items i ON i.id = f.item_id
+                        WHERE i.library_id = $1 AND i.id = $2 AND f.id = $3)",
+    )
+    .bind(library_id)
+    .bind(item_id)
+    .bind(file_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| PrismError::Database(format!("playback_file_attached failed: {error}")))
+}
+
 pub async fn list_media_files_for_item(
     pool: &PgPool,
     item_id: Uuid,
