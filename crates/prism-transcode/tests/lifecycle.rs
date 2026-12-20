@@ -252,12 +252,12 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
         "secret",
     ] {
         assert!(manager
-            .resolve_segment_path(session_id, invalid)
+            .resolve_segment_path(session_id, invalid, None)
             .await
             .is_err());
     }
     let index = manager
-        .resolve_segment_path(session_id, "index.m3u8")
+        .resolve_segment_path(session_id, "index.m3u8", None)
         .await
         .unwrap();
     let probe = Command::new("ffprobe")
@@ -313,7 +313,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
         sleep(Duration::from_millis(800)).await;
         assert!(manager
-            .resolve_segment_path(session_id, asset)
+            .resolve_segment_path(session_id, asset, None)
             .await
             .unwrap()
             .is_file());
@@ -327,7 +327,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     .expect("untouched transcode should expire");
     assert!(source.is_file() && !output.exists());
     assert!(manager
-        .resolve_segment_path(session_id, "index.m3u8")
+        .resolve_segment_path(session_id, "index.m3u8", None)
         .await
         .is_err());
 }

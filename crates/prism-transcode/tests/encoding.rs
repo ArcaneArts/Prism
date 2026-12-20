@@ -162,7 +162,7 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64
         let name = format!("seg_{index:05}.m4s");
         assert!(playlist.lines().any(|line| line == name));
         let asset = manager
-            .resolve_segment_path(session_id, &name)
+            .resolve_segment_path(session_id, &name, Some(BitrateLimit::new(limit).unwrap()))
             .await
             .unwrap();
         let bytes = fs::read(asset).unwrap();
@@ -228,7 +228,7 @@ async fn capped_audio_includes_fmp4_overhead() {
     check_budget(&dir, &segments, 64_000);
     for index in 0..segments.len() {
         manager
-            .resolve_segment_path(session_id, &format!("seg_{index:05}.m4s"))
+            .resolve_segment_path(session_id, &format!("seg_{index:05}.m4s"), None)
             .await
             .unwrap();
     }
@@ -241,7 +241,7 @@ async fn capped_audio_includes_fmp4_overhead() {
     let oversize = "seg_00001.m4s";
     fs::write(dir.join(oversize), vec![0; 48_000]).unwrap();
     let failure = manager
-        .resolve_segment_path(session_id, oversize)
+        .resolve_segment_path(session_id, oversize, None)
         .await
         .unwrap_err();
     assert!(failure.to_string().contains("64000 bps"), "{failure}");

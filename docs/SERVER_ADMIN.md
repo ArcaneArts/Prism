@@ -109,6 +109,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     or `null` for automatic quality. The worker rejects smaller values than 64,000, including
     zero. A capped session transcodes audio or video of unknown bitrate instead of guessing
     that the original will fit. Books and comics do not need an encoder.
+  - The worker checks account and profile limits again on original file requests, including
+    ranges, S3 renewals and each HLS asset. If the original or the old encoding plan no
+    longer fits, reopen playback to use the new limit. The worker returns `403` for these
+    requests and `401` for Cast receivers. It can't revoke an S3 URL already issued.
 - **Libraries.** `GET`/`PUT …/permissions` (exists since phase 1), shown as one choice per library:
   No access, View, Download, Manage.
   - Uploads need the main profile and Manage (`read_write`), or an admin or owner account.
@@ -441,6 +445,7 @@ pause or a book left open keeps working. The worker re-checks everything a new s
   profile), for a file delivered straight from S3 (400 otherwise).
 - The user must still have access to the library (403), and the profile must still be allowed
   the title (404 after a Kids limit change).
+- The original audio or video must still fit the account and profile bitrate limits (403).
 - A signed-out session fails sign-in (401). Sessions unused for 12 hours are forgotten (404:
   start a new one). A renewal counts as use.
 

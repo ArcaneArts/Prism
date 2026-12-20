@@ -15,8 +15,8 @@ use prism_protocol::{
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
-    MediaStreamProfile, PlaybackDecision, TranscodeMode, TranscodeRequest, decide_playback,
-    detect_hwaccel_backends,
+    BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeMode, TranscodeRequest,
+    decide_playback, detect_hwaccel_backends,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -308,11 +308,26 @@ async fn owned_playback(
     Ok(opened)
 }
 
+pub(crate) fn check_original_bitrate(
+    file: &catalog_repo::MediaFileJoinedRow,
+    limit: Option<BitrateLimit>,
+) -> prism_core::Result<()> {
+    if limit.is_some_and(|cap| !cap.allows(file.bitrate_bps))
+        && is_playable_role(&file.role)
+        && !prism_transcode::decision::is_reader_file(file.container.as_deref(), &file.filename)
+    {
+        return Err(PrismError::Forbidden(
+            "Original unavailable at this bitrate limit. Open a new playback session.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn ensure_session_access(
     state: &WorkerState,
     auth: &AuthUser,
     opened: &OpenedPlayback,
-) -> AppResult<()> {
+) -> AppResult<Option<BitrateLimit>> {
     let pool = state.db.pool();
     if !users_repo::check_library_access(pool, &auth.user, opened.library_id, false).await? {
         return Err(PrismError::Forbidden("no access to library".into()).into());
@@ -331,7 +346,7 @@ async fn ensure_session_access(
     {
         return Err(PrismError::NotFound("the session's file is gone".into()).into());
     }
-    Ok(())
+    Ok(limits.max_bitrate_bps.map(BitrateLimit::new).transpose()?)
 }
 
 pub async fn renew_playback_session(
@@ -346,11 +361,12 @@ pub async fn renew_playback_session(
         )
         .into());
     }
-    ensure_session_access(&state, &auth, &opened).await?;
+    let limit = ensure_session_access(&state, &auth, &opened).await?;
     let file = catalog_repo::get_media_file_joined(state.db.pool(), opened.media_file_id)
         .await?
         .filter(|file| file.item_id == opened.item_id)
         .ok_or_else(|| PrismError::NotFound("the session's file is gone".into()))?;
+    check_original_bitrate(&file, limit)?;
     let source = storage_repo::get_source(state.db.pool(), file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
@@ -385,10 +401,10 @@ pub async fn serve_transcode_asset(
     Path((session_id, filename)): Path<(Uuid, String)>,
 ) -> AppResult<Response> {
     let opened = owned_transcode(&state, &auth, session_id).await?;
-    ensure_session_access(&state, &auth, &opened).await?;
+    let limit = ensure_session_access(&state, &auth, &opened).await?;
     let path = state
         .transcoder
-        .resolve_segment_path(session_id, &filename)
+        .resolve_segment_path(session_id, &filename, limit)
         .await?;
     let bytes = tokio::fs::read(&path)
         .await
@@ -440,6 +456,7 @@ pub async fn serve_subtitle(
 ) -> AppResult<Response> {
     let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
         .await?
+        .filter(|file| file.role == "subtitle")
         .ok_or_else(|| PrismError::NotFound("subtitle file not found".into()))?;
     let item = catalog_repo::get_media_item(state.db.pool(), file.item_id)
         .await?

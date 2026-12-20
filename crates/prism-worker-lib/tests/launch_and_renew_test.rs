@@ -319,6 +319,8 @@ async fn open_with_container(
 async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     let media = tempfile::tempdir().unwrap();
     make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let book = media.path().join("Picture Book.pdf");
+    common::write_pdf(&book, &[(16, "The end")], &[("Title", "Picture Book")]);
     let worker = Harness::start(media.path(), None).await;
     worker.scan().await;
     let item = wait_filed(&worker, "Local Clip").await;
@@ -368,8 +370,37 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
         call(&worker, Method::GET, &kid, &segment, None).await.0,
         StatusCode::OK
     );
-    profile["allow_unrated"] = json!(false);
     let profile_path = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
+    profile["max_bitrate_bps"] = json!(64_000);
+    worker.put(&profile_path, profile.clone()).await;
+    for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
+        let path = format!("{session}/{asset}");
+        let (status, error) = call(&worker, Method::GET, &kid, &path, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{asset}");
+        assert!(error["message"].as_str().unwrap().contains("bitrate"));
+    }
+    let book_id = wait_filed(&worker, "Picture Book").await;
+    let (status, reading) = open_session(&worker, &kid, &book_id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reading["delivery"], "worker_stream");
+    let bytes = worker
+        .http
+        .get(format!(
+            "{}{}",
+            worker.base,
+            reading["stream_url"].as_str().unwrap()
+        ))
+        .bearer_auth(&kid)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), std::fs::read(book).unwrap());
+    profile["allow_unrated"] = json!(false);
     worker.put(&profile_path, profile).await;
     assert_eq!(
         call(&worker, Method::GET, &kid, &segment, None).await.0,
@@ -528,7 +559,7 @@ async fn renewing_playback_links() {
     assert!(status.is_success(), "{status} {created}");
     let guest = login(&h, "guest", "guest-password-1", "guest-laptop").await;
     assert_eq!(renew(&h, &guest, &session).await.0, StatusCode::NOT_FOUND);
-    let (kid, kids) = kids_session(&h, true).await;
+    let (kid, mut kids) = kids_session(&h, true).await;
     let (status, body) = renew(&h, &kid, &session).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
@@ -538,11 +569,20 @@ async fn renewing_playback_links() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let kid_session = body["session_id"].as_str().unwrap().to_string();
     assert_eq!(renew(&h, &kid, &kid_session).await.0, StatusCode::OK);
+    let profile_path = format!("/api/v1/me/profiles/{}", kids["id"].as_str().unwrap());
+    kids["max_bitrate_bps"] = json!(64_000);
+    h.put(&profile_path, kids.clone()).await;
+    let (status, denied) = renew(&h, &kid, &kid_session).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(denied.get("stream_url").is_none() && denied.get("decryption").is_none());
+    kids["max_bitrate_bps"] = Value::Null;
+    h.put(&profile_path, kids).await;
+    assert_eq!(renew(&h, &kid, &kid_session).await.0, StatusCode::OK);
     let (status, body) = call(
         &h,
         Method::PUT,
         &main,
-        &format!("/api/v1/me/profiles/{}", kids["id"].as_str().unwrap()),
+        &profile_path,
         Some(
             json!({"name": "Kids", "avatar": null, "is_kids": true, "max_content_rating": "PG",
                     "allow_unrated": false, "max_bitrate_bps": null, "pin": null}),

@@ -13,7 +13,7 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::ffmpeg;
-use crate::TranscodePlan;
+use crate::{BitrateLimit, TranscodePlan};
 
 pub enum TranscodeInput {
     Local(PathBuf),
@@ -164,7 +164,12 @@ impl TranscodeManager {
         Ok(output_dir)
     }
 
-    pub async fn resolve_segment_path(&self, session_id: Uuid, filename: &str) -> Result<PathBuf> {
+    pub async fn resolve_segment_path(
+        &self,
+        session_id: Uuid,
+        filename: &str,
+        current_limit: Option<BitrateLimit>,
+    ) -> Result<PathBuf> {
         if !ffmpeg::is_asset(filename) {
             return Err(PrismError::InvalidPath("invalid HLS asset name".into()));
         }
@@ -175,6 +180,11 @@ impl TranscodeManager {
             .get(&session_id)
             .cloned()
             .ok_or_else(missing)?;
+        if current_limit.is_some_and(|limit| !limit.allows(plan.limit_bps())) {
+            return Err(PrismError::Forbidden(
+                "The bitrate limit changed. Reopen playback to use the new limit.".into(),
+            ));
+        }
         let path = self.base_dir.join(session_id.to_string()).join(filename);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

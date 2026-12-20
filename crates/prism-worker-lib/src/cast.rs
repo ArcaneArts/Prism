@@ -30,13 +30,17 @@ use prism_protocol::{
     CreateCastLinkRequest, S3DecryptionParamsDto, SubtitleTrackDto, UpdateCastSettingsRequest,
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
-use prism_transcode::{MediaStreamProfile, PlaybackDecision, TranscodeRequest, decide_playback};
+use prism_transcode::{
+    BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeRequest, decide_playback,
+};
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
 use crate::error::AppResult;
 use crate::routes::catalog::{ensure_item_allowed, guess_mime_from_filename, parse_range_header};
-use crate::routes::playback::{load_file_key, pick_playable_file, srt_to_vtt};
+use crate::routes::playback::{
+    check_original_bitrate, load_file_key, pick_playable_file, srt_to_vtt,
+};
 use crate::state::{ResolvedDriver, WorkerState};
 
 const CAST_TTL_SECS: i64 = 4 * 3600;
@@ -310,18 +314,16 @@ pub async fn direct(
     State(state): State<WorkerState>,
     Path(token): Path<String>,
 ) -> AppResult<Json<CastDirectResponse>> {
-    let (link, _item) = resolve_valid_link(&state, &token).await?;
-    if !link.direct {
+    let access = resolve_valid_link(&state, &token).await?;
+    if !access.link.direct {
         return Err(PrismError::NotFound(
             "this cast link has no direct S3 delivery; play its stream URL".into(),
         )
         .into());
     }
     let pool = state.db.pool();
-    let file = catalog_repo::get_media_file_joined(pool, link.media_file_id)
-        .await?
-        .filter(|f| f.item_id == link.item_id)
-        .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+    let file = access.original(pool).await?;
+    let link = access.link;
     let source = storage_repo::get_source(pool, file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
@@ -451,10 +453,34 @@ pub async fn revoke_link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn resolve_valid_link(
-    state: &WorkerState,
-    token: &str,
-) -> Result<(cast_repo::CastLinkRow, catalog_repo::MediaItemRow), PrismError> {
+struct CastAccess {
+    link: cast_repo::CastLinkRow,
+    item: catalog_repo::MediaItemRow,
+    limit: Option<BitrateLimit>,
+}
+
+fn cast_error(error: PrismError) -> PrismError {
+    match error {
+        PrismError::Forbidden(message) => PrismError::Unauthorized(message),
+        other => other,
+    }
+}
+
+impl CastAccess {
+    async fn original(
+        &self,
+        pool: &sqlx::PgPool,
+    ) -> prism_core::Result<catalog_repo::MediaFileJoinedRow> {
+        let file = catalog_repo::get_media_file_joined(pool, self.link.media_file_id)
+            .await?
+            .filter(|file| file.item_id == self.link.item_id)
+            .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+        check_original_bitrate(&file, self.limit).map_err(cast_error)?;
+        Ok(file)
+    }
+}
+
+async fn resolve_valid_link(state: &WorkerState, token: &str) -> Result<CastAccess, PrismError> {
     let pool = state.db.pool();
     let hash = prism_crypto::hash_token(token);
     let link = cast_repo::lookup_active_cast_link(pool, &hash)
@@ -481,7 +507,11 @@ async fn resolve_valid_link(
             "profile limits block this cast item".into(),
         ));
     }
-    Ok((link, item))
+    let limit = restrictions
+        .max_bitrate_bps
+        .map(BitrateLimit::new)
+        .transpose()?;
+    Ok(CastAccess { link, item, limit })
 }
 
 /// `GET` / `HEAD /api/v1/cast/stream/{token}`: ranged byte stream for the link's single file.
@@ -491,12 +521,10 @@ pub async fn stream(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> AppResult<Response> {
-    let (link, item) = resolve_valid_link(&state, &token).await?;
+    let access = resolve_valid_link(&state, &token).await?;
     let pool = state.db.pool();
-    let file = catalog_repo::get_media_file_joined(pool, link.media_file_id)
-        .await?
-        .filter(|f| f.item_id == link.item_id)
-        .ok_or_else(|| PrismError::NotFound("media file not found".into()))?;
+    let file = access.original(pool).await?;
+    let CastAccess { link, item, .. } = access;
     let source = storage_repo::get_source(pool, file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
@@ -552,11 +580,12 @@ pub async fn hls_asset(
     State(state): State<WorkerState>,
     Path((token, filename)): Path<(String, String)>,
 ) -> AppResult<Response> {
-    let (link, item) = resolve_valid_link(&state, &token).await?;
+    let CastAccess { link, item, limit } = resolve_valid_link(&state, &token).await?;
     let path = state
         .transcoder
-        .resolve_segment_path(link.id, &filename)
-        .await?;
+        .resolve_segment_path(link.id, &filename, limit)
+        .await
+        .map_err(cast_error)?;
     let bytes = tokio::fs::read(&path)
         .await
         .map_err(|e| PrismError::NotFound(format!("failed to read cast HLS asset: {e}")))?;
@@ -587,7 +616,7 @@ pub async fn subtitle(
     State(state): State<WorkerState>,
     Path((token, file_id)): Path<(String, Uuid)>,
 ) -> AppResult<Response> {
-    let (link, _item) = resolve_valid_link(&state, &token).await?;
+    let link = resolve_valid_link(&state, &token).await?.link;
     let pool = state.db.pool();
     let file = catalog_repo::get_media_file_joined(pool, file_id)
         .await?
@@ -618,7 +647,7 @@ pub async fn poster(
     State(state): State<WorkerState>,
     Path(token): Path<String>,
 ) -> AppResult<Response> {
-    let (_link, item) = resolve_valid_link(&state, &token).await?;
+    let item = resolve_valid_link(&state, &token).await?.item;
     let artifact_id = item
         .poster_artifact_id
         .ok_or_else(|| PrismError::NotFound("item has no poster".into()))?;

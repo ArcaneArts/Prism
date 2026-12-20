@@ -26,9 +26,9 @@ fn make_clip(path: &Path) {
             "-f",
             "lavfi",
             "-i",
-            "testsrc=size=160x90:rate=10:duration=1",
+            "testsrc2=size=320x180:rate=24:duration=4",
         ])
-        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=1"])
+        .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=4"])
         .args([
             "-c:v",
             "libx264",
@@ -61,7 +61,26 @@ async fn link(h: &Harness, item: &str, receiver: &str, custom: bool) -> CastLink
 }
 
 fn token_of(link: &CastLinkResponse) -> &str {
-    link.url.rsplit('/').next().unwrap()
+    link.url
+        .trim_end_matches("/index.m3u8")
+        .rsplit('/')
+        .next()
+        .unwrap()
+}
+
+async fn set_account_limit(worker: &Harness, limit: Option<i64>) {
+    let owner: Value = worker.get("/api/v1/auth/me").await;
+    let id = owner["id"].as_str().unwrap();
+    worker
+        .http
+        .patch(format!("{}/api/v1/admin/users/{id}", worker.base))
+        .bearer_auth(&worker.token)
+        .json(&json!({"max_bitrate_bps": limit}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
 }
 
 async fn direct_status(h: &Harness, link: &CastLinkResponse) -> StatusCode {
@@ -249,6 +268,59 @@ async fn encrypted_s3_direct_delivery() {
         clip,
         "decrypted bytes match the upload"
     );
+
+    set_account_limit(&h, Some(128_000)).await;
+    assert_eq!(direct_status(&h, &custom).await, StatusCode::UNAUTHORIZED);
+    for receiver in [&custom, &default_rx, &airplay] {
+        assert_eq!(
+            reqwest::get(&receiver.url).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let capped = link(&h, &item, "chromecast", true).await;
+    assert!(!capped.direct && capped.url.contains("/cast/hls/"));
+    let raw = format!("{}/api/v1/cast/stream/{}", h.base, token_of(&capped));
+    assert_eq!(
+        reqwest::get(raw).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let segment = capped.url.replace("index.m3u8", "seg_00000.m4s");
+    let bytes = reqwest::get(&segment)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(!bytes.is_empty() && bytes.len() * 8 <= 128_000 * 4);
+    eprintln!("Cast 128 kbps limit: {} bps", bytes.len() * 8 / 4);
+    set_account_limit(&h, Some(64_000)).await;
+    for asset in [&capped.url, &segment] {
+        assert_eq!(
+            reqwest::get(asset).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let lower = link(&h, &item, "chromecast", true).await;
+    assert!(!lower.direct && lower.url.contains("/cast/hls/"));
+    let lower_segment = lower.url.replace("index.m3u8", "seg_00000.m4s");
+    let bytes = reqwest::get(&lower_segment)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(!bytes.is_empty() && bytes.len() * 8 <= 64_000 * 4);
+    eprintln!("Cast 64 kbps limit: {} bps", bytes.len() * 8 / 4);
+    set_account_limit(&h, None).await;
+    assert_eq!(
+        reqwest::get(&lower_segment).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(direct_status(&h, &custom).await, StatusCode::OK);
 
     // Revoking the link takes the key away with it.
     h.http

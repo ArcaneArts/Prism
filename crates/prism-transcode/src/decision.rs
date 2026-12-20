@@ -1,4 +1,4 @@
-use prism_core::{DriverKind, Result};
+use prism_core::{DetectedKind, DriverKind, Result};
 use prism_protocol::ClientCapabilitiesDto;
 
 use crate::{BitrateLimit, TranscodePlan};
@@ -66,6 +66,12 @@ fn list_contains(list: &[String], value: &str) -> bool {
     })
 }
 
+pub fn is_reader_file(container: Option<&str>, filename: &str) -> bool {
+    container
+        .or_else(|| filename.rsplit_once('.').map(|(_, extension)| extension))
+        .is_some_and(|format| DetectedKind::from_extension(format) == DetectedKind::Ebook)
+}
+
 /// Core playback decision engine prioritizing Direct S3 Encrypted Streaming over Worker streaming/transcode.
 pub fn decide_playback(
     profile: &MediaStreamProfile,
@@ -84,8 +90,7 @@ fn choose_delivery(
     let video_codec = normalize_codec(profile.video_codec.as_deref());
     let audio_codec = normalize_codec(profile.audio_codec.as_deref());
 
-    // Ebooks (EPUB & PDF) are never FFmpeg-transcoded: always direct S3 encrypted or worker byte-range stream!
-    if matches!(container.as_str(), "epub" | "pdf" | "cbz" | "cbr" | "cb7") {
+    if is_reader_file(profile.container.as_deref(), &profile.filename) {
         if matches!(profile.driver_kind, DriverKind::S3)
             && (!profile.is_encrypted_s3 || caps.supports_s3_direct_decrypt)
         {

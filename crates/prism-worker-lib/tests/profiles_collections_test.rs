@@ -773,6 +773,30 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         "WorkerStream",
         "{lo_session:?}"
     );
+    for (file, expected) in [(lo, 206), (hi, 403)] {
+        let response = api
+            .http
+            .get(format!("{}/api/v1/stream/{file}", api.base))
+            .bearer_auth(&a)
+            .header("Range", "bytes=0-31")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), expected);
+        if file == lo {
+            assert_eq!(response.bytes().await.unwrap().len(), 32);
+        }
+    }
+    assert_eq!(
+        api.status(Method::GET, &a, &format!("/api/v1/stream/{hi}"), None)
+            .await,
+        403
+    );
+    assert_eq!(
+        api.status(Method::GET, &a, &format!("/api/v1/subtitles/{hi}"), None)
+            .await,
+        404
+    );
     let hi_session: PlaybackSessionResponse = api
         .ok(
             Method::POST,

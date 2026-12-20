@@ -377,7 +377,7 @@ async fn cast_links_carry_token_scoped_webvtt_subtitles() {
     let h = Harness::start(media.path(), None).await;
     let pool = h.worker.state.db.pool().clone();
     let payload: Vec<u8> = (0..2048).map(|i| (i % 251) as u8).collect();
-    let (movie, _) = seed_movie(
+    let (movie, movie_file) = seed_movie(
         &pool,
         h.library.id,
         h.source.id,
@@ -425,6 +425,28 @@ async fn cast_links_carry_token_scoped_webvtt_subtitles() {
         "{}",
         track.url
     );
+
+    sqlx::query("UPDATE users SET max_bitrate_bps = 64000 WHERE username = 'admin'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        reqwest::get(&link.url).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for (file, expected) in [(sub, StatusCode::OK), (movie_file, StatusCode::FORBIDDEN)] {
+        let response = h
+            .http
+            .get(format!("{}/api/v1/stream/{file}", h.base))
+            .bearer_auth(&h.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if file == sub {
+            assert_eq!(response.text().await.unwrap(), srt);
+        }
+    }
 
     // No bearer header: the token in the path is the credential, and SRT comes back as WebVTT.
     let res = reqwest::get(&track.url).await.unwrap();

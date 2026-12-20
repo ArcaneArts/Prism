@@ -1073,7 +1073,12 @@ pub async fn stream_file(
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
-    ensure_item_allowed(&state, &auth, item.id).await?;
+    let limits = ensure_item_allowed(&state, &auth, item.id).await?;
+    let limit = limits
+        .max_bitrate_bps
+        .map(prism_transcode::BitrateLimit::new)
+        .transpose()?;
+    super::playback::check_original_bitrate(&file, limit)?;
 
     let source = storage_repo::get_source(state.db.pool(), file.source_id)
         .await?
