@@ -3,8 +3,10 @@ use prism_core::{Platform, PrismError, Result};
 use prism_crypto::{
     generate_opaque_token, generate_relay_linkage_key, hash_token, RelayLinkageMaterial,
 };
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
+
+use super::db_err;
 
 #[derive(Debug, Clone, FromRow)]
 pub struct SessionRow {
@@ -107,6 +109,22 @@ pub async fn create_session(
     })
 }
 
+pub(super) async fn begin_family_change(
+    pool: &PgPool,
+    family_id: Uuid,
+) -> Result<Transaction<'static, Postgres>> {
+    let mut transaction = pool.begin().await.map_err(db_err("begin session change"))?;
+    sqlx::query(
+        "SELECT id FROM sessions WHERE family_id = $1
+         ORDER BY created_at, id LIMIT 1 FOR NO KEY UPDATE",
+    )
+    .bind(family_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(db_err("lock original session"))?;
+    Ok(transaction)
+}
+
 /// Rotates a refresh token. If an already-rotated token is presented (replay attack),
 /// the entire session family is immediately revoked!
 pub async fn rotate_refresh_token(
@@ -115,29 +133,40 @@ pub async fn rotate_refresh_token(
     ttl_days: i64,
 ) -> Result<(SessionRow, String)> {
     let presented_hash = hash_token(presented_refresh_token);
+    let family_id =
+        sqlx::query_scalar("SELECT family_id FROM sessions WHERE refresh_token_hash = $1")
+            .bind(&presented_hash)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err("find refresh family"))?
+            .ok_or_else(|| PrismError::Unauthorized("invalid refresh token".into()))?;
+    let mut tx = begin_family_change(pool, family_id).await?;
 
     let existing = sqlx::query_as::<_, SessionRow>(
         r#"
         SELECT id, family_id, user_id, device_id, device_name, platform, relay_linkage_key_id, expires_at, rotated_at, revoked_at
         FROM sessions
-        WHERE refresh_token_hash = $1
+        WHERE refresh_token_hash = $1 FOR UPDATE
         "#,
     )
     .bind(&presented_hash)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(|e| PrismError::Database(format!("lookup refresh token failed: {e}")))?
     .ok_or_else(|| PrismError::Unauthorized("invalid refresh token".into()))?;
 
     if existing.rotated_at.is_some() {
         // Replay detected: revoke the entire session family and its relay linkage key!
-        revoke_session_family(pool, existing.family_id).await?;
+        revoke_locked_family(&mut tx, family_id).await?;
+        tx.commit()
+            .await
+            .map_err(db_err("commit replay revocation"))?;
         return Err(PrismError::Unauthorized(
             "refresh token reuse detected; session family revoked".into(),
         ));
     }
 
-    if existing.revoked_at.is_some() || existing.expires_at < Utc::now() {
+    if existing.revoked_at.is_some() || existing.expires_at <= Utc::now() {
         return Err(PrismError::Unauthorized(
             "session expired or revoked".into(),
         ));
@@ -147,11 +176,6 @@ pub async fn rotate_refresh_token(
     let new_refresh_token = generate_opaque_token();
     let new_hash = hash_token(&new_refresh_token);
     let new_expires = Utc::now() + Duration::days(ttl_days);
-
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| PrismError::Database(format!("begin rotate tx failed: {e}")))?;
 
     sqlx::query("UPDATE sessions SET rotated_at = NOW(), last_seen_at = NOW() WHERE id = $1")
         .bind(existing.id)
@@ -188,23 +212,27 @@ pub async fn rotate_refresh_token(
 }
 
 pub async fn revoke_session_family(pool: &PgPool, family_id: Uuid) -> Result<()> {
+    let mut transaction = begin_family_change(pool, family_id).await?;
+    revoke_locked_family(&mut transaction, family_id).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(db_err("commit session revocation"))
+}
+
+async fn revoke_locked_family(connection: &mut PgConnection, family_id: Uuid) -> Result<()> {
     sqlx::query(
-        r#"
-        UPDATE relay_linkage_keys
-        SET revoked_at = NOW()
-        WHERE id IN (SELECT relay_linkage_key_id FROM sessions WHERE family_id = $1 AND relay_linkage_key_id IS NOT NULL)
-        "#,
+        "WITH revoked AS (
+             UPDATE sessions SET revoked_at = COALESCE(revoked_at, NOW()) WHERE family_id = $1
+             RETURNING relay_linkage_key_id
+         )
+         UPDATE relay_linkage_keys SET revoked_at = NOW()
+         WHERE revoked_at IS NULL AND id IN (SELECT relay_linkage_key_id FROM revoked)",
     )
     .bind(family_id)
-    .execute(pool)
+    .execute(connection)
     .await
-    .map_err(|e| PrismError::Database(format!("revoke relay key failed: {e}")))?;
-
-    sqlx::query("UPDATE sessions SET revoked_at = NOW() WHERE family_id = $1")
-        .bind(family_id)
-        .execute(pool)
-        .await
-        .map_err(|e| PrismError::Database(format!("revoke session family failed: {e}")))?;
+    .map_err(db_err("revoke session family and relay key"))?;
     Ok(())
 }
 

@@ -257,7 +257,7 @@ pub async fn companion(
     )
     .await?;
     if profile.is_some() {
-        profiles_repo::set_session_family_profile(pool, created.session.family_id, profile).await?;
+        profiles_repo::set_session_family_profile(pool, created.session.id, None, profile).await?;
     }
     let access_token = sign_access_jwt(
         &state.identity,

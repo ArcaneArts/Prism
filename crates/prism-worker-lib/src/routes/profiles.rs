@@ -294,11 +294,13 @@ pub async fn select_profile(
             );
         }
     }
-    let family_id = prism_db::repos::sessions::family_of(pool, auth.session_id)
-        .await?
-        .ok_or_else(|| PrismError::Unauthorized("session not found".into()))?;
-    let revoked =
-        profiles_repo::set_session_family_profile(pool, family_id, req.profile_id).await?;
+    let revoked = profiles_repo::set_session_family_profile(
+        pool,
+        auth.session_id,
+        current.map(|profile| profile.id),
+        req.profile_id,
+    )
+    .await?;
     for link_id in revoked {
         state.transcoder.stop_session(link_id).await;
     }

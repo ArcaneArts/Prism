@@ -755,7 +755,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
-    profiles::set_session_family_profile(pool, s.session.family_id, Some(kids.id))
+    profiles::set_session_family_profile(pool, s.session.id, None, Some(kids.id))
         .await
         .unwrap();
     let (rotated, _) = sessions::rotate_refresh_token(pool, &s.refresh_token, 30)

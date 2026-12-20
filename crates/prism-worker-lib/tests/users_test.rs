@@ -80,6 +80,198 @@ async fn login(h: &Harness, user: &str, password: &str, device: &str) -> Result<
     Ok(res.json().await.unwrap())
 }
 
+async fn wait_for_session_writers(pool: &sqlx::PgPool, count: i64) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("session writers must overlap");
+}
+
+async fn race_session_writes(
+    worker: &Harness,
+    first: reqwest::RequestBuilder,
+    second: reqwest::RequestBuilder,
+) -> (reqwest::Response, reqwest::Response) {
+    let pool = worker.worker.state.db.pool();
+    let mut barrier = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT id FROM sessions WHERE device_id = 'tablet' AND revoked_at IS NULL FOR UPDATE",
+    )
+    .fetch_one(&mut *barrier)
+    .await
+    .unwrap();
+    let following = async {
+        wait_for_session_writers(pool, 1).await;
+        second.send().await.unwrap()
+    };
+    let release = async {
+        wait_for_session_writers(pool, 2).await;
+        barrier.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first.send(), following, release);
+    (first.unwrap(), second)
+}
+
+fn refresh(worker: &Harness, auth: &AuthResponse) -> reqwest::RequestBuilder {
+    worker
+        .http
+        .post(format!("{}/api/v1/auth/refresh", worker.base))
+        .json(&json!({"refresh_token": auth.refresh_token}))
+}
+
+async fn assert_tablet_signed_out(worker: &Harness, token: &str) {
+    assert_eq!(
+        call(worker, token, Method::GET, "/api/v1/auth/me", None)
+            .await
+            .0,
+        401
+    );
+    let live: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM sessions WHERE device_id = 'tablet' AND revoked_at IS NULL),
+                (SELECT count(*) FROM relay_linkage_keys WHERE device_id = 'tablet' AND revoked_at IS NULL)",
+    ).fetch_one(worker.worker.state.db.pool()).await.unwrap();
+    assert_eq!(live, (0, 0));
+    let owner: UserDto = worker.get("/api/v1/auth/me").await;
+    assert!(owner.is_owner);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_refreshes_issue_once_then_revoke_the_replayed_family() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let auth = login(&worker, "admin", "admin-password", "tablet")
+        .await
+        .unwrap();
+    let (first, second) =
+        race_session_writes(&worker, refresh(&worker, &auth), refresh(&worker, &auth)).await;
+    assert_eq!(
+        (first.status().as_u16(), second.status().as_u16()),
+        (200, 401)
+    );
+    let rotated: AuthResponse = first.json().await.unwrap();
+    assert_tablet_signed_out(&worker, &rotated.access_token).await;
+    assert_eq!(
+        refresh(&worker, &rotated).send().await.unwrap().status(),
+        401
+    );
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_refresh_cannot_reopen_a_signed_out_device() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    for refresh_first in [false, true] {
+        let auth = login(&worker, "admin", "admin-password", "tablet")
+            .await
+            .unwrap();
+        let logout = worker
+            .http
+            .post(format!("{}/api/v1/auth/logout", worker.base))
+            .bearer_auth(&auth.access_token);
+        if refresh_first {
+            let (rotated, signout) =
+                race_session_writes(&worker, refresh(&worker, &auth), logout).await;
+            assert_eq!(signout.status(), 204);
+            let rotated: AuthResponse = rotated.error_for_status().unwrap().json().await.unwrap();
+            assert_tablet_signed_out(&worker, &rotated.access_token).await;
+            assert_eq!(
+                refresh(&worker, &rotated).send().await.unwrap().status(),
+                401
+            );
+        } else {
+            let (signout, rotated) =
+                race_session_writes(&worker, logout, refresh(&worker, &auth)).await;
+            assert_eq!(signout.status(), 204);
+            assert_eq!(rotated.status(), 401);
+        }
+        assert_tablet_signed_out(&worker, &auth.access_token).await;
+    }
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_profile_switch_includes_a_just_rotated_session() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let auth = login(&worker, "admin", "admin-password", "tablet")
+        .await
+        .unwrap();
+    let kid = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name":"Kids", "is_kids":true, "max_content_rating":"PG"}),
+        )
+        .await;
+    let select = worker
+        .http
+        .post(format!("{}/api/v1/me/profiles/select", worker.base))
+        .bearer_auth(&auth.access_token)
+        .json(&json!({"profile_id":kid["id"]}));
+    let (rotated, selected) = race_session_writes(&worker, refresh(&worker, &auth), select).await;
+    selected.error_for_status().unwrap();
+    let rotated: AuthResponse = rotated.error_for_status().unwrap().json().await.unwrap();
+    for token in [&auth.access_token, &rotated.access_token] {
+        let (status, restrictions) =
+            call(&worker, token, Method::GET, "/api/v1/me/restrictions", None).await;
+        assert_eq!(status, 200);
+        assert_eq!(restrictions["profile_id"], kid["id"]);
+    }
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_profile_switch_cannot_leave_kids_without_a_password() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let auth = login(&worker, "admin", "admin-password", "tablet")
+        .await
+        .unwrap();
+    let kid = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name": "Kids", "is_kids": true, "max_content_rating": "PG"}),
+        )
+        .await;
+    let select = |profile: Value| {
+        worker
+            .http
+            .post(format!("{}/api/v1/me/profiles/select", worker.base))
+            .bearer_auth(&auth.access_token)
+            .json(&json!({"profile_id": profile}))
+    };
+    let (selected, stale) =
+        race_session_writes(&worker, select(kid["id"].clone()), select(Value::Null)).await;
+    assert_eq!(
+        (selected.status().as_u16(), stale.status().as_u16()),
+        (200, 409)
+    );
+    let (status, restrictions) = call(
+        &worker,
+        &auth.access_token,
+        Method::GET,
+        "/api/v1/me/restrictions",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(restrictions["profile_id"], kid["id"]);
+    worker.worker.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn admins_manage_users_and_the_owner_is_protected() {
     let media = tempfile::tempdir().unwrap();

@@ -264,7 +264,8 @@ pub async fn poll_token(
             if p.user_id == user.id {
                 profiles_repo::set_session_family_profile(
                     pool,
-                    created.session.family_id,
+                    created.session.id,
+                    None,
                     Some(profile_id),
                 )
                 .await?;

@@ -160,8 +160,13 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   platform, IP, signed in, last seen, profile). `DELETE …/sessions/{id}` signs one out;
   `DELETE …/sessions` signs out all.
   - `last_seen_at` is touched by authenticated requests at most once a minute.
+  - Refresh tokens are single-use. If two requests use the same token, only one can
+    succeed. The second signs that device out, including the new token and relay key.
+    Clients should share one refresh request. Other sign-ins are unaffected.
 - **Profiles.** `GET/POST …/profiles`, `PUT/DELETE …/profiles/{profile_id}`: the same rules as
   managing your own.
+  - If another request changed the active profile during a switch, the worker returns
+    `409`. Reload the profiles and select again with the required PIN or password.
 - **Activity.** `GET …/activity`: 30-day stats (plays, watched, listened, pages read, finished)
   and recent history.
 - `DELETE /api/v1/admin/users/{id}` deletes a user.
