@@ -34,7 +34,6 @@ pub enum Audience {
         user_id: Uuid,
         profile_id: Option<Uuid>,
     },
-    /// Admins on their main profile, and these users on any profile.
     AdminsAnd(Vec<Uuid>),
     /// Already resolved, e.g. a playlist's members read before it was deleted.
     Route(Route),
@@ -52,7 +51,6 @@ pub enum Route {
     },
     /// These users, on any of their profiles.
     Users(Arc<[Uuid]>),
-    /// Admins on their main profile, and these users on any profile.
     Admins { also: Arc<[Uuid]> },
     /// Users with access to one of these libraries. `item` carries the item's effective content
     /// rating when the event is about one item, so content limits apply as they do to lists.
@@ -315,7 +313,9 @@ impl Viewer {
                 profile_id,
             } => *user_id == self.user_id && *profile_id == self.profile_id,
             Route::Users(users) => users.contains(&self.user_id),
-            Route::Admins { also } => self.admin || also.contains(&self.user_id),
+            Route::Admins { also } => {
+                self.profile_id.is_none() && (self.admin || also.contains(&self.user_id))
+            }
             Route::Library { libraries, item } => {
                 libraries.iter().any(|l| self.libraries.contains(l))
                     && match item {
@@ -400,6 +400,9 @@ mod tests {
         assert!(admin.may_see(&admins));
         assert!(!main.may_see(&admins));
         assert!(main.may_see(&Route::Admins {
+            also: Arc::from([me])
+        }));
+        assert!(!child.may_see(&Route::Admins {
             also: Arc::from([me])
         }));
         assert!(main.may_see(&Route::Users(Arc::from([me]))));

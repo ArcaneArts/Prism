@@ -1195,7 +1195,7 @@ pub async fn get_content_artifact(pool: &PgPool, id: Uuid) -> Result<Option<Cont
 pub async fn create_upload_session(
     pool: &PgPool,
     user_id: Uuid,
-    target_library_id: Option<Uuid>,
+    target_library_id: Uuid,
     target_source_id: Uuid,
     relative_path: &str,
     storage_key: &str,

@@ -12,9 +12,7 @@ use prism_core::{CipherSuite, DetectedKind, JobType, PrismError, RelPath, Upload
 use prism_crypto::{
     ciphertext_size_for_plaintext, PrismCryptFileKey, PRISM_CRYPT_DEFAULT_CHUNK_SIZE,
 };
-use prism_db::repos::{
-    catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo, users as users_repo,
-};
+use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::{
     CompleteUploadRequest, CreateUploadRequest, IdentifyItemRequest, PresignUploadPartResponse,
     S3DecryptionParamsDto, ServerEvent, UploadSessionResponse,
@@ -29,41 +27,77 @@ use crate::state::{ResolvedDriver, WorkerState};
 
 const DEFAULT_UPLOAD_CHUNK_BYTES: u32 = 5 * 1024 * 1024; // 5 MiB (S3 multipart minimum)
 
+async fn require_main_profile(state: &WorkerState, auth: &AuthUser) -> AppResult<()> {
+    if auth.active_profile_id(state).await?.is_some() {
+        return Err(PrismError::Forbidden("switch to the main profile to upload".into()).into());
+    }
+    Ok(())
+}
+
+#[derive(PartialEq)]
+enum UploadAction {
+    Resume,
+    Cancel,
+}
+
+async fn owned_session(
+    state: &WorkerState,
+    auth: &AuthUser,
+    upload_id: Uuid,
+    action: UploadAction,
+) -> AppResult<catalog_repo::UploadSessionRow> {
+    require_main_profile(state, auth).await?;
+    let session = catalog_repo::get_upload_session(state.db.pool(), upload_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("upload session not found".into()))?;
+    let admin_cancel = action == UploadAction::Cancel && (auth.user.is_admin || auth.user.is_owner);
+    if session.user_id != auth.user.id && !admin_cancel {
+        return Err(PrismError::Forbidden("not owner of upload session".into()).into());
+    }
+    let open = matches!(session.state.as_str(), "pending" | "uploading");
+    let already_cancelled = action == UploadAction::Cancel && session.state == "aborted";
+    if !open && !already_cancelled {
+        return Err(PrismError::Conflict("upload is no longer open".into()).into());
+    }
+    Ok(session)
+}
+
+async fn open_upload(
+    state: &WorkerState,
+    auth: &AuthUser,
+    upload_id: Uuid,
+) -> AppResult<(catalog_repo::UploadSessionRow, storage_repo::UploadTarget)> {
+    let session = owned_session(state, auth, upload_id, UploadAction::Resume).await?;
+    if session.expires_at <= Utc::now() {
+        return Err(PrismError::Conflict("upload expired; start a new upload".into()).into());
+    }
+    let library = session.target_library_id.ok_or_else(|| {
+        PrismError::Forbidden("upload has no destination library; start a new upload".into())
+    })?;
+    let target = storage_repo::upload_target(
+        state.db.pool(),
+        auth.user.id,
+        Some(library),
+        session.target_source_id,
+    )
+    .await?;
+    Ok((session, target))
+}
+
 pub async fn create_upload(
     State(state): State<WorkerState>,
     auth: AuthUser,
     Json(req): Json<CreateUploadRequest>,
 ) -> AppResult<(StatusCode, Json<UploadSessionResponse>)> {
-    // Enforce write permissions!
-    let source = storage_repo::get_source(state.db.pool(), req.target_source_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("target source not found".into()))?;
-    if source.access_mode != "read_write" {
-        return Err(PrismError::Forbidden("target source is read-only".into()).into());
-    }
-
-    if let Some(lib_id) = req.target_library_id {
-        if !users_repo::check_library_access(state.db.pool(), &auth.user, lib_id, true).await? {
-            return Err(
-                PrismError::Forbidden("no write permission on target library".into()).into(),
-            );
-        }
-    } else if !auth.user.is_admin && !auth.user.is_owner {
-        // Check if member has read_write on at least one library attached to this source
-        let libs = storage_repo::list_libraries_for_source(state.db.pool(), source.id).await?;
-        let mut allowed = false;
-        for l in libs {
-            if users_repo::check_library_access(state.db.pool(), &auth.user, l.id, true).await? {
-                allowed = true;
-                break;
-            }
-        }
-        if !allowed {
-            return Err(
-                PrismError::Forbidden("no write permission on target source".into()).into(),
-            );
-        }
-    }
+    require_main_profile(&state, &auth).await?;
+    let target = storage_repo::upload_target(
+        state.db.pool(),
+        auth.user.id,
+        req.target_library_id,
+        req.target_source_id,
+    )
+    .await?;
+    let source = target.source;
 
     let rel_path = RelPath::parse(&req.relative_path)?;
     if rel_path.is_root() {
@@ -124,7 +158,7 @@ pub async fn create_upload(
     let session = catalog_repo::create_upload_session(
         state.db.pool(),
         auth.user.id,
-        req.target_library_id,
+        target.library_id,
         source.id,
         rel_path.as_str(),
         storage_key_rel.as_str(),
@@ -172,12 +206,7 @@ pub async fn head_upload(
     auth: AuthUser,
     Path(upload_id): Path<Uuid>,
 ) -> AppResult<Response> {
-    let session = catalog_repo::get_upload_session(state.db.pool(), upload_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("upload session not found".into()))?;
-    if session.user_id != auth.user.id && !auth.user.is_admin {
-        return Err(PrismError::Forbidden("not owner of upload session".into()).into());
-    }
+    let (session, _) = open_upload(&state, &auth, upload_id).await?;
     Response::builder()
         .status(StatusCode::NO_CONTENT)
         .header("Upload-Offset", session.received_bytes.to_string())
@@ -190,16 +219,8 @@ pub async fn presign_upload_part(
     auth: AuthUser,
     Path((upload_id, part_number)): Path<(Uuid, u32)>,
 ) -> AppResult<Json<PresignUploadPartResponse>> {
-    let session = catalog_repo::get_upload_session(state.db.pool(), upload_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("upload session not found".into()))?;
-    if session.user_id != auth.user.id && !auth.user.is_admin {
-        return Err(PrismError::Forbidden("not owner of upload session".into()).into());
-    }
-    let source = storage_repo::get_source(state.db.pool(), session.target_source_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
-    let driver = state.resolve_source_driver(&source).await?;
+    let (session, target) = open_upload(&state, &auth, upload_id).await?;
+    let driver = state.resolve_source_driver(&target.source).await?;
     let ResolvedDriver::S3(s3) = driver else {
         return Err(PrismError::BadRequest(
             "presigned upload parts are only for S3 sources".into(),
@@ -214,7 +235,12 @@ pub async fn presign_upload_part(
         relative_path: RelPath::parse(&session.storage_key)?,
         backend_handle,
     };
-    let ttl = Duration::from_secs(3600);
+    let now = Utc::now();
+    let seconds = (session.expires_at - now).num_seconds().min(3600);
+    if seconds < 1 {
+        return Err(PrismError::Conflict("upload expired; start a new upload".into()).into());
+    }
+    let ttl = Duration::from_secs(seconds as u64);
     let url = s3
         .presign_put_part(&handle, part_number, ttl)
         .await?
@@ -223,7 +249,7 @@ pub async fn presign_upload_part(
     Ok(Json(PresignUploadPartResponse {
         part_number,
         url: url.to_string(),
-        expires_at: Utc::now() + ChronoDuration::hours(1),
+        expires_at: now + ChronoDuration::seconds(seconds),
     }))
 }
 
@@ -234,21 +260,14 @@ pub async fn patch_upload_chunk(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let session = catalog_repo::get_upload_session(state.db.pool(), upload_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("upload session not found".into()))?;
-    if session.user_id != auth.user.id && !auth.user.is_admin {
-        return Err(PrismError::Forbidden("not owner of upload session".into()).into());
-    }
+    let (session, target) = open_upload(&state, &auth, upload_id).await?;
     let offset: u64 = headers
         .get("Upload-Offset")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse().ok())
         .unwrap_or(session.received_bytes as u64);
 
-    let source = storage_repo::get_source(state.db.pool(), session.target_source_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let source = target.source;
     let backend_handle = session
         .staging_handle
         .ok_or_else(|| PrismError::Internal("upload session missing staging handle".into()))?;
@@ -307,15 +326,8 @@ pub async fn complete_upload(
     Path(upload_id): Path<Uuid>,
     Json(req): Json<CompleteUploadRequest>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let session = catalog_repo::get_upload_session(state.db.pool(), upload_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("upload session not found".into()))?;
-    if session.user_id != auth.user.id && !auth.user.is_admin {
-        return Err(PrismError::Forbidden("not owner of upload session".into()).into());
-    }
-    let source = storage_repo::get_source(state.db.pool(), session.target_source_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let (session, target) = open_upload(&state, &auth, upload_id).await?;
+    let source = target.source;
     let backend_handle = session
         .staging_handle
         .clone()
@@ -387,20 +399,6 @@ pub async fn complete_upload(
         }
     }
 
-    // Link media_item in target library (and all other libraries attached to this source!)
-    let mut libs = storage_repo::list_libraries_for_source(state.db.pool(), source.id).await?;
-    if let Some(target_lib_id) = session.target_library_id {
-        if !libs.iter().any(|l| l.id == target_lib_id) {
-            if let Some(lib_row) = storage_repo::list_all_libraries(state.db.pool())
-                .await?
-                .into_iter()
-                .find(|l| l.id == target_lib_id)
-            {
-                libs.push(lib_row);
-            }
-        }
-    }
-
     let pre_id_req: Option<IdentifyItemRequest> = session
         .pre_identified_metadata
         .as_ref()
@@ -411,29 +409,43 @@ pub async fn complete_upload(
         && crate::sidecar_subs::is_sidecar_subtitle(&filename);
     let mut created_item_ids = Vec::new();
     if sidecar {
-        created_item_ids = crate::sidecar_subs::attach_uploaded(&state, &so_row).await?;
-        libs.clear();
-    }
-    for lib in libs {
-        let (item_id, _) =
-            catalog_repo::ensure_pending_item_for_object(state.db.pool(), lib.id, &so_row).await?;
-        let mut final_id = item_id;
-        if let Some(ref id_req) = pre_id_req {
-            // Identification may fold the item into an existing one; report the survivor.
-            if let Ok(id) = apply_identification_to_item(&state, item_id, id_req, true).await {
-                final_id = id;
+        created_item_ids =
+            crate::sidecar_subs::attach_uploaded(&state, &so_row, target.library_id).await?;
+    } else {
+        let libraries = storage_repo::list_libraries_for_source(state.db.pool(), source.id).await?;
+        let mut needs_probe = detected_kind == DetectedKind::Video;
+        for library in libraries {
+            let (item_id, _) =
+                catalog_repo::ensure_pending_item_for_object(state.db.pool(), library.id, &so_row)
+                    .await?;
+            if library.id != target.library_id {
+                needs_probe = true;
+                continue;
             }
+            let identified = match &pre_id_req {
+                Some(request) => {
+                    match apply_identification_to_item(&state, item_id, request, true).await {
+                        Ok(id) => Some(id),
+                        Err(_) => {
+                            tracing::warn!(%item_id, "upload match failed; queued for identification");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
+            needs_probe |= identified.is_none();
+            created_item_ids.push(identified.unwrap_or(item_id));
         }
-        created_item_ids.push(final_id);
-    }
-
-    if pre_id_req.is_none() && !sidecar {
-        let _ = jobs_repo::enqueue_job(
-            state.db.pool(),
-            JobType::ProbeObject,
-            serde_json::json!({ "source_object_id": so_row.id }),
-        )
-        .await;
+        if needs_probe {
+            jobs_repo::enqueue_job_unless_pending(
+                state.db.pool(),
+                JobType::ProbeObject,
+                serde_json::json!({ "source_object_id": so_row.id }),
+                "source_object_id",
+            )
+            .await?;
+        }
     }
 
     catalog_repo::update_upload_session_progress(
@@ -470,11 +482,9 @@ pub async fn abort_upload(
     auth: AuthUser,
     Path(upload_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let session = catalog_repo::get_upload_session(state.db.pool(), upload_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("upload session not found".into()))?;
-    if session.user_id != auth.user.id && !auth.user.is_admin {
-        return Err(PrismError::Forbidden("not owner of upload session".into()).into());
+    let session = owned_session(&state, &auth, upload_id, UploadAction::Cancel).await?;
+    if session.state == "aborted" {
+        return Ok(StatusCode::NO_CONTENT);
     }
     if let (Ok(Some(source)), Some(backend_handle)) = (
         storage_repo::get_source(state.db.pool(), session.target_source_id).await,

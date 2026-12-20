@@ -267,9 +267,52 @@ impl Harness {
     }
 }
 
+pub async fn attach_upload_source(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+    library: &LibraryDto,
+    source_id: uuid::Uuid,
+) {
+    let mut sources = library.sources.clone();
+    sources.push(LibrarySourceAttachmentDto {
+        source_id,
+        priority: sources.len() as i32,
+        include_globs: vec![],
+        exclude_globs: vec![],
+        allow_uploads: true,
+    });
+    http.put(format!("{base}/api/v1/admin/libraries/{}/sources", library.id))
+        .bearer_auth(token)
+        .json(&prism_protocol::UpdateLibrarySourcesRequest { sources })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+pub async fn encrypted_minio_source(
+    harness: &Harness,
+    endpoint: &str,
+    bucket_prefix: &str,
+    prefix: &str,
+) -> serde_json::Value {
+    let source = unattached_minio_source(harness, endpoint, bucket_prefix, prefix).await;
+    attach_upload_source(
+        &harness.http,
+        &harness.base,
+        &harness.token,
+        &harness.library,
+        serde_json::from_value(source["id"].clone()).unwrap(),
+    )
+    .await;
+    source
+}
+
 /// An encrypted S3 source on a fresh MinIO bucket (`<bucket_prefix>-<id>`) under `prefix`.
 /// Credentials come from `PRISM_TEST_MINIO_ACCESS_KEY` / `PRISM_TEST_MINIO_SECRET_KEY`.
-pub async fn encrypted_minio_source(
+pub async fn unattached_minio_source(
     h: &Harness,
     endpoint: &str,
     bucket_prefix: &str,

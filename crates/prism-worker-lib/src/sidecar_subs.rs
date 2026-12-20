@@ -210,13 +210,19 @@ pub async fn attach(
 
 /// One uploaded subtitle: files it under the video it belongs to in the same source. Returns the
 /// items it now belongs to (none when no video fits; a later upload or scan can still match it).
-pub async fn attach_uploaded(state: &WorkerState, subtitle: &SourceObjectRow) -> Result<Vec<Uuid>> {
+pub async fn attach_uploaded(
+    state: &WorkerState,
+    subtitle: &SourceObjectRow,
+    library_id: Uuid,
+) -> Result<Vec<Uuid>> {
     let videos = catalog_repo::list_source_videos(state.db.pool(), subtitle.source_id).await?;
     attach(state, &videos, std::slice::from_ref(subtitle)).await?;
     let items: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT item_id FROM media_files WHERE source_object_id = $1 AND role = 'subtitle'",
+        "SELECT mf.item_id FROM media_files mf JOIN media_items mi ON mi.id = mf.item_id
+         WHERE mf.source_object_id = $1 AND mf.role = 'subtitle' AND mi.library_id = $2",
     )
     .bind(subtitle.id)
+    .bind(library_id)
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| prism_core::PrismError::Database(format!("subtitle items lookup failed: {e}")))?;

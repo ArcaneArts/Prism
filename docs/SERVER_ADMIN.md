@@ -107,6 +107,16 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     characters.
 - **Libraries.** `GET`/`PUT …/permissions` (exists since phase 1), shown as one choice per library:
   No access, View, Download, Manage.
+  - Uploads need the main profile and Manage (`read_write`), or an admin or owner account.
+    Even admins need a writable source attached to that library with uploads enabled.
+    If a client specifies only the source, the worker binds the session to the first allowed
+    library by priority, then attachment time and library ID.
+  - The worker checks the uploader and destination again on resume, part signing and finish.
+    Removing the grant or detaching the source stops the upload. A session with no library
+    cannot switch to a different one. Start a new upload instead. The uploader or an admin
+    can cancel an unfinished session after revocation or expiry.
+  - A shared source makes the file visible in each attached library. The uploader's chosen
+    match and the item IDs returned at completion apply only to the selected library.
 - **Devices.** `GET …/sessions` lists live sign-ins (one row per refresh-token family: device,
   platform, IP, signed in, last seen, profile). `DELETE …/sessions/{id}` signs one out;
   `DELETE …/sessions` signs out all.
@@ -144,8 +154,8 @@ each event's audience once; `routes/ws.rs` checks it per socket):
   (identified, processing, markers) go to people who can open the item's library, and a Kids or
   parental profile gets them only for titles its limits allow, and never file names.
 - Playlist changes go to the owner and collaborators, or everyone for a public playlist.
-- Jobs, uploads, transcodes and relay status go to admins on their main profile; an upload also
-  reaches its uploader.
+- Jobs, uploads, transcodes and relay status go to admins on their main profile. The uploader's
+  main profile also receives upload progress.
 
 Each socket rechecks who it belongs to every 5 s, so a profile switch, a new library or a changed
 permission applies without reconnecting. Signing out closes it with code `4401`. Clients reconnect

@@ -1,3 +1,5 @@
+mod common;
+
 use axum::extract::{Path, Query};
 use axum::http::header;
 use axum::response::Response;
@@ -554,7 +556,7 @@ async fn passive_identification_trickplay_and_import_all_flow() {
         )
         .unwrap();
 
-        // Create pre-identified upload session targeting Encrypted S3!
+        common::attach_upload_source(&http, &base, &admin.access_token, &lib, s3_src.id).await;
         let up_sess: UploadSessionResponse = http
             .post(format!("{base}/api/v1/uploads"))
             .bearer_auth(&admin.access_token)

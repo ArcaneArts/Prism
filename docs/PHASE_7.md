@@ -14,14 +14,14 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Scan and Import All have earlier E2Es. | Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts, versions and permissions. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization and shared-source isolation verified in Cycle 6. | Fix member destination selection. Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. The first Phase 7 run stopped at Phase 1 step 4 on a Pending movie without an item ID. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. See Cycle 5. | Finish `bash tests/e2e/run_phase6_acceptance.sh`, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. | Finish independent Phase 5–6 checks. Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
 
@@ -104,6 +104,33 @@ the H.264 result and the successful job for each specific object before scraping
 requires a nonzero baseline and an increase after the second scan. The worker is unchanged.
 `cargo test -p prism-worker-lib --test metrics_test` passed three consecutive runs, as did
 `cargo clippy -p prism-worker-lib --test metrics_test -- -D warnings` on a single run.
+
+## Cycle 6: bind uploads to writable library sources
+
+Before the fix, three invalid destinations returned 201, HEAD still returned 204 after
+revocation and a shared upload returned two libraries' item IDs. These requests now return
+403 or, for a successful upload, only the selected library's IDs. Manual matches stay in
+that library. A shared video still gets a codec probe and an uploaded sidecar still attaches
+to its video. The worker limits a new part signature to the remaining session lifetime or
+one hour, whichever is shorter. Revoking access prevents new signatures and completion,
+not use of an already signed URL before its expiry.
+
+`cargo test -p prism-worker-lib --test upload_access_test -- --test-threads=1` passed all
+five cases with managed Postgres and disposable MinIO, including a signed part PUT, a
+revoked grant, an admin subprofile, an expired session and an H.264 video in two libraries.
+The playback, Cast receiver, remote transcode, launch, comics, sidecar, events, loudness,
+Listen/Read, S3 ingest and identification/import integration suites passed with MinIO.
+The CLI backup/restore round trip, event routing unit test and strict all-target Clippy
+for the worker library, database and CLI passed too.
+
+**Acceptance after Cycle 5.** The Phase 4 rerun passed Android JVM and debug builds,
+iOS build and Swift tests, and tvOS build and live worker tests. TVOS.4 XCUITest could not
+resolve Apple TV 4K (3rd generation) (at 1080p): CoreSimulator 1171.7.0 was installed,
+1215.3.0 required. Align Xcode and CoreSimulator, then rerun the unskipped chain and
+confirm the simulator smoke test passes. `python3 -u tests/e2e/run_phase4_web_e2e.py`
+passed independently (one comic range GET, zero worker media requests). Mocked libmpv
+and HTML5 fallback are not native decode evidence. Phase 5 passed workspace Clippy but
+`initdb` ran out of shared memory IDs during concurrent worker suites. Run these serially.
 
 ## Encoding baseline
 

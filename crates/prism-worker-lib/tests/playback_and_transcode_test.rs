@@ -1,3 +1,5 @@
+mod common;
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use prism_core::{AccessMode, ContentType, DeliveryMode, DriverKind, WorkerRuntimeConfig};
@@ -337,6 +339,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
         )
         .unwrap();
 
+        common::attach_upload_source(&http, &base, &admin.access_token, &lib, s3_src.id).await;
         let up_sess: UploadSessionResponse = http
             .post(format!("{base}/api/v1/uploads"))
             .bearer_auth(&admin.access_token)

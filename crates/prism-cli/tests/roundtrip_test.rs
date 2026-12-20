@@ -86,7 +86,7 @@ fn tiny_mp4(path: &Path) {
 }
 
 /// Uploads `bytes` encrypted to a new MinIO-backed source; returns the item id.
-async fn upload_encrypted(api: &Api, minio: &str, library_id: &str, bytes: &[u8]) -> String {
+async fn upload_encrypted(api: &Api, minio: &str, library: &Value, bytes: &[u8]) -> String {
     let access = std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
     let secret = std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
     let bucket = format!("prism-backup-{}", prism_core::new_id());
@@ -119,6 +119,11 @@ async fn upload_encrypted(api: &Api, minio: &str, library_id: &str, bytes: &[u8]
             "access_mode": "read_write", "watch_enabled": false
         }))
         .await;
+    let library_id = library["id"].as_str().unwrap();
+    let mut sources = library["sources"].as_array().unwrap().clone();
+    sources.push(json!({"source_id": src["id"], "priority": 1, "include_globs": [], "exclude_globs": [], "allow_uploads": true}));
+    api.call(reqwest::Method::PUT, &format!("/api/v1/admin/libraries/{library_id}/sources"),
+        Some(json!({"sources": sources}))).await;
     let up = api
         .post("/api/v1/uploads", json!({
             "target_library_id": library_id, "target_source_id": src["id"],
@@ -232,7 +237,7 @@ async fn backup_restore_keeps_logins_and_encrypted_files() {
     let minio = std::env::var("PRISM_TEST_MINIO_ENDPOINT").ok();
     let s3_item = match &minio {
         Some(ep) => {
-            let id = upload_encrypted(&api, ep, &lib_id, &mp4_bytes).await;
+            let id = upload_encrypted(&api, ep, &lib, &mp4_bytes).await;
             wait_jobs_idle(&api).await;
             assert_eq!(fetch_decrypted(&api, &id).await, mp4_bytes);
             Some(id)

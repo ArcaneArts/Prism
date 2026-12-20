@@ -189,7 +189,7 @@ async fn raw_and_encrypted_hls_seek_without_staging_or_downloading_the_movie() {
     let size = bytes.len() as u64;
     let harness = Harness::start(media.path(), None).await;
     let encrypted =
-        common::encrypted_minio_source(&harness, &endpoint, "prism-range", "private").await;
+        common::unattached_minio_source(&harness, &endpoint, "prism-range", "private").await;
     let connection = &encrypted["storage_connection_id"];
     let raw = harness.post("/api/v1/admin/sources", json!({
         "name": "Raw S3", "driver_kind": "s3", "storage_connection_id": connection,

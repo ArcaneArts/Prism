@@ -271,43 +271,7 @@ async fn upload_encrypted(h: &Harness, src_id: &Value, name: &str, bytes: &[u8])
 }
 
 async fn encrypted_s3(h: &Harness, minio: &str, comics: &Path) {
-    let access =
-        std::env::var("PRISM_TEST_MINIO_ACCESS_KEY").unwrap_or_else(|_| "minioadmin".into());
-    let secret =
-        std::env::var("PRISM_TEST_MINIO_SECRET_KEY").unwrap_or_else(|_| "minioadmin".into());
-    let bucket = format!("prism-comics-{}", prism_core::new_id());
-    prism_storage::S3Driver::new(prism_storage::S3Config {
-        endpoint_url: Some(minio.to_string()),
-        presign_public_endpoint_url: None,
-        region: "us-east-1".into(),
-        bucket: bucket.clone(),
-        root_prefix: prism_core::RelPath::root(),
-        path_style: true,
-        credentials: prism_storage::S3Credentials {
-            access_key_id: access.clone(),
-            secret_access_key: secret.clone(),
-        },
-    })
-    .ensure_bucket()
-    .await
-    .unwrap();
-    let conn = h
-        .post(
-            "/api/v1/admin/storage-connections",
-            json!({
-                "name": "MinIO", "endpoint_url": minio, "region": "us-east-1", "bucket": bucket,
-                "access_key_id": access, "secret_access_key": secret, "path_style": true,
-                "presign_public_endpoint_url": null
-            }),
-        )
-        .await;
-    let src = h
-        .post("/api/v1/admin/sources", json!({
-            "name": "Encrypted comics", "driver_kind": "s3", "storage_connection_id": conn["id"],
-            "encrypt_s3": true, "s3_filename_mode": null, "root_path_or_prefix": "comics",
-            "access_mode": "read_write", "watch_enabled": false
-        }))
-        .await;
+    let src = common::encrypted_minio_source(h, minio, "prism-comics", "comics").await;
     let rar_bytes = std::fs::read(comics.join("Moon Garden v01.cbr")).unwrap();
     let cbz_bytes = std::fs::read(comics.join("Starfall Rangers 001.cbz")).unwrap();
     upload_encrypted(h, &src["id"], "Vault Garden v02.cbr", &rar_bytes).await;
