@@ -38,6 +38,27 @@ pub async fn enqueue_job(
     .map_err(|e| PrismError::Database(format!("enqueue_job failed: {e}")))
 }
 
+pub async fn enqueue_expired_uploads(pool: &PgPool) -> Result<u64> {
+    sqlx::query(
+        "INSERT INTO jobs (id, job_type, payload)
+         SELECT gen_random_uuid(), $1, jsonb_build_object('upload_id', uploads.id,
+                                                          'source_id', uploads.target_source_id)
+         FROM upload_sessions uploads
+         WHERE uploads.state IN ('pending', 'uploading') AND uploads.expires_at <= NOW()
+           AND NOT EXISTS (
+               SELECT 1 FROM jobs WHERE job_type = $1 AND state IN ('queued', 'running', 'failed')
+                 AND payload->>'upload_id' = uploads.id::text
+           )
+         ORDER BY uploads.expires_at, uploads.id
+         LIMIT 64 FOR UPDATE OF uploads SKIP LOCKED",
+    )
+    .bind(JobType::CleanupUploads.as_str())
+    .execute(pool)
+    .await
+    .map(|result| result.rows_affected())
+    .map_err(|err| PrismError::Database(format!("queue expired uploads: {err}")))
+}
+
 /// Atomically claims the next runnable job using PostgreSQL `FOR UPDATE SKIP LOCKED`.
 pub async fn claim_next_job(pool: &PgPool) -> Result<Option<JobRow>> {
     claim_next_job_in_lane(pool, JobLane::Main).await

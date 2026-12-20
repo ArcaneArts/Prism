@@ -579,15 +579,27 @@ impl StorageDriver for S3Driver {
 
     async fn abort_upload(&self, handle: &UploadHandle) -> Result<()> {
         let key = self.full_key(&handle.relative_path);
-        let _ = self
+        match self
             .client
             .abort_multipart_upload()
             .bucket(&self.bucket)
             .key(&key)
             .upload_id(&handle.backend_handle)
             .send()
-            .await;
-        Ok(())
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) => match err.as_service_error().and_then(|error| error.code()) {
+                Some("NoSuchUpload") => Ok(()),
+                Some("NoSuchBucket") => Err(PrismError::Storage(
+                    "cannot cancel upload: S3 bucket not found".into(),
+                )),
+                Some("AccessDenied") => Err(PrismError::Storage(
+                    "S3 denied AbortMultipartUpload permission".into(),
+                )),
+                _ => Err(PrismError::Storage("S3 AbortMultipartUpload failed".into())),
+            },
+        }
     }
 
     async fn delete(&self, rel_path: &RelPath) -> Result<()> {

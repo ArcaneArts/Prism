@@ -25,7 +25,9 @@ use crate::error::AppResult;
 use crate::identifier::apply_identification_to_item;
 use crate::state::{ResolvedDriver, WorkerState};
 
+mod cleanup;
 mod multipart;
+pub(crate) use cleanup::cleanup_expired;
 use multipart::Multipart;
 
 const DEFAULT_UPLOAD_CHUNK_BYTES: u32 = 5 * 1024 * 1024; // 5 MiB (S3 multipart minimum)
@@ -549,20 +551,14 @@ pub async fn abort_upload(
     Path(upload_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     let session = owned_session(&state, &auth, upload_id, UploadAction::Cancel).await?;
-    if session.state == "aborted" {
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    let source = storage_repo::get_source(state.db.pool(), session.target_source_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("upload source not found".into()))?;
-    let handle = upload_handle(&session)?;
-    let driver = state.resolve_source_driver(&source).await?;
-    let change = catalog_repo::UploadMutation::cancel(state.db.pool(), &session).await?;
     run_upload_change(async move {
-        driver.as_driver().abort_upload(&handle).await?;
-        change.commit().await?;
-        Ok(())
+        cleanup::cancel(
+            &state,
+            &session,
+            catalog_repo::UploadCancellation::Requested,
+        )
+        .await?;
+        Ok(StatusCode::NO_CONTENT)
     })
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
+    .await
 }

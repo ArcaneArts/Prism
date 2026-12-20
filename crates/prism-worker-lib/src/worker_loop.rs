@@ -40,6 +40,7 @@ pub fn spawn_job_worker(
         let workers = prism_core::background_job_workers();
         info!(workers, "background job queue started");
         let mut lanes = vec![
+            tokio::spawn(schedule_upload_cleanup(state.clone(), shutdown_rx.clone())),
             tokio::spawn(run_lane(
                 state.clone(),
                 shutdown_rx.clone(),
@@ -65,6 +66,22 @@ pub fn spawn_job_worker(
             let _ = lane.await;
         }
     })
+}
+
+async fn schedule_upload_cleanup(state: WorkerState, mut shutdown_rx: watch::Receiver<bool>) {
+    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = wait_for_shutdown(&mut shutdown_rx) => return,
+            _ = interval.tick() => {}
+        }
+        match jobs_repo::enqueue_expired_uploads(state.db.pool()).await {
+            Ok(0) => {}
+            Ok(_) => state.activity.touch(),
+            Err(err) => warn!(error = %err, "could not queue expired uploads"),
+        }
+    }
 }
 
 async fn run_lane(
@@ -257,6 +274,11 @@ pub(crate) async fn run_queued_jobs_for_object(state: &WorkerState, source_objec
 
 async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core::Result<()> {
     match job.job_type.as_str() {
+        "cleanup_uploads" => {
+            let upload = payload_uuid(job, "upload_id")
+                .ok_or_else(|| PrismError::BadRequest("cleanup job missing upload ID".into()))?;
+            crate::routes::uploads::cleanup_expired(state, upload).await
+        }
         "scan_source" => {
             if let Some(id_str) = job.payload.get("source_id").and_then(|v| v.as_str()) {
                 if let Ok(source_id) = Uuid::parse_str(id_str) {

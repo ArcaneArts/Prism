@@ -1335,28 +1335,33 @@ pub struct UploadMutation {
     tx: sqlx::Transaction<'static, sqlx::Postgres>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum UploadCancellation {
+    Requested,
+    Expired,
+}
+
 impl UploadMutation {
     async fn begin(
         pool: &PgPool,
         session: &UploadSessionRow,
         next: UploadState,
-        received: Option<i64>,
+        received: i64,
     ) -> Result<Self> {
         let mut tx = pool
             .begin()
             .await
             .map_err(|err| PrismError::Database(format!("begin upload change: {err}")))?;
-        let first_chunk = next == UploadState::Uploading
-            && session.received_bytes == 0
-            && received.is_some_and(|bytes| bytes > 0);
+        let first_chunk =
+            next == UploadState::Uploading && session.received_bytes == 0 && received > 0;
         let updated = sqlx::query(
             "UPDATE upload_sessions
-             SET received_bytes = COALESCE($2, received_bytes), state = $3,
+             SET received_bytes = $2, state = $3,
                  error_message = NULL, updated_at = NOW()
              WHERE id = $1 AND state IN ('pending', 'uploading')
                AND (NOT $6 OR state = 'pending')
-               AND ($3 = 'aborted' OR (received_bytes = $4 AND target_library_id = $5
-                    AND expires_at > clock_timestamp()))",
+               AND received_bytes = $4 AND target_library_id = $5
+               AND expires_at > clock_timestamp()",
         )
         .bind(session.id)
         .bind(received)
@@ -1374,7 +1379,7 @@ impl UploadMutation {
     }
 
     pub async fn append(pool: &PgPool, session: &UploadSessionRow, received: i64) -> Result<Self> {
-        Self::begin(pool, session, UploadState::Uploading, Some(received)).await
+        Self::begin(pool, session, UploadState::Uploading, received).await
     }
 
     pub async fn reserve_direct(pool: &PgPool, session: &UploadSessionRow) -> Result<()> {
@@ -1384,7 +1389,7 @@ impl UploadMutation {
             ));
         }
         if session.state == "pending" {
-            Self::begin(pool, session, UploadState::Uploading, Some(0))
+            Self::begin(pool, session, UploadState::Uploading, 0)
                 .await?
                 .commit()
                 .await?;
@@ -1392,8 +1397,26 @@ impl UploadMutation {
         Ok(())
     }
 
-    pub async fn cancel(pool: &PgPool, session: &UploadSessionRow) -> Result<Self> {
-        Self::begin(pool, session, UploadState::Aborted, None).await
+    pub async fn cancel(
+        pool: &PgPool,
+        upload_id: Uuid,
+        reason: UploadCancellation,
+    ) -> Result<Option<Self>> {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|err| PrismError::Database(format!("begin upload cancellation: {err}")))?;
+        let updated = sqlx::query(
+            "UPDATE upload_sessions SET state = 'aborted', error_message = NULL, updated_at = NOW()
+             WHERE id = $1 AND state IN ('pending', 'uploading')
+               AND ($2 OR expires_at <= clock_timestamp())",
+        )
+        .bind(upload_id)
+        .bind(reason == UploadCancellation::Requested)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| PrismError::Database(format!("cancel upload: {err}")))?;
+        Ok((updated.rows_affected() == 1).then_some(Self { tx }))
     }
 
     pub async fn commit(self) -> Result<()> {
@@ -1420,7 +1443,7 @@ impl UploadPublication {
             .ciphertext_size_bytes
             .unwrap_or(session.plaintext_size_bytes);
         let mut change =
-            UploadMutation::begin(pool, session, UploadState::Completed, Some(total)).await?;
+            UploadMutation::begin(pool, session, UploadState::Completed, total).await?;
         let object = insert_object(
             &mut *change.tx,
             session.target_source_id,

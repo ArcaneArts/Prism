@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume and S3 multipart retry verified in Cycles 9–11. | Clean up stale uploads, recover interrupted publication and test browser retries. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
@@ -231,6 +231,24 @@ checks the 10,000-part boundary without allocating a large file. `s3_ingest_test
 a compatibility issue with the 40 MB single-PUT fixture. A single part with the exact
 stored length and matching receipt now works too. Storage conformance, 17 worker
 integration cases, the encrypted CLI backup/restore and strict Clippy passed.
+
+## Cycle 12: reclaim abandoned uploads
+
+On `f290e73` an expired partial file survived restart and S3 cancellation returned 204
+even for a missing bucket. The worker now queues expired open sessions on startup and
+every minute. Cleanup checks expiry again when it locks the session. Both manual and
+automatic cancellation commit only after removing the staged file or aborting the
+multipart upload. Repeating cancellation after the parts are gone succeeds.
+
+`RUST_TEST_THREADS=1 cargo test --locked -p prism-worker-lib --test upload_cleanup_test`
+with disposable MinIO and managed Postgres passed three cases. Restart removed one local
+partial and one S3 upload, leaving the original, another UUID's partial and a live session
+untouched. A missing bucket returned 500 and cancellation worked after reconnection.
+With staging offline, the same job retried three times, then stopped. The test advanced
+each retry deadline, restored staging and retried through the admin API. A session whose
+expiry changed while queued kept its file. The same run passed 14 other worker cases,
+five storage tests, `prism-cli`'s sealed backup round trip and strict all-target Clippy
+for the worker library, storage and database crates.
 
 ## Encoding baseline
 

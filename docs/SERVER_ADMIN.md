@@ -126,8 +126,8 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Resume there, even after a worker restart. Finish only after sending the declared
     length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
     If the staging file lost bytes or the digest differs, cancel and start again.
-  - For S3, grant the worker `s3:ListMultipartUploadParts` and expose `ETag` in bucket
-    CORS. Use the returned `chunk_size_bytes` to split the stored bytes, including the
+  - For S3, grant the worker `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`.
+    Expose `ETag` in bucket CORS. Use `chunk_size_bytes` to split the stored bytes, including the
     encryption header and tags. The default grows beyond 5 MiB to fit 10,000 parts.
     Number parts from 1. Only the last can be short. A single direct PUT of the entire
     file also works if the bucket accepts it. A raw empty file needs one empty PUT.
@@ -140,6 +140,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin
     can cancel an unfinished session after revocation or expiry.
+  - Upload sessions expire 24 hours after creation. At startup and once a minute the
+    worker queues up to 64 expired sessions for cleanup. Each job removes only that
+    session's staged file or S3 multipart upload. Pausing jobs delays cleanup. A storage
+    failure leaves the session open for cancellation, not for resuming an expired transfer.
+    After four failed attempts, restore storage access and retry **Cleaning up uploads**
+    in Import activity. You can also repeat `DELETE /api/v1/uploads/{id}`.
   - A shared source makes the file visible in each attached library. The uploader's chosen
     match and the item IDs returned at completion apply only to the selected library.
 - **Devices.** `GET …/sessions` lists live sign-ins (one row per refresh-token family: device,
