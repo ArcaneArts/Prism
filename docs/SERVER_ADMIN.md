@@ -120,6 +120,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     that path before completion, the worker returns 409 rather than replacing the file.
     Cancel that session and start another upload to get a new path. S3 must support
     conditional writes (`If-None-Match: *`) on multipart completion.
+  - For a local folder, send one nonempty `PATCH` at a time with `Upload-Offset` set to
+    the next byte. The default chunk is 5 MiB, with a 16 MiB maximum. After a disconnect
+    or offset conflict (409), `HEAD /api/v1/uploads/{id}` returns the committed offset.
+    Resume there, even after a worker restart. Finish only after sending the declared
+    length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
+    If the staging file lost bytes or the digest differs, cancel and start again.
   - The worker checks the uploader and destination again on resume, part signing and finish.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin

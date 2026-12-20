@@ -47,7 +47,11 @@ pub fn build_router(state: WorkerState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .expose_headers([
+            axum::http::header::ETAG,
+            axum::http::HeaderName::from_static("upload-offset"),
+        ]);
 
     Router::new()
         // Info & Auth
@@ -201,7 +205,10 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/uploads/{upload_id}",
             head(routes::uploads::head_upload)
                 .patch(routes::uploads::patch_upload_chunk)
-                .delete(routes::uploads::abort_upload),
+                .delete(routes::uploads::abort_upload)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    routes::uploads::MAX_UPLOAD_CHUNK_BYTES as usize,
+                )),
         )
         .route(
             "/api/v1/uploads/{upload_id}/parts/{part_number}/presign",

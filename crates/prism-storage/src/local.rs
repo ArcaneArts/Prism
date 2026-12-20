@@ -388,14 +388,22 @@ impl StorageDriver for LocalFsDriver {
                     return Err(PrismError::Forbidden("staged file changed".into()));
                 }
             }
-            #[cfg(not(unix))]
-            let _ = staged;
+            if staged.len() < offset {
+                return Err(PrismError::Conflict(
+                    "staged upload lost acknowledged bytes; restart upload".into(),
+                ));
+            }
+            if staged.len() > offset {
+                file.set_len(offset).map_err(|err| {
+                    PrismError::Storage(format!("remove uncommitted upload tail: {err}"))
+                })?;
+            }
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| PrismError::Storage(format!("seek staging file failed: {e}")))?;
             file.write_all(&data)
                 .map_err(|e| PrismError::Storage(format!("write staging file failed: {e}")))?;
-            file.flush()
-                .map_err(|e| PrismError::Storage(format!("flush staging file failed: {e}")))?;
+            file.sync_data()
+                .map_err(|err| PrismError::Storage(format!("sync staging file: {err}")))?;
             Ok::<(), PrismError>(())
         })
         .await
@@ -411,33 +419,13 @@ impl StorageDriver for LocalFsDriver {
     async fn complete_upload(
         &self,
         handle: &UploadHandle,
-        _parts: Vec<PartReceipt>,
+        parts: Vec<PartReceipt>,
     ) -> Result<ObjectMeta> {
-        let this = self.clone();
-        let staging = self.staging_path(handle)?;
-        let rel = handle.relative_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let target = this.resolve_target_for_write(&rel)?;
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    PrismError::Storage(format!("failed to create parent dirs: {e}"))
-                })?;
-            }
-            let meta = check_staged_file(&staging)?;
-            let mut staged = tempfile::TempPath::try_from_path(staging)
-                .map_err(|err| PrismError::Storage(format!("open staged path: {err}")))?;
-            staged.disable_cleanup(true);
-            staged.persist_noclobber(target).map_err(|err| {
-                if err.error.kind() == std::io::ErrorKind::AlreadyExists {
-                    PrismError::Conflict("upload destination already exists".into())
-                } else {
-                    PrismError::Storage(format!("publish staged file: {}", err.error))
-                }
-            })?;
-            Ok(metadata_to_object_meta(rel, &meta))
-        })
-        .await
-        .map_err(|e| PrismError::Internal(format!("blocking commit error: {e}")))?
+        let total = parts
+            .iter()
+            .try_fold(0u64, |size, part| size.checked_add(part.size_bytes))
+            .ok_or_else(|| PrismError::BadRequest("upload size overflow".into()))?;
+        self.publish_staged(handle, total, None).await
     }
 
     async fn abort_upload(&self, handle: &UploadHandle) -> Result<()> {
@@ -464,5 +452,54 @@ impl StorageDriver for LocalFsDriver {
             supports_presign_put: false,
             is_encrypted_s3: false,
         }
+    }
+}
+
+impl LocalFsDriver {
+    pub async fn publish_staged(
+        &self,
+        handle: &UploadHandle,
+        expected_size: u64,
+        expected_hash: Option<blake3::Hash>,
+    ) -> Result<ObjectMeta> {
+        let this = self.clone();
+        let staging = self.staging_path(handle)?;
+        let rel = handle.relative_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let target = this.resolve_target_for_write(&rel)?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    PrismError::Storage(format!("failed to create parent dirs: {e}"))
+                })?;
+            }
+            let meta = check_staged_file(&staging)?;
+            if meta.len() != expected_size {
+                return Err(PrismError::Conflict(
+                    "staged upload length changed; restart upload".into(),
+                ));
+            }
+            if let Some(expected) = expected_hash {
+                let mut hasher = blake3::Hasher::new();
+                fs::File::open(&staging)
+                    .and_then(|file| hasher.update_reader(file))
+                    .map_err(|err| PrismError::Storage(format!("hash staged upload: {err}")))?;
+                if hasher.finalize() != expected {
+                    return Err(PrismError::Conflict("upload checksum mismatch".into()));
+                }
+            }
+            let mut staged = tempfile::TempPath::try_from_path(staging)
+                .map_err(|err| PrismError::Storage(format!("open staged path: {err}")))?;
+            staged.disable_cleanup(true);
+            staged.persist_noclobber(target).map_err(|err| {
+                if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    PrismError::Conflict("upload destination already exists".into())
+                } else {
+                    PrismError::Storage(format!("publish staged file: {}", err.error))
+                }
+            })?;
+            Ok(metadata_to_object_meta(rel, &meta))
+        })
+        .await
+        .map_err(|e| PrismError::Internal(format!("blocking commit error: {e}")))?
     }
 }

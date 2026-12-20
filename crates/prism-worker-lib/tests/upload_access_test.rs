@@ -105,6 +105,26 @@ impl Importer {
         serde_json::from_value(session["upload_id"].clone()).unwrap()
     }
 
+    async fn patch(&self, upload: Uuid, offsets: &[&str], bytes: &[u8]) -> Response {
+        let mut request = self
+            .worker
+            .http
+            .patch(format!("{}/api/v1/uploads/{upload}", self.worker.base))
+            .bearer_auth(&self.member);
+        for offset in offsets {
+            request = request.header("Upload-Offset", *offset);
+        }
+        request.body(bytes.to_vec()).send().await.unwrap()
+    }
+
+    async fn staged_path(&self, upload: Uuid) -> std::path::PathBuf {
+        let session = catalog::get_upload_session(self.worker.worker.state.db.pool(), upload)
+            .await
+            .unwrap()
+            .unwrap();
+        session.staging_handle.unwrap().into()
+    }
+
     async fn request(&self, token: &str, upload: Uuid, method: Method, bytes: &[u8]) -> Response {
         let suffix = match method {
             Method::POST => "/complete",
@@ -149,6 +169,178 @@ impl Importer {
         assert_eq!(std::fs::read(self.folder.path().join(name)).unwrap(), bytes);
         complete.json().await.unwrap()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_chunks_reject_bad_offsets_and_incomplete_publication() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    for (size, chunk) in [(u64::MAX, 1), (1, 0), (1, u32::MAX)] {
+        let response = importer
+            .worker
+            .http
+            .post(format!("{}/api/v1/uploads", importer.worker.base))
+            .bearer_auth(&importer.member)
+            .json(&json!({
+                "target_source_id": importer.source, "relative_path": "invalid.mp4",
+                "plaintext_size_bytes": size, "chunk_size_bytes": chunk
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{size}/{chunk}");
+    }
+    let upload = importer.begin("partial.mp4", 8).await;
+    let staged = importer.staged_path(upload).await;
+    let destination = importer.folder.path().join("partial.mp4");
+    for offsets in [
+        &[][..],
+        &["no"],
+        &["+0"],
+        &["0", "0"],
+        &["18446744073709551616"],
+    ] {
+        let response = importer.patch(upload, offsets, b"bad").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{offsets:?}");
+    }
+    assert_eq!(
+        importer.patch(upload, &["0"], b"").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let accepted = importer.patch(upload, &["0"], b"good").await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    assert_eq!(accepted.headers()["Upload-Offset"], "4");
+    for offset in ["0", "6", "18446744073709551615"] {
+        assert_eq!(
+            importer.patch(upload, &[offset], b"bad!").await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        importer.patch(upload, &["4"], b"extra").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let finish = || importer.request(&importer.member, upload, Method::POST, &[]);
+    assert_eq!(finish().await.status(), StatusCode::CONFLICT);
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read(&staged).unwrap(), b"good");
+    std::fs::write(&staged, b"go").unwrap();
+    assert_eq!(
+        importer.patch(upload, &["4"], b"data").await.status(),
+        StatusCode::CONFLICT
+    );
+    std::fs::write(&staged, b"good-uncommitted").unwrap();
+    assert_eq!(
+        importer.patch(upload, &["4"], b"data").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(std::fs::read(&staged).unwrap(), b"gooddata");
+    for wrong in [&b"short"[..], b"gooddataextra"] {
+        std::fs::write(&staged, wrong).unwrap();
+        assert_eq!(finish().await.status(), StatusCode::CONFLICT);
+        assert!(!destination.exists());
+    }
+    std::fs::write(&staged, b"gooddata").unwrap();
+    let checked = |bytes: &[u8]| {
+        importer
+            .worker
+            .http
+            .post(format!(
+                "{}/api/v1/uploads/{upload}/complete",
+                importer.worker.base
+            ))
+            .bearer_auth(&importer.member)
+            .json(&json!({"expected_blake3": blake3::hash(bytes).to_hex().to_string()}))
+            .send()
+    };
+    assert_eq!(
+        checked(b"wrong").await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    assert!(!destination.exists());
+    assert_eq!(
+        checked(b"gooddata").await.unwrap().status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(std::fs::read(destination).unwrap(), b"gooddata");
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_chunks_resume_at_the_acknowledged_offset_after_restart() {
+    let mut importer = Importer::start().await;
+    importer.attach(true).await;
+    let prefix = vec![35; 5 * 1024 * 1024];
+    let upload = importer.begin("large.mp4", prefix.len() + 4).await;
+    let response = importer.patch(upload, &["0"], &prefix).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let config = (*importer.worker.worker.state.config).clone();
+    importer.worker.worker.shutdown().await;
+    importer.worker.worker = prism_worker_lib::PrismWorkerHandle::start(config, None)
+        .await
+        .unwrap();
+    importer.worker.base = format!("http://{}", importer.worker.worker.local_addr);
+    let head = importer
+        .request(&importer.member, upload, Method::HEAD, &[])
+        .await;
+    assert_eq!(head.status(), StatusCode::NO_CONTENT);
+    assert_eq!(head.headers()["Upload-Offset"], prefix.len().to_string());
+    let offset = prefix.len().to_string();
+    let offsets = [offset.as_str()];
+    let (first, second) = tokio::join!(
+        importer.patch(upload, &offsets, b"tail"),
+        importer.patch(upload, &offsets, b"last")
+    );
+    let tail = match (first.status(), second.status()) {
+        (StatusCode::NO_CONTENT, StatusCode::CONFLICT) => b"tail",
+        (StatusCode::CONFLICT, StatusCode::NO_CONTENT) => b"last",
+        pair => panic!("expected a single winner: {pair:?}"),
+    };
+    let complete = importer
+        .request(&importer.member, upload, Method::POST, &[])
+        .await;
+    assert_eq!(complete.status(), StatusCode::CREATED);
+    let saved = std::fs::read(importer.folder.path().join("large.mp4")).unwrap();
+    assert!(saved.starts_with(&prefix));
+    assert_eq!(&saved[prefix.len()..], tail);
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_chunks_finish_or_cancel_but_never_both() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    for index in 0..5 {
+        let name = format!("race-{index}.mp4");
+        let destination = importer.folder.path().join(&name);
+        let upload = importer.begin(&name, 4).await;
+        let staged = importer.staged_path(upload).await;
+        assert_eq!(
+            importer.patch(upload, &["0"], b"data").await.status(),
+            StatusCode::NO_CONTENT
+        );
+        let (finish, cancel) = tokio::join!(
+            importer.request(&importer.member, upload, Method::POST, &[]),
+            importer.request(&importer.member, upload, Method::DELETE, &[])
+        );
+        let session = catalog::get_upload_session(importer.worker.worker.state.db.pool(), upload)
+            .await
+            .unwrap()
+            .unwrap();
+        match (finish.status(), cancel.status()) {
+            (StatusCode::CREATED, StatusCode::CONFLICT) => {
+                assert_eq!(session.state, "completed");
+                assert_eq!(std::fs::read(destination).unwrap(), b"data");
+            }
+            (StatusCode::CONFLICT, StatusCode::NO_CONTENT) => {
+                assert_eq!(session.state, "aborted");
+                assert!(!destination.exists());
+            }
+            pair => panic!("expected a single terminal operation: {pair:?}"),
+        }
+        assert!(!staged.exists());
+    }
+    importer.worker.worker.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

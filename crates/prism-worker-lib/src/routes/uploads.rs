@@ -26,6 +26,25 @@ use crate::identifier::apply_identification_to_item;
 use crate::state::{ResolvedDriver, WorkerState};
 
 const DEFAULT_UPLOAD_CHUNK_BYTES: u32 = 5 * 1024 * 1024; // 5 MiB (S3 multipart minimum)
+pub(crate) const MAX_UPLOAD_CHUNK_BYTES: u32 = 16 * 1024 * 1024;
+
+async fn run_upload_change<Output: Send + 'static>(
+    change: impl std::future::Future<Output = AppResult<Output>> + Send + 'static,
+) -> AppResult<Output> {
+    tokio::spawn(change)
+        .await
+        .map_err(|err| PrismError::Internal(format!("upload task failed: {err}")))?
+}
+
+fn upload_handle(session: &catalog_repo::UploadSessionRow) -> prism_core::Result<UploadHandle> {
+    Ok(UploadHandle {
+        upload_id: session.id.to_string(),
+        relative_path: RelPath::parse(&session.storage_key)?,
+        backend_handle: session.staging_handle.clone().ok_or_else(|| {
+            PrismError::Conflict("upload has no staging handle; restart upload".into())
+        })?,
+    })
+}
 
 async fn require_main_profile(state: &WorkerState, auth: &AuthUser) -> AppResult<()> {
     if auth.active_profile_id(state).await?.is_some() {
@@ -145,13 +164,25 @@ pub async fn create_upload(
     }
     let opaque =
         source.driver_kind == "s3" && source.encrypt_s3 && source.s3_filename_mode == "object_id";
+    let plaintext_size = i64::try_from(req.plaintext_size_bytes)
+        .map_err(|_| PrismError::BadRequest("upload is too large".into()))?;
+    let chunk_size = req.chunk_size_bytes.unwrap_or(DEFAULT_UPLOAD_CHUNK_BYTES);
+    if chunk_size == 0
+        || chunk_size > i32::MAX as u32
+        || (source.driver_kind != "s3" && chunk_size > MAX_UPLOAD_CHUNK_BYTES)
+    {
+        return Err(PrismError::BadRequest("invalid upload chunk size".into()).into());
+    }
 
     let (file_key_opt, wrapped_key_opt, salt_opt, enc_chunk_size_opt, ct_size_opt) =
         if source.driver_kind == "s3" && source.encrypt_s3 {
             let fk = PrismCryptFileKey::generate(PRISM_CRYPT_DEFAULT_CHUNK_SIZE)?;
             let wrapped = state.kek.wrap(&fk.key)?;
-            let ct_size =
-                ciphertext_size_for_plaintext(req.plaintext_size_bytes, fk.chunk_size) as i64;
+            let ct_size = i64::try_from(ciphertext_size_for_plaintext(
+                req.plaintext_size_bytes,
+                fk.chunk_size,
+            ))
+            .map_err(|_| PrismError::BadRequest("encrypted upload is too large".into()))?;
             (
                 Some(fk.clone()),
                 Some(wrapped),
@@ -165,7 +196,6 @@ pub async fn create_upload(
 
     let driver = state.resolve_source_driver(&source).await?;
     let direct_s3_multipart = matches!(driver, ResolvedDriver::S3(_));
-    let chunk_size = req.chunk_size_bytes.unwrap_or(DEFAULT_UPLOAD_CHUNK_BYTES);
     let pre_id_json = req
         .pre_identified
         .as_ref()
@@ -201,7 +231,7 @@ pub async fn create_upload(
             source.id,
             candidate.as_str(),
             storage_key.as_str(),
-            req.plaintext_size_bytes as i64,
+            plaintext_size,
             ct_size_opt,
             chunk_size as i32,
             conflict_policy,
@@ -272,14 +302,7 @@ pub async fn presign_upload_part(
         )
         .into());
     };
-    let backend_handle = session
-        .staging_handle
-        .ok_or_else(|| PrismError::Internal("upload session missing S3 upload_id".into()))?;
-    let handle = UploadHandle {
-        upload_id: session.id.to_string(),
-        relative_path: RelPath::parse(&session.storage_key)?,
-        backend_handle,
-    };
+    let handle = upload_handle(&session)?;
     let now = Utc::now();
     let seconds = (session.expires_at - now).num_seconds().min(3600);
     if seconds < 1 {
@@ -306,52 +329,63 @@ pub async fn patch_upload_chunk(
     body: Bytes,
 ) -> AppResult<Response> {
     let (session, target) = open_upload(&state, &auth, upload_id).await?;
-    let offset: u64 = headers
-        .get("Upload-Offset")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(session.received_bytes as u64);
-
-    let source = target.source;
-    let backend_handle = session
-        .staging_handle
-        .ok_or_else(|| PrismError::Internal("upload session missing staging handle".into()))?;
-    let handle = UploadHandle {
-        upload_id: session.id.to_string(),
-        relative_path: RelPath::parse(&session.storage_key)?,
-        backend_handle,
-    };
-
-    let part_number = ((offset / session.chunk_size_bytes.max(1) as u64) + 1) as u32;
-    let driver = state.resolve_source_driver(&source).await?;
-    let receipt = match driver {
-        ResolvedDriver::Local(d) => {
-            d.write_upload_part(&handle, part_number, offset, body)
-                .await?
+    let mut offsets = headers.get_all("Upload-Offset").iter();
+    let offset = offsets
+        .next()
+        .filter(|_| offsets.next().is_none())
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| PrismError::BadRequest("expected one numeric Upload-Offset".into()))?;
+    if u64::try_from(session.received_bytes) != Ok(offset) {
+        return Err(PrismError::Conflict("wrong upload offset; resume with HEAD".into()).into());
+    }
+    let total = session
+        .ciphertext_size_bytes
+        .unwrap_or(session.plaintext_size_bytes);
+    let size = body.len() as i64;
+    if size == 0
+        || size > i64::from(session.chunk_size_bytes)
+        || size > total.saturating_sub(session.received_bytes)
+    {
+        return Err(
+            PrismError::BadRequest("chunk is empty or exceeds upload limits".into()).into(),
+        );
+    }
+    let received = session.received_bytes + size;
+    let handle = upload_handle(&session)?;
+    let driver = state.resolve_source_driver(&target.source).await?;
+    let part_number = if matches!(driver, ResolvedDriver::S3(_)) {
+        let chunk = i64::from(session.chunk_size_bytes);
+        if session.received_bytes % chunk != 0
+            || (received < total && (size != chunk || size < i64::from(DEFAULT_UPLOAD_CHUNK_BYTES)))
+        {
+            return Err(PrismError::BadRequest(
+                "S3 requires aligned, full non-final parts of at least 5 MiB".into(),
+            )
+            .into());
         }
-        ResolvedDriver::S3(d) => {
-            d.write_upload_part(&handle, part_number, offset, body)
-                .await?
-        }
+        u32::try_from(session.received_bytes / chunk + 1)
+            .map_err(|_| PrismError::BadRequest("too many upload parts".into()))?
+    } else {
+        1
     };
-
-    let new_received = offset + receipt.size_bytes;
-    catalog_repo::update_upload_session_progress(
-        state.db.pool(),
-        session.id,
-        new_received as i64,
-        UploadState::Uploading,
-        None,
-    )
+    let change = catalog_repo::UploadMutation::append(state.db.pool(), &session, received).await?;
+    let receipt = run_upload_change(async move {
+        let receipt = driver
+            .as_driver()
+            .write_upload_part(&handle, part_number, offset, body)
+            .await?;
+        change.commit().await?;
+        Ok(receipt)
+    })
     .await?;
 
     state.emit_to(
         ServerEvent::UploadProgress {
             upload_id: session.id,
-            received_bytes: new_received,
-            total_bytes: session
-                .ciphertext_size_bytes
-                .unwrap_or(session.plaintext_size_bytes) as u64,
+            received_bytes: received as u64,
+            total_bytes: total as u64,
             state: UploadState::Uploading,
         },
         crate::events::Audience::AdminsAnd(vec![session.user_id]),
@@ -359,7 +393,7 @@ pub async fn patch_upload_chunk(
 
     Response::builder()
         .status(StatusCode::NO_CONTENT)
-        .header("Upload-Offset", new_received.to_string())
+        .header("Upload-Offset", received.to_string())
         .header("ETag", receipt.etag)
         .body(axum::body::Body::empty())
         .map_err(|e| PrismError::Internal(format!("patch response build failed: {e}")).into())
@@ -372,16 +406,34 @@ pub async fn complete_upload(
     Json(req): Json<CompleteUploadRequest>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let (session, target) = open_upload(&state, &auth, upload_id).await?;
+    run_upload_change(finalize_upload(state, session, target, req)).await
+}
+
+async fn finalize_upload(
+    state: WorkerState,
+    session: catalog_repo::UploadSessionRow,
+    target: storage_repo::UploadTarget,
+    req: CompleteUploadRequest,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let source = target.source;
-    let backend_handle = session
-        .staging_handle
-        .clone()
-        .ok_or_else(|| PrismError::Internal("upload session missing staging handle".into()))?;
-    let handle = UploadHandle {
-        upload_id: session.id.to_string(),
-        relative_path: RelPath::parse(&session.storage_key)?,
-        backend_handle,
-    };
+    let handle = upload_handle(&session)?;
+    let expected_hash = req
+        .expected_blake3
+        .as_deref()
+        .map(blake3::Hash::from_hex)
+        .transpose()
+        .map_err(|_| {
+            PrismError::BadRequest("expected_blake3 must be a hexadecimal BLAKE3 digest".into())
+        })?;
+    if source.driver_kind != "s3" && session.received_bytes != session.plaintext_size_bytes {
+        return Err(PrismError::Conflict("upload incomplete; resume with HEAD".into()).into());
+    }
+    if source.driver_kind == "s3" && expected_hash.is_some() {
+        return Err(PrismError::BadRequest(
+            "expected_blake3 is only supported for local storage".into(),
+        )
+        .into());
+    }
 
     let parts: Vec<PartReceipt> = req
         .parts
@@ -410,7 +462,14 @@ pub async fn complete_upload(
     let publication =
         catalog_repo::UploadPublication::begin(state.db.pool(), &session, &filename, detected_kind)
             .await?;
-    let meta = driver.as_driver().complete_upload(&handle, parts).await?;
+    let meta = match driver {
+        ResolvedDriver::Local(local) => {
+            local
+                .publish_staged(&handle, session.plaintext_size_bytes as u64, expected_hash)
+                .await?
+        }
+        ResolvedDriver::S3(s3) => s3.complete_upload(&handle, parts).await?,
+    };
     let so_row = publication.commit(meta.etag_or_mtime).await?;
 
     let pre_id_req: Option<IdentifyItemRequest> = session
@@ -462,15 +521,6 @@ pub async fn complete_upload(
         }
     }
 
-    catalog_repo::update_upload_session_progress(
-        state.db.pool(),
-        session.id,
-        meta.size_bytes as i64,
-        UploadState::Completed,
-        None,
-    )
-    .await?;
-
     state.emit_to(
         ServerEvent::UploadProgress {
             upload_id: session.id,
@@ -500,36 +550,17 @@ pub async fn abort_upload(
     if session.state == "aborted" {
         return Ok(StatusCode::NO_CONTENT);
     }
-    if let (Ok(Some(source)), Some(backend_handle)) = (
-        storage_repo::get_source(state.db.pool(), session.target_source_id).await,
-        session.staging_handle,
-    ) {
-        if let (Ok(driver), Ok(rel)) = (
-            state.resolve_source_driver(&source).await,
-            RelPath::parse(&session.storage_key),
-        ) {
-            let handle = UploadHandle {
-                upload_id: session.id.to_string(),
-                relative_path: rel,
-                backend_handle,
-            };
-            match driver {
-                ResolvedDriver::Local(d) => {
-                    let _ = d.abort_upload(&handle).await;
-                }
-                ResolvedDriver::S3(d) => {
-                    let _ = d.abort_upload(&handle).await;
-                }
-            }
-        }
-    }
-    catalog_repo::update_upload_session_progress(
-        state.db.pool(),
-        session.id,
-        session.received_bytes,
-        UploadState::Aborted,
-        None,
-    )
+    let source = storage_repo::get_source(state.db.pool(), session.target_source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("upload source not found".into()))?;
+    let handle = upload_handle(&session)?;
+    let driver = state.resolve_source_driver(&source).await?;
+    let change = catalog_repo::UploadMutation::cancel(state.db.pool(), &session).await?;
+    run_upload_change(async move {
+        driver.as_driver().abort_upload(&handle).await?;
+        change.commit().await?;
+        Ok(())
+    })
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }

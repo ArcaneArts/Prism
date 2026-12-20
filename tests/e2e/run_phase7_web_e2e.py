@@ -121,7 +121,11 @@ def member_upload(ctx, root):
     row = page.get_by_test_id(f"import-row-{clip.name}")
     row.get_by_role("button", name="Remove").click()
     original = clip.read_bytes()
-    replacement = original + b"\x00\x00\x00\x08free"
+    chunk_size = 5 * 1024 * 1024
+    replacement = original + (chunk_size + 8).to_bytes(4, "big") + b"free" + bytes(chunk_size)
+    offsets = []
+    page.on("request", lambda req: offsets.append(req.headers.get("upload-offset"))
+            if req.method == "PATCH" and "/api/v1/uploads/" in req.url else None)
     clip.write_bytes(replacement)
     page.get_by_test_id("import-file-input").set_input_files(clip)
     page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
@@ -129,6 +133,7 @@ def member_upload(ctx, root):
     page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
     renamed = f"{clip.stem} (2){clip.suffix}"
     expect(row).to_contain_text(renamed)
+    assert offsets == ["0", str(chunk_size)], offsets
     assert (root / "Inbox" / clip.name).read_bytes() == original
     assert (root / "Inbox" / renamed).read_bytes() == replacement
     grant([])
@@ -138,7 +143,7 @@ def member_upload(ctx, root):
     expect(upload).to_be_disabled()
     assert not admin_calls, admin_calls
     browser_ctx.close()
-    print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact copies, read-only reset")
+    print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact multi-chunk copies, read-only reset")
 
 
 def main():

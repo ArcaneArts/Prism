@@ -14,14 +14,14 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names and encrypted rescans verified in Cycle 9. | Reject stale offsets and incomplete uploads. Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts and versions. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans and local upload resume verified in Cycles 9–10. | Verify S3 receipts and sizes, retry interrupted multipart jobs and clean up stale uploads. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phase 5 passed independently after Cycle 8. | Finish independent Phase 6 checks. Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
 
@@ -174,6 +174,12 @@ The receiver read twice from MinIO with zero worker media bytes. Offline sync re
 131,072 bytes and decrypted both tracks to their originals. These are browser tests, not
 evidence from a physical TV, car or phone.
 
+The same run passed P6.1–6 and the cleanup audit. The second browser reflected progress
+in 0.1 s. Playback reached 26.2 s on a 20 s link after one renewal. The 364-file benchmark
+reproduced both baselines (correct / incomplete / pending / wrong / missing): TMDB
+325 / 1 / 7 / 31 / 0, keyless 319 / 5 / 7 / 33 / 0. Each mode took 7 s. Phases 1–4 were
+not run in this pass, regardless of the script's final banner.
+
 ## Cycle 9: keep both uploads and their keys
 
 Before the fix a second writer replaced the first file locally and on MinIO. Two encrypted
@@ -190,6 +196,22 @@ rescans in each encrypted filename mode. Both copies decrypted to the uploaded b
 `python3 -u tests/e2e/run_phase7_web_e2e.py` checked the saved name in Import and compared
 both MP4s on disk. Web typecheck, 77 web tests, the production build and strict all-target
 Clippy for storage, database and worker library passed.
+
+## Cycle 10: resume local uploads at the committed offset
+
+The old worker accepted a stale offset, overwrote `good` with `bad!` and published four
+of eight declared bytes. It also rejected the browser's first 5 MiB chunk with 413.
+Only the upload route now accepts up to 16 MiB. Each write reserves the current offset
+in Postgres, syncs the file and commits progress before acknowledging. After an interruption,
+retrying replaces any unacknowledged tail. Completion checks the staged size and optional
+BLAKE3 before publication. Cancellation and completion cannot both win.
+
+All three new `upload_access_test` cases failed on `e3a01a9`. All ten passed with MinIO
+after the fix. Restart preserved offset 5,242,880. Of two different tails sent concurrently,
+one got 204 and the other 409. Only the winner's bytes were published. The live HTTP
+reproduction now returns 409 for stale offsets and premature completion, with no file
+published. `python3 -u tests/e2e/run_phase7_web_e2e.py` verified two browser PATCH requests
+at offsets 0 and 5,242,880 and compared the whole MP4 on disk.
 
 ## Encoding baseline
 

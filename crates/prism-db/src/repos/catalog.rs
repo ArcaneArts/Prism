@@ -1331,8 +1331,61 @@ pub async fn try_create_upload_session(
     Ok(Some(session))
 }
 
-pub struct UploadPublication {
+pub struct UploadMutation {
     tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+impl UploadMutation {
+    async fn begin(
+        pool: &PgPool,
+        session: &UploadSessionRow,
+        next: UploadState,
+        received: Option<i64>,
+    ) -> Result<Self> {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|err| PrismError::Database(format!("begin upload change: {err}")))?;
+        let updated = sqlx::query(
+            "UPDATE upload_sessions
+             SET received_bytes = COALESCE($2, received_bytes), state = $3,
+                 error_message = NULL, updated_at = NOW()
+             WHERE id = $1 AND state IN ('pending', 'uploading')
+               AND ($3 = 'aborted' OR (received_bytes = $4 AND target_library_id = $5
+                    AND expires_at > clock_timestamp()))",
+        )
+        .bind(session.id)
+        .bind(received)
+        .bind(next.as_str())
+        .bind(session.received_bytes)
+        .bind(session.target_library_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| PrismError::Database(format!("reserve upload change: {err}")))?;
+        if updated.rows_affected() == 0 {
+            return Err(PrismError::Conflict("upload changed or expired".into()));
+        }
+        Ok(Self { tx })
+    }
+
+    pub async fn append(pool: &PgPool, session: &UploadSessionRow, received: i64) -> Result<Self> {
+        Self::begin(pool, session, UploadState::Uploading, Some(received)).await
+    }
+
+    pub async fn cancel(pool: &PgPool, session: &UploadSessionRow) -> Result<Self> {
+        Self::begin(pool, session, UploadState::Aborted, None).await
+    }
+
+    pub async fn commit(self) -> Result<()> {
+        self.tx
+            .commit()
+            .await
+            .map_err(|err| PrismError::Database(format!("commit upload change: {err}")))
+    }
+}
+
+pub struct UploadPublication {
+    change: UploadMutation,
     object: SourceObjectRow,
 }
 
@@ -1343,12 +1396,13 @@ impl UploadPublication {
         filename: &str,
         kind: DetectedKind,
     ) -> Result<Self> {
-        let mut tx = pool
-            .begin()
-            .await
-            .map_err(|err| PrismError::Database(format!("begin upload publication: {err}")))?;
+        let total = session
+            .ciphertext_size_bytes
+            .unwrap_or(session.plaintext_size_bytes);
+        let mut change =
+            UploadMutation::begin(pool, session, UploadState::Completed, Some(total)).await?;
         let object = insert_object(
-            &mut *tx,
+            &mut *change.tx,
             session.target_source_id,
             &session.relative_path,
             &session.storage_key,
@@ -1371,7 +1425,7 @@ impl UploadPublication {
                 ));
             };
             insert_file_encryption_key(
-                &mut *tx,
+                &mut *change.tx,
                 object.id,
                 CipherSuite::Aes256GcmV1,
                 chunk_size,
@@ -1380,20 +1434,17 @@ impl UploadPublication {
             )
             .await?;
         }
-        Ok(Self { tx, object })
+        Ok(Self { change, object })
     }
 
     pub async fn commit(mut self, version: Option<String>) -> Result<SourceObjectRow> {
         sqlx::query("UPDATE source_objects SET etag_or_mtime = $2 WHERE id = $1")
             .bind(self.object.id)
             .bind(&version)
-            .execute(&mut *self.tx)
+            .execute(&mut *self.change.tx)
             .await
             .map_err(|err| PrismError::Database(format!("record uploaded version: {err}")))?;
-        self.tx
-            .commit()
-            .await
-            .map_err(|err| PrismError::Database(format!("commit upload publication: {err}")))?;
+        self.change.commit().await?;
         self.object.etag_or_mtime = version;
         Ok(self.object)
     }
@@ -1414,33 +1465,6 @@ pub async fn get_upload_session(pool: &PgPool, id: Uuid) -> Result<Option<Upload
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("get_upload_session failed: {e}")))
-}
-
-pub async fn update_upload_session_progress(
-    pool: &PgPool,
-    id: Uuid,
-    received_bytes: i64,
-    state: UploadState,
-    error_message: Option<&str>,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE upload_sessions
-        SET received_bytes = $2,
-            state = $3,
-            error_message = $4,
-            updated_at = NOW()
-        WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .bind(received_bytes)
-    .bind(state.as_str())
-    .bind(error_message)
-    .execute(pool)
-    .await
-    .map_err(|e| PrismError::Database(format!("update_upload_session_progress failed: {e}")))?;
-    Ok(())
 }
 
 #[cfg(test)]
