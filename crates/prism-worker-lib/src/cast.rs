@@ -170,7 +170,6 @@ pub async fn create_link(
     headers: HeaderMap,
     Json(req): Json<CreateCastLinkRequest>,
 ) -> AppResult<(StatusCode, Json<CastLinkResponse>)> {
-    let scope = auth.scope(&state).await?;
     let pool = state.db.pool();
     let item = catalog_repo::get_media_item(pool, req.item_id)
         .await?
@@ -179,7 +178,7 @@ pub async fn create_link(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     let restrictions = ensure_item_allowed(&state, &auth, item.id).await?;
-    let profile_id = auth.active_profile_id(&state).await?;
+    let scope = profiles_repo::ProfileScope::new(auth.user.id, restrictions.profile_id);
 
     let files = catalog_repo::list_media_files_for_item(pool, item.id).await?;
     let primary_file = pick_playable_file(&files, req.media_file_id)
@@ -247,20 +246,23 @@ pub async fn create_link(
         ),
     };
 
-    cast_repo::insert_cast_link(
+    if let Err(error) = cast_repo::insert_cast_link(
         pool,
         link_id,
         &token_hash,
-        auth.user.id,
-        Some(auth.session_id),
-        profile_id,
+        scope,
+        auth.session_id,
         item.id,
         primary_file.id,
         receiver_str(req.receiver),
         direct,
         expires_at,
     )
-    .await?;
+    .await
+    {
+        state.transcoder.stop_session(link_id).await;
+        return Err(error.into());
+    }
 
     let poster_url = item
         .poster_artifact_id
@@ -446,7 +448,7 @@ pub async fn revoke_link(
     auth: AuthUser,
     Path(link_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    if !cast_repo::revoke_cast_link(state.db.pool(), auth.user.id, link_id).await? {
+    if !cast_repo::revoke_cast_link(state.db.pool(), auth.session_id, link_id).await? {
         return Err(PrismError::NotFound("cast link not found".into()).into());
     }
     state.transcoder.stop_session(link_id).await;

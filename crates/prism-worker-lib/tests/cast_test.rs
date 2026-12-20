@@ -82,6 +82,106 @@ async fn login(h: &Harness, device: &str) -> AuthResponse {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switching_profiles_ends_only_the_sending_devices_casts() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let pool = worker.worker.state.db.pool();
+    let (movie, _) = seed_movie(
+        pool,
+        worker.library.id,
+        worker.source.id,
+        media.path(),
+        "Late Night",
+        "R",
+        b"test movie",
+    )
+    .await;
+    let kid = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name": "Kids", "is_kids": true, "max_content_rating": "PG"}),
+        )
+        .await;
+    let sender = login(&worker, "shared-tablet").await;
+    let cast = json!({"item_id": movie, "receiver": "airplay"});
+    let other: CastLinkResponse =
+        serde_json::from_value(worker.post("/api/v1/cast/links", cast.clone()).await).unwrap();
+    let original: CastLinkResponse = worker
+        .http
+        .post(format!("{}/api/v1/cast/links", worker.base))
+        .bearer_auth(&sender.access_token)
+        .json(&cast)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let refreshed: AuthResponse = worker
+        .http
+        .post(format!("{}/api/v1/auth/refresh", worker.base))
+        .json(&json!({"refresh_token": sender.refresh_token}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let select = |body: Value| {
+        worker
+            .http
+            .post(format!("{}/api/v1/me/profiles/select", worker.base))
+            .bearer_auth(&refreshed.access_token)
+            .json(&body)
+            .send()
+    };
+    select(json!({"profile_id": null}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        reqwest::get(&original.url).await.unwrap().status(),
+        StatusCode::OK
+    );
+    select(json!({"profile_id": kid["id"]}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let after_switch = reqwest::get(&original.url).await.unwrap().status();
+    let revoke_other = worker
+        .http
+        .delete(format!("{}/api/v1/cast/links/{}", worker.base, other.id))
+        .bearer_auth(&refreshed.access_token)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    select(json!({"profile_id": null, "password": "admin-password"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let after_return = reqwest::get(&original.url).await.unwrap().status();
+    let other_device = reqwest::get(&other.url).await.unwrap().status();
+    assert_eq!(
+        (after_switch, revoke_other, after_return, other_device),
+        (
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::OK
+        )
+    );
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cast_links_enforce_scope_expiry_revocation_and_kids_limits() {
     let media = tempfile::tempdir().unwrap();
     let h = Harness::start(media.path(), None).await;

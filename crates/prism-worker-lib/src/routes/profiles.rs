@@ -294,14 +294,14 @@ pub async fn select_profile(
             );
         }
     }
-    let family_id: Uuid = sqlx::query_scalar("SELECT family_id FROM sessions WHERE id = $1")
-        .bind(auth.session_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| PrismError::Database(format!("session lookup: {e}")))?
+    let family_id = prism_db::repos::sessions::family_of(pool, auth.session_id)
+        .await?
         .ok_or_else(|| PrismError::Unauthorized("session not found".into()))?;
-    profiles_repo::set_session_family_profile(pool, family_id, target.as_ref().map(|t| t.id))
-        .await?;
+    let revoked =
+        profiles_repo::set_session_family_profile(pool, family_id, req.profile_id).await?;
+    for link_id in revoked {
+        state.transcoder.stop_session(link_id).await;
+    }
     let rows = profiles_repo::list_profiles(pool, auth.user.id).await?;
     Ok(Json(ProfileListResponse {
         active_profile_id: target.map(|t| t.id),

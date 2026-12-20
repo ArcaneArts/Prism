@@ -3,17 +3,18 @@
 //! that receiver the file's S3 URL and key, so it decrypts on the device.
 
 use chrono::{DateTime, Utc};
-use prism_core::Result;
+use prism_core::{PrismError, Result};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
+use super::profiles::ProfileScope;
 
 #[derive(Debug, Clone, FromRow)]
 pub struct CastLinkRow {
     pub id: Uuid,
     pub user_id: Uuid,
-    pub session_id: Option<Uuid>,
+    pub session_id: Uuid,
     pub profile_id: Option<Uuid>,
     pub item_id: Uuid,
     pub media_file_id: Uuid,
@@ -29,24 +30,27 @@ pub async fn insert_cast_link(
     pool: &PgPool,
     id: Uuid,
     token_hash: &[u8],
-    user_id: Uuid,
-    session_id: Option<Uuid>,
-    profile_id: Option<Uuid>,
+    scope: ProfileScope,
+    session_id: Uuid,
     item_id: Uuid,
     media_file_id: Uuid,
     receiver: &str,
     direct: bool,
     expires_at: DateTime<Utc>,
 ) -> Result<()> {
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO cast_links (id, token_hash, user_id, session_id, profile_id, item_id, media_file_id, receiver, direct, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+         SELECT $1, $2, s.user_id, s.id, s.active_profile_id, $6, $7, $8, $9, $10
+         FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.user_id = $3 AND s.id = $4 AND s.active_profile_id IS NOT DISTINCT FROM $5
+           AND s.revoked_at IS NULL AND s.expires_at > NOW() AND NOT u.is_disabled
+         FOR SHARE OF s",
     )
     .bind(id)
     .bind(token_hash)
-    .bind(user_id)
+    .bind(scope.user_id)
     .bind(session_id)
-    .bind(profile_id)
+    .bind(scope.profile_id)
     .bind(item_id)
     .bind(media_file_id)
     .bind(receiver)
@@ -55,17 +59,23 @@ pub async fn insert_cast_link(
     .execute(pool)
     .await
     .map_err(db_err("insert_cast_link"))?;
+    if inserted.rows_affected() == 0 {
+        return Err(PrismError::Unauthorized(
+            "cast session or profile changed".into(),
+        ));
+    }
     Ok(())
 }
 
-/// Marks a cast link revoked. Returns `true` if the link belonged to `user_id`.
-pub async fn revoke_cast_link(pool: &PgPool, user_id: Uuid, id: Uuid) -> Result<bool> {
+pub async fn revoke_cast_link(pool: &PgPool, session_id: Uuid, id: Uuid) -> Result<bool> {
     let done = sqlx::query(
-        "UPDATE cast_links SET revoked_at = COALESCE(revoked_at, NOW())
-         WHERE id = $1 AND user_id = $2",
+        "UPDATE cast_links cl SET revoked_at = COALESCE(cl.revoked_at, NOW())
+         FROM sessions s WHERE cl.id = $1 AND s.id = $2 AND cl.user_id = s.user_id
+           AND cl.profile_id IS NOT DISTINCT FROM s.active_profile_id
+           AND s.revoked_at IS NULL AND s.expires_at > NOW()",
     )
     .bind(id)
-    .bind(user_id)
+    .bind(session_id)
     .execute(pool)
     .await
     .map_err(db_err("revoke_cast_link"))?;
@@ -83,12 +93,13 @@ pub async fn lookup_active_cast_link(
                 cl.receiver, cl.direct, cl.expires_at, cl.revoked_at, cl.created_at
          FROM cast_links cl
          JOIN users u ON u.id = cl.user_id
-         LEFT JOIN sessions s ON s.id = cl.session_id
+         JOIN sessions s ON s.id = cl.session_id AND s.user_id = cl.user_id
          WHERE cl.token_hash = $1
            AND cl.revoked_at IS NULL
            AND cl.expires_at > NOW()
            AND NOT u.is_disabled
-           AND (cl.session_id IS NULL OR (s.id IS NOT NULL AND s.revoked_at IS NULL AND s.expires_at > NOW()))",
+           AND s.revoked_at IS NULL AND s.expires_at > NOW()
+           AND s.active_profile_id IS NOT DISTINCT FROM cl.profile_id",
     )
     .bind(token_hash)
     .fetch_optional(pool)

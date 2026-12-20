@@ -338,8 +338,12 @@ scoped to a single `media_file_id`. Receivers use only that token: no bearer hea
   `/api/v1/cast/hls/{token}/index.m3u8` when the receiver needs a transcode.
 - `/api/v1/cast/poster/{token}` serves the artwork, and `/api/v1/cast/subtitles/{token}/{file_id}`
   serves each of the item's sidecar subtitles as WebVTT (SRT is converted).
-- Closing the cast, `DELETE /api/v1/cast/links/{id}`, signing out the session or tightening a kids
-  profile's rating limit ends the link at once (`401` everywhere).
+- Closing the cast, signing out or switching profiles on the sending device ends the link.
+  The receiver gets `401` on its next request. Switching back does not restore the link.
+  Refreshing a sign-in or selecting the same profile keeps the cast playing. Other sign-ins
+  are independent. Only the same account and profile can call `DELETE /api/v1/cast/links/{id}`.
+- If the current rating limit hides the title, every receiver route returns `401`. The
+  worker cannot recall media already buffered or a presigned URL already on the receiver.
 
 **Google's Default Media Receiver and AirPlay** (an exception to 0 worker media bytes): these
 receivers can't send headers or run PrismCrypt, so they play the worker URL, and the worker

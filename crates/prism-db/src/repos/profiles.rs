@@ -214,14 +214,29 @@ pub async fn set_session_family_profile(
     pool: &PgPool,
     family_id: Uuid,
     profile_id: Option<Uuid>,
-) -> Result<()> {
+) -> Result<Vec<Uuid>> {
+    let mut transaction = pool.begin().await.map_err(db_err("begin profile switch"))?;
     sqlx::query("UPDATE sessions SET active_profile_id = $2 WHERE family_id = $1")
         .bind(family_id)
         .bind(profile_id)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .map_err(db_err("set_session_family_profile"))?;
-    Ok(())
+    let revoked = sqlx::query_scalar(
+        "UPDATE cast_links cl SET revoked_at = NOW() FROM sessions s
+         WHERE s.family_id = $1 AND cl.session_id = s.id AND cl.revoked_at IS NULL
+           AND cl.profile_id IS DISTINCT FROM s.active_profile_id
+         RETURNING cl.id",
+    )
+    .bind(family_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(db_err("end previous profile casts"))?;
+    transaction
+        .commit()
+        .await
+        .map_err(db_err("commit profile switch"))?;
+    Ok(revoked)
 }
 
 pub async fn get_session_profile(pool: &PgPool, session_id: Uuid) -> Result<Option<Uuid>> {

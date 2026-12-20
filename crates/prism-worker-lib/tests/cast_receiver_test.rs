@@ -332,5 +332,84 @@ async fn encrypted_s3_direct_delivery() {
         .error_for_status()
         .unwrap();
     assert_eq!(direct_status(&h, &custom).await, StatusCode::UNAUTHORIZED);
+    let remaining = link(&h, &item, "chromecast", true).await;
+    assert_eq!(direct_status(&h, &remaining).await, StatusCode::OK);
+    let scratch = &h.worker.state.transcode_dir;
+    assert!(scratch.join(lower.id.to_string()).is_dir());
+    let next_profile = h
+        .post("/api/v1/me/profiles", json!({"name": "Second viewer"}))
+        .await;
+    h.post(
+        "/api/v1/me/profiles/select",
+        json!({"profile_id": next_profile["id"]}),
+    )
+    .await;
+    assert_eq!(
+        direct_status(&h, &remaining).await,
+        StatusCode::UNAUTHORIZED
+    );
+    for asset in [&lower.url, &lower_segment, &default_rx.url, &airplay.url] {
+        assert_eq!(
+            reqwest::get(asset).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for link_id in [capped.id, lower.id] {
+        assert!(!scratch.join(link_id.to_string()).exists());
+    }
     h.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn profile_changes_during_cast_startup_cannot_publish_an_old_link() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Rainfall (2022).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Rainfall").await;
+    set_account_limit(&worker, Some(128_000)).await;
+    let next = worker
+        .post("/api/v1/me/profiles", json!({"name":"Viewer"}))
+        .await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    let mut switch = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM sessions FOR UPDATE")
+        .fetch_one(&mut *switch)
+        .await
+        .unwrap();
+    let create = worker
+        .http
+        .post(format!("{}/api/v1/cast/links", worker.base))
+        .bearer_auth(&worker.token)
+        .json(&json!({"item_id":item,"receiver":"chromecast"}))
+        .send();
+    let finish_switch = async {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            ).bind(blocker).fetch_one(pool).await.unwrap() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("waiting for the cast to reach the locked session");
+        assert_eq!(state.transcoder.active_sessions().await.len(), 1);
+        sqlx::query("UPDATE sessions SET active_profile_id = $1::text::uuid")
+            .bind(next["id"].as_str().unwrap())
+            .execute(&mut *switch)
+            .await
+            .unwrap();
+        switch.commit().await.unwrap();
+    };
+    let (response, ()) = tokio::join!(create, finish_switch);
+    assert_eq!(response.unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert!(state.transcoder.active_sessions().await.is_empty());
+    assert_eq!(std::fs::read_dir(&state.transcode_dir).unwrap().count(), 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cast_links")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        0
+    );
+    worker.worker.shutdown().await;
 }

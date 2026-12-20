@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycle 16 verified profile changes during Cast startup and playback. | Test concurrent refresh, profile deletion and revocation during search, sync, downloads, handoff, TV and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -305,6 +305,21 @@ Reproduce with `cargo test --locked -p prism-worker-lib --test profiles_collecti
 --test launch_and_renew_test --test cast_receiver_test --test cast_test -- --nocapture`
 with disposable MinIO and managed Postgres. All 18 cases across ten worker suites, 12
 `prism-transcode` tests and strict all-target Clippy for both crates passed.
+
+## Cycle 16: end a device's casts when it switches profile
+
+On `6209da0`, after selecting a kids profile the previous viewer's R-rated AirPlay URL
+still returned `200`. The kids profile could also revoke another profile's cast (`204`).
+`cast_test` now gets `401` and `404` respectively. Switching back leaves the old link dead
+and the other sign-in playing. Refresh and same-profile selection preserve the link.
+
+`cast_receiver_test` checks encrypted MinIO credentials, worker streams, HLS and scratch
+cleanup. A real PostgreSQL row lock holds a cast at publication while its profile changes.
+The old worker returned `201`. Now it returns `401`, with zero links, jobs or scratch files
+left. Run `cargo test --locked -p prism-worker-lib --test cast_test --test cast_receiver_test`
+with disposable MinIO for all seven cases. These checks exercise HTTP, not a physical receiver.
+The wider run passed 15 worker cases and nine database tests, including managed and external
+PostgreSQL, and strict all-target Clippy for `prism-worker-lib` and `prism-db`.
 
 ## Encoding baseline
 
