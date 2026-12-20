@@ -105,6 +105,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   - Disabling a user or resetting their password signs them out everywhere.
   - Bitrate caps start at 64 kbps; ratings must be known ones; passwords are at least 8
     characters.
+  - Playback uses the lowest account, profile and device cap. Clients send bits per second
+    or `null` for automatic quality. The worker rejects smaller values than 64,000, including
+    zero. A capped session transcodes audio or video of unknown bitrate instead of guessing
+    that the original will fit. Books and comics do not need an encoder.
 - **Libraries.** `GET`/`PUT …/permissions` (exists since phase 1), shown as one choice per library:
   No access, View, Download, Manage.
   - Uploads need the main profile and Manage (`read_write`), or an admin or owner account.
@@ -457,6 +461,14 @@ Compatible direct S3 playback still goes straight from the bucket to the client.
 When the worker encodes video, it starts each HLS segment with a keyframe near the
 four-second boundary. Remuxing and audio conversion keep the original video keyframes,
 so their segments can be longer.
+
+The HLS cap covers video, audio and fMP4 media overhead, not network headers, the playlist
+or the initialization file. The worker reserves room for AAC before assigning the video
+rate. At low rates it scales down the picture and can use mono audio. The dashboard shows
+encoder targets, not measured network speed. With copied video and converted audio the
+combined target is unknown. The worker checks the bytes against each segment's duration,
+counting a final fragment under two seconds with its predecessor. If the result exceeds
+the cap, the worker reports a transcode error rather than serving the oversized segment.
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job. Completed segments stay available

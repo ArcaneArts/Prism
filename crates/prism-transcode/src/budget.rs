@@ -1,0 +1,177 @@
+use std::path::Path;
+
+use prism_core::{PrismError, Result};
+use tokio::fs;
+
+use crate::ffmpeg;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BitrateLimit(i64);
+
+impl BitrateLimit {
+    pub fn new(bps: i64) -> Result<Self> {
+        if bps < 64_000 {
+            return Err(PrismError::BadRequest(
+                "Playback bitrate must be at least 64000 bps, or null for automatic quality".into(),
+            ));
+        }
+        Ok(Self(bps))
+    }
+
+    pub fn allows(self, source_bps: Option<i64>) -> bool {
+        source_bps.is_some_and(|rate| rate > 0 && rate <= self.0)
+    }
+
+    fn payload(self) -> i64 {
+        self.0 - (self.0 / 20).max(9_000)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscodeMode {
+    Remux,
+    AudioOnly {
+        audio_bps: i64,
+        copy_video: bool,
+    },
+    FullVideo {
+        video_bps: i64,
+        peak_bps: i64,
+        audio_bps: i64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscodePlan {
+    mode: TranscodeMode,
+    limit: Option<BitrateLimit>,
+}
+
+impl TranscodePlan {
+    pub fn remux(limit: Option<BitrateLimit>) -> Self {
+        Self {
+            mode: TranscodeMode::Remux,
+            limit,
+        }
+    }
+
+    pub fn audio(limit: Option<BitrateLimit>) -> Self {
+        let audio_bps = limit.map_or(192_000, |cap| cap.payload().min(192_000));
+        Self {
+            mode: TranscodeMode::AudioOnly {
+                audio_bps,
+                copy_video: false,
+            },
+            limit,
+        }
+    }
+
+    pub(crate) fn copy_video(limit: Option<BitrateLimit>, source_bps: Option<i64>) -> Option<Self> {
+        let audio_bps = match limit {
+            None => 192_000,
+            Some(cap) => (cap.payload() - source_bps.filter(|rate| *rate > 0)?).min(192_000),
+        };
+        (audio_bps >= 48_000).then_some(Self {
+            mode: TranscodeMode::AudioOnly {
+                audio_bps,
+                copy_video: true,
+            },
+            limit,
+        })
+    }
+
+    pub fn video(limit: Option<BitrateLimit>) -> Self {
+        let (video_bps, peak_bps, audio_bps) = match limit {
+            None => (4_000_000, 4_000_000, 160_000),
+            Some(cap) => {
+                let audio = (cap.0 / 32_000 * 8_000).clamp(24_000, 160_000);
+                let available = cap.payload() - audio;
+                let peak = (available - available / 16).min(12_000_000);
+                (peak - peak / 12, peak, audio)
+            }
+        };
+        Self {
+            mode: TranscodeMode::FullVideo {
+                video_bps,
+                peak_bps,
+                audio_bps,
+            },
+            limit,
+        }
+    }
+
+    pub fn mode(self) -> TranscodeMode {
+        self.mode
+    }
+
+    pub fn limit_bps(self) -> Option<i64> {
+        self.limit.map(|cap| cap.0)
+    }
+
+    pub(super) async fn check_segment(self, path: &Path, name: &str, bytes: u64) -> Result<()> {
+        let Some(limit) = self.limit_bps().filter(|_| ffmpeg::is_segment(name)) else {
+            return Ok(());
+        };
+        let index = fs::read_to_string(path.with_file_name("index.m3u8"))
+            .await
+            .map_err(|_| PrismError::NotFound("HLS playlist unavailable".into()))?;
+        let mut previous = None;
+        let mut lines = index.lines().peekable();
+        while let Some(line) = lines.next() {
+            let Some(value) = line.strip_prefix("#EXTINF:") else {
+                continue;
+            };
+            let Some(segment) = lines.next().filter(|entry| ffmpeg::is_segment(entry)) else {
+                break;
+            };
+            let Some(mut seconds) = value
+                .split_once(',')
+                .and_then(|(duration, _)| duration.parse::<f64>().ok())
+                .filter(|duration| duration.is_finite() && *duration > 0.0)
+            else {
+                break;
+            };
+            if segment != name {
+                previous = Some((segment, seconds));
+                continue;
+            }
+            let mut bits = bytes as f64 * 8.0;
+            if let Some((prior, duration)) =
+                previous.filter(|_| seconds < 2.0 && lines.peek() == Some(&"#EXT-X-ENDLIST"))
+            {
+                let prior_file = fs::metadata(path.with_file_name(prior))
+                    .await
+                    .map_err(|_| {
+                        PrismError::NotFound("preceding HLS segment unavailable".into())
+                    })?;
+                seconds += duration;
+                bits += prior_file.len() as f64 * 8.0;
+            }
+            if bits > seconds * limit as f64 {
+                return Err(PrismError::Transcode(format!(
+                    "HLS output exceeds the {limit} bps limit; restart playback at a lower quality"
+                )));
+            }
+            return Ok(());
+        }
+        Err(PrismError::NotFound("HLS segment not published".into()))
+    }
+
+    pub fn target_bps(self, source_bps: Option<i64>) -> Option<i64> {
+        match self.mode {
+            TranscodeMode::Remux => source_bps,
+            TranscodeMode::AudioOnly {
+                copy_video: false,
+                audio_bps,
+            } => Some(audio_bps),
+            TranscodeMode::AudioOnly {
+                copy_video: true, ..
+            } => None,
+            TranscodeMode::FullVideo {
+                audio_bps,
+                video_bps,
+                ..
+            } => Some(video_bps + audio_bps),
+        }
+    }
+}

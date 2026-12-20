@@ -196,6 +196,36 @@ fn session_req(item: Uuid, file: Option<Uuid>) -> Value {
            "subtitle_stream_index": null, "capabilities": web_caps()})
 }
 
+async fn check_capped_video(api: &Api, token: &str, play: &PlaybackSessionResponse, limit: usize) {
+    let playlist = api
+        .call(Method::GET, token, &play.stream_url, None)
+        .await
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(playlist.contains("#EXT-X-ENDLIST"), "{playlist}");
+    let mut bits = 0;
+    for name in playlist.lines().filter(|line| line.ends_with(".m4s")) {
+        let path = format!("/api/v1/transcode/{}/{name}", play.session_id);
+        bits += api
+            .call(Method::GET, token, &path, None)
+            .await
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .len()
+            * 8;
+    }
+    eprintln!("3 s worker stream, {limit} bps cap: {} bps", bits / 3);
+    assert!(bits > 0 && bits <= limit * 3);
+    let path = format!("/api/v1/transcode/{}", play.session_id);
+    assert_eq!(api.status(Method::DELETE, token, &path, None).await, 204);
+}
+
 fn titles(items: &[MediaItemSummaryDto]) -> Vec<String> {
     let mut t: Vec<String> = items.iter().map(|i| i.title.clone()).collect();
     t.sort();
@@ -761,15 +791,32 @@ async fn kids_profiles_are_enforced_everywhere_and_collections_and_versions_work
         "{}",
         hi_session.decision_reason
     );
-    let st = api
-        .status(
-            Method::DELETE,
-            &a,
-            &format!("/api/v1/transcode/{}", hi_session.session_id),
-            None,
-        )
-        .await;
-    assert!((200..300).contains(&st), "stop transcode: {st}");
+    check_capped_video(&api, &a, &hi_session, 500_000).await;
+    for (client, effective) in [(300_000, 300_000), (800_000, 500_000)] {
+        let mut request = session_req(sunny, Some(hi));
+        request["capabilities"]["max_bitrate_bps"] = json!(client);
+        let play: PlaybackSessionResponse = api
+            .ok(Method::POST, &a, "/api/v1/playback/session", Some(request))
+            .await;
+        assert!(play
+            .decision_reason
+            .contains(&format!("{} kbps bitrate cap", effective / 1000)));
+        check_capped_video(&api, &a, &play, effective).await;
+    }
+
+    for invalid_limit in [0, -1, 63_999] {
+        let mut request = session_req(sunny, Some(hi));
+        request["capabilities"]["max_bitrate_bps"] = json!(invalid_limit);
+        let response = api
+            .call(Method::POST, &a, "/api/v1/playback/session", Some(request))
+            .await;
+        assert_eq!(
+            response.status(),
+            400,
+            "client cap {invalid_limit}: {}",
+            response.text().await.unwrap()
+        );
+    }
 
     // Sub-profiles cannot administer the worker, manage profiles, or edit collections.
     assert_eq!(

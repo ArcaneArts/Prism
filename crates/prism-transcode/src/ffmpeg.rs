@@ -40,26 +40,52 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
         }
     }
     let segment_secs = TranscodeSettings::default().hls_segment_duration_secs;
-    match req.mode {
+    match req.plan.mode() {
         TranscodeMode::Remux => {
             cmd.args(["-c:v", "copy", "-c:a", "copy"]);
         }
-        TranscodeMode::AudioOnly => {
-            cmd.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2"]);
+        TranscodeMode::AudioOnly {
+            audio_bps,
+            copy_video,
+        } => {
+            if copy_video {
+                cmd.args(["-c:v", "copy"]);
+            } else {
+                cmd.arg("-vn");
+            }
+            aac(&mut cmd, audio_bps);
         }
-        TranscodeMode::FullVideo => {
-            let kbps = req
-                .max_bitrate_bps
-                .map_or(4000, |bps| (bps / 1000).clamp(500, 12_000));
+        TranscodeMode::FullVideo {
+            video_bps,
+            peak_bps,
+            audio_bps,
+        } => {
             cmd.args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
                 .args(["-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v"])
-                .arg(format!("{kbps}k"))
+                .arg(video_bps.to_string())
                 .args(["-flags:v", "+cgop", "-force_key_frames:v"])
-                .arg(format!("expr:gte(t,n_forced*{segment_secs})"))
-                .args(["-c:a", "aac", "-b:a", "160k", "-ac", "2"]);
+                .arg(format!("expr:gte(t,n_forced*{segment_secs})"));
+            if req.plan.limit_bps().is_some() {
+                cmd.arg("-maxrate:v")
+                    .arg(peak_bps.to_string())
+                    .arg("-bufsize:v")
+                    .arg((peak_bps / 2).to_string());
+                let edge = match video_bps {
+                    ..50_000 => 256,
+                    50_000..120_000 => 384,
+                    120_000..300_000 => 640,
+                    300_000..750_000 => 854,
+                    750_000..2_000_000 => 1280,
+                    _ => 0,
+                };
+                if edge > 0 {
+                    cmd.arg("-vf").arg(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
+                }
+            }
+            aac(&mut cmd, audio_bps);
         }
     }
-    let flags = if req.mode == TranscodeMode::FullVideo {
+    let flags = if matches!(req.plan.mode(), TranscodeMode::FullVideo { .. }) {
         "temp_file+independent_segments"
     } else {
         "temp_file"
@@ -79,7 +105,13 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
     cmd
 }
 
-fn is_segment(name: &str) -> bool {
+fn aac(cmd: &mut Command, audio_bps: i64) {
+    cmd.args(["-c:a", "aac", "-b:a"])
+        .arg(audio_bps.to_string())
+        .args(["-ac", if audio_bps < 48_000 { "1" } else { "2" }]);
+}
+
+pub(super) fn is_segment(name: &str) -> bool {
     name.strip_prefix("seg_")
         .and_then(|rest| rest.strip_suffix(".m4s"))
         .is_some_and(|index| index.len() >= 5 && index.bytes().all(|byte| byte.is_ascii_digit()))
@@ -217,7 +249,7 @@ pub(super) async fn run(
     ready: &mut Ready,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    info!(session_id = %req.session_id, mode = ?req.mode, "starting FFmpeg fMP4 HLS session");
+    info!(session_id = %req.session_id, plan = ?req.plan, "starting FFmpeg fMP4 HLS session");
     let mut child = command(&req, output)
         .spawn()
         .map_err(|error| PrismError::Transcode(format!("failed to spawn ffmpeg: {error}")))?;

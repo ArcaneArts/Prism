@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycle 13 verified independent full-video segments and sync after seeking. | Check chosen tracks, codec/profile, channels, subtitles, HDR and strictest total bitrate. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–14 verified independent full-video segments, sync after seeking and total bitrate on capped video and audio. | Recheck caps on raw reads, link renewal and policy changes. Check chosen tracks, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: `session.rs` owns cleanup and idle expiry. `ffmpeg.rs` monitors startup, progress and exit. See Cycle 2. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -264,6 +264,31 @@ audio and video starts and ends agreed within 50 ms at both 48 and 44.1 kHz. All
 transcode tests, 12 worker cases including Cast and remote seeking, and strict all-target
 Clippy for both crates passed. This covers one rendition. Stream copy still uses the
 source keyframes. Total bitrate enforcement remains open.
+
+## Cycle 14: budget video, audio and packaging together
+
+`cargo test --locked -p prism-transcode --test encoding -- --nocapture` measures actual
+media segment bytes, including fMP4 overhead but excluding the playlist, init file and
+network headers. It decodes the result. The video input uses the ultrafast H.264 preset.
+The audio-only case uses 16 seconds of seeded stereo noise in FLAC. Measurements in bps:
+
+| Cap and fixture | Average at `8fe281c` | New average | Highest full segment |
+|---|---:|---:|---:|
+| 300,000 video, 24 fps | 607,253 | 242,381 | 252,810 |
+| 300,000 video, fractional fps after seek | not measured | 238,996 | 256,482 |
+| 64,000 video, 24 fps | not measured | 53,301 | 55,256 |
+| 64,000 audio only | 193,963 | 57,006 | 57,134 |
+
+The worker and Cast now use the same plan as FFmpeg. A substituted 48,000-byte audio
+segment previously passed through at a 64 kbps cap. The manager now rejects the actual
+oversized segment before serving it. `profiles_collections_test -- --nocapture` on a
+live worker previously got the 2 Mbps original with a client limit of zero. It now gets
+400 for 0, -1 and 63,999. The 500 kbps kids profile delivered 378,930 bps with no device
+cap, 239,000 at 300 kbps and 373,648 at 800 kbps. The low-rate original still plays direct.
+All 12 transcode tests and 12 worker integration cases with MinIO and managed Postgres
+passed, as did strict all-target Clippy for both crates. A separate 12 s FFmpeg stress
+run with noisy 720p60 input decoded successfully. The highest four-second segments were
+59,402 and 260,786 bps at the respective 64 and 300 kbps limits.
 
 ## Encoding baseline
 

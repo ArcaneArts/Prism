@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use prism_transcode::{TranscodeInput, TranscodeManager, TranscodeMode, TranscodeRequest};
+use prism_transcode::{
+    BitrateLimit, TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest,
+};
 use tokio::time::{sleep, timeout};
 
 fn output(command: &mut Command) -> String {
@@ -101,7 +103,31 @@ fn timeline(path: &Path, stream: &str) -> (f64, f64) {
     (first.unwrap(), end)
 }
 
-async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64) {
+fn check_budget(dir: &Path, durations: &[f64], limit: i64) {
+    let mut total_bits = 0;
+    let mut peak = 0.0_f64;
+    for (index, duration) in durations.iter().enumerate() {
+        let path = dir.join(format!("seg_{index:05}.m4s"));
+        let bits = fs::metadata(path).unwrap().len() * 8;
+        total_bits += bits;
+        if *duration >= 3.95 {
+            peak = peak.max(bits as f64 / duration);
+        }
+    }
+    let average = total_bits as f64 / durations.iter().sum::<f64>();
+    eprintln!("{limit} bps cap: average {average:.0}, peak full segment {peak:.0} bps");
+    assert!(average <= limit as f64 && peak <= limit as f64);
+}
+
+fn durations(playlist: &str) -> Vec<f64> {
+    playlist
+        .lines()
+        .filter_map(|line| line.strip_prefix("#EXTINF:"))
+        .map(|value| value.split_once(',').unwrap().0.parse().unwrap())
+        .collect()
+}
+
+async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64) {
     let scratch = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(scratch.path().into());
     let session_id = prism_core::new_id();
@@ -109,18 +135,14 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64) {
         .start_session(TranscodeRequest {
             session_id,
             input: TranscodeInput::Local(movie(scratch.path(), rate, audio_rate)),
-            mode: TranscodeMode::FullVideo,
+            plan: TranscodePlan::video(Some(BitrateLimit::new(limit).unwrap())),
             start_position_ms: Some(start_ms),
-            max_bitrate_bps: Some(300_000),
         })
         .await
         .unwrap();
     let playlist = finished_playlist(&dir).await;
-    let durations: Vec<f64> = playlist
-        .lines()
-        .filter_map(|line| line.strip_prefix("#EXTINF:"))
-        .map(|value| value.split_once(',').unwrap().0.parse().unwrap())
-        .collect();
+    let durations = durations(&playlist);
+    check_budget(&dir, &durations, limit);
     let expected = 24.0 - start_ms as f64 / 1000.0;
     eprintln!("{rate} fps, {start_ms} ms: {durations:?}");
     assert_eq!(
@@ -139,7 +161,11 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64) {
         assert!((elapsed - boundary).abs() < 0.05, "{playlist}");
         let name = format!("seg_{index:05}.m4s");
         assert!(playlist.lines().any(|line| line == name));
-        let bytes = fs::read(dir.join(name)).unwrap();
+        let asset = manager
+            .resolve_segment_path(session_id, &name)
+            .await
+            .unwrap();
+        let bytes = fs::read(asset).unwrap();
         fs::write(&part, [init.as_slice(), bytes.as_slice()].concat()).unwrap();
         let (start, end) = timeline(&part, "v:0");
         if let Some(last) = previous_end {
@@ -161,6 +187,63 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64) {
 
 #[tokio::test]
 async fn full_encode_has_independent_four_second_segments_and_synced_audio() {
-    check_boundaries("24", 48_000, 0).await;
-    check_boundaries("24000/1001", 44_100, 6_250).await;
+    check_boundaries("24", 48_000, 0, 300_000).await;
+    check_boundaries("24000/1001", 44_100, 6_250, 300_000).await;
+    check_boundaries("24", 48_000, 0, 64_000).await;
+}
+
+#[tokio::test]
+async fn capped_audio_includes_fmp4_overhead() {
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("noise.flac");
+    output(
+        Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=duration=16:seed=7",
+                "-ac",
+                "2",
+            ])
+            .arg(&input),
+    );
+    let manager = TranscodeManager::new(scratch.path().into());
+    let session_id = prism_core::new_id();
+    let dir = manager
+        .start_session(TranscodeRequest {
+            session_id,
+            input: TranscodeInput::Local(input),
+            plan: TranscodePlan::audio(Some(BitrateLimit::new(64_000).unwrap())),
+            start_position_ms: None,
+        })
+        .await
+        .unwrap();
+    let playlist = finished_playlist(&dir).await;
+    let segments = durations(&playlist);
+    assert!((segments.iter().sum::<f64>() - 16.0).abs() < 0.05);
+    check_budget(&dir, &segments, 64_000);
+    for index in 0..segments.len() {
+        manager
+            .resolve_segment_path(session_id, &format!("seg_{index:05}.m4s"))
+            .await
+            .unwrap();
+    }
+    output(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-xerror", "-i"])
+            .arg(dir.join("index.m3u8"))
+            .args(["-map", "0:a:0", "-f", "null", "-"]),
+    );
+    let oversize = "seg_00001.m4s";
+    fs::write(dir.join(oversize), vec![0; 48_000]).unwrap();
+    let failure = manager
+        .resolve_segment_path(session_id, oversize)
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("64000 bps"), "{failure}");
+    manager.stop_session(session_id).await;
 }

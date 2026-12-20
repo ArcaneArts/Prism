@@ -12,8 +12,8 @@ use tokio::time::{sleep, sleep_until, Instant};
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::decision::TranscodeMode;
 use crate::ffmpeg;
+use crate::TranscodePlan;
 
 pub enum TranscodeInput {
     Local(PathBuf),
@@ -26,9 +26,8 @@ pub enum TranscodeInput {
 pub struct TranscodeRequest {
     pub session_id: Uuid,
     pub input: TranscodeInput,
-    pub mode: TranscodeMode,
+    pub plan: TranscodePlan,
     pub start_position_ms: Option<i64>,
-    pub max_bitrate_bps: Option<i64>,
 }
 
 #[derive(Clone, Copy)]
@@ -49,9 +48,15 @@ impl Drop for PendingOpen {
     }
 }
 
+#[derive(Clone)]
+struct Job {
+    control: Control,
+    plan: TranscodePlan,
+}
+
 #[derive(Default)]
 struct Sessions {
-    jobs: HashMap<Uuid, Control>,
+    jobs: HashMap<Uuid, Job>,
     shutting_down: bool,
 }
 
@@ -96,7 +101,13 @@ impl TranscodeManager {
                 ));
             }
             if !sessions.shutting_down {
-                sessions.jobs.insert(session_id, control);
+                sessions.jobs.insert(
+                    session_id,
+                    Job {
+                        control,
+                        plan: req.plan,
+                    },
+                );
             }
             sessions.shutting_down
         };
@@ -158,7 +169,7 @@ impl TranscodeManager {
             return Err(PrismError::InvalidPath("invalid HLS asset name".into()));
         }
         let missing = || PrismError::NotFound("transcode session not found".into());
-        let control = self
+        let Job { control, plan } = self
             .sessions()
             .jobs
             .get(&session_id)
@@ -172,6 +183,7 @@ impl TranscodeManager {
             }
             match fs::metadata(&path).await {
                 Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {
+                    plan.check_segment(&path, filename, metadata.len()).await?;
                     let touched = control.send_if_modified(|activity| match activity {
                         Activity::Accessed(last) => {
                             *last = Instant::now();
@@ -199,7 +211,11 @@ impl TranscodeManager {
     }
 
     pub async fn stop_session(&self, session_id: Uuid) {
-        let control = self.sessions().jobs.get(&session_id).cloned();
+        let control = self
+            .sessions()
+            .jobs
+            .get(&session_id)
+            .map(|job| job.control.clone());
         if let Some(control) = control {
             control.send_replace(Activity::Stopped);
             control.closed().await;
@@ -210,7 +226,11 @@ impl TranscodeManager {
         let controls: Vec<_> = {
             let mut sessions = self.sessions();
             sessions.shutting_down = true;
-            sessions.jobs.values().cloned().collect()
+            sessions
+                .jobs
+                .values()
+                .map(|job| job.control.clone())
+                .collect()
         };
         for control in &controls {
             control.send_replace(Activity::Stopped);
@@ -224,7 +244,7 @@ impl TranscodeManager {
         self.sessions()
             .jobs
             .iter()
-            .filter_map(|(id, control)| match *control.borrow() {
+            .filter_map(|(id, job)| match *job.control.borrow() {
                 Activity::Accessed(last) => Some((*id, last.elapsed())),
                 Activity::Stopped => None,
             })

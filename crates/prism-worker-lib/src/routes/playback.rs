@@ -141,7 +141,7 @@ pub async fn create_playback_session(
         filename: primary_file.filename.clone(),
     };
 
-    let decision = decide_playback(&profile, &effective_caps);
+    let decision = decide_playback(&profile, &effective_caps)?;
     let session_id = prism_core::new_id();
     let opened = playback_record(
         &auth,
@@ -150,7 +150,6 @@ pub async fn create_playback_session(
         &item,
         primary_file,
         &decision,
-        effective_caps.max_bitrate_bps,
     );
 
     // Collect external sidecar subtitle tracks attached to this item
@@ -220,16 +219,15 @@ pub async fn create_playback_session(
             decision_reason: reason,
             markers,
         },
-        PlaybackDecision::WorkerHls { mode, reason } => {
+        PlaybackDecision::WorkerHls { plan, reason } => {
             let input = crate::transcode_input::open(&state, primary_file, driver).await?;
             state
                 .transcoder
                 .start_session(TranscodeRequest {
                     session_id,
                     input,
-                    mode,
+                    plan,
                     start_position_ms: req.start_position_ms,
-                    max_bitrate_bps: effective_caps.max_bitrate_bps,
                 })
                 .await?;
 
@@ -259,22 +257,19 @@ fn playback_record(
     item: &catalog_repo::MediaItemRow,
     file: &catalog_repo::MediaFileJoinedRow,
     decision: &PlaybackDecision,
-    cap: Option<i64>,
 ) -> OpenedPlayback {
     let file_bitrate = file.bitrate_bps;
     let (delivery, transcode_mode, bitrate_bps) = match decision {
         PlaybackDecision::DirectS3 { .. } => ("s3_direct", None, file_bitrate),
         PlaybackDecision::WorkerDirectStream { .. } => ("direct", None, file_bitrate),
-        PlaybackDecision::WorkerHls { mode, .. } => match mode {
-            TranscodeMode::Remux => ("transcode", Some("remux"), file_bitrate),
-            TranscodeMode::AudioOnly => ("transcode", Some("audio"), file_bitrate),
-            // The transcoder's own target: the cap within 0.5–12 Mbps (else 4 Mbps), plus audio.
-            TranscodeMode::FullVideo => (
-                "transcode",
-                Some("video"),
-                Some(cap.map_or(4_000, |b| (b / 1000).clamp(500, 12_000)) * 1000 + 160_000),
-            ),
-        },
+        PlaybackDecision::WorkerHls { plan, .. } => {
+            let mode = match plan.mode() {
+                TranscodeMode::Remux => "remux",
+                TranscodeMode::AudioOnly { .. } => "audio",
+                TranscodeMode::FullVideo { .. } => "video",
+            };
+            ("transcode", Some(mode), plan.target_bps(file_bitrate))
+        }
     };
     OpenedPlayback {
         session_id,

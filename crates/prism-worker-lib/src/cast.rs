@@ -203,7 +203,7 @@ pub async fn create_link(
         bitrate_bps: primary_file.bitrate_bps,
         filename: primary_file.filename.clone(),
     };
-    let decision = decide_playback(&profile, &caps);
+    let decision = decide_playback(&profile, &caps)?;
     let direct = custom
         && driver_kind == DriverKind::S3
         && matches!(decision, PlaybackDecision::DirectS3 { .. });
@@ -220,7 +220,7 @@ pub async fn create_link(
 
     let origin = request_origin(&headers, &state);
     let (url, content_type) = match decision {
-        PlaybackDecision::WorkerHls { mode, .. } => {
+        PlaybackDecision::WorkerHls { plan, .. } => {
             let driver = state.resolve_source_driver(&source).await?;
             let input = crate::transcode_input::open(&state, primary_file, driver).await?;
             state
@@ -228,9 +228,8 @@ pub async fn create_link(
                 .start_session(TranscodeRequest {
                     session_id: link_id,
                     input,
-                    mode,
+                    plan,
                     start_position_ms: None,
-                    max_bitrate_bps: caps.max_bitrate_bps,
                 })
                 .await?;
             (

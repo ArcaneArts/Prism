@@ -1,5 +1,7 @@
-use prism_core::DriverKind;
+use prism_core::{DriverKind, Result};
 use prism_protocol::ClientCapabilitiesDto;
+
+use crate::{BitrateLimit, TranscodePlan};
 
 #[derive(Debug, Clone)]
 pub struct MediaStreamProfile {
@@ -12,18 +14,11 @@ pub struct MediaStreamProfile {
     pub filename: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TranscodeMode {
-    Remux,
-    AudioOnly,
-    FullVideo,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaybackDecision {
     DirectS3 { reason: String },
     WorkerDirectStream { reason: String },
-    WorkerHls { mode: TranscodeMode, reason: String },
+    WorkerHls { plan: TranscodePlan, reason: String },
 }
 
 fn normalize_container(container: Option<&str>, filename: &str) -> String {
@@ -75,13 +70,22 @@ fn list_contains(list: &[String], value: &str) -> bool {
 pub fn decide_playback(
     profile: &MediaStreamProfile,
     caps: &ClientCapabilitiesDto,
+) -> Result<PlaybackDecision> {
+    let limit = caps.max_bitrate_bps.map(BitrateLimit::new).transpose()?;
+    Ok(choose_delivery(profile, caps, limit))
+}
+
+fn choose_delivery(
+    profile: &MediaStreamProfile,
+    caps: &ClientCapabilitiesDto,
+    limit: Option<BitrateLimit>,
 ) -> PlaybackDecision {
     let container = normalize_container(profile.container.as_deref(), &profile.filename);
     let video_codec = normalize_codec(profile.video_codec.as_deref());
     let audio_codec = normalize_codec(profile.audio_codec.as_deref());
 
     // Ebooks (EPUB & PDF) are never FFmpeg-transcoded: always direct S3 encrypted or worker byte-range stream!
-    if matches!(container.as_str(), "epub" | "pdf") {
+    if matches!(container.as_str(), "epub" | "pdf" | "cbz" | "cbr" | "cb7") {
         if matches!(profile.driver_kind, DriverKind::S3)
             && (!profile.is_encrypted_s3 || caps.supports_s3_direct_decrypt)
         {
@@ -107,10 +111,7 @@ pub fn decide_playback(
         Some(ac) => caps.audio_codecs.is_empty() || list_contains(&caps.audio_codecs, ac),
         None => true,
     };
-    let bitrate_ok = match (profile.bitrate_bps, caps.max_bitrate_bps) {
-        (Some(file_bps), Some(max_bps)) if max_bps > 0 => file_bps <= max_bps,
-        _ => true,
-    };
+    let bitrate_ok = limit.is_none_or(|cap| cap.allows(profile.bitrate_bps));
 
     if container_ok && video_ok && audio_ok && bitrate_ok {
         if matches!(profile.driver_kind, DriverKind::S3) {
@@ -134,56 +135,73 @@ pub fn decide_playback(
     }
 
     // Audio-only streams needing codec or bandwidth reduction (e.g., FLAC -> AAC/Opus on mobile)
-    if video_codec.is_none() {
+    if video_codec.is_none()
+        && (audio_codec.is_some()
+            || matches!(
+                container.as_str(),
+                "mp3" | "flac" | "wav" | "ogg" | "aac" | "opus"
+            ))
+    {
         return PlaybackDecision::WorkerHls {
-            mode: TranscodeMode::AudioOnly,
-            reason: format!(
-                "transcoding audio stream ({:?}) to bandwidth-friendly AAC HLS",
-                audio_codec
-            ),
+            plan: TranscodePlan::audio(limit),
+            reason: if !bitrate_ok {
+                bitrate_reason(profile, caps)
+            } else {
+                "transcoding audio to AAC HLS".into()
+            },
         };
     }
 
     if video_ok && audio_ok && bitrate_ok && !container_ok {
         return PlaybackDecision::WorkerHls {
-            mode: TranscodeMode::Remux,
+            plan: TranscodePlan::remux(limit),
             reason: format!("remuxing incompatible container '{container}' to fMP4 HLS"),
         };
     }
 
     if video_ok && bitrate_ok && !audio_ok {
-        return PlaybackDecision::WorkerHls {
-            mode: TranscodeMode::AudioOnly,
-            reason: format!(
-                "copying video stream and transcoding audio codec '{:?}' to AAC",
-                audio_codec
-            ),
-        };
+        if let Some(plan) = TranscodePlan::copy_video(limit, profile.bitrate_bps) {
+            return PlaybackDecision::WorkerHls {
+                plan,
+                reason: format!(
+                    "copying video stream and transcoding audio codec '{:?}' to AAC",
+                    audio_codec
+                ),
+            };
+        }
     }
 
-    if !bitrate_ok {
+    if !bitrate_ok || (video_ok && !audio_ok) {
         return PlaybackDecision::WorkerHls {
-            mode: TranscodeMode::FullVideo,
-            reason: format!(
-                "transcoding to fit the {} kbps bitrate cap (source {} kbps)",
-                caps.max_bitrate_bps.unwrap_or_default() / 1000,
-                profile.bitrate_bps.unwrap_or_default() / 1000
-            ),
+            plan: TranscodePlan::video(limit),
+            reason: bitrate_reason(profile, caps),
         };
     }
 
     PlaybackDecision::WorkerHls {
-        mode: TranscodeMode::FullVideo,
+        plan: TranscodePlan::video(limit),
         reason: format!(
-            "transcoding video ({:?}) and audio ({:?}) to adaptive fMP4 HLS",
+            "transcoding video ({:?}) and audio ({:?}) to fMP4 HLS",
             video_codec, audio_codec
         ),
     }
 }
 
+fn bitrate_reason(profile: &MediaStreamProfile, caps: &ClientCapabilitiesDto) -> String {
+    let source = profile
+        .bitrate_bps
+        .filter(|rate| *rate > 0)
+        .map_or_else(|| "unknown".into(), |rate| format!("{} kbps", rate / 1000));
+    format!(
+        "transcoding to fit the {} kbps bitrate cap (source {source})",
+        caps.max_bitrate_bps.unwrap_or_default() / 1000
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TranscodeMode;
 
     fn web_caps() -> ClientCapabilitiesDto {
         ClientCapabilitiesDto {
@@ -207,7 +225,7 @@ mod tests {
             filename: "movie.mp4".into(),
         };
         assert!(matches!(
-            decide_playback(&s3_mp4, &web_caps()),
+            decide_playback(&s3_mp4, &web_caps()).unwrap(),
             PlaybackDecision::DirectS3 { .. }
         ));
 
@@ -221,11 +239,8 @@ mod tests {
             filename: "episode.mkv".into(),
         };
         assert!(matches!(
-            decide_playback(&mkv, &web_caps()),
-            PlaybackDecision::WorkerHls {
-                mode: TranscodeMode::Remux,
-                ..
-            }
+            decide_playback(&mkv, &web_caps()).unwrap(),
+            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::remux(None)
         ));
 
         let hevc = MediaStreamProfile {
@@ -233,11 +248,40 @@ mod tests {
             ..mkv
         };
         assert!(matches!(
-            decide_playback(&hevc, &web_caps()),
-            PlaybackDecision::WorkerHls {
-                mode: TranscodeMode::FullVideo,
-                ..
-            }
+            decide_playback(&hevc, &web_caps()).unwrap(),
+            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None)
+        ));
+    }
+
+    #[test]
+    fn constrained_stream_copy_needs_room_for_the_new_audio() {
+        let mut caps = web_caps();
+        caps.max_bitrate_bps = Some(300_000);
+        let mut source = MediaStreamProfile {
+            driver_kind: DriverKind::S3,
+            is_encrypted_s3: true,
+            container: Some("mp4".into()),
+            video_codec: Some("h264".into()),
+            audio_codec: Some("dts".into()),
+            bitrate_bps: Some(200_000),
+            filename: "clip.mp4".into(),
+        };
+        assert!(matches!(decide_playback(&source, &caps).unwrap(),
+            PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::AudioOnly { copy_video: true, audio_bps: 85_000 })));
+        for rate in [Some(295_000), Some(310_000), None, Some(0)] {
+            source.bitrate_bps = rate;
+            assert!(matches!(decide_playback(&source, &caps).unwrap(),
+                PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::FullVideo { .. })));
+        }
+        source.audio_codec = Some("aac".into());
+        assert!(matches!(
+            decide_playback(&source, &caps).unwrap(),
+            PlaybackDecision::WorkerHls { .. }
+        ));
+        source.container = Some("cbz".into());
+        assert!(matches!(
+            decide_playback(&source, &caps).unwrap(),
+            PlaybackDecision::DirectS3 { .. }
         ));
     }
 }
