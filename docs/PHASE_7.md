@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization and shared-source isolation verified in Cycle 6. | Fix member destination selection. Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts and versions. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. | Protect originals against duplicate uploads. Interrupt scans and uploads on overlapping folders and prefixes. Disconnect and restore sources, retry multipart jobs, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. | Revoke and switch profiles during search, sync, downloads, handoff, TV, Cast and car playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
@@ -131,6 +131,22 @@ confirm the simulator smoke test passes. `python3 -u tests/e2e/run_phase4_web_e2
 passed independently (one comic range GET, zero worker media requests). Mocked libmpv
 and HTML5 fallback are not native decode evidence. Phase 5 passed workspace Clippy but
 `initdb` ran out of shared memory IDs during concurrent worker suites. Run these serially.
+
+## Cycle 7: let members upload without admin access
+
+Import used to call the admin sources and activity endpoints, get repeated 403s and leave
+members with an empty picker. The new targets endpoint shares the worker's authorization
+query. The picker shows only allowed destinations and never redirects queued files when a
+grant disappears. A failed lookup offers a retry, distinct from having no writable library.
+
+Run `pnpm --filter @prism/web build`, `cargo build --bin prism-worker` and
+`python3 -u tests/e2e/run_phase7_web_e2e.py`. Headless Chromium recovered from a 503,
+selected defaults across libraries sharing a source, retained the queue through revocation
+and restored access, then uploaded a byte-identical MP4 to the selected folder. Zero admin
+requests. Inspected the queue at 390, 820, 1280 and 1920 px in both themes with reduced
+motion (`PRISM_P7_SHOTS` sets the output directory). `pnpm typecheck`, `pnpm test` and
+all five `upload_access_test` cases with MinIO passed, including the encrypted source
+response and subprofile denial. `pnpm generate:api` reproduced both generated files.
 
 ## Encoding baseline
 

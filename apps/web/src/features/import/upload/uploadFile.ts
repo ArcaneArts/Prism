@@ -1,11 +1,6 @@
-import type { IdentifyCandidateDto } from "@prism/api-client";
+import type { IdentifyCandidateDto, UploadTargetDto } from "@prism/api-client";
 import { encryptAllWebCrypto } from "@prism/player";
 import { prismClient } from "../../../lib/store";
-
-export interface UploadTarget {
-  libraryId: string;
-  sourceId: string;
-}
 
 /**
  * Uploads one file: creates the upload session (with the identification picked before upload),
@@ -16,12 +11,12 @@ export async function uploadFile(
   file: File,
   relativePath: string,
   match: IdentifyCandidateDto | null,
-  target: UploadTarget,
+  target: UploadTargetDto,
   onProgress: (pct: number) => void
 ): Promise<void> {
   const sess = await prismClient.createUpload({
-    target_library_id: target.libraryId || null,
-    target_source_id: target.sourceId,
+    target_library_id: target.library_id,
+    target_source_id: target.source_id,
     relative_path: relativePath,
     plaintext_size_bytes: file.size,
     chunk_size_bytes: null,

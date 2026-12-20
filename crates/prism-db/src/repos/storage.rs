@@ -68,30 +68,45 @@ pub struct UploadTarget {
     pub source: SourceRow,
 }
 
-pub async fn upload_target(
-    pool: &PgPool,
+fn upload_targets_query(
     user_id: Uuid,
     library_id: Option<Uuid>,
-    source_id: Uuid,
-) -> Result<UploadTarget> {
+    source_id: Option<Uuid>,
+) -> sqlx::query::QueryAs<'static, sqlx::Postgres, UploadTarget, sqlx::postgres::PgArguments> {
     sqlx::query_as::<_, UploadTarget>(
         "SELECT ls.library_id, s.*
          FROM library_sources ls
          JOIN sources s ON s.id = ls.source_id
          JOIN users u ON u.id = $1 AND NOT u.is_disabled
          LEFT JOIN user_library_permissions p ON p.user_id = u.id AND p.library_id = ls.library_id
-         WHERE ($2::uuid IS NULL OR ls.library_id = $2) AND ls.source_id = $3
+         WHERE ($2::uuid IS NULL OR ls.library_id = $2) AND ($3::uuid IS NULL OR ls.source_id = $3)
            AND ls.allow_uploads AND s.access_mode = 'read_write'
            AND (u.is_owner OR u.is_admin OR p.access_level = 'read_write')
-         ORDER BY ls.priority, ls.added_at, ls.library_id LIMIT 1",
+         ORDER BY ls.priority, ls.added_at, ls.library_id, ls.source_id",
     )
     .bind(user_id)
     .bind(library_id)
     .bind(source_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|err| PrismError::Database(format!("resolve upload target: {err}")))?
-    .ok_or_else(|| PrismError::Forbidden("uploads are not allowed to this destination".into()))
+}
+
+pub async fn list_upload_targets(pool: &PgPool, user_id: Uuid) -> Result<Vec<UploadTarget>> {
+    upload_targets_query(user_id, None, None)
+        .fetch_all(pool)
+        .await
+        .map_err(|err| PrismError::Database(format!("list upload targets: {err}")))
+}
+
+pub async fn upload_target(
+    pool: &PgPool,
+    user_id: Uuid,
+    library_id: Option<Uuid>,
+    source_id: Uuid,
+) -> Result<UploadTarget> {
+    upload_targets_query(user_id, library_id, Some(source_id))
+        .fetch_optional(pool)
+        .await
+        .map_err(|err| PrismError::Database(format!("resolve upload target: {err}")))?
+        .ok_or_else(|| PrismError::Forbidden("uploads are not allowed to this destination".into()))
 }
 
 #[allow(clippy::too_many_arguments)]

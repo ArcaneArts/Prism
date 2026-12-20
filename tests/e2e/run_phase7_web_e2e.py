@@ -1,0 +1,155 @@
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+sys.dont_write_bytecode = True
+
+from playwright.sync_api import expect, sync_playwright
+
+from run_phase4_web_e2e import Api, go
+from run_phase6_web_e2e import ADMIN_PASSWORD, sign_in, start_worker, stop_worker
+
+
+def capture_upload(page):
+    shots = os.environ.get("PRISM_P7_SHOTS")
+    if not shots:
+        return
+    output = Path(shots)
+    output.mkdir(parents=True, exist_ok=True)
+    original = page.viewport_size
+    section = page.get_by_test_id("import-all-tab")
+    for width in (390, 820, 1280, 1920):
+        page.set_viewport_size({"width": width, "height": 844})
+        for theme in ("light", "dark"):
+            page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+            section.scroll_into_view_if_needed()
+            section.screenshot(path=str(output / f"upload-{width}-{theme}.png"), animations="disabled")
+    page.set_viewport_size(original)
+    page.emulate_media(color_scheme="light", reduced_motion="no-preference")
+
+
+def member_upload(ctx, root):
+    api = ctx["api"]
+    account = api("POST", "/api/v1/admin/users", {
+        "username": "uploader", "display_name": "Uploader", "password": "upload-test-pass", "is_admin": False,
+    })
+
+    def source(name, mode="read_write"):
+        folder = root / name
+        folder.mkdir()
+        return api("POST", "/api/v1/admin/sources", {
+            "name": name, "driver_kind": "local_fs", "root_path_or_prefix": str(folder),
+            "access_mode": mode, "watch_enabled": False,
+        })["id"]
+
+    def library(name, folders, default=None):
+        return api("POST", "/api/v1/admin/libraries", {
+            "name": name, "content_type": "mixed", "default_upload_source_id": default,
+            "sources": [{"source_id": folder, "priority": index, "allow_uploads": folder != disabled,
+                         "include_globs": [], "exclude_globs": []} for index, folder in enumerate(folders)],
+        })["id"]
+
+    disabled = source("Uploads off")
+    archive = source("Archive", "read_only")
+    alternate = source("Alternate")
+    preferred = source("Preferred")
+    inbox = source("Inbox")
+    library("Private", [source("Secret")])
+    shared = library("Shared", [source("Other")])
+    movies = library("Movies", [disabled, archive, alternate, preferred], preferred)
+    shows = library("Shows", [inbox, alternate])
+
+    def grant(writable):
+        api("PUT", f"/api/v1/admin/users/{account['id']}/permissions", {
+            "permissions": [{"library_id": library_id, "access_level": "read_write" if library_id in writable else "read",
+                             "can_delete": False, "can_download": False} for library_id in (shared, movies, shows)],
+        })
+
+    def refresh_permissions(writable):
+        grant(writable)
+        with page.expect_response("**/api/v1/uploads/targets", timeout=5000):
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))")
+
+    grant([movies, shows])
+    browser_ctx, page, token = sign_in(ctx, "member", "uploader", "upload-test-pass")
+    admin_calls = []
+    page.on("request", lambda req: admin_calls.append(urlparse(req.url).path) if "/api/v1/admin/" in req.url else None)
+    page.route("**/api/v1/uploads/targets", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
+    go(page, "settings", "import")
+    failure = page.get_by_test_id("import-destination-error")
+    expect(failure).to_be_visible()
+    expect(page.get_by_test_id("import-file-input")).to_be_disabled()
+    failure.get_by_role("button", name="Try again").click()
+    lib = page.get_by_test_id("import-library-select")
+    destination = page.get_by_test_id("import-source-select")
+    expect(destination).to_have_value(preferred)
+    assert not admin_calls, admin_calls
+    assert lib.locator("option").evaluate_all("items => items.map(item => item.value)") == [movies, shows]
+    assert set(destination.locator("option").evaluate_all("items => items.map(item => item.value)")) == {alternate, preferred}
+    targets = api("GET", "/api/v1/uploads/targets", token=token)
+    assert len(targets) == 4 and all(set(target) == {
+        "library_id", "source_id", "name", "driver_kind", "encrypt_s3",
+    } for target in targets), "upload picker must not expose paths, endpoints or credentials"
+    destination.select_option(alternate)
+    lib.select_option(shows)
+    expect(destination).to_have_value(inbox)
+    clip = root / "mystery_clip_01.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=1",
+                    "-c:v", "libx264", str(clip)], check=True)
+    page.get_by_test_id("import-file-input").set_input_files(clip)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    upload = page.get_by_test_id("start-import-upload-btn")
+    expect(upload).to_be_enabled()
+    capture_upload(page)
+    refresh_permissions([movies])
+    expect(lib).to_have_value("")
+    expect(upload).to_be_disabled()
+    expect(page.get_by_test_id(f"import-row-{clip.name}")).to_be_visible()
+    refresh_permissions([movies, shows])
+    expect(destination).to_have_value(inbox)
+    expect(upload).to_be_enabled()
+    with page.expect_request(lambda req: req.method == "POST" and urlparse(req.url).path == "/api/v1/uploads") as start:
+        upload.click()
+    creation = start.value.post_data_json
+    assert (creation["target_library_id"], creation["target_source_id"]) == (shows, inbox)
+    page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
+    assert (root / "Inbox" / clip.name).read_bytes() == clip.read_bytes()
+    assert {path.parent.name for path in root.glob(f"*/{clip.name}")} == {"Inbox"}
+    grant([])
+    go(page, "settings", "general")
+    go(page, "settings", "import")
+    expect(page.get_by_test_id("import-no-destination")).to_be_visible()
+    expect(upload).to_be_disabled()
+    assert not admin_calls, admin_calls
+    browser_ctx.close()
+    print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact file, read-only reset")
+
+
+def main():
+    env = {key: value for key, value in os.environ.items() if key != "DATABASE_URL" and not key.startswith("PRISM_")}
+    for provider in ("TMDB", "TVMAZE", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE", "LRCLIB", "DEEZER", "ITUNES"):
+        env[f"PRISM_{provider}_API_BASE_URL"] = "http://127.0.0.1:9"
+    with tempfile.TemporaryDirectory(prefix="prism-p7-web-") as temp:
+        root = Path(temp)
+        proc, log, base = start_worker(env, root / "worker", root / "worker.log")
+        try:
+            api = Api(base)
+            api.token = api("POST", "/api/v1/auth/bootstrap", {
+                "username": "admin", "display_name": "Admin", "password": ADMIN_PASSWORD,
+            })["access_token"]
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
+                member_upload(ctx, root)
+                assert not ctx["page_errors"], ctx["page_errors"]
+                browser.close()
+        finally:
+            stop_worker(proc, log)
+        assert proc.returncode == 0, f"worker did not shut down cleanly: {proc.returncode}"
+
+
+if __name__ == "__main__":
+    main()

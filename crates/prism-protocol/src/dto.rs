@@ -834,6 +834,15 @@ pub struct SubtitleTrackDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UploadTargetDto {
+    pub library_id: Uuid,
+    pub source_id: Uuid,
+    pub name: String,
+    pub driver_kind: DriverKind,
+    pub encrypt_s3: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateUploadRequest {
     pub target_library_id: Option<Uuid>,
     pub target_source_id: Uuid,

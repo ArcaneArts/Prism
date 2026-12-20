@@ -15,7 +15,7 @@ use prism_crypto::{
 use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::{
     CompleteUploadRequest, CreateUploadRequest, IdentifyItemRequest, PresignUploadPartResponse,
-    S3DecryptionParamsDto, ServerEvent, UploadSessionResponse,
+    S3DecryptionParamsDto, ServerEvent, UploadSessionResponse, UploadTargetDto,
 };
 use prism_storage::{PartReceipt, StorageDriver, UploadHandle};
 use uuid::Uuid;
@@ -82,6 +82,26 @@ async fn open_upload(
     )
     .await?;
     Ok((session, target))
+}
+
+pub async fn list_targets(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+) -> AppResult<Json<Vec<UploadTargetDto>>> {
+    require_main_profile(&state, &auth).await?;
+    let targets = storage_repo::list_upload_targets(state.db.pool(), auth.user.id).await?;
+    Ok(Json(
+        targets
+            .into_iter()
+            .map(|target| UploadTargetDto {
+                library_id: target.library_id,
+                source_id: target.source.id,
+                name: target.source.name,
+                driver_kind: super::admin::parse_driver_kind(&target.source.driver_kind),
+                encrypt_s3: target.source.encrypt_s3,
+            })
+            .collect(),
+    ))
 }
 
 pub async fn create_upload(

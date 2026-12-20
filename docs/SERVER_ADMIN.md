@@ -27,8 +27,8 @@ identification caches, covered in [`IDENTIFICATION.md`](./IDENTIFICATION.md).
     downloading from the cloud). Recent finished and failed jobs follow.
 - A throttled `jobs_changed` server event tells clients to refetch, so the list stays live
   without polling hard. `POST /api/v1/admin/jobs/{id}/retry` retries a failed job.
-- UI: Settings → Import opens on the activity (`features/import/activity/ActivitySection`), and
-  each library page shows a compact copy for its own jobs.
+- Admins see activity at the top of Import (`features/import/activity/ActivitySection`), and
+  each library page shows a compact copy for its own jobs. Members don't request admin activity.
 - **Files on S3:** the worker reads tags and book metadata from a temp copy under
   `data_dir/tmp/analysis/`, decrypted when the source is encrypted, and deletes it as soon as
   identification ends. Music on S3 is filed by its tags like local music. Video on S3 is probed
@@ -109,6 +109,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   No access, View, Download, Manage.
   - Uploads need the main profile and Manage (`read_write`), or an admin or owner account.
     Even admins need a writable source attached to that library with uploads enabled.
+    `GET /api/v1/uploads/targets` lists those destinations without paths or credentials.
+    Import selects the library's default if available, otherwise the first allowed source
+    by priority. If access changes after you add files, the queue stays put and you must
+    select a valid destination before uploading.
     If a client specifies only the source, the worker binds the session to the first allowed
     library by priority, then attachment time and library ID.
   - The worker checks the uploader and destination again on resume, part signing and finish.

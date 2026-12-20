@@ -237,6 +237,14 @@ async fn a_session_cannot_outlive_its_grant_profile_attachment_or_expiry() {
         .await
         .unwrap();
     assert_eq!(child.status(), StatusCode::FORBIDDEN);
+    let targets = worker
+        .http
+        .get(format!("{}/api/v1/uploads/targets", worker.base))
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(targets.status(), StatusCode::FORBIDDEN);
     sqlx::query("UPDATE upload_sessions SET expires_at = NOW() WHERE id = $1")
         .bind(upload)
         .execute(worker.worker.state.db.pool())
@@ -290,6 +298,14 @@ async fn s3_part_signature_cannot_outlive_upload() {
     let worker = &importer.worker;
     let source =
         common::encrypted_minio_source(worker, &endpoint, "prism-upload-ttl", "files").await;
+    let targets: Value = worker.get("/api/v1/uploads/targets").await;
+    assert_eq!(
+        targets,
+        json!([{
+            "library_id": worker.library.id, "source_id": source["id"], "name": source["name"],
+            "driver_kind": "s3", "encrypt_s3": true
+        }])
+    );
     let session: Value = importer
         .create(
             None,

@@ -277,7 +277,7 @@ export function SettingsTab({
   if (section === "import") {
     return (
       <div className="space-y-10" data-testid="settings-import">
-        <ActivitySection />
+        {(user.is_admin || user.is_owner) && <ActivitySection />}
         <PendingSection onPlayItem={onPlayItem} />
         <UploadSection />
       </div>

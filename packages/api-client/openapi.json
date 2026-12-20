@@ -7213,6 +7213,35 @@
           "failed"
         ]
       },
+      "UploadTargetDto": {
+        "type": "object",
+        "required": [
+          "library_id",
+          "source_id",
+          "name",
+          "driver_kind",
+          "encrypt_s3"
+        ],
+        "properties": {
+          "driver_kind": {
+            "$ref": "#/components/schemas/DriverKind"
+          },
+          "encrypt_s3": {
+            "type": "boolean"
+          },
+          "library_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "UpsertBookshelfRequest": {
         "type": "object",
         "required": [

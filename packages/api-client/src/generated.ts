@@ -2109,6 +2109,15 @@ export interface components {
         };
         /** @enum {string} */
         UploadState: "pending" | "uploading" | "finalizing" | "completed" | "aborted" | "failed";
+        UploadTargetDto: {
+            driver_kind: components["schemas"]["DriverKind"];
+            encrypt_s3: boolean;
+            /** Format: uuid */
+            library_id: string;
+            name: string;
+            /** Format: uuid */
+            source_id: string;
+        };
         UpsertBookshelfRequest: {
             description?: string | null;
             name: string;

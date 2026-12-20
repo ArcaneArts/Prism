@@ -85,6 +85,7 @@ export type CreatePlaybackSessionRequest = Schemas["CreatePlaybackSessionRequest
 export type S3DecryptionParamsDto = Schemas["S3DecryptionParamsDto"];
 export type ClientCapabilitiesDto = Schemas["ClientCapabilitiesDto"];
 export type UploadSessionResponse = Schemas["UploadSessionResponse"];
+export type UploadTargetDto = Schemas["UploadTargetDto"];
 export type CreateUploadRequest = Schemas["CreateUploadRequest"];
 export type PresignUploadPartResponse = Schemas["PresignUploadPartResponse"];
 export type CompleteUploadRequest = Schemas["CompleteUploadRequest"];
@@ -624,6 +625,9 @@ export class PrismClient {
   }
 
   // Resumable Uploads
+  listUploadTargets(): Promise<UploadTargetDto[]> {
+    return this.request("GET", "/api/v1/uploads/targets");
+  }
   createUpload(req: CreateUploadRequest): Promise<UploadSessionResponse> {
     return this.request("POST", "/api/v1/uploads", req);
   }

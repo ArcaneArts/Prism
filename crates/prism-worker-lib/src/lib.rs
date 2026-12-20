@@ -194,6 +194,10 @@ pub fn build_router(state: WorkerState) -> Router {
         )
         .route("/api/v1/uploads", post(routes::uploads::create_upload))
         .route(
+            "/api/v1/uploads/targets",
+            get(routes::uploads::list_targets),
+        )
+        .route(
             "/api/v1/uploads/{upload_id}",
             head(routes::uploads::head_upload)
                 .patch(routes::uploads::patch_upload_chunk)

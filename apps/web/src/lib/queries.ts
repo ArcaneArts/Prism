@@ -20,6 +20,7 @@ import { prismClient, useAuthStore } from "./store";
 export const queryKeys = {
   serverInfo: (serverUrl: string) => ["server-info", serverUrl] as const,
   libraries: () => ["libraries"] as const,
+  uploadTargets: () => ["libraries", "upload-targets"] as const,
 
   watchHomeAll: () => ["watch-home"] as const,
   watchHome: (libraryId: string | null) => ["watch-home", libraryId] as const,
@@ -199,6 +200,14 @@ export function useLibraries() {
   return useQuery({
     queryKey: queryKeys.libraries(),
     queryFn: () => prismClient.getLibraries(),
+  });
+}
+
+export function useUploadTargets() {
+  return useQuery({
+    queryKey: queryKeys.uploadTargets(),
+    queryFn: () => prismClient.listUploadTargets(),
+    retry: false,
   });
 }
 

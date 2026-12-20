@@ -1,22 +1,32 @@
 import { useRef, useState } from "react";
-import { AlertTriangle, FolderUp, Upload } from "lucide-react";
+import { AlertTriangle, FolderUp, RefreshCw, Upload } from "lucide-react";
+import type { UploadTargetDto } from "@prism/api-client";
 import { ActionButton, Card, CardContent, EmptyState, Field, List, SectionHeader, Select } from "@prism/ui";
-import { useLibraries, useSources } from "../../../lib/queries";
+import { useLibraries, useUploadTargets } from "../../../lib/queries";
 import { IdentifyDialog } from "../identify/IdentifyDialog";
 import { inferIdentifyKind, queryFromFilename } from "../identify/kinds";
 import { UploadRow } from "./UploadRow";
 import { useUploadQueue, type StagedFile } from "./useUploadQueue";
 
 export function UploadSection() {
-  const libraries = useLibraries().data ?? [];
-  const writable = (useSources().data ?? []).filter((s) => s.access_mode === "read_write");
-  const [libraryId, setLibraryId] = useState("");
-  const [sourceId, setSourceId] = useState("");
+  const libraryQuery = useLibraries();
+  const targetQuery = useUploadTargets();
+  const [choice, setChoice] = useState<UploadTargetDto>();
   const [resolving, setResolving] = useState<StagedFile | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const q = useUploadQueue();
 
-  const target = { libraryId: libraryId || libraries[0]?.id || "", sourceId: sourceId || writable[0]?.id || "" };
+  const loading = libraryQuery.isPending || targetQuery.isPending;
+  const failed = libraryQuery.isError || targetQuery.isError;
+  const targets = failed ? [] : targetQuery.data ?? [];
+  const libraries = (libraryQuery.data ?? []).flatMap((entry) => {
+    const options = targets.filter((target) => target.library_id === entry.id);
+    const preferred = options.find((target) => target.source_id === entry.default_upload_source_id) ?? options[0];
+    return preferred ? [{ ...entry, options, preferred }] : [];
+  });
+  const library = choice ? libraries.find((entry) => entry.id === choice.library_id) : libraries[0];
+  const sources = library?.options ?? [];
+  const target = choice ? sources.find((entry) => entry.source_id === choice.source_id) : library?.preferred;
   const count = q.ready.length;
 
   return (
@@ -25,12 +35,18 @@ export function UploadSection() {
         title="Upload"
         action={
           <div className="flex items-center gap-1.5">
-            <ActionButton icon={FolderUp} label="Add files" variant="outline" onClick={() => fileInput.current?.click()} />
+            <ActionButton
+              icon={FolderUp}
+              label="Add files"
+              variant="outline"
+              disabled={!target || q.uploading}
+              onClick={() => fileInput.current?.click()}
+            />
             <ActionButton
               icon={Upload}
               label={q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
-              disabled={q.uploading || count === 0 || !target.sourceId}
-              onClick={() => void q.uploadAll(target)}
+              disabled={q.uploading || count === 0 || !target}
+              onClick={() => target && void q.uploadAll(target)}
               data-testid="start-import-upload-btn"
             />
           </div>
@@ -42,34 +58,67 @@ export function UploadSection() {
         multiple
         className="hidden"
         data-testid="import-file-input"
-        onChange={(e) => {
-          void q.add(e.target.files);
-          e.target.value = "";
+        disabled={!target || q.uploading}
+        onChange={(event) => {
+          setChoice(target);
+          void q.add(event.target.files);
+          event.target.value = "";
         }}
       />
 
-      <Card>
-        <CardContent className="grid grid-cols-1 gap-3 pt-6 md:grid-cols-2">
-          <Field label="Library">
-            <Select value={target.libraryId} onChange={(e) => setLibraryId(e.target.value)} data-testid="import-library-select">
-              {libraries.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name} ({l.content_type})
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Source">
-            <Select value={target.sourceId} onChange={(e) => setSourceId(e.target.value)} data-testid="import-source-select">
-              {writable.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.driver_kind === "s3" && s.encrypt_s3 ? "Encrypted S3" : s.driver_kind})
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </CardContent>
-      </Card>
+      {loading ? (
+        <p role="status" className="text-sm text-muted-foreground">Loading upload destinations…</p>
+      ) : failed || libraries.length === 0 ? (
+        <EmptyState
+          icon={failed ? AlertTriangle : FolderUp}
+          title={failed ? "Couldn't load upload destinations" : "No upload destinations"}
+          testid={failed ? "import-destination-error" : "import-no-destination"}
+          action={
+            <ActionButton
+              icon={RefreshCw}
+              label="Try again"
+              variant="outline"
+              onClick={() => void Promise.all([libraryQuery.refetch(), targetQuery.refetch()])}
+            />
+          }
+        >
+          {!failed && "An admin can grant Manage access and enable uploads on a writable source."}
+        </EmptyState>
+      ) : (
+        <Card>
+          <CardContent className="grid grid-cols-1 gap-3 pt-6 md:grid-cols-2">
+            <Field label="Library">
+              <Select
+                value={library?.id ?? ""}
+                disabled={q.uploading}
+                onChange={(event) => setChoice(libraries.find((entry) => entry.id === event.target.value)?.preferred)}
+                data-testid="import-library-select"
+              >
+                {!library && <option value="" disabled>Choose a library</option>}
+                {libraries.map((entry) => (
+                  <option key={entry.id} value={entry.id}>{entry.name} ({entry.content_type})</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Source">
+              <Select
+                value={target?.source_id ?? ""}
+                disabled={!library || q.uploading}
+                onChange={(event) => setChoice(sources.find((entry) => entry.source_id === event.target.value))}
+                data-testid="import-source-select"
+              >
+                {!target && <option value="" disabled>Choose a source</option>}
+                {sources.map((entry) => (
+                  <option key={entry.source_id} value={entry.source_id}>
+                    {entry.name} ({entry.driver_kind === "s3" ? entry.encrypt_s3 ? "Encrypted S3" : "S3" : "Folder"})
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {!target && <p role="alert" className="text-sm md:col-span-2">This destination is no longer available. Choose another.</p>}
+          </CardContent>
+        </Card>
+      )}
 
       {q.blocked.length > 0 && (
         <div
@@ -86,9 +135,10 @@ export function UploadSection() {
         </div>
       )}
 
-      {q.queue.length === 0 ? (
+      {q.queue.length === 0 && target && (
         <EmptyState icon={FolderUp} title="No files added" className="py-8" />
-      ) : (
+      )}
+      {q.queue.length > 0 && (
         <List>
           {q.queue.map((item) => (
             <UploadRow

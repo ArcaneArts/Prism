@@ -22,7 +22,7 @@ use crate::routes::info_auth::user_row_to_dto;
 use crate::scanner;
 use crate::state::{ProviderSecrets, ResolvedDriver, WorkerState};
 
-fn parse_driver_kind(s: &str) -> DriverKind {
+pub(super) fn parse_driver_kind(s: &str) -> DriverKind {
     match s {
         "s3" => DriverKind::S3,
         _ => DriverKind::LocalFs,

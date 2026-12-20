@@ -98,6 +98,7 @@ use crate::watch_party::*;
         LaunchStateDto,
         PutLaunchStateRequest,
         SubtitleTrackDto,
+        UploadTargetDto,
         CreateUploadRequest,
         UploadSessionResponse,
         PresignUploadPartResponse,

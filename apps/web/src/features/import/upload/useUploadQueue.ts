@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { IdentifyCandidateDto } from "@prism/api-client";
+import type { IdentifyCandidateDto, UploadTargetDto } from "@prism/api-client";
 import { invalidateMediaHomes } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
-import { uploadFile, type UploadTarget } from "./uploadFile";
+import { uploadFile } from "./uploadFile";
 
 export interface StagedFile {
   id: string;
@@ -62,8 +62,8 @@ export function useUploadQueue() {
   const ready = queue.filter((q) => q.status === "identified" || (q.status === "unidentified" && q.allowUnidentified));
   const blocked = queue.filter((q) => q.status === "unidentified" && !q.allowUnidentified);
 
-  async function uploadAll(target: UploadTarget) {
-    if (!target.sourceId || ready.length === 0) return;
+  async function uploadAll(target: UploadTargetDto) {
+    if (uploading || ready.length === 0) return;
     setUploading(true);
     try {
       await Promise.all(
