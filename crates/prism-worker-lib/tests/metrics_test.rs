@@ -87,18 +87,31 @@ fn make_movie(path: &std::path::Path) {
     assert!(ok, "ffmpeg failed");
 }
 
-async fn wait_for_title(h: &Harness, title: &str) -> MediaItemSummaryDto {
+async fn wait_for_probed_movie(harness: &Harness, title: &str) -> MediaItemDetailDto {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
     loop {
-        let items: Vec<MediaItemSummaryDto> = h
-            .get(&format!("/api/v1/libraries/{}/items", h.library.id))
+        let items: Vec<MediaItemSummaryDto> = harness
+            .get(&format!("/api/v1/libraries/{}/items", harness.library.id))
             .await;
-        if let Some(i) = items.into_iter().find(|i| i.title == title) {
-            return i;
+        if let Some(movie) = items.into_iter().find(|item| item.title == title) {
+            let detail: MediaItemDetailDto =
+                harness.get(&format!("/api/v1/items/{}", movie.id)).await;
+            let file = &detail.files[0];
+            let probed: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM jobs WHERE job_type = 'probe_object'
+                 AND payload->>'source_object_id' = $1 AND state = 'succeeded')",
+            )
+            .bind(file.source_object_id.to_string())
+            .fetch_one(harness.worker.state.db.pool())
+            .await
+            .unwrap();
+            if probed && file.video_codec.as_deref() == Some("h264") {
+                return detail;
+            }
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "{title} never filed"
+            "{title} never finished probing as H.264"
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -165,7 +178,7 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
         assert_eq!(status, 401, "{bad:?}");
     }
 
-    let sine = wait_for_title(&h, "Sine").await;
+    let sine = wait_for_probed_movie(&h, "Sine").await;
 
     // Counters before the traffic below, read through a real parser.
     let (_, _, before) = scrape(&h, Some(&token)).await;
@@ -176,13 +189,13 @@ async fn metrics_are_off_until_an_admin_turns_them_on() {
         &[("job_type", "probe_object"), ("result", "succeeded")],
     );
     assert_eq!(stream_before, 0.0, "{before}");
+    assert!(probes_before >= 1.0, "{before}");
 
     // Some traffic: a second movie (scan jobs), a stream read by id, an API call.
     make_movie(&media.path().join("Movies/Cosine (2003)/Cosine (2003).mp4"));
     h.scan().await;
-    wait_for_title(&h, "Cosine").await;
-    let detail: MediaItemDetailDto = h.get(&format!("/api/v1/items/{}", sine.id)).await;
-    let file = &detail.files[0];
+    wait_for_probed_movie(&h, "Cosine").await;
+    let file = &sine.files[0];
     let read = h
         .http
         .get(format!("{}/api/v1/stream/{}", h.base, file.id))

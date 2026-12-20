@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. The first Phase 7 run stopped at Phase 1 step 4 on a Pending movie without an item ID. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits. | Finish `bash tests/e2e/run_phase6_acceptance.sh`, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. The first Phase 7 run stopped at Phase 1 step 4 on a Pending movie without an item ID. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. See Cycle 5. | Finish `bash tests/e2e/run_phase6_acceptance.sh`, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
 
@@ -94,6 +94,16 @@ passed across `storage_integration`, `cast_receiver_test`, `cast_test`, `dashboa
 `cargo test -p prism-transcode` passed all nine tests, including blocked loopback
 cancellation and listener release. `cargo test -p prism-worker-lib --lib transcode_input`
 and strict all-target Clippy for the worker library, transcode and storage crates passed.
+
+## Cycle 5: observe completed probes in the metrics test
+
+The unskipped Phase 6 chain passed P4.2, including sealed backup, restore and key escrow.
+At P4.3 the second title appeared while its probe was still running. The scrape correctly
+reported 1,024 streamed bytes but only one completed probe. `metrics_test` now waits for
+the H.264 result and the successful job for each specific object before scraping. It
+requires a nonzero baseline and an increase after the second scan. The worker is unchanged.
+`cargo test -p prism-worker-lib --test metrics_test` passed three consecutive runs, as did
+`cargo clippy -p prism-worker-lib --test metrics_test -- -D warnings` on a single run.
 
 ## Encoding baseline
 
