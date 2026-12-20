@@ -2,17 +2,61 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use prism_transcode::{TranscodeManager, TranscodeMode, TranscodeRequest};
+use prism_transcode::{TranscodeInput, TranscodeManager, TranscodeMode, TranscodeRequest};
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
 use tokio::time::{sleep, timeout};
 
-fn request(input_path: PathBuf, staged: bool) -> TranscodeRequest {
+fn request(input: TranscodeInput) -> TranscodeRequest {
     TranscodeRequest {
         session_id: prism_core::new_id(),
-        input_path,
-        cleanup_input_on_stop: staged,
+        input,
         mode: TranscodeMode::Remux,
         start_position_ms: None,
         max_bitrate_bps: None,
+    }
+}
+
+async fn remote_input(
+    response: impl std::future::Future<Output = prism_core::Result<()>> + Send + 'static,
+) -> (
+    TranscodeRequest,
+    std::net::SocketAddr,
+    oneshot::Receiver<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (signal, connected) = oneshot::channel();
+    let job = request(TranscodeInput::Loopback {
+        url: format!("http://{address}/private-token"),
+        serve: Box::pin(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            let _ = signal.send(());
+            response.await
+        }),
+    });
+    (job, address, connected)
+}
+
+async fn blocked_remote() -> (
+    TranscodeRequest,
+    std::net::SocketAddr,
+    oneshot::Receiver<()>,
+) {
+    remote_input(std::future::pending()).await
+}
+
+async fn assert_input_closed(address: std::net::SocketAddr) {
+    if let Ok(mut socket) = TcpStream::connect(address).await {
+        let result = timeout(Duration::from_secs(1), socket.read(&mut [0]))
+            .await
+            .expect("connection remained open after input was dropped");
+        match result {
+            Ok(count) => assert_eq!(count, 0),
+            Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+        }
+        assert!(TcpStream::connect(address).await.is_err());
     }
 }
 
@@ -34,27 +78,29 @@ fn clip(dir: &Path) -> PathBuf {
 }
 
 #[tokio::test]
-async fn failed_start_removes_decrypted_input_and_output_but_not_originals() {
+async fn failed_start_releases_remote_input_and_output_but_not_originals() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
-    for staged in [false, true] {
-        let path = dir.path().join("private-filename.mkv");
-        std::fs::write(&path, b"not media").unwrap();
-        let job = request(path.clone(), staged);
+    let path = dir.path().join("private-filename.mkv");
+    std::fs::write(&path, b"not media").unwrap();
+    let (remote, address, _) =
+        remote_input(async { Err(prism_core::PrismError::Transcode("input failed".into())) }).await;
+    for job in [request(TranscodeInput::Local(path.clone())), remote] {
         let output = dir.path().join(job.session_id.to_string());
         let error = manager.start_session(job).await.unwrap_err().to_string();
-        assert!(!error.contains("private-filename"), "{error}");
+        assert!(!error.contains("private-"), "{error}");
         assert!(manager.active_sessions().await.is_empty());
         assert!(!output.exists());
-        assert_eq!(path.exists(), !staged, "staged={staged}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"not media");
     }
+    assert_input_closed(address).await;
 }
 
 #[tokio::test]
 async fn empty_playlist_is_not_playable() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
-    let mut job = request(clip(dir.path()), false);
+    let mut job = request(TranscodeInput::Local(clip(dir.path())));
     job.mode = TranscodeMode::FullVideo;
     job.start_position_ms = Some(90_000);
     let result = manager.start_session(job).await;
@@ -76,7 +122,7 @@ async fn blocked_open(
         .status()
         .unwrap()
         .success());
-    let job = request(pipe.clone(), true);
+    let job = request(TranscodeInput::Local(pipe.clone()));
     let output = manager.base_dir().join(job.session_id.to_string());
     let opener = manager.clone();
     let task = tokio::spawn(async move { opener.start_session(job).await });
@@ -99,35 +145,70 @@ async fn cancelling_a_blocked_open_reaps_the_session() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     let cleaned = timeout(Duration::from_secs(2), async {
-        while !manager.active_sessions().await.is_empty() || output.exists() || pipe.exists() {
+        while !manager.active_sessions().await.is_empty() || output.exists() {
             sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
     manager.shutdown_all().await;
     cleaned.expect("cancelled startup left a running job or private scratch files");
+    assert!(pipe.exists());
 }
 
-#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_remote_start_closes_the_listener_and_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let (job, address, connected) = blocked_remote().await;
+    let session_id = job.session_id;
+    let opener = manager.clone();
+    let task = tokio::spawn(async move { opener.start_session(job).await });
+    timeout(Duration::from_secs(5), connected)
+        .await
+        .unwrap()
+        .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    timeout(Duration::from_secs(2), async {
+        while dir.path().join(session_id.to_string()).exists()
+            || TcpStream::connect(address).await.is_ok()
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(manager.active_sessions().await.is_empty());
+}
+
 #[tokio::test]
 async fn shutdown_interrupts_open_and_prevents_late_starts() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
-    let (pipe, output, task) = blocked_open(&manager).await;
-    let session_id = manager.active_sessions().await[0].0;
+    let (job, address, connected) = blocked_remote().await;
+    let session_id = job.session_id;
+    let output = dir.path().join(session_id.to_string());
+    let opener = manager.clone();
+    let task = tokio::spawn(async move { opener.start_session(job).await });
+    timeout(Duration::from_secs(5), connected)
+        .await
+        .unwrap()
+        .unwrap();
     timeout(Duration::from_secs(2), async {
         tokio::join!(manager.shutdown_all(), manager.stop_session(session_id));
         assert!(task.await.unwrap().is_err());
     })
     .await
     .expect("shutdown must not wait for the startup timeout");
-    assert!(!pipe.exists() && !output.exists());
-    let staged = clip(dir.path());
-    assert!(manager
-        .start_session(request(staged.clone(), true))
-        .await
-        .is_err());
-    assert!(!staged.exists());
+    assert_input_closed(address).await;
+    assert!(!output.exists());
+    let (late, address, mut connected) = blocked_remote().await;
+    assert!(manager.start_session(late).await.is_err());
+    assert_eq!(
+        connected.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+    assert_input_closed(address).await;
     assert!(manager.active_sessions().await.is_empty());
 }
 
@@ -135,14 +216,17 @@ async fn shutdown_interrupts_open_and_prevents_late_starts() {
 async fn failed_directory_creation_does_not_remove_existing_files() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
-    let staged = clip(dir.path());
-    let job = request(staged.clone(), true);
+    let (job, address, mut connected) = blocked_remote().await;
     let occupied = dir.path().join(job.session_id.to_string());
     std::fs::create_dir(&occupied).unwrap();
     std::fs::write(occupied.join("keep"), b"untouched").unwrap();
     assert!(manager.start_session(job).await.is_err());
     assert_eq!(std::fs::read(occupied.join("keep")).unwrap(), b"untouched");
-    assert!(!staged.exists());
+    assert_eq!(
+        connected.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+    assert_input_closed(address).await;
     assert!(manager.active_sessions().await.is_empty());
 }
 
@@ -151,10 +235,17 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
     let source = clip(dir.path());
-    let job = request(source.clone(), false);
+    let job = request(TranscodeInput::Local(source.clone()));
     let session_id = job.session_id;
-    let output = manager.start_session(job.clone()).await.unwrap();
-    assert!(manager.start_session(job).await.is_err());
+    let output = manager.start_session(job).await.unwrap();
+    let (mut duplicate, address, mut connected) = blocked_remote().await;
+    duplicate.session_id = session_id;
+    assert!(manager.start_session(duplicate).await.is_err());
+    assert_eq!(
+        connected.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+    assert_input_closed(address).await;
     for invalid in [
         "seg_00000.m4s.tmp",
         "../movie.mp4",
@@ -216,8 +307,8 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     let dir = tempfile::tempdir().unwrap();
     let manager =
         TranscodeManager::new(dir.path().into()).with_idle_timeout(Duration::from_secs(2));
-    let staged = clip(dir.path());
-    let job = request(staged.clone(), true);
+    let source = clip(dir.path());
+    let job = request(TranscodeInput::Local(source.clone()));
     let session_id = job.session_id;
     let output = manager.start_session(job).await.unwrap();
     for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
@@ -235,7 +326,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     })
     .await
     .expect("untouched transcode should expire");
-    assert!(!staged.exists() && !output.exists());
+    assert!(source.is_file() && !output.exists());
     assert!(manager
         .resolve_segment_path(session_id, "index.m3u8")
         .await

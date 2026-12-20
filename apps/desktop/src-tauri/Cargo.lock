@@ -4656,6 +4656,8 @@ dependencies = [
  "futures",
  "hex",
  "http 1.6.0",
+ "hyper 1.13.0",
+ "hyper-util",
  "mime_guess",
  "prism-core",
  "prism-crypto",

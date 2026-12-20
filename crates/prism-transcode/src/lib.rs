@@ -5,4 +5,4 @@ pub mod session;
 
 pub use decision::{decide_playback, MediaStreamProfile, PlaybackDecision, TranscodeMode};
 pub use hwaccel::{detect_hwaccel_backends, HwAccelBackend};
-pub use session::{TranscodeManager, TranscodeRequest};
+pub use session::{TranscodeInput, TranscodeManager, TranscodeRequest};

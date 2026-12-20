@@ -1144,6 +1144,14 @@ pub(crate) fn parse_range_header(
     total_size: u64,
 ) -> prism_core::Result<(u64, u64, bool)> {
     const MAX_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
+    parse_byte_range(headers, total_size, MAX_CHUNK_BYTES)
+}
+
+pub(crate) fn parse_byte_range(
+    headers: &HeaderMap,
+    total_size: u64,
+    open_ended_limit: u64,
+) -> prism_core::Result<(u64, u64, bool)> {
     let Some(range_val) = headers.get(header::RANGE) else {
         return Ok((0, total_size, false));
     };
@@ -1158,10 +1166,6 @@ pub(crate) fn parse_range_header(
         .split_once('-')
         .ok_or_else(|| PrismError::BadRequest("invalid Range syntax".into()))?;
 
-    if total_size == 0 {
-        return Ok((0, 0, true));
-    }
-
     let (start, end) = if start_str.is_empty() {
         let suffix: u64 = end_str
             .parse()
@@ -1172,17 +1176,17 @@ pub(crate) fn parse_range_header(
             .parse()
             .map_err(|_| PrismError::BadRequest("invalid range start".into()))?;
         let end = if end_str.is_empty() {
-            (start + MAX_CHUNK_BYTES).min(total_size)
+            start.saturating_add(open_ended_limit).min(total_size)
         } else {
             let inclusive_end: u64 = end_str
                 .parse()
                 .map_err(|_| PrismError::BadRequest("invalid range end".into()))?;
-            (inclusive_end + 1).min(total_size)
+            inclusive_end.saturating_add(1).min(total_size)
         };
         (start, end)
     };
 
-    if start >= total_size || start > end {
+    if start >= total_size || start >= end {
         return Err(PrismError::BadRequest("range not satisfiable".into()));
     }
     Ok((start, end, true))

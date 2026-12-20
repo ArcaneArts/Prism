@@ -405,6 +405,14 @@ current rating and the file's membership again on each request. A successful rea
 use. Only that profile can stop its session through the player, even after it loses access to
 the title. Administrators can still stop a transcode from the dashboard.
 
+For HLS playback and Cast, FFmpeg reads remote media through a temporary address on
+the worker's loopback interface. No extra port needs to be exposed. The worker fetches
+up to 512 KiB of plaintext per read, including the necessary whole encrypted chunks
+from S3. It decrypts in memory and writes only HLS output to scratch. Seeking can issue
+new range requests elsewhere in the object. The S3 endpoint must honor byte ranges.
+The worker closes the input when FFmpeg exits, even while it keeps segments for replay.
+Compatible direct S3 playback still goes straight from the bucket to the client.
+
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job. Completed segments stay available
 for seeking until the session stops or goes 15 minutes without a successful asset read.

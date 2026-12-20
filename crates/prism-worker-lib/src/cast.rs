@@ -221,44 +221,13 @@ pub async fn create_link(
     let origin = request_origin(&headers, &state);
     let (url, content_type) = match decision {
         PlaybackDecision::WorkerHls { mode, .. } => {
-            let rel_key = RelPath::parse(&primary_file.storage_key)?;
             let driver = state.resolve_source_driver(&source).await?;
-            let (input_path, cleanup_input) = match driver {
-                ResolvedDriver::Local(local) => (local.resolve_existing(&rel_key)?, false),
-                ResolvedDriver::S3(s3) => {
-                    let tmp_path = state
-                        .transcode_dir
-                        .join(format!("cast_{link_id}_{}", primary_file.filename));
-                    let bytes = if primary_file.is_encrypted_s3 {
-                        let fk = load_file_key(&state, primary_file.source_object_id).await?;
-                        let enc = EncryptedS3Driver::new(s3);
-                        let ct_size = primary_file
-                            .ciphertext_size_bytes
-                            .unwrap_or(primary_file.size_bytes)
-                            as u64;
-                        enc.read_decrypted_range(
-                            &rel_key,
-                            &fk,
-                            ct_size,
-                            0..primary_file.size_bytes as u64,
-                        )
-                        .await?
-                    } else {
-                        s3.read_range(&rel_key, 0..primary_file.size_bytes as u64)
-                            .await?
-                    };
-                    tokio::fs::write(&tmp_path, &bytes).await.map_err(|e| {
-                        PrismError::Transcode(format!("write cast temp input failed: {e}"))
-                    })?;
-                    (tmp_path, true)
-                }
-            };
+            let input = crate::transcode_input::open(&state, primary_file, driver).await?;
             state
                 .transcoder
                 .start_session(TranscodeRequest {
                     session_id: link_id,
-                    input_path,
-                    cleanup_input_on_stop: cleanup_input,
+                    input,
                     mode,
                     start_position_ms: None,
                     max_bitrate_bps: caps.max_bitrate_bps,

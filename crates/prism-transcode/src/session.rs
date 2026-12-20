@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -13,11 +15,17 @@ use uuid::Uuid;
 use crate::decision::TranscodeMode;
 use crate::ffmpeg;
 
-#[derive(Debug, Clone)]
+pub enum TranscodeInput {
+    Local(PathBuf),
+    Loopback {
+        url: String,
+        serve: Pin<Box<dyn Future<Output = Result<()>> + Send>>,
+    },
+}
+
 pub struct TranscodeRequest {
     pub session_id: Uuid,
-    pub input_path: PathBuf,
-    pub cleanup_input_on_stop: bool,
+    pub input: TranscodeInput,
     pub mode: TranscodeMode,
     pub start_position_ms: Option<i64>,
     pub max_bitrate_bps: Option<i64>,
@@ -93,7 +101,6 @@ impl TranscodeManager {
             sessions.shutting_down
         };
         if shutting_down {
-            req.remove_staged_input().await;
             return Err(PrismError::Transcode("transcoder is shutting down".into()));
         }
 
@@ -105,7 +112,7 @@ impl TranscodeManager {
             let result = match fs::create_dir(&directory).await {
                 Ok(()) => {
                     let result = ffmpeg::run(
-                        &req,
+                        req,
                         &directory,
                         &mut ready,
                         until_stopped(&mut activity, idle_timeout),
@@ -116,11 +123,13 @@ impl TranscodeManager {
                     }
                     result
                 }
-                Err(error) => Err(PrismError::Transcode(format!(
-                    "create transcode dir failed: {error}"
-                ))),
+                Err(error) => {
+                    drop(req);
+                    Err(PrismError::Transcode(format!(
+                        "create transcode dir failed: {error}"
+                    )))
+                }
             };
-            req.remove_staged_input().await;
             if let Some(sessions) = sessions.upgrade() {
                 sessions
                     .lock()
@@ -224,16 +233,6 @@ impl TranscodeManager {
 
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
-    }
-}
-
-impl TranscodeRequest {
-    async fn remove_staged_input(&self) {
-        if self.cleanup_input_on_stop {
-            if let Err(error) = fs::remove_file(&self.input_path).await {
-                warn!(session_id = %self.session_id, %error, "failed to remove staged transcode input");
-            }
-        }
     }
 }
 

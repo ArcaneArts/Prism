@@ -11,10 +11,14 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, Instant};
 use tracing::info;
 
-use crate::{HwAccelBackend, TranscodeMode, TranscodeRequest};
+use crate::{HwAccelBackend, TranscodeInput, TranscodeMode, TranscodeRequest};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+const REMOTE_FORMATS: &str = concat!(
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,flac,wav,",
+    "aac,ac3,eac3,dts,truehd,aiff,ape,wv,musepack,musepack8,dsf,caf,amr,h264,hevc,av1,obu,ivf"
+);
 
 fn command(req: &TranscodeRequest, output: &Path) -> Command {
     let mut cmd = Command::new("ffmpeg");
@@ -23,7 +27,18 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
         cmd.arg("-ss")
             .arg(format!("{:.3}", start_ms as f64 / 1000.0));
     }
-    cmd.arg("-i").arg(&req.input_path);
+    match &req.input {
+        TranscodeInput::Local(path) => {
+            cmd.args(["-protocol_whitelist", "file", "-i"]).arg(path);
+        }
+        TranscodeInput::Loopback { url, .. } => {
+            cmd.env_remove("FFREPORT")
+                .env_remove("http_proxy")
+                .env_remove("HTTP_PROXY")
+                .args(["-protocol_whitelist", "http,tcp"])
+                .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
+        }
+    }
     match req.mode {
         TranscodeMode::Remux => {
             cmd.args(["-c:v", "copy", "-c:a", "copy"]);
@@ -181,14 +196,24 @@ async fn monitor(child: &mut Child, output: &Path, ready: &mut Ready) -> Result<
     }
 }
 
+async fn input_failure(input: TranscodeInput) -> PrismError {
+    match input {
+        TranscodeInput::Local(_) => std::future::pending().await,
+        TranscodeInput::Loopback { serve, .. } => serve
+            .await
+            .err()
+            .unwrap_or_else(|| PrismError::Transcode("remote input closed unexpectedly".into())),
+    }
+}
+
 pub(super) async fn run(
-    req: &TranscodeRequest,
+    req: TranscodeRequest,
     output: &Path,
     ready: &mut Ready,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
     info!(session_id = %req.session_id, mode = ?req.mode, "starting FFmpeg fMP4 HLS session");
-    let mut child = command(req, output)
+    let mut child = command(&req, output)
         .spawn()
         .map_err(|error| PrismError::Transcode(format!("failed to spawn ffmpeg: {error}")))?;
     let drain = tokio::spawn(diagnostics(
@@ -198,6 +223,7 @@ pub(super) async fn run(
     let result = tokio::select! {
         biased;
         _ = &mut stop => None,
+        error = input_failure(req.input) => Some(Err(error)),
         result = monitor(&mut child, output, ready) => Some(result),
     };
     if !matches!(result, Some(Ok(_))) {

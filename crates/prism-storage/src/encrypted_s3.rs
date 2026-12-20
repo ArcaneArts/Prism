@@ -4,13 +4,14 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use bytes::Bytes;
-use prism_core::{CipherSuite, RelPath, Result};
+use prism_core::{CipherSuite, PrismError, RelPath, Result};
 use prism_crypto::{
     decrypt_range_from_slice, encrypt_all, map_plaintext_range_to_ciphertext,
     plaintext_size_for_ciphertext, PrismCryptFileKey, PrismCryptHeader, PRISM_CRYPT_HEADER_LEN,
 };
 use url::Url;
 use uuid::Uuid;
+use tokio::sync::OnceCell;
 
 use crate::driver::{ObjectMeta, PresignHeaders, StorageDriver};
 use crate::s3::S3Driver;
@@ -35,6 +36,45 @@ pub struct EncryptedS3Driver {
     inner: S3Driver,
 }
 
+pub struct EncryptedS3Reader {
+    driver: S3Driver,
+    path: RelPath,
+    key: PrismCryptFileKey,
+    ciphertext_size: u64,
+    header: OnceCell<PrismCryptHeader>,
+}
+
+impl EncryptedS3Reader {
+    pub async fn read_range(&self, range: Range<u64>) -> Result<Bytes> {
+        if range.start == range.end {
+            return Ok(Bytes::new());
+        }
+        let header = self
+            .header
+            .get_or_try_init(|| async {
+                let bytes = self
+                    .driver
+                    .read_range(&self.path, 0..PRISM_CRYPT_HEADER_LEN as u64)
+                    .await?;
+                let header = PrismCryptHeader::parse_and_verify(&bytes, &self.key.key)?;
+                if header.chunk_size != self.key.chunk_size || header.file_salt != self.key.salt {
+                    return Err(PrismError::Crypto(
+                        "encrypted file metadata mismatch".into(),
+                    ));
+                }
+                Ok(header)
+            })
+            .await?;
+        let plan =
+            map_plaintext_range_to_ciphertext(range, header.chunk_size, self.ciphertext_size)?;
+        let ciphertext = self
+            .driver
+            .read_range(&self.path, plan.ciphertext_range.clone())
+            .await?;
+        decrypt_range_from_slice(&self.key, header, &plan, &ciphertext).map(Bytes::from)
+    }
+}
+
 impl EncryptedS3Driver {
     pub fn new(inner: S3Driver) -> Self {
         Self { inner }
@@ -42,6 +82,21 @@ impl EncryptedS3Driver {
 
     pub fn inner(&self) -> &S3Driver {
         &self.inner
+    }
+
+    pub fn reader(
+        self,
+        path: RelPath,
+        key: PrismCryptFileKey,
+        ciphertext_size: u64,
+    ) -> EncryptedS3Reader {
+        EncryptedS3Reader {
+            driver: self.inner,
+            path,
+            key,
+            ciphertext_size,
+            header: OnceCell::new(),
+        }
     }
 
     /// Encrypts `plaintext` with `file_key` and stores the encrypted blob into S3.
@@ -66,22 +121,10 @@ impl EncryptedS3Driver {
         ciphertext_size: u64,
         plaintext_range: Range<u64>,
     ) -> Result<Bytes> {
-        if plaintext_range.start == plaintext_range.end {
-            return Ok(Bytes::new());
-        }
-        let header_bytes = self
-            .inner
-            .read_range(storage_key, 0..PRISM_CRYPT_HEADER_LEN as u64)
-            .await?;
-        let header = PrismCryptHeader::parse_and_verify(&header_bytes, &file_key.key)?;
-        let plan =
-            map_plaintext_range_to_ciphertext(plaintext_range, header.chunk_size, ciphertext_size)?;
-        let ct_slice = self
-            .inner
-            .read_range(storage_key, plan.ciphertext_range.clone())
-            .await?;
-        let plain = decrypt_range_from_slice(file_key, &header, &plan, &ct_slice)?;
-        Ok(Bytes::from(plain))
+        self.clone()
+            .reader(storage_key.clone(), file_key.clone(), ciphertext_size)
+            .read_range(plaintext_range)
+            .await
     }
 
     /// Generates a direct S3 Presigned GET URL + per-file key bundle for client-side decryption.

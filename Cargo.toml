@@ -52,6 +52,8 @@ futures = "0.3"
 hex = "0.4"
 hmac = "0.12"
 http = "1.2"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 mime_guess = "2.0"
 notify = "8.0"
 prometheus-client = "0.23"

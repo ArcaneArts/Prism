@@ -8,7 +8,7 @@ use aws_sdk_s3::presigning::PresigningConfig;
 use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
 use aws_sdk_s3::Client;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use chrono::{DateTime, Utc};
 use prism_core::{PrismError, RelPath, Result};
 use serde::{Deserialize, Serialize};
@@ -344,12 +344,32 @@ impl StorageDriver for S3Driver {
                 PrismError::Storage(format!("S3 get_object range failed for {key}: {e}"))
             })?;
 
-        let collected = resp
-            .body
-            .collect()
-            .await
-            .map_err(|e| PrismError::Storage(format!("S3 body collect failed: {e}")))?;
-        Ok(collected.into_bytes())
+        let invalid = || PrismError::Storage("S3 returned an invalid byte range".into());
+        let (span, total) = resp
+            .content_range()
+            .and_then(|value| value.strip_prefix("bytes "))
+            .and_then(|value| value.split_once('/'))
+            .ok_or_else(invalid)?;
+        let total: u64 = total.parse().map_err(|_| invalid())?;
+        let end = range.end.min(total);
+        if end <= range.start || span != format!("{}-{}", range.start, end - 1) {
+            return Err(invalid());
+        }
+        let expected = end - range.start;
+        let mut body = resp.body;
+        let mut data = BytesMut::new();
+        while let Some(part) = body.next().await {
+            let part =
+                part.map_err(|error| PrismError::Storage(format!("S3 read failed: {error}")))?;
+            if part.len() as u64 > expected - data.len() as u64 {
+                return Err(invalid());
+            }
+            data.extend_from_slice(&part);
+        }
+        if data.len() as u64 != expected {
+            return Err(invalid());
+        }
+        Ok(data.freeze())
     }
 
     async fn put_bytes(&self, rel_path: &RelPath, data: Bytes) -> Result<ObjectMeta> {

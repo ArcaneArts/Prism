@@ -185,7 +185,6 @@ pub async fn create_playback_session(
         })
         .collect();
 
-    let rel_key = RelPath::parse(&primary_file.storage_key)?;
     let driver = state.resolve_source_driver(&source).await?;
 
     let response = match decision {
@@ -222,44 +221,12 @@ pub async fn create_playback_session(
             markers,
         },
         PlaybackDecision::WorkerHls { mode, reason } => {
-            let (input_path, cleanup_input) = match driver {
-                ResolvedDriver::Local(local) => (local.resolve_existing(&rel_key)?, false),
-                ResolvedDriver::S3(s3) => {
-                    // Materialize decrypted temp input for FFmpeg transcode (cleaned on session stop!)
-                    let tmp_path = state
-                        .transcode_dir
-                        .join(format!("input_{session_id}_{}", primary_file.filename));
-                    let bytes = if primary_file.is_encrypted_s3 {
-                        let fk = load_file_key(&state, primary_file.source_object_id).await?;
-                        let enc = EncryptedS3Driver::new(s3);
-                        let ct_size = primary_file
-                            .ciphertext_size_bytes
-                            .unwrap_or(primary_file.size_bytes)
-                            as u64;
-                        enc.read_decrypted_range(
-                            &rel_key,
-                            &fk,
-                            ct_size,
-                            0..primary_file.size_bytes as u64,
-                        )
-                        .await?
-                    } else {
-                        s3.read_range(&rel_key, 0..primary_file.size_bytes as u64)
-                            .await?
-                    };
-                    tokio::fs::write(&tmp_path, &bytes).await.map_err(|e| {
-                        PrismError::Transcode(format!("write temp input failed: {e}"))
-                    })?;
-                    (tmp_path, true)
-                }
-            };
-
+            let input = crate::transcode_input::open(&state, primary_file, driver).await?;
             state
                 .transcoder
                 .start_session(TranscodeRequest {
                     session_id,
-                    input_path,
-                    cleanup_input_on_stop: cleanup_input,
+                    input,
                     mode,
                     start_position_ms: req.start_position_ms,
                     max_bitrate_bps: effective_caps.max_bitrate_bps,
