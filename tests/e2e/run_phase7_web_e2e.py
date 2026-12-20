@@ -118,6 +118,19 @@ def member_upload(ctx, root):
     page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
     assert (root / "Inbox" / clip.name).read_bytes() == clip.read_bytes()
     assert {path.parent.name for path in root.glob(f"*/{clip.name}")} == {"Inbox"}
+    row = page.get_by_test_id(f"import-row-{clip.name}")
+    row.get_by_role("button", name="Remove").click()
+    original = clip.read_bytes()
+    replacement = original + b"\x00\x00\x00\x08free"
+    clip.write_bytes(replacement)
+    page.get_by_test_id("import-file-input").set_input_files(clip)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    upload.click()
+    page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
+    renamed = f"{clip.stem} (2){clip.suffix}"
+    expect(row).to_contain_text(renamed)
+    assert (root / "Inbox" / clip.name).read_bytes() == original
+    assert (root / "Inbox" / renamed).read_bytes() == replacement
     grant([])
     go(page, "settings", "general")
     go(page, "settings", "import")
@@ -125,7 +138,7 @@ def member_upload(ctx, root):
     expect(upload).to_be_disabled()
     assert not admin_calls, admin_calls
     browser_ctx.close()
-    print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact file, read-only reset")
+    print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact copies, read-only reset")
 
 
 def main():

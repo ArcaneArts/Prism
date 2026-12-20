@@ -54,6 +54,15 @@ impl LocalFsDriver {
         &self.canonical_root
     }
 
+    pub async fn destination_exists(&self, rel_path: &RelPath) -> Result<bool> {
+        let target = self.resolve_target_for_write(rel_path)?;
+        match tokio::fs::symlink_metadata(target).await {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(PrismError::Storage(format!("inspect destination: {err}"))),
+        }
+    }
+
     /// Resolves `rel_path` inside `canonical_root` and rejects symlink escapes outside the jail.
     pub fn resolve_existing(&self, rel_path: &RelPath) -> Result<PathBuf> {
         let joined = rel_path.to_path_buf(&self.canonical_root);
@@ -80,6 +89,13 @@ impl LocalFsDriver {
                 "cannot write directly to root directory".into(),
             ));
         }
+        if rel_path
+            .as_str()
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case(STAGING_DIR_NAME))
+        {
+            return Err(PrismError::InvalidPath("reserved staging directory".into()));
+        }
         let target = rel_path.to_path_buf(&self.canonical_root);
         let mut cursor = target.parent();
         while let Some(dir) = cursor {
@@ -99,12 +115,42 @@ impl LocalFsDriver {
         Ok(target)
     }
 
-    fn staging_path(&self, upload_id: &str) -> Result<PathBuf> {
+    fn staging_dir(&self) -> Result<PathBuf> {
         let staging_dir = self.canonical_root.join(STAGING_DIR_NAME);
-        fs::create_dir_all(&staging_dir)
-            .map_err(|e| PrismError::Storage(format!("failed to create staging dir: {e}")))?;
-        Ok(staging_dir.join(format!("{upload_id}.part")))
+        let meta = fs::symlink_metadata(&staging_dir)
+            .map_err(|err| PrismError::Storage(format!("inspect staging directory: {err}")))?;
+        if !meta.is_dir() {
+            return Err(PrismError::Forbidden("invalid staging directory".into()));
+        }
+        Ok(staging_dir)
     }
+
+    fn staging_path(&self, handle: &UploadHandle) -> Result<PathBuf> {
+        let path = PathBuf::from(&handle.backend_handle);
+        if path.parent() != Some(self.staging_dir()?.as_path())
+            || path.extension().is_none_or(|ext| ext != "part")
+            || path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_none_or(|stem| uuid::Uuid::parse_str(stem).is_err())
+        {
+            return Err(PrismError::Forbidden("invalid upload staging path".into()));
+        }
+        Ok(path)
+    }
+}
+
+fn check_staged_file(path: &Path) -> Result<fs::Metadata> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| PrismError::Storage(format!("inspect staged file: {err}")))?;
+    if !meta.is_file() {
+        return Err(PrismError::Forbidden("invalid upload staging file".into()));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return Err(PrismError::Forbidden("linked upload staging file".into()));
+    }
+    Ok(meta)
 }
 
 fn metadata_to_object_meta(rel_path: RelPath, meta: &fs::Metadata) -> ObjectMeta {
@@ -270,8 +316,14 @@ impl StorageDriver for LocalFsDriver {
 
     async fn put_bytes(&self, rel_path: &RelPath, data: Bytes) -> Result<ObjectMeta> {
         let handle = self.begin_upload(rel_path).await?;
-        let receipt = self.write_upload_part(&handle, 1, 0, data).await?;
-        self.complete_upload(&handle, vec![receipt]).await
+        let result = match self.write_upload_part(&handle, 1, 0, data).await {
+            Ok(receipt) => self.complete_upload(&handle, vec![receipt]).await,
+            Err(err) => Err(err),
+        };
+        if result.is_err() {
+            self.abort_upload(&handle).await?;
+        }
+        result
     }
 
     async fn presign_get(
@@ -286,8 +338,10 @@ impl StorageDriver for LocalFsDriver {
     async fn begin_upload(&self, rel_path: &RelPath) -> Result<UploadHandle> {
         let _ = self.resolve_target_for_write(rel_path)?;
         let upload_id = prism_core::new_id().to_string();
-        let staging = self.staging_path(&upload_id)?;
-        fs::File::create(&staging)
+        fs::create_dir_all(self.canonical_root.join(STAGING_DIR_NAME))
+            .map_err(|err| PrismError::Storage(format!("create staging directory: {err}")))?;
+        let staging = self.staging_dir()?.join(format!("{upload_id}.part"));
+        fs::File::create_new(&staging)
             .map_err(|e| PrismError::Storage(format!("create staging file failed: {e}")))?;
         Ok(UploadHandle {
             upload_id,
@@ -312,14 +366,30 @@ impl StorageDriver for LocalFsDriver {
         offset: u64,
         data: Bytes,
     ) -> Result<PartReceipt> {
-        let path = PathBuf::from(&handle.backend_handle);
+        let path = self.staging_path(handle)?;
         let len = data.len() as u64;
         let etag = hex::encode(&blake3::hash(&data).as_bytes()[..16]);
         tokio::task::spawn_blocking(move || {
+            let staged = check_staged_file(&path)?;
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .open(&path)
                 .map_err(|e| PrismError::Storage(format!("open staging file failed: {e}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let opened = file
+                    .metadata()
+                    .map_err(|err| PrismError::Storage(format!("inspect opened file: {err}")))?;
+                if opened.dev() != staged.dev()
+                    || opened.ino() != staged.ino()
+                    || opened.nlink() != 1
+                {
+                    return Err(PrismError::Forbidden("staged file changed".into()));
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = staged;
             file.seek(SeekFrom::Start(offset))
                 .map_err(|e| PrismError::Storage(format!("seek staging file failed: {e}")))?;
             file.write_all(&data)
@@ -344,7 +414,7 @@ impl StorageDriver for LocalFsDriver {
         _parts: Vec<PartReceipt>,
     ) -> Result<ObjectMeta> {
         let this = self.clone();
-        let staging = PathBuf::from(&handle.backend_handle);
+        let staging = self.staging_path(handle)?;
         let rel = handle.relative_path.clone();
         tokio::task::spawn_blocking(move || {
             let target = this.resolve_target_for_write(&rel)?;
@@ -353,10 +423,17 @@ impl StorageDriver for LocalFsDriver {
                     PrismError::Storage(format!("failed to create parent dirs: {e}"))
                 })?;
             }
-            fs::rename(&staging, &target)
-                .map_err(|e| PrismError::Storage(format!("atomic commit rename failed: {e}")))?;
-            let meta = fs::metadata(&target)
-                .map_err(|e| PrismError::Storage(format!("stat committed file failed: {e}")))?;
+            let meta = check_staged_file(&staging)?;
+            let mut staged = tempfile::TempPath::try_from_path(staging)
+                .map_err(|err| PrismError::Storage(format!("open staged path: {err}")))?;
+            staged.disable_cleanup(true);
+            staged.persist_noclobber(target).map_err(|err| {
+                if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                    PrismError::Conflict("upload destination already exists".into())
+                } else {
+                    PrismError::Storage(format!("publish staged file: {}", err.error))
+                }
+            })?;
             Ok(metadata_to_object_meta(rel, &meta))
         })
         .await
@@ -364,9 +441,12 @@ impl StorageDriver for LocalFsDriver {
     }
 
     async fn abort_upload(&self, handle: &UploadHandle) -> Result<()> {
-        let staging = PathBuf::from(&handle.backend_handle);
-        let _ = tokio::fs::remove_file(staging).await;
-        Ok(())
+        let staging = self.staging_path(handle)?;
+        match tokio::fs::remove_file(staging).await {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(PrismError::Storage(format!("remove staged file: {err}"))),
+        }
     }
 
     async fn delete(&self, rel_path: &RelPath) -> Result<()> {

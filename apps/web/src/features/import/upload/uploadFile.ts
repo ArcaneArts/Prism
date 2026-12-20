@@ -13,7 +13,7 @@ export async function uploadFile(
   match: IdentifyCandidateDto | null,
   target: UploadTargetDto,
   onProgress: (pct: number) => void
-): Promise<void> {
+): Promise<string> {
   const sess = await prismClient.createUpload({
     target_library_id: target.library_id,
     target_source_id: target.source_id,
@@ -66,4 +66,5 @@ export async function uploadFile(
 
   await prismClient.completeUpload(sess.upload_id, { parts: receipts, expected_blake3: null });
   onProgress(100);
+  return sess.relative_path;
 }

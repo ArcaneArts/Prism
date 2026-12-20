@@ -60,6 +60,16 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
 
     let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
     let mut newly_discovered = 0u64;
+    let mut encrypted = HashMap::new();
+    if source.driver_kind == "s3" {
+        for entry in catalog_repo::encrypted_scan_entries(state.db.pool(), source_id).await? {
+            if let Some(chunk_size) = entry.chunk_size_bytes {
+                encrypted.insert(entry.storage_key, Some((entry.relative_path, chunk_size)));
+            } else {
+                encrypted.entry(entry.storage_key).or_insert(None);
+            }
+        }
+    }
 
     let total = objects.len();
     let mut videos = Vec::new();
@@ -68,20 +78,31 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
         if n % 50 == 0 {
             crate::activity::step(Some(&format!("Checking {} of {total} files", n + 1)));
         }
-        let rel_str = obj.relative_path.as_str();
-        let filename = obj.relative_path.file_name().unwrap_or(rel_str).to_string();
+        let storage_key = obj.relative_path.as_str();
+        let (relative_path, size_bytes) = match encrypted.get(storage_key) {
+            Some(Some((logical, chunk_size))) => {
+                let Ok(size) =
+                    prism_crypto::plaintext_size_for_ciphertext(obj.size_bytes, *chunk_size as u32)
+                else {
+                    tracing::warn!(%source_id, "skipping encrypted object with invalid length");
+                    continue;
+                };
+                (logical.as_str(), size)
+            }
+            Some(None) => continue,
+            None => (storage_key, obj.size_bytes),
+        };
+        let filename = relative_path.rsplit('/').next().unwrap_or(relative_path);
         // `.DS_Store`, `._` copies, partial downloads and the like are `Other`: indexed, never Pending.
-        let detected_kind = DetectedKind::from_file_name(&filename);
+        let detected_kind = DetectedKind::from_file_name(filename);
 
-        // Skip PrismCrypt blobs that were not uploaded via Prism's key table only? No: still index
-        // them as discovered so nothing is silently hidden.
         let (so_row, is_new_or_changed) = catalog_repo::upsert_discovered_object(
             state.db.pool(),
             source_id,
-            rel_str,
-            rel_str,
-            &filename,
-            obj.size_bytes as i64,
+            relative_path,
+            storage_key,
+            filename,
+            size_bytes as i64,
             if source.encrypt_s3 {
                 Some(obj.size_bytes as i64)
             } else {
@@ -114,7 +135,7 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
         }
 
         if detected_kind == DetectedKind::Subtitle
-            && crate::sidecar_subs::is_sidecar_subtitle(&filename)
+            && crate::sidecar_subs::is_sidecar_subtitle(filename)
         {
             subtitles.push(so_row.clone());
         }

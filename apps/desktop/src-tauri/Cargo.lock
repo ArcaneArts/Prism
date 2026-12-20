@@ -4625,6 +4625,7 @@ dependencies = [
  "prism-crypto",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "url",

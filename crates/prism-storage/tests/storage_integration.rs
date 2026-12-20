@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use prism_core::RelPath;
+use prism_core::{PrismError, RelPath};
 use prism_crypto::{
     decrypt_range_from_slice, map_plaintext_range_to_ciphertext, PrismCryptFileKey,
     PrismCryptHeader, PRISM_CRYPT_HEADER_LEN,
@@ -9,6 +9,68 @@ use prism_crypto::{
 use prism_storage::{
     EncryptedS3Driver, LocalFsDriver, S3Config, S3Credentials, S3Driver, StorageDriver,
 };
+
+async fn check_competing_uploads(first: &dyn StorageDriver, second: &dyn StorageDriver) {
+    let path = RelPath::parse("race/movie.mp4").unwrap();
+    let pending = second.begin_upload(&path).await.unwrap();
+    let replacement = Bytes::from_static(b"unwanted");
+    let receipt = second
+        .write_upload_part(&pending, 1, 0, replacement.clone())
+        .await
+        .unwrap();
+    let original = Bytes::from_static(b"original");
+    first.put_bytes(&path, original.clone()).await.unwrap();
+    let result = second.complete_upload(&pending, vec![receipt]).await;
+    assert_eq!(first.read_range(&path, 0..8).await.unwrap(), original);
+    assert!(matches!(result, Err(PrismError::Conflict(_))), "{result:?}");
+    second.abort_upload(&pending).await.unwrap();
+    let result = second.put_bytes(&path, replacement).await;
+    assert!(matches!(result, Err(PrismError::Conflict(_))), "{result:?}");
+    assert_eq!(first.read_range(&path, 0..8).await.unwrap(), original);
+    first.delete(&path).await.unwrap();
+}
+
+#[tokio::test]
+async fn local_uploads_do_not_replace_a_competing_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = LocalFsDriver::new(dir.path()).unwrap();
+    let second = LocalFsDriver::new(dir.path()).unwrap();
+    check_competing_uploads(&first, &second).await;
+    assert_eq!(
+        std::fs::read_dir(dir.path().join(".prism-tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_staging_cannot_redirect_writes_or_publish_private_files() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let driver = LocalFsDriver::new(root.path()).unwrap();
+    let path = RelPath::parse("movie.mp4").unwrap();
+    let staging = root.path().join(".prism-tmp");
+    std::os::unix::fs::symlink(outside.path(), &staging).unwrap();
+    assert!(driver.begin_upload(&path).await.is_err());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    std::fs::remove_file(staging).unwrap();
+    let private = RelPath::parse(".prism-tmp/movie.mp4").unwrap();
+    assert!(driver.begin_upload(&private).await.is_err());
+    let handle = driver.begin_upload(&path).await.unwrap();
+    let original = outside.path().join("original");
+    std::fs::write(&original, b"original").unwrap();
+    std::fs::remove_file(&handle.backend_handle).unwrap();
+    std::os::unix::fs::symlink(&original, &handle.backend_handle).unwrap();
+    assert!(driver
+        .write_upload_part(&handle, 1, 0, Bytes::from_static(b"unwanted"))
+        .await
+        .is_err());
+    assert!(driver.complete_upload(&handle, vec![]).await.is_err());
+    assert_eq!(std::fs::read(original).unwrap(), b"original");
+    assert!(!root.path().join("movie.mp4").exists());
+}
 
 #[tokio::test]
 async fn local_fs_driver_conformance_and_symlink_jail() {
@@ -103,6 +165,7 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
     });
 
     movies_s3.ensure_bucket().await.unwrap();
+    check_competing_uploads(&movies_s3, &movies_s3_mirror).await;
 
     // 1. Encrypt & upload a multi-chunk file into `movies/` with a unique per-file key
     let enc_movies = EncryptedS3Driver::new(movies_s3.clone());

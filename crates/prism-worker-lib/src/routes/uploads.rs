@@ -104,6 +104,19 @@ pub async fn list_targets(
     ))
 }
 
+fn copy_path(original: &RelPath, number: usize) -> prism_core::Result<RelPath> {
+    if number == 1 {
+        return Ok(original.clone());
+    }
+    let name = original.file_name().unwrap_or_default();
+    let extension = name
+        .rfind('.')
+        .filter(|index| *index > 0 && *index + 1 < name.len());
+    let split = original.as_str().len() - name.len() + extension.unwrap_or(name.len());
+    let (stem, suffix) = original.as_str().split_at(split);
+    RelPath::parse(format!("{stem} ({number}){suffix}"))
+}
+
 pub async fn create_upload(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -126,15 +139,12 @@ pub async fn create_upload(
         );
     }
 
-    // For encrypted S3 with object_id mode, store under `<uuid>.prismenc` so S3 never sees media titles!
-    let storage_key_rel = if source.driver_kind == "s3"
-        && source.encrypt_s3
-        && source.s3_filename_mode == "object_id"
-    {
-        RelPath::parse(format!("{}.prismenc", prism_core::new_id()))?
-    } else {
-        rel_path.clone()
-    };
+    let conflict_policy = req.conflict_policy.as_deref().unwrap_or("rename");
+    if conflict_policy != "rename" {
+        return Err(PrismError::BadRequest("only rename is supported for conflicts".into()).into());
+    }
+    let opaque =
+        source.driver_kind == "s3" && source.encrypt_s3 && source.s3_filename_mode == "object_id";
 
     let (file_key_opt, wrapped_key_opt, salt_opt, enc_chunk_size_opt, ct_size_opt) =
         if source.driver_kind == "s3" && source.encrypt_s3 {
@@ -154,19 +164,8 @@ pub async fn create_upload(
         };
 
     let driver = state.resolve_source_driver(&source).await?;
-    let (staging_handle, direct_s3_multipart) = match driver {
-        ResolvedDriver::Local(d) => {
-            let handle = d.begin_upload(&storage_key_rel).await?;
-            (handle.backend_handle, false)
-        }
-        ResolvedDriver::S3(d) => {
-            let handle = d.begin_upload(&storage_key_rel).await?;
-            (handle.backend_handle, true)
-        }
-    };
-
+    let direct_s3_multipart = matches!(driver, ResolvedDriver::S3(_));
     let chunk_size = req.chunk_size_bytes.unwrap_or(DEFAULT_UPLOAD_CHUNK_BYTES);
-    let conflict_policy = req.conflict_policy.as_deref().unwrap_or("rename");
     let pre_id_json = req
         .pre_identified
         .as_ref()
@@ -175,25 +174,51 @@ pub async fn create_upload(
         .map_err(|e| PrismError::BadRequest(format!("invalid pre_identified payload: {e}")))?;
     let expires_at = Utc::now() + ChronoDuration::hours(24);
 
-    let session = catalog_repo::create_upload_session(
-        state.db.pool(),
-        auth.user.id,
-        target.library_id,
-        source.id,
-        rel_path.as_str(),
-        storage_key_rel.as_str(),
-        req.plaintext_size_bytes as i64,
-        ct_size_opt,
-        chunk_size as i32,
-        conflict_policy,
-        Some(&staging_handle),
-        pre_id_json.as_ref(),
-        wrapped_key_opt.as_deref(),
-        salt_opt.as_deref(),
-        enc_chunk_size_opt,
-        expires_at,
-    )
-    .await?;
+    let mut number = 0;
+    let session = loop {
+        number += 1;
+        let candidate = copy_path(&rel_path, number)?;
+        if catalog_repo::upload_name_taken(state.db.pool(), source.id, candidate.as_str()).await? {
+            continue;
+        }
+        let storage_key = if opaque {
+            RelPath::parse(format!("{}.prismenc", prism_core::new_id()))?
+        } else {
+            let occupied = match &driver {
+                ResolvedDriver::Local(local) => local.destination_exists(&candidate).await?,
+                ResolvedDriver::S3(s3) => s3.stat(&candidate).await.is_ok(),
+            };
+            if occupied {
+                continue;
+            }
+            candidate.clone()
+        };
+        let handle = driver.as_driver().begin_upload(&storage_key).await?;
+        let reservation = catalog_repo::try_create_upload_session(
+            state.db.pool(),
+            auth.user.id,
+            target.library_id,
+            source.id,
+            candidate.as_str(),
+            storage_key.as_str(),
+            req.plaintext_size_bytes as i64,
+            ct_size_opt,
+            chunk_size as i32,
+            conflict_policy,
+            Some(&handle.backend_handle),
+            pre_id_json.as_ref(),
+            wrapped_key_opt.as_deref(),
+            salt_opt.as_deref(),
+            enc_chunk_size_opt,
+            expires_at,
+        )
+        .await;
+        if let Ok(Some(session)) = reservation {
+            break session;
+        }
+        driver.as_driver().abort_upload(&handle).await?;
+        reservation?;
+    };
 
     let encryption_dto = file_key_opt.map(|fk| S3DecryptionParamsDto {
         source_object_id: session.id, // Upload session placeholder until completed
@@ -369,12 +394,6 @@ pub async fn complete_upload(
         })
         .collect();
 
-    let driver = state.resolve_source_driver(&source).await?;
-    let meta = match driver {
-        ResolvedDriver::Local(d) => d.complete_upload(&handle, parts).await?,
-        ResolvedDriver::S3(d) => d.complete_upload(&handle, parts).await?,
-    };
-
     let rel = RelPath::parse(&session.relative_path)?;
     let filename = rel
         .file_name()
@@ -382,42 +401,17 @@ pub async fn complete_upload(
         .to_string();
     let detected_kind = DetectedKind::from_file_name(&filename);
 
-    let (so_row, _) = catalog_repo::upsert_discovered_object(
-        state.db.pool(),
-        source.id,
-        &session.relative_path,
-        &session.storage_key,
-        &filename,
-        session.plaintext_size_bytes,
-        if source.encrypt_s3 {
-            Some(meta.size_bytes as i64)
-        } else {
-            None
-        },
-        meta.etag_or_mtime.as_deref(),
-        detected_kind,
-    )
-    .await?;
-
-    // Persist the per-file AES-256-GCM encryption key for encrypted S3 objects!
-    if source.encrypt_s3 {
-        if let (Some(wrapped), Some(salt)) = (
-            session.wrapped_file_key.as_deref(),
-            session.file_salt.as_deref(),
-        ) {
-            catalog_repo::upsert_file_encryption_key(
-                state.db.pool(),
-                so_row.id,
-                CipherSuite::Aes256GcmV1,
-                session
-                    .encryption_chunk_size
-                    .unwrap_or(PRISM_CRYPT_DEFAULT_CHUNK_SIZE as i32),
-                salt,
-                wrapped,
-            )
-            .await?;
-        }
+    if source.encrypt_s3 != session.ciphertext_size_bytes.is_some() {
+        return Err(
+            PrismError::Conflict("source encryption changed; restart upload".into()).into(),
+        );
     }
+    let driver = state.resolve_source_driver(&source).await?;
+    let publication =
+        catalog_repo::UploadPublication::begin(state.db.pool(), &session, &filename, detected_kind)
+            .await?;
+    let meta = driver.as_driver().complete_upload(&handle, parts).await?;
+    let so_row = publication.commit(meta.etag_or_mtime).await?;
 
     let pre_id_req: Option<IdentifyItemRequest> = session
         .pre_identified_metadata

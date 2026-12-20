@@ -4,7 +4,7 @@ use prism_core::{
     ArtifactKind, CipherSuite, ClientTab, DetectedKind, IdentificationState, ItemKind,
     MediaFileRole, PrismError, ProcessingState, Result, UploadState,
 };
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, FromRow)]
@@ -245,6 +245,11 @@ pub async fn upsert_discovered_object(
     .map_err(|e| PrismError::Database(format!("lookup source_object failed: {e}")))?;
 
     if let Some(mut row) = existing {
+        if row.storage_key != storage_key {
+            return Err(PrismError::Conflict(
+                "file belongs to another object".into(),
+            ));
+        }
         // A file filed as unknown before this version learned its extension (`metadata.json`)
         // takes the new kind on the next scan.
         if row.detected_kind == "unknown" && detected_kind != DetectedKind::Unknown {
@@ -287,8 +292,48 @@ pub async fn upsert_discovered_object(
         return Ok((row, false));
     }
 
-    let id = prism_core::new_id();
-    let inserted = sqlx::query_as::<_, SourceObjectRow>(
+    let inserted = insert_object(
+        pool,
+        source_id,
+        relative_path,
+        storage_key,
+        filename,
+        size_bytes,
+        ciphertext_size_bytes,
+        etag_or_mtime,
+        detected_kind,
+    )
+    .await?;
+    if let Some(inserted) = inserted {
+        return Ok((inserted, true));
+    }
+
+    let theirs = sqlx::query_as::<_, SourceObjectRow>(
+        "SELECT * FROM source_objects WHERE source_id = $1 AND relative_path = $2 AND storage_key = $3",
+    )
+    .bind(source_id)
+    .bind(relative_path)
+    .bind(storage_key)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| PrismError::Database(format!("source_object lookup failed: {err}")))?
+    .ok_or_else(|| PrismError::Conflict("file belongs to another object".into()))?;
+    Ok((theirs, false))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_object(
+    executor: impl PgExecutor<'_>,
+    source_id: Uuid,
+    relative_path: &str,
+    storage_key: &str,
+    filename: &str,
+    size_bytes: i64,
+    ciphertext_size_bytes: Option<i64>,
+    etag_or_mtime: Option<&str>,
+    detected_kind: DetectedKind,
+) -> Result<Option<SourceObjectRow>> {
+    sqlx::query_as::<_, SourceObjectRow>(
         r#"
         INSERT INTO source_objects (id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes, etag_or_mtime, detected_kind, processing_state)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'discovered')
@@ -298,7 +343,7 @@ pub async fn upsert_discovered_object(
                   processing_state, processing_error, is_missing, discovered_at, updated_at
         "#,
     )
-    .bind(id)
+    .bind(prism_core::new_id())
     .bind(source_id)
     .bind(relative_path)
     .bind(storage_key)
@@ -307,30 +352,38 @@ pub async fn upsert_discovered_object(
     .bind(ciphertext_size_bytes)
     .bind(etag_or_mtime)
     .bind(detected_kind.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
-    .map_err(|e| PrismError::Database(format!("insert source_object failed: {e}")))?;
-    if let Some(inserted) = inserted {
-        return Ok((inserted, true));
-    }
+    .map_err(|e| PrismError::Database(format!("insert source_object failed: {e}")))
+}
 
-    // Another scan of the same source (a queued scan and a "Scan now", say) filed it between our
-    // lookup and the insert. It's theirs to follow up on.
-    let theirs = sqlx::query_as::<_, SourceObjectRow>(
+#[derive(FromRow)]
+pub struct EncryptedScanEntry {
+    pub storage_key: String,
+    pub relative_path: String,
+    pub chunk_size_bytes: Option<i32>,
+}
+
+pub async fn encrypted_scan_entries(
+    pool: &PgPool,
+    source_id: Uuid,
+) -> Result<Vec<EncryptedScanEntry>> {
+    sqlx::query_as(
         r#"
-        SELECT id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
-               etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
-               processing_state, processing_error, is_missing, discovered_at, updated_at
-        FROM source_objects
-        WHERE source_id = $1 AND relative_path = $2
+        SELECT storage_key, relative_path, NULL::integer AS chunk_size_bytes
+        FROM upload_sessions
+        WHERE target_source_id = $1 AND wrapped_file_key IS NOT NULL
+          AND (state = 'finalizing' OR (state IN ('pending', 'uploading') AND expires_at > NOW()))
+        UNION ALL
+        SELECT obj.storage_key, obj.relative_path, keys.chunk_size_bytes
+        FROM source_objects obj JOIN file_encryption_keys keys ON keys.source_object_id = obj.id
+        WHERE obj.source_id = $1
         "#,
     )
     .bind(source_id)
-    .bind(relative_path)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await
-    .map_err(|e| PrismError::Database(format!("source_object lookup failed: {e}")))?;
-    Ok((theirs, false))
+    .map_err(|err| PrismError::Database(format!("load encrypted scan paths: {err}")))
 }
 
 pub async fn get_source_object(pool: &PgPool, id: Uuid) -> Result<Option<SourceObjectRow>> {
@@ -379,8 +432,8 @@ pub async fn update_source_object_processing(
     Ok(())
 }
 
-pub async fn upsert_file_encryption_key(
-    pool: &PgPool,
+pub async fn insert_file_encryption_key(
+    executor: impl PgExecutor<'_>,
     source_object_id: Uuid,
     cipher_suite: CipherSuite,
     chunk_size_bytes: i32,
@@ -391,11 +444,6 @@ pub async fn upsert_file_encryption_key(
         r#"
         INSERT INTO file_encryption_keys (source_object_id, cipher_suite, chunk_size_bytes, file_salt, wrapped_file_key)
         VALUES ($1, $2, $3, $4, $5)
-        ON CONFLICT (source_object_id) DO UPDATE
-        SET cipher_suite = EXCLUDED.cipher_suite,
-            chunk_size_bytes = EXCLUDED.chunk_size_bytes,
-            file_salt = EXCLUDED.file_salt,
-            wrapped_file_key = EXCLUDED.wrapped_file_key
         "#,
     )
     .bind(source_object_id)
@@ -403,9 +451,9 @@ pub async fn upsert_file_encryption_key(
     .bind(chunk_size_bytes)
     .bind(file_salt)
     .bind(wrapped_file_key)
-    .execute(pool)
+    .execute(executor)
     .await
-    .map_err(|e| PrismError::Database(format!("upsert_file_encryption_key failed: {e}")))?;
+    .map_err(|e| PrismError::Database(format!("insert_file_encryption_key failed: {e}")))?;
     Ok(())
 }
 
@@ -1191,8 +1239,28 @@ pub async fn get_content_artifact(pool: &PgPool, id: Uuid) -> Result<Option<Cont
     .map_err(|e| PrismError::Database(format!("get_content_artifact failed: {e}")))
 }
 
+pub async fn upload_name_taken(
+    executor: impl PgExecutor<'_>,
+    source_id: Uuid,
+    relative_path: &str,
+) -> Result<bool> {
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS (SELECT 1 FROM source_objects WHERE source_id = $1 AND relative_path = $2)
+            OR EXISTS (SELECT 1 FROM upload_sessions
+                       WHERE target_source_id = $1 AND relative_path = $2
+                         AND (state = 'finalizing' OR (state IN ('pending', 'uploading') AND expires_at > NOW())))
+        "#,
+    )
+    .bind(source_id)
+    .bind(relative_path)
+    .fetch_one(executor)
+    .await
+    .map_err(|err| PrismError::Database(format!("check upload name: {err}")))
+}
+
 #[allow(clippy::too_many_arguments)]
-pub async fn create_upload_session(
+pub async fn try_create_upload_session(
     pool: &PgPool,
     user_id: Uuid,
     target_library_id: Uuid,
@@ -1209,9 +1277,21 @@ pub async fn create_upload_session(
     file_salt: Option<&[u8]>,
     encryption_chunk_size: Option<i32>,
     expires_at: DateTime<Utc>,
-) -> Result<UploadSessionRow> {
+) -> Result<Option<UploadSessionRow>> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| PrismError::Database(format!("begin upload reservation: {err}")))?;
+    sqlx::query("SELECT id FROM sources WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(target_source_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|err| PrismError::Database(format!("lock upload destination: {err}")))?;
+    if upload_name_taken(&mut *tx, target_source_id, relative_path).await? {
+        return Ok(None);
+    }
     let id = prism_core::new_id();
-    sqlx::query_as::<_, UploadSessionRow>(
+    let session = sqlx::query_as::<_, UploadSessionRow>(
         r#"
         INSERT INTO upload_sessions (
             id, user_id, target_library_id, target_source_id, relative_path, storage_key,
@@ -1242,9 +1322,81 @@ pub async fn create_upload_session(
     .bind(file_salt)
     .bind(encryption_chunk_size)
     .bind(expires_at)
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|e| PrismError::Database(format!("create_upload_session failed: {e}")))
+    .map_err(|e| PrismError::Database(format!("create_upload_session failed: {e}")))?;
+    tx.commit()
+        .await
+        .map_err(|err| PrismError::Database(format!("commit upload reservation: {err}")))?;
+    Ok(Some(session))
+}
+
+pub struct UploadPublication {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    object: SourceObjectRow,
+}
+
+impl UploadPublication {
+    pub async fn begin(
+        pool: &PgPool,
+        session: &UploadSessionRow,
+        filename: &str,
+        kind: DetectedKind,
+    ) -> Result<Self> {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|err| PrismError::Database(format!("begin upload publication: {err}")))?;
+        let object = insert_object(
+            &mut *tx,
+            session.target_source_id,
+            &session.relative_path,
+            &session.storage_key,
+            filename,
+            session.plaintext_size_bytes,
+            session.ciphertext_size_bytes,
+            None,
+            kind,
+        )
+        .await?
+        .ok_or_else(|| PrismError::Conflict("upload destination already catalogued".into()))?;
+        if session.ciphertext_size_bytes.is_some() {
+            let (Some(chunk_size), Some(salt), Some(wrapped)) = (
+                session.encryption_chunk_size,
+                session.file_salt.as_deref(),
+                session.wrapped_file_key.as_deref(),
+            ) else {
+                return Err(PrismError::Conflict(
+                    "missing upload encryption data".into(),
+                ));
+            };
+            insert_file_encryption_key(
+                &mut *tx,
+                object.id,
+                CipherSuite::Aes256GcmV1,
+                chunk_size,
+                salt,
+                wrapped,
+            )
+            .await?;
+        }
+        Ok(Self { tx, object })
+    }
+
+    pub async fn commit(mut self, version: Option<String>) -> Result<SourceObjectRow> {
+        sqlx::query("UPDATE source_objects SET etag_or_mtime = $2 WHERE id = $1")
+            .bind(self.object.id)
+            .bind(&version)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(|err| PrismError::Database(format!("record uploaded version: {err}")))?;
+        self.tx
+            .commit()
+            .await
+            .map_err(|err| PrismError::Database(format!("commit upload publication: {err}")))?;
+        self.object.etag_or_mtime = version;
+        Ok(self.object)
+    }
 }
 
 pub async fn get_upload_session(pool: &PgPool, id: Uuid) -> Result<Option<UploadSessionRow>> {

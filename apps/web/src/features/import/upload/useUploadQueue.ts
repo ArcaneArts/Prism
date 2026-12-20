@@ -70,10 +70,10 @@ export function useUploadQueue() {
         ready.map(async (entry) => {
           patch(entry.id, { status: "uploading", progressPct: 5, error: undefined });
           try {
-            await uploadFile(entry.file, entry.relativePath, entry.match, target, (pct) =>
+            const relativePath = await uploadFile(entry.file, entry.relativePath, entry.match, target, (pct) =>
               patch(entry.id, { progressPct: pct })
             );
-            patch(entry.id, { status: "done", progressPct: 100 });
+            patch(entry.id, { status: "done", relativePath, progressPct: 100 });
           } catch (err) {
             patch(entry.id, { status: "error", error: err instanceof Error ? err.message : "Upload failed" });
           }

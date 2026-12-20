@@ -4,6 +4,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use common::Harness;
+use prism_db::repos::{catalog, storage};
+use prism_worker_lib::{analysis, scanner};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -147,6 +149,124 @@ impl Importer {
         assert_eq!(std::fs::read(self.folder.path().join(name)).unwrap(), bytes);
         complete.json().await.unwrap()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn duplicate_names_reserve_distinct_paths_and_never_replace_originals() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    let folder = importer.folder.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let original = folder.join("one.take.mp4");
+    std::fs::write(&original, b"original").unwrap();
+    let create = || async {
+        importer
+            .create(None, importer.source, "folder/one.take.mp4", 4)
+            .await
+            .error_for_status()
+            .unwrap()
+            .json::<prism_protocol::UploadSessionResponse>()
+            .await
+            .unwrap()
+    };
+    let (mut first, mut second) = tokio::join!(create(), create());
+    if first.relative_path > second.relative_path {
+        std::mem::swap(&mut first, &mut second);
+    }
+    assert_eq!(first.relative_path, "folder/one.take (2).mp4");
+    assert_eq!(second.relative_path, "folder/one.take (3).mp4");
+    for (session, bytes) in [(&second, b"last"), (&first, b"next")] {
+        let response = importer
+            .request(&importer.member, session.upload_id, Method::PATCH, bytes)
+            .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = importer
+            .request(&importer.member, session.upload_id, Method::POST, &[])
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let path = importer.folder.path().join(&session.relative_path);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    assert_eq!(std::fs::read(original).unwrap(), b"original");
+    let pending = create().await;
+    assert_eq!(pending.relative_path, "folder/one.take (4).mp4");
+    let path = importer.folder.path().join(&pending.relative_path);
+    std::fs::write(&path, b"late arrival").unwrap();
+    let response = importer
+        .request(&importer.member, pending.upload_id, Method::PATCH, b"test")
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = importer
+        .request(&importer.member, pending.upload_id, Method::POST, &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let response = importer
+        .request(&importer.member, pending.upload_id, Method::DELETE, &[])
+        .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(std::fs::read(path).unwrap(), b"late arrival");
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_duplicates_preserve_both_keys_and_plaintext_sizes_across_scans() {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let harness = Harness::start(media.path(), None).await;
+    let state = &harness.worker.state;
+    state
+        .jobs_paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    for mode in ["object_id", "plaintext"] {
+        let source =
+            common::encrypted_minio_source(&harness, &endpoint, "prism-duplicates", "files").await;
+        let source_id: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
+        sqlx::query("UPDATE sources SET s3_filename_mode = $2 WHERE id = $1")
+            .bind(source_id)
+            .bind(mode)
+            .execute(state.db.pool())
+            .await
+            .unwrap();
+        let source_row = storage::get_source(state.db.pool(), source_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let driver = state.resolve_source_driver(&source_row).await.unwrap();
+        let contents: [(&str, &[u8]); 2] = [("film.mp4", b"first"), ("film (2).mp4", b"second")];
+        for (_, bytes) in contents {
+            common::upload_encrypted(&harness, &source["id"], "film.mp4", bytes).await;
+        }
+        for pass in 0..3 {
+            if pass > 0 {
+                let scan = scanner::scan_source(state, source_id).await.unwrap();
+                assert_eq!(scan.newly_discovered, 0, "{mode} rescan {pass}");
+            }
+            let rows: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM source_objects WHERE source_id = $1 ORDER BY size_bytes",
+            )
+            .bind(source_id)
+            .fetch_all(state.db.pool())
+            .await
+            .unwrap();
+            assert_eq!(rows.len(), 2, "{mode} pass {pass}");
+            for (object, (expected, bytes)) in rows.into_iter().zip(contents) {
+                let file = catalog::get_media_file_for_source_object(state.db.pool(), object)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(file.relative_path, expected);
+                assert_eq!(file.size_bytes, bytes.len() as i64);
+                assert_eq!(file.storage_key == expected, mode == "plaintext");
+                let read = analysis::read_file_range(state, &file, &driver, 0..bytes.len() as u64)
+                    .await
+                    .unwrap();
+                assert_eq!(read.as_ref(), bytes);
+            }
+        }
+    }
+    harness.worker.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

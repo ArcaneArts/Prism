@@ -115,6 +115,11 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     select a valid destination before uploading.
     If a client specifies only the source, the worker binds the session to the first allowed
     library by priority, then attachment time and library ID.
+  - Uploading the same name keeps both files. Import shows the saved path, for example
+    `Movies/Film (2).mp4`. An open upload also reserves its name. If another writer takes
+    that path before completion, the worker returns 409 rather than replacing the file.
+    Cancel that session and start another upload to get a new path. S3 must support
+    conditional writes (`If-None-Match: *`) on multipart completion.
   - The worker checks the uploader and destination again on resume, part signing and finish.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin

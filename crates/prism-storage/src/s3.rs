@@ -197,8 +197,7 @@ impl StorageDriver for S3Driver {
             .send()
             .await
             .map_err(|e| {
-                let msg = format!("{e:?}");
-                if msg.contains("NotFound") || msg.contains("404") {
+                if e.raw_response().map(|res| res.status().as_u16()) == Some(404) {
                     PrismError::NotFound(format!("S3 object not found: {key}"))
                 } else {
                     PrismError::Storage(format!("S3 head_object failed for {key}: {e}"))
@@ -380,10 +379,20 @@ impl StorageDriver for S3Driver {
             .put_object()
             .bucket(&self.bucket)
             .key(&key)
+            .if_none_match("*")
             .body(ByteStream::from(data))
             .send()
             .await
-            .map_err(|e| PrismError::Storage(format!("S3 put_object failed for {key}: {e}")))?;
+            .map_err(|err| {
+                if matches!(
+                    err.raw_response().map(|res| res.status().as_u16()),
+                    Some(409 | 412)
+                ) {
+                    PrismError::Conflict("upload destination already exists".into())
+                } else {
+                    PrismError::Storage(format!("S3 put_object failed: {err}"))
+                }
+            })?;
 
         Ok(ObjectMeta {
             relative_path: rel_path.clone(),
@@ -523,6 +532,7 @@ impl StorageDriver for S3Driver {
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(&key)
+            .if_none_match("*")
             .upload_id(&handle.backend_handle)
             .multipart_upload(
                 CompletedMultipartUpload::builder()
@@ -531,8 +541,15 @@ impl StorageDriver for S3Driver {
             )
             .send()
             .await
-            .map_err(|e| {
-                PrismError::Storage(format!("S3 complete_multipart_upload failed: {e}"))
+            .map_err(|err| {
+                if matches!(
+                    err.raw_response().map(|res| res.status().as_u16()),
+                    Some(409 | 412)
+                ) {
+                    PrismError::Conflict("upload destination already exists".into())
+                } else {
+                    PrismError::Storage(format!("S3 complete_multipart_upload failed: {err}"))
+                }
             })?;
 
         self.stat(&handle.relative_path).await

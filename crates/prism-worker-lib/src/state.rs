@@ -23,6 +23,15 @@ pub enum ResolvedDriver {
     S3(S3Driver),
 }
 
+impl ResolvedDriver {
+    pub fn as_driver(&self) -> &dyn prism_storage::StorageDriver {
+        match self {
+            Self::Local(driver) => driver,
+            Self::S3(driver) => driver,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct WorkerState {
     pub db: PrismDb,

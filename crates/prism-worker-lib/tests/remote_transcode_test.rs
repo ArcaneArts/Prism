@@ -97,7 +97,7 @@ async fn seed(harness: &Harness, source: &Value, bytes: &[u8]) -> Uuid {
     .await
     .unwrap();
     if source.encrypt_s3 {
-        catalog::upsert_file_encryption_key(
+        catalog::insert_file_encryption_key(
             pool,
             object.id,
             CipherSuite::Aes256GcmV1,
