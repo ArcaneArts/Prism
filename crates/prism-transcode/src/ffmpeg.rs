@@ -1,0 +1,224 @@
+use std::future::Future;
+use std::path::Path;
+use std::process::{ExitStatus, Stdio};
+use std::time::Duration;
+
+use prism_core::{PrismError, Result};
+use tokio::fs;
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::sync::oneshot;
+use tokio::time::{sleep, Instant};
+use tracing::info;
+
+use crate::{HwAccelBackend, TranscodeMode, TranscodeRequest};
+
+const START_TIMEOUT: Duration = Duration::from_secs(15);
+const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+fn command(req: &TranscodeRequest, output: &Path) -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error"]);
+    if let Some(start_ms) = req.start_position_ms.filter(|&ms| ms > 0) {
+        cmd.arg("-ss")
+            .arg(format!("{:.3}", start_ms as f64 / 1000.0));
+    }
+    cmd.arg("-i").arg(&req.input_path);
+    match req.mode {
+        TranscodeMode::Remux => {
+            cmd.args(["-c:v", "copy", "-c:a", "copy"]);
+        }
+        TranscodeMode::AudioOnly => {
+            cmd.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ac", "2"]);
+        }
+        TranscodeMode::FullVideo => {
+            let kbps = req
+                .max_bitrate_bps
+                .map_or(4000, |bps| (bps / 1000).clamp(500, 12_000));
+            cmd.args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
+                .args(["-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v"])
+                .arg(format!("{kbps}k"))
+                .args(["-c:a", "aac", "-b:a", "160k", "-ac", "2"]);
+        }
+    }
+    cmd.args(["-f", "hls", "-hls_time", "4", "-hls_list_size", "0"])
+        .args(["-hls_playlist_type", "event", "-hls_segment_type", "fmp4"])
+        .args([
+            "-hls_flags",
+            "temp_file",
+            "-hls_fmp4_init_filename",
+            "init.mp4",
+        ])
+        .arg("-hls_segment_filename")
+        .arg(output.join("seg_%05d.m4s"))
+        .arg(output.join("index.m3u8"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd
+}
+
+fn is_segment(name: &str) -> bool {
+    name.strip_prefix("seg_")
+        .and_then(|rest| rest.strip_suffix(".m4s"))
+        .is_some_and(|index| index.len() >= 5 && index.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+pub(super) fn is_asset(name: &str) -> bool {
+    matches!(name, "index.m3u8" | "init.mp4") || is_segment(name)
+}
+
+async fn playable(output: &Path, finished: bool) -> bool {
+    let Ok(playlist) = fs::read_to_string(output.join("index.m3u8")).await else {
+        return false;
+    };
+    if !playlist.starts_with("#EXTM3U")
+        || !playlist.contains("#EXT-X-MAP:URI=\"init.mp4\"")
+        || (finished && !playlist.trim_end().ends_with("#EXT-X-ENDLIST"))
+    {
+        return false;
+    }
+    let mut lines = playlist.lines();
+    let duration = lines
+        .find_map(|line| line.strip_prefix("#EXTINF:"))
+        .and_then(|value| value.split_once(','))
+        .and_then(|(seconds, _)| seconds.parse::<f64>().ok());
+    let Some(segment) = lines.next().filter(|name| is_segment(name)) else {
+        return false;
+    };
+    if !duration.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0) {
+        return false;
+    }
+    for asset in ["init.mp4", segment] {
+        if !fs::metadata(output.join(asset))
+            .await
+            .is_ok_and(|file| file.is_file() && file.len() > 0)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
+    let mut buffer = [0; 8192];
+    let mut reason = "check the input format and encoder settings";
+    while let Ok(count) = stderr.read(&mut buffer).await {
+        if count == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&buffer[..count]);
+        for (message, hint) in [
+            ("No space left on device", "transcode storage is full"),
+            (
+                "Permission denied",
+                "check input and scratch directory permissions",
+            ),
+            (
+                "No such file or directory",
+                "input or scratch directory unavailable",
+            ),
+            ("Invalid data found", "invalid media input"),
+            ("Unknown encoder", "requested encoder unavailable"),
+        ] {
+            if text.contains(message) {
+                reason = hint;
+                break;
+            }
+        }
+    }
+    reason
+}
+
+type Ready = Option<oneshot::Sender<Result<()>>>;
+
+fn publish(ready: &mut Ready) -> Result<()> {
+    if let Some(sender) = ready.take() {
+        sender
+            .send(Ok(()))
+            .map_err(|_| PrismError::Transcode("playback request cancelled".into()))?;
+    }
+    Ok(())
+}
+
+async fn monitor(child: &mut Child, output: &Path, ready: &mut Ready) -> Result<ExitStatus> {
+    let mut advanced = Instant::now();
+    let mut playlist_bytes = 0;
+    loop {
+        let interval = if ready.is_some() {
+            Duration::from_millis(60)
+        } else {
+            Duration::from_secs(2)
+        };
+        tokio::select! {
+            biased;
+            result = child.wait() => return result.map_err(|error| PrismError::Transcode(format!("wait for FFmpeg failed: {error}"))),
+            _ = sleep(interval) => {}
+        }
+        if ready.is_some() {
+            if playable(output, false).await {
+                publish(ready)?;
+                advanced = Instant::now();
+            } else if advanced.elapsed() >= START_TIMEOUT {
+                return Err(PrismError::Transcode(
+                    "timed out waiting for the first HLS segment".into(),
+                ));
+            }
+        } else {
+            let size = fs::metadata(output.join("index.m3u8"))
+                .await
+                .map_or(0, |meta| meta.len());
+            if size > playlist_bytes {
+                playlist_bytes = size;
+                advanced = Instant::now();
+            } else if advanced.elapsed() >= STALL_TIMEOUT {
+                return Err(PrismError::Transcode(
+                    "FFmpeg stopped producing HLS segments".into(),
+                ));
+            }
+        }
+    }
+}
+
+pub(super) async fn run(
+    req: &TranscodeRequest,
+    output: &Path,
+    ready: &mut Ready,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    info!(session_id = %req.session_id, mode = ?req.mode, "starting FFmpeg fMP4 HLS session");
+    let mut child = command(req, output)
+        .spawn()
+        .map_err(|error| PrismError::Transcode(format!("failed to spawn ffmpeg: {error}")))?;
+    let drain = tokio::spawn(diagnostics(
+        child.stderr.take().expect("piped FFmpeg stderr"),
+    ));
+    tokio::pin!(stop);
+    let result = tokio::select! {
+        biased;
+        _ = &mut stop => None,
+        result = monitor(&mut child, output, ready) => Some(result),
+    };
+    if !matches!(result, Some(Ok(_))) {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    let hint = drain.await.unwrap_or("unable to read FFmpeg diagnostics");
+    let Some(status) = result.transpose()? else {
+        return Ok(());
+    };
+    if !status.success() {
+        return Err(PrismError::Transcode(format!(
+            "FFmpeg exited with {status}: {hint}"
+        )));
+    }
+    if !playable(output, true).await {
+        return Err(PrismError::Transcode(
+            "FFmpeg produced no complete playable HLS stream".into(),
+        ));
+    }
+    publish(ready)?;
+    stop.await;
+    Ok(())
+}

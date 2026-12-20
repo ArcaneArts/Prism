@@ -1,4 +1,5 @@
 pub mod decision;
+mod ffmpeg;
 pub mod hwaccel;
 pub mod session;
 

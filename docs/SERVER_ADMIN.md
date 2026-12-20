@@ -405,6 +405,12 @@ current rating and the file's membership again on each request. A successful rea
 use. Only that profile can stop its session through the player, even after it loses access to
 the title. Administrators can still stop a transcode from the dashboard.
 
+The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
+adding segments for two minutes, the worker ends the job. Completed segments stay available
+for seeking until the session stops or goes 15 minutes without a successful asset read.
+After expiry, reopen the title to start a fresh session. Stopping a session or shutting
+down the worker releases the process and its temporary files, not the source media.
+
 **Resume on launch.** The apps keep what they showed and had open for each profile on each device:
 the mode, section and pages, the audio bar's queue and spot, and the video or book in front. It
 is saved in the browser or app and, every 15 s while it changes (and as the app closes), on the

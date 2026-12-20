@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. See baseline below. | Check chosen tracks, codec/profile, channels, subtitles, HDR and strictest total bitrate. Decode aligned adaptive variants through a seek and bandwidth change. |
-| Encoder and session lifetime | Partial: `session.rs` uses software H.264, an EVENT playlist and an idle reaper with no worker caller. | Test bad input, cancellation, stalls, disk limits, restart and shutdown. Exercise each supported hardware encoder, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: `session.rs` owns cleanup and idle expiry. `ffmpeg.rs` monitors startup, progress and exit. See Cycle 2. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: playback and Cast stage entire S3 inputs. Phase 6 tested direct link renewal. | Replace staging with bounded reads. Measure raw/encrypted MinIO bytes, far seeks and cancellation; check CORS fallback and zero worker/relay media bytes on direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` unskipped, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Integrated acceptance | Partial: Phase 6 stopped at TVOS.4 on a CoreSimulator mismatch. The first Phase 7 rerun stopped earlier in Phase 1, step 4: `playback_and_transcode_test` saw a Pending movie with no item ID. | Repair the discovery race, rerun `bash tests/e2e/run_phase6_acceptance.sh` unskipped, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
 
@@ -32,6 +32,22 @@ the title becomes unavailable. Dashboard stop and Cast receivers have separate a
 With disposable MinIO and embedded Postgres, 11 tests passed:
 `cargo test -p prism-worker-lib --test launch_and_renew_test --test dashboard_test --test playback_and_transcode_test --test profiles_collections_test --test cast_test --test cast_receiver_test`.
 `cargo clippy -p prism-worker-lib -p prism-db --tests -- -D warnings` passed.
+
+## Cycle 2: FFmpeg startup, cancellation and cleanup
+
+Before the change a corrupt input left private scratch behind, cancelling an open on a
+blocked pipe left a session running, and a video encode past EOF returned a zero-duration
+playlist as playable. All three reproductions now pass. FFmpeg writes temporary segments
+before publishing them, its diagnostics drain continuously without returning raw stderr,
+and the worker stops transcodes before waiting for in-flight requests at shutdown.
+
+`cargo test -p prism-transcode` passed one decision and seven lifecycle tests, including
+simultaneous stop and shutdown, a pre-existing directory, duplicate opens and read-driven
+idle expiry. FFprobe counted all 10 frames in a one-second remux and FFmpeg decoded it
+without errors. The 11 worker tests from Cycle 1 passed again with disposable MinIO and
+embedded Postgres. `cargo clippy -p prism-transcode -p prism-worker-lib --all-targets -- -D warnings`
+passed. A stream-copy seek past EOF can still replay the preceding keyframe. Test it with
+seek and duration handling, separately from the empty full-encode case.
 
 ## Encoding baseline
 

@@ -666,6 +666,7 @@ impl PrismWorkerHandle {
 
     pub async fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
+        self.state.transcoder.shutdown_all().await;
         let _ = self.server_task.await;
         let _ = self.job_task.await;
         let _ = self.relay_task.await;
@@ -675,7 +676,6 @@ impl PrismWorkerHandle {
         if let Err(e) = self.state.traffic.flush(self.state.db.pool()).await {
             tracing::warn!("final traffic flush failed: {e}");
         }
-        self.state.transcoder.shutdown_all().await;
         self.state.db.shutdown().await;
     }
 }

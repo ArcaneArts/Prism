@@ -1,17 +1,17 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use prism_core::{PrismError, Result};
-use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
-use tracing::{info, warn};
+use tokio::fs;
+use tokio::sync::{oneshot, watch};
+use tokio::time::{sleep, sleep_until, Instant};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::decision::TranscodeMode;
-use crate::hwaccel::HwAccelBackend;
+use crate::ffmpeg;
 
 #[derive(Debug, Clone)]
 pub struct TranscodeRequest {
@@ -23,236 +23,232 @@ pub struct TranscodeRequest {
     pub max_bitrate_bps: Option<i64>,
 }
 
-struct ActiveTranscode {
-    output_dir: PathBuf,
-    cleanup_input_path: Option<PathBuf>,
-    child: Child,
-    last_accessed: Instant,
+#[derive(Clone, Copy)]
+enum Activity {
+    Accessed(Instant),
+    Stopped,
+}
+
+type Control = watch::Sender<Activity>;
+
+struct PendingOpen(Option<Control>);
+
+impl Drop for PendingOpen {
+    fn drop(&mut self) {
+        if let Some(control) = self.0.take() {
+            control.send_replace(Activity::Stopped);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sessions {
+    jobs: HashMap<Uuid, Control>,
+    shutting_down: bool,
 }
 
 #[derive(Clone)]
 pub struct TranscodeManager {
     base_dir: PathBuf,
-    sessions: Arc<Mutex<HashMap<Uuid, ActiveTranscode>>>,
+    sessions: Arc<Mutex<Sessions>>,
+    idle_timeout: Duration,
 }
 
 impl TranscodeManager {
     pub fn new(base_dir: PathBuf) -> Self {
         Self {
             base_dir,
-            sessions: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::default(),
+            idle_timeout: Duration::from_secs(15 * 60),
         }
+    }
+
+    pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
+        self
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, Sessions> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub async fn start_session(&self, req: TranscodeRequest) -> Result<PathBuf> {
-        let output_dir = self.base_dir.join(req.session_id.to_string());
-        tokio::fs::create_dir_all(&output_dir)
-            .await
-            .map_err(|e| PrismError::Transcode(format!("create transcode dir failed: {e}")))?;
-
-        let playlist_path = output_dir.join("index.m3u8");
-        let seg_pattern = output_dir.join("seg_%05d.m4s");
-
-        let mut cmd = Command::new("ffmpeg");
-        cmd.arg("-y")
-            .arg("-hide_banner")
-            .arg("-loglevel")
-            .arg("error");
-
-        if let Some(start_ms) = req.start_position_ms.filter(|&ms| ms > 0) {
-            let secs = (start_ms as f64) / 1000.0;
-            cmd.arg("-ss").arg(format!("{secs:.3}"));
-        }
-
-        cmd.arg("-i").arg(&req.input_path);
-
-        match req.mode {
-            TranscodeMode::Remux => {
-                cmd.arg("-c:v").arg("copy").arg("-c:a").arg("copy");
+        let session_id = req.session_id;
+        let output_dir = self.base_dir.join(session_id.to_string());
+        let (control, mut activity) = watch::channel(Activity::Accessed(Instant::now()));
+        let (ready, started) = oneshot::channel();
+        let mut pending = PendingOpen(Some(control.clone()));
+        let shutting_down = {
+            let mut sessions = self.sessions();
+            if sessions.jobs.contains_key(&session_id) {
+                return Err(PrismError::Conflict(
+                    "transcode session already exists".into(),
+                ));
             }
-            TranscodeMode::AudioOnly => {
-                cmd.arg("-c:v")
-                    .arg("copy")
-                    .arg("-c:a")
-                    .arg("aac")
-                    .arg("-b:a")
-                    .arg("192k")
-                    .arg("-ac")
-                    .arg("2");
+            if !sessions.shutting_down {
+                sessions.jobs.insert(session_id, control);
             }
-            TranscodeMode::FullVideo => {
-                // Use reliable software libx264 (veryfast) for deterministic compatibility across
-                // all resolutions/containers; HW accel encoder selection can be opted in via settings.
-                let video_bitrate = req
-                    .max_bitrate_bps
-                    .map(|b| format!("{}k", (b / 1000).clamp(500, 12_000)))
-                    .unwrap_or_else(|| "4000k".to_string());
-                cmd.arg("-c:v")
-                    .arg(HwAccelBackend::Software.h264_encoder_name())
-                    .arg("-preset")
-                    .arg("veryfast")
-                    .arg("-pix_fmt")
-                    .arg("yuv420p")
-                    .arg("-b:v")
-                    .arg(&video_bitrate)
-                    .arg("-c:a")
-                    .arg("aac")
-                    .arg("-b:a")
-                    .arg("160k")
-                    .arg("-ac")
-                    .arg("2");
-            }
-        }
-
-        cmd.arg("-f")
-            .arg("hls")
-            .arg("-hls_time")
-            .arg("4")
-            .arg("-hls_list_size")
-            .arg("0")
-            .arg("-hls_playlist_type")
-            .arg("event")
-            .arg("-hls_segment_type")
-            .arg("fmp4")
-            .arg("-hls_fmp4_init_filename")
-            .arg("init.mp4")
-            .arg("-hls_segment_filename")
-            .arg(&seg_pattern)
-            .arg(&playlist_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-
-        info!(session_id = %req.session_id, mode = ?req.mode, "starting FFmpeg fMP4 HLS session");
-        let child = cmd
-            .spawn()
-            .map_err(|e| PrismError::Transcode(format!("failed to spawn ffmpeg: {e}")))?;
-
-        let cleanup_input_path = if req.cleanup_input_on_stop {
-            Some(req.input_path.clone())
-        } else {
-            None
+            sessions.shutting_down
         };
-
-        {
-            let mut map = self.sessions.lock().await;
-            map.insert(
-                req.session_id,
-                ActiveTranscode {
-                    output_dir: output_dir.clone(),
-                    cleanup_input_path,
-                    child,
-                    last_accessed: Instant::now(),
-                },
-            );
+        if shutting_down {
+            req.remove_staged_input().await;
+            return Err(PrismError::Transcode("transcoder is shutting down".into()));
         }
 
-        // Wait until index.m3u8 and init.mp4 appear (up to 15s) so client never hits 404 on start.
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while Instant::now() < deadline {
-            if playlist_path.exists() && output_dir.join("init.mp4").exists() {
-                return Ok(output_dir);
-            }
-            {
-                let mut map = self.sessions.lock().await;
-                if let Some(sess) = map.get_mut(&req.session_id) {
-                    if let Ok(Some(status)) = sess.child.try_wait() {
-                        if playlist_path.exists() {
-                            return Ok(output_dir);
-                        }
-                        let _ = map.remove(&req.session_id);
-                        let _ = tokio::fs::remove_dir_all(&output_dir).await;
-                        return Err(PrismError::Transcode(format!(
-                            "ffmpeg exited with {status} before generating HLS playlist"
-                        )));
+        let sessions = Arc::downgrade(&self.sessions);
+        let idle_timeout = self.idle_timeout;
+        let directory = output_dir.clone();
+        tokio::spawn(async move {
+            let mut ready = Some(ready);
+            let result = match fs::create_dir(&directory).await {
+                Ok(()) => {
+                    let result = ffmpeg::run(
+                        &req,
+                        &directory,
+                        &mut ready,
+                        until_stopped(&mut activity, idle_timeout),
+                    )
+                    .await;
+                    if let Err(error) = fs::remove_dir_all(&directory).await {
+                        warn!(%session_id, %error, "failed to remove transcode output");
                     }
+                    result
                 }
+                Err(error) => Err(PrismError::Transcode(format!(
+                    "create transcode dir failed: {error}"
+                ))),
+            };
+            req.remove_staged_input().await;
+            if let Some(sessions) = sessions.upgrade() {
+                sessions
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .jobs
+                    .remove(&session_id);
             }
-            tokio::time::sleep(Duration::from_millis(80)).await;
-        }
-
-        self.stop_session(req.session_id).await;
-        Err(PrismError::Transcode(
-            "timed out waiting for FFmpeg HLS playlist generation".into(),
-        ))
+            if let Some(ready) = ready {
+                let error = result.err().unwrap_or_else(|| {
+                    PrismError::Transcode("session stopped during startup".into())
+                });
+                let _ = ready.send(Err(error));
+            } else if let Err(error) = result {
+                warn!(%session_id, %error, "transcode ended early");
+            }
+        });
+        started
+            .await
+            .map_err(|_| PrismError::Transcode("transcode task exited during startup".into()))??;
+        pending.0.take();
+        Ok(output_dir)
     }
 
     pub async fn resolve_segment_path(&self, session_id: Uuid, filename: &str) -> Result<PathBuf> {
-        if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
-            return Err(PrismError::InvalidPath(
-                "invalid HLS segment filename".into(),
-            ));
+        if !ffmpeg::is_asset(filename) {
+            return Err(PrismError::InvalidPath("invalid HLS asset name".into()));
         }
-        let mut map = self.sessions.lock().await;
-        let sess = map
-            .get_mut(&session_id)
-            .ok_or_else(|| PrismError::NotFound("transcode session not found".into()))?;
-        sess.last_accessed = Instant::now();
-        let path = sess.output_dir.join(filename);
-        drop(map);
-
-        // Wait briefly if segment is still being finalized by FFmpeg.
+        let missing = || PrismError::NotFound("transcode session not found".into());
+        let control = self
+            .sessions()
+            .jobs
+            .get(&session_id)
+            .cloned()
+            .ok_or_else(missing)?;
+        let path = self.base_dir.join(session_id.to_string()).join(filename);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !path.exists() && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        loop {
+            if matches!(*control.borrow(), Activity::Stopped) || control.is_closed() {
+                return Err(missing());
+            }
+            match fs::metadata(&path).await {
+                Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {
+                    let touched = control.send_if_modified(|activity| match activity {
+                        Activity::Accessed(last) => {
+                            *last = Instant::now();
+                            true
+                        }
+                        Activity::Stopped => false,
+                    });
+                    return if touched { Ok(path) } else { Err(missing()) };
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(PrismError::Transcode(format!(
+                        "read HLS asset failed: {error}"
+                    )));
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(PrismError::NotFound("HLS asset not found".into()));
+            }
+            tokio::select! {
+                _ = control.closed() => return Err(missing()),
+                _ = sleep(Duration::from_millis(50)) => {}
+            }
         }
-        if !path.exists() {
-            return Err(PrismError::NotFound(format!(
-                "HLS asset '{filename}' not found"
-            )));
-        }
-        Ok(path)
     }
 
     pub async fn stop_session(&self, session_id: Uuid) {
-        let removed = {
-            let mut map = self.sessions.lock().await;
-            map.remove(&session_id)
-        };
-        if let Some(mut sess) = removed {
-            let _ = sess.child.kill().await;
-            let _ = sess.child.wait().await;
-            if let Err(e) = tokio::fs::remove_dir_all(&sess.output_dir).await {
-                warn!(error = %e, dir = %sess.output_dir.display(), "failed to clean transcode dir");
-            }
-            if let Some(tmp_in) = sess.cleanup_input_path {
-                let _ = tokio::fs::remove_file(tmp_in).await;
-            }
-        }
-    }
-
-    pub async fn reap_idle_sessions(&self, max_idle: Duration) {
-        let expired: Vec<Uuid> = {
-            let map = self.sessions.lock().await;
-            map.iter()
-                .filter(|(_, s)| s.last_accessed.elapsed() > max_idle)
-                .map(|(id, _)| *id)
-                .collect()
-        };
-        for id in expired {
-            info!(session_id = %id, "reaping idle transcode session");
-            self.stop_session(id).await;
+        let control = self.sessions().jobs.get(&session_id).cloned();
+        if let Some(control) = control {
+            control.send_replace(Activity::Stopped);
+            control.closed().await;
         }
     }
 
     pub async fn shutdown_all(&self) {
-        let ids: Vec<Uuid> = {
-            let map = self.sessions.lock().await;
-            map.keys().copied().collect()
+        let controls: Vec<_> = {
+            let mut sessions = self.sessions();
+            sessions.shutting_down = true;
+            sessions.jobs.values().cloned().collect()
         };
-        for id in ids {
-            self.stop_session(id).await;
+        for control in &controls {
+            control.send_replace(Activity::Stopped);
+        }
+        for control in controls {
+            control.closed().await;
         }
     }
 
-    /// Live sessions, with how long ago a player last fetched from each.
     pub async fn active_sessions(&self) -> Vec<(Uuid, Duration)> {
-        let map = self.sessions.lock().await;
-        map.iter()
-            .map(|(id, s)| (*id, s.last_accessed.elapsed()))
+        self.sessions()
+            .jobs
+            .iter()
+            .filter_map(|(id, control)| match *control.borrow() {
+                Activity::Accessed(last) => Some((*id, last.elapsed())),
+                Activity::Stopped => None,
+            })
             .collect()
     }
 
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
+    }
+}
+
+impl TranscodeRequest {
+    async fn remove_staged_input(&self) {
+        if self.cleanup_input_on_stop {
+            if let Err(error) = fs::remove_file(&self.input_path).await {
+                warn!(session_id = %self.session_id, %error, "failed to remove staged transcode input");
+            }
+        }
+    }
+}
+
+async fn until_stopped(activity: &mut watch::Receiver<Activity>, idle_timeout: Duration) {
+    loop {
+        let Activity::Accessed(last) = *activity.borrow_and_update() else {
+            return;
+        };
+        tokio::select! {
+            result = activity.changed() => if result.is_err() { return; },
+            _ = sleep_until(last + idle_timeout) => {
+                if !activity.has_changed().unwrap_or(false) {
+                    return;
+                }
+            }
+        }
     }
 }
