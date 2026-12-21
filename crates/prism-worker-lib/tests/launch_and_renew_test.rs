@@ -454,6 +454,251 @@ const KEY_LOCK: &str = "LOCK TABLE file_encryption_keys IN ACCESS EXCLUSIVE MODE
 const KEY_LOOKUP: &str = "%FROM file_encryption_keys%WHERE source_object_id = $1%";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offline_download_rechecks_a_planned_file_before_releasing_its_key() {
+    let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping encrypted offline downloads");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let source = common::encrypted_minio_source(&worker, &minio, "prism-offline", "music").await;
+    let fixtures = tempfile::tempdir().unwrap();
+    let path = fixtures.path().join("Transit.mp3");
+    common::write_mp3(
+        &path,
+        &[
+            ("artist", "City Sounds"),
+            ("title", "Transit"),
+            ("album", "Roads"),
+        ],
+    );
+    let original = std::fs::read(path).unwrap();
+    common::upload_encrypted(&worker, &source["id"], "Transit.mp3", &original).await;
+    let (item, file): (uuid::Uuid, uuid::Uuid) = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(pair) = sqlx::query_as(
+                "SELECT mf.item_id, mf.id FROM attached_media_files mf JOIN media_items mi ON mi.id = mf.item_id
+                 WHERE mi.item_kind = 'track' AND mf.audio_codec = 'mp3'",
+            ).fetch_optional(worker.worker.state.db.pool()).await.unwrap() {
+                break pair;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let member = worker.post("/api/v1/admin/users", json!({
+        "username":"listener", "display_name":"Listener", "password":"listener-password", "is_admin":false
+    })).await;
+    let permissions = format!(
+        "/api/v1/admin/users/{}/permissions",
+        member["id"].as_str().unwrap()
+    );
+    let grant = |download| {
+        json!({"permissions":[{"library_id":worker.library.id, "access_level":"read",
+        "can_delete":false, "can_download":download}]})
+    };
+    worker.put(&permissions, grant(true)).await;
+    let token = login(&worker, "listener", "listener-password", "companion").await;
+    let playlist = worker
+        .post(
+            "/api/v1/playlists",
+            json!({
+                "name":"Road", "kind":"manual", "visibility":"public", "item_ids":[item]
+            }),
+        )
+        .await;
+    let device = "/api/v1/offline/devices/phone";
+    let register = || {
+        call(
+            &worker,
+            Method::PUT,
+            &token,
+            device,
+            Some(json!({"device_name":"Phone", "platform":"android"})),
+        )
+    };
+    assert!(register().await.0.is_success());
+    assert!(call(
+        &worker,
+        Method::POST,
+        &token,
+        &format!("{device}/rules"),
+        Some(json!({"kind":"playlist", "target_id":playlist["playlist"]["id"], "item_count":1}))
+    )
+    .await
+    .0
+    .is_success());
+    let (status, plan) = call(
+        &worker,
+        Method::GET,
+        &token,
+        "/api/v1/offline/plan?device_id=phone",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let planned = &plan["files"][0];
+    assert_eq!(planned["media_file_id"], json!(file));
+    assert_eq!(planned["item_id"], json!(item));
+    let playback = || {
+        call(
+            &worker,
+            Method::POST,
+            &token,
+            "/api/v1/playback/session",
+            Some(json!({
+                "item_id":planned["item_id"], "media_file_id":planned["media_file_id"],
+                "capabilities":{"video_codecs":[],"audio_codecs":["mp3"],"containers":["mp3"],"supports_s3_direct_decrypt":true}
+            })),
+        )
+    };
+    let path = format!("{device}/download");
+    let request = json!({"item_id":planned["item_id"], "media_file_id":planned["media_file_id"]});
+    let download = || call(&worker, Method::POST, &token, &path, Some(request.clone()));
+    let denied = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        download(),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &permissions,
+            Some(grant(false)),
+        ),
+    )
+    .await;
+    let stale = download().await;
+    worker.put(&permissions, grant(true)).await;
+    let response = worker
+        .http
+        .post(format!("{}{path}", worker.base))
+        .bearer_auth(&token)
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let link: prism_protocol::OfflineDownloadDto = response.json().await.unwrap();
+    assert!(link.expires_at > Utc::now());
+    let encrypted = worker
+        .http
+        .get(link.stream_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(decrypt(&encrypted, &link.decryption), original);
+    let user_id = serde_json::from_value(member["id"].clone()).unwrap();
+    assert!(worker.worker.state.live.latest_for(user_id, item).is_none());
+    assert!(worker
+        .worker
+        .state
+        .transcoder
+        .active_sessions()
+        .await
+        .is_empty());
+    let removed = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        download(),
+        call(&worker, Method::DELETE, &token, device, None),
+    )
+    .await;
+    let gone = download().await;
+    worker.put(&permissions, grant(false)).await;
+    let (status, stream) = playback().await;
+    worker.worker.shutdown().await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(stream["decryption"]["file_key_b64"].is_string());
+    for (expected, (status, body)) in [
+        (StatusCode::FORBIDDEN, denied),
+        (StatusCode::FORBIDDEN, stale),
+        (StatusCode::NOT_FOUND, removed),
+        (StatusCode::NOT_FOUND, gone),
+    ] {
+        assert_eq!(status, expected);
+        assert!(body.get("stream_url").is_none() && body.get("decryption").is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offline_download_is_bound_to_the_devices_profile_and_original_bitrate() {
+    let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping encrypted offline profile limits");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let item = encrypted_movie(&worker, &minio).await;
+    let detail: Value = worker.get(&format!("/api/v1/items/{item}")).await;
+    let file = &detail["files"][0]["id"];
+    let (kid, mut profile) = kids_session(&worker, true).await;
+    let device = "/api/v1/offline/devices/tablet";
+    assert!(call(
+        &worker,
+        Method::PUT,
+        &kid,
+        device,
+        Some(json!({"device_name":"Tablet", "platform":"ios"}))
+    )
+    .await
+    .0
+    .is_success());
+    let path = format!("{device}/download");
+    let download = |token, file: Value| {
+        call(
+            &worker,
+            Method::POST,
+            token,
+            &path,
+            Some(json!({"item_id":item, "media_file_id":file})),
+        )
+    };
+    assert_eq!(download(&kid, file.clone()).await.0, StatusCode::OK);
+    let parent = download(&worker.token, file.clone()).await;
+    let wrong = download(&kid, json!(uuid::Uuid::now_v7())).await;
+    let settings = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
+    profile["max_bitrate_bps"] = json!(64_000);
+    let capped = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        download(&kid, file.clone()),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &settings,
+            Some(profile.clone()),
+        ),
+    )
+    .await;
+    let retry = download(&kid, file.clone()).await;
+    profile["max_bitrate_bps"] = Value::Null;
+    profile["allow_unrated"] = json!(false);
+    worker.put(&settings, profile).await;
+    let hidden = download(&kid, file.clone()).await;
+    worker.worker.shutdown().await;
+    for (expected, (status, body)) in [
+        (StatusCode::NOT_FOUND, parent),
+        (StatusCode::NOT_FOUND, wrong),
+        (StatusCode::FORBIDDEN, capped),
+        (StatusCode::FORBIDDEN, retry),
+        (StatusCode::NOT_FOUND, hidden),
+    ] {
+        assert_eq!(status, expected);
+        assert!(body.get("stream_url").is_none() && body.get("decryption").is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn switching_or_signing_out_during_playback_start_withholds_s3_keys() {
     let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
         eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the S3 playback race");

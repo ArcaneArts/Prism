@@ -200,7 +200,7 @@ public final class OfflineSyncEngine: @unchecked Sendable {
             if let reason = stopReason() { return try await finish(reason) }
             onProgress(file.title, i, todo.count)
             do {
-                try await download(file, stopReason: stopReason)
+                try await download(file, deviceId: deviceId, stopReason: stopReason)
                 downloaded.append(file.mediaFileId)
             } catch let stop as Stopped {
                 return try await finish(stop.reason)
@@ -233,23 +233,30 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         }
     }
 
-    private func sendReport(_ s: CarSession, deviceId: String) async throws {
-        let files = manifest.list().map { ["media_file_id": $0.mediaFileId, "size_bytes": $0.bytes] as [String: Any] }
-        let path = "api/v1/offline/devices/\(deviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? deviceId)/report"
-        _ = try await call(s, method: "POST", url: s.baseURL.appendingPathComponent(path), body: ["files": files])
+    private func deviceURL(_ session: CarSession, deviceId: String, action: String) throws -> URL {
+        let devices = session.baseURL.appendingPathComponent("api/v1/offline/devices")
+        guard var parts = URLComponents(url: devices, resolvingAgainstBaseURL: false),
+              let id = deviceId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))
+        else { throw PrismCryptError.io("Invalid offline device URL") }
+        parts.percentEncodedPath += "/\(id)/\(action)"
+        guard let url = parts.url else { throw PrismCryptError.io("Invalid offline device URL") }
+        return url
     }
 
-    private func download(_ file: PlannedFile, stopReason: () -> String?) async throws {
-        guard let s = try await session() else { throw TransientSyncError(message: "not signed in") }
+    private func sendReport(_ s: CarSession, deviceId: String) async throws {
+        let files = manifest.list().map { ["media_file_id": $0.mediaFileId, "size_bytes": $0.bytes] as [String: Any] }
+        let url = try deviceURL(s, deviceId: deviceId, action: "report")
+        _ = try await call(s, method: "POST", url: url, body: ["files": files])
+    }
+
+    private func download(_ file: PlannedFile, deviceId: String, stopReason: () -> String?) async throws {
+        guard let current = try await session() else { throw TransientSyncError(message: "not signed in") }
         let body: [String: Any] = [
             "item_id": file.itemId,
             "media_file_id": file.mediaFileId,
-            "start_position_ms": NSNull(),
-            "audio_stream_index": NSNull(),
-            "subtitle_stream_index": NSNull(),
-            "capabilities": CarPlaybackClient.capabilities,
         ]
-        let res = try await call(s, method: "POST", url: s.baseURL.appendingPathComponent("api/v1/playback/session"), body: body)
+        let url = try deviceURL(current, deviceId: deviceId, action: "download")
+        let res = try await call(current, method: "POST", url: url, body: body)
         guard res["delivery"] as? String == "s3_direct", let dec = res["decryption"] as? [String: Any],
               let stream = (res["stream_url"] as? String).flatMap(URL.init(string:))
         else {

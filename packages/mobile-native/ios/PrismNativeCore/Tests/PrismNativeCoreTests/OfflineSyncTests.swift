@@ -2,7 +2,7 @@ import Foundation
 @testable import PrismNativeCore
 import XCTest
 
-/// A stand-in worker and S3 for background sync: the offline plan, playback sessions that hand out
+/// A stand-in worker and S3 for background sync: the offline plan, download requests that return
 /// encrypted S3 URLs, ranged ciphertext that can be cut off mid-file, and holdings reports.
 final class OfflineStubProtocol: URLProtocol {
     struct File { let mediaFileId: String; let objectId: String; let plain: [UInt8]; let cipher: [UInt8]; let params: [String: Any] }
@@ -14,11 +14,13 @@ final class OfflineStubProtocol: URLProtocol {
     /// Ranged requests left before storage starts failing with 503 (nil: never).
     nonisolated(unsafe) static var rangesBeforeOutage: Int?
     nonisolated(unsafe) static var planStatus = 200
+    nonisolated(unsafe) static var allowDownload = true
     static let lock = NSLock()
 
     static func reset() {
         lock.withLock {
             plan = []; files = [:]; reports = []; ranges = []; rangesBeforeOutage = nil; planStatus = 200
+            allowDownload = true
         }
     }
 
@@ -91,17 +93,20 @@ final class OfflineStubProtocol: URLProtocol {
                 }
                 return reply(200, ["files": files])
             }
-            if method == "POST", path == "/api/v1/playback/session" {
-                guard let id = json["media_file_id"] as? String, let f = Self.files[id] else { return reply(404, ["message": "no such file"]) }
+            if method == "POST", path == "/api/v1/offline/devices/dev-1/download" {
+                guard Self.allowDownload else { return reply(403, ["message": "Download revoked"]) }
+                guard let id = json["media_file_id"] as? String, let f = Self.files[id], json.count == 2,
+                      json["item_id"] as? String == "item-\(id)" else { return reply(404, ["message": "no such file"]) }
                 if f.params.isEmpty {
-                    return reply(200, ["delivery": "worker_stream", "stream_url": "/api/v1/stream/\(id)", "media_file_id": id])
+                    return reply(400, ["message": "This file isn't on encrypted S3"])
                 }
-                return reply(200, ["delivery": "s3_direct", "stream_url": "https://s3.test/\(f.objectId)", "decryption": f.params, "media_file_id": id])
+                return reply(200, ["delivery": "s3_direct", "stream_url": "https://s3.test/\(f.objectId)", "decryption": f.params])
             }
             if method == "POST", path.hasSuffix("/report"), path.hasPrefix("/api/v1/offline/devices/dev-1") {
                 Self.reports.append(json["files"] as? [[String: Any]] ?? [])
                 return reply(200, ["ok": true])
             }
+            XCTFail("unexpected \(method) \(path)")
             return reply(404, ["message": "unexpected \(method) \(path)"])
         }
         let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers)!
@@ -116,7 +121,7 @@ final class OfflineStubProtocol: URLProtocol {
 final class OfflineSyncTests: XCTestCase {
     var dir: URL!
     var urlSession: URLSession!
-    let session = CarSession(baseURL: URL(string: "https://worker.test")!, accessToken: "bg", deviceId: "dev-1")
+    let session = CarSession(baseURL: URL(string: "https://worker.test")!, accessToken: "bg", deviceId: "car-companion")
 
     override func setUp() {
         OfflineStubProtocol.reset()
@@ -181,6 +186,18 @@ final class OfflineSyncTests: XCTestCase {
         XCTAssertNotNil(vaultBytes("m2"))
         XCTAssertEqual(manifest.list().map(\.mediaFileId), ["m2"])
         XCTAssertEqual(OfflineStubProtocol.reports.last!.map { $0["media_file_id"] as! String }, ["m2"])
+    }
+
+    func testARevokedDownloadNeverFallsBackToPlayback() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 20_000)
+        OfflineStubProtocol.plan = ["m1"]
+        OfflineStubProtocol.allowDownload = false
+        let report = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(report.failed.map(\.error), ["Download revoked"])
+        XCTAssertFalse(report.retry)
+        XCTAssertTrue(OfflineStubProtocol.ranges.isEmpty)
+        XCTAssertTrue(manifest.list().isEmpty)
+        XCTAssertEqual(OfflineStubProtocol.reports.map(\.count), [0])
     }
 
     func testAStorageOutageKeepsThePartialAndTheNextRunResumesIt() async throws {

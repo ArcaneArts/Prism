@@ -425,15 +425,23 @@ show, the audiobook in progress, a playlist, the latest N episodes of a podcast,
 and a storage budget (`/api/v1/offline/devices/{device_id}/rules`). The worker evaluates them:
 `GET /api/v1/offline/plan?device_id=` returns the files to hold in rule order, cut to the
 budget and to what both the device's profile and the asking session may play. The plan carries
-no keys. For an encrypted S3 file, the device opens a playback session for that one file when it
-downloads it. Devices report what they hold with `POST …/report`; Settings shows that and the
-space it uses.
+no keys. Devices report what they hold with `POST …/report`. Settings shows the file count and
+space used.
 
 For members, **View** allows playback. Offline plans also require **Download**
 (`can_download`), independently of write access. Owners and admins have access to all
 libraries, subject to profile limits. The worker excludes libraries without Download
 before applying item counts. It ignores entries in new reports that the device cannot
-hold. Revoking Download changes the next plan, not bytes already on an offline phone.
+hold.
+
+Desktop and phone apps request each encrypted S3 original with
+`POST /api/v1/offline/devices/{device_id}/download`, sending `item_id` and `media_file_id`.
+Rules and budgets decide what to sync. They do not grant access. Before returning the signed
+URL and that file's key, the worker checks the session, registered device, active profile,
+Download permission, source attachment, rating and applicable bitrate limit again. A download
+does not create a stream in Now Playing or run a conversion. Use matching worker and app
+versions: older clients requested playback instead. Revoking Download blocks new download
+requests, but cannot recall issued URLs, keys or saved bytes. View still allows streaming.
 
 The worker checks each saved rule again when listing devices or making a plan.
 If a playlist goes private, a shelf disappears or a title falls outside the device's
@@ -441,8 +449,8 @@ limits, Settings marks the rule unavailable. The API sets `target_unavailable` a
 returns neither the target name nor its ID. The rule contributes no files. Remove it
 or keep it: enabled rules resume automatically if access returns.
 
-The desktop app has no offline vault for plans to fill. Its vault holds only the encrypted S3
-files it already caches, so offline plans are for phones.
+Use **Sync now** on desktop or phone to save decrypted copies in the device's vault.
+The web browser can manage rules but has no local vault.
 
 Phones can follow their plan with the app closed. Turn on Settings → Offline → "Sync with the
 app closed" on the phone. Android runs it with WorkManager about every 6 hours. iOS runs it as a

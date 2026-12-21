@@ -759,10 +759,14 @@ def section_offline_sync(ctx):
     assert got["partialBytes"] > 0 and got["cutDownloaded"] == [], got
     assert sorted(got["downloaded"]) == sorted(planned), got
     assert got["heldBytes"] == sum(f["size_bytes"] for f in planned.values()), got
-    uploads = {f.name: f.read_bytes() for f in ctx["track_uploads"]}
+    uploads = {item["id"]: path.read_bytes() for item, path in zip(items, ctx["track_uploads"], strict=True)}
+    assert sorted(entry["mediaFileId"] for entry in got["vault"]) == sorted(planned)
     for entry in got["vault"]:
         plain = Path(entry["path"]).read_bytes()
-        assert plain in uploads.values(), f"{entry['mediaFileId']} didn't decrypt to an uploaded file"
+        item_id = planned[entry["mediaFileId"]]["item_id"]
+        assert plain == uploads[item_id], f"{entry['mediaFileId']} didn't decrypt to its original bytes"
+    playing = api("GET", "/api/v1/admin/dashboard/now-playing")
+    assert not any(row["device_name"] == "CarPlay and offline sync" for row in playing)
     device = next(d for d in api("GET", "/api/v1/offline/devices")["devices"] if d["device_id"] == device_id)
     assert device["held_files"] == len(titles) and device["reported_at"], device
     print(f"[ok] offline sync: {len(titles)} encrypted tracks downloaded from MinIO after a cut-off run "

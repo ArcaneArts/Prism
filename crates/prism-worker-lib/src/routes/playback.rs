@@ -8,7 +8,7 @@ use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{
     catalog as catalog_repo,
-    playback::{PlaybackGrant, lock_playback},
+    playback::{PlaybackGrant, PlaybackPurpose, lock_playback},
     profiles::ProfileScope,
     storage as storage_repo, users as users_repo,
 };
@@ -276,6 +276,7 @@ pub async fn create_playback_session(
         scope,
         item.library_id,
         primary_file,
+        PlaybackPurpose::Stream,
     )
     .await
     .and_then(|grant| check_delivery(grant, primary_file, pending.as_ref()))
@@ -448,6 +449,7 @@ pub async fn renew_playback_session(
         scope,
         opened.library_id,
         &file,
+        PlaybackPurpose::Stream,
     )
     .await?;
     let _grant = check_delivery(grant, &file, None)?;
@@ -611,7 +613,7 @@ pub(crate) fn srt_to_vtt(srt: &str) -> String {
 
 /// Roles of files that hold the item's own media: the main file, alternate versions, and the
 /// parts of a multi-file audiobook (each part is played in its own session, chapter by chapter).
-fn is_playable_role(role: &str) -> bool {
+pub(crate) fn is_playable_role(role: &str) -> bool {
     matches!(role, "primary" | "version" | "audiobook_part")
 }
 

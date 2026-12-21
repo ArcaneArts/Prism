@@ -4305,6 +4305,47 @@
           }
         }
       },
+      "OfflineDownloadDto": {
+        "type": "object",
+        "required": [
+          "delivery",
+          "stream_url",
+          "expires_at",
+          "decryption"
+        ],
+        "properties": {
+          "decryption": {
+            "$ref": "#/components/schemas/S3DecryptionParamsDto"
+          },
+          "delivery": {
+            "$ref": "#/components/schemas/DeliveryMode"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stream_url": {
+            "type": "string"
+          }
+        }
+      },
+      "OfflineDownloadRequest": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "media_file_id"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "media_file_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "OfflineHeldFileDto": {
         "type": "object",
         "required": [
@@ -4342,7 +4383,7 @@
           },
           "encrypted": {
             "type": "boolean",
-            "description": "On encrypted S3: the device gets this file's key from a playback session when it\ndownloads it, and decrypts into its own vault."
+            "description": "The device requests this file's key at download time and decrypts into its own vault."
           },
           "item_id": {
             "type": "string",

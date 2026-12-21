@@ -1,4 +1,4 @@
-import type { OfflinePlanFileDto, OfflinePlanResponse, S3DecryptionParamsDto } from "@prism/api-client";
+import type { OfflineDownloadRequest, OfflinePlanFileDto, OfflinePlanResponse, S3DecryptionParamsDto } from "@prism/api-client";
 
 /**
  * Offline auto-sync: makes a device's vault match the worker's plan.
@@ -141,14 +141,14 @@ interface ManifestEntry {
 /**
  * A vault over a platform's decrypted offline cache (desktop app, iOS, Android), which stores
  * files by source object. A manifest maps the plan's media files to cache entries. Downloads go
- * through a playback session for that one file: an encrypted S3 file comes with its key and is
+ * through a separate download request for each file: an encrypted S3 file comes with its key and is
  * decrypted into the cache. Any other delivery fails with a real error for that file, since the
  * native caches only take encrypted S3 objects today.
  */
 export function platformVault(opts: {
   manifestKey: string;
   store: ManifestStore;
-  openSession(mediaFile: PlannedFile): Promise<{ delivery: string; stream_url: string; decryption?: S3DecryptionParamsDto | null }>;
+  openDownload(request: OfflineDownloadRequest): Promise<{ delivery: string; stream_url: string; decryption?: S3DecryptionParamsDto | null }>;
   downloadDecrypted(presignedUrl: string, decryption: S3DecryptionParamsDto): Promise<string>;
   removeCopy(sourceObjectId: string): Promise<void>;
 }): OfflineVaultAdapter {
@@ -166,7 +166,7 @@ export function platformVault(opts: {
       return read().map((e) => ({ mediaFileId: e.mediaFileId, bytes: e.bytes }));
     },
     async download(file) {
-      const session = await opts.openSession(file);
+      const session = await opts.openDownload({ item_id: file.item_id, media_file_id: file.media_file_id });
       if (session.delivery !== "s3_direct" || !session.decryption) {
         throw new Error(`"${file.title}" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files`);
       }

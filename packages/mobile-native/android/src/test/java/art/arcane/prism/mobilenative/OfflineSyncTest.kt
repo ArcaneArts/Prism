@@ -46,6 +46,8 @@ class OfflineSyncTest {
     /** Bytes of the next full download of each object to send before dropping the connection. */
     private val cutAt = HashMap<String, Int>()
     @Volatile private var planStatus = 200
+    @Volatile private var allowDownload = true
+    private val downloadPath = "/api/v1/offline/devices/phone-1/download"
 
     private fun handle(req: Req, out: java.io.OutputStream) {
         fun send(status: Int, headers: Map<String, String>, body: ByteArray, declared: Int = body.size) {
@@ -67,16 +69,20 @@ class OfflineSyncTest {
                 }
                 json(200, JSONObject().put("device_id", "phone-1").put("files", files))
             }
-            path == "/api/v1/playback/session" -> {
-                val item = JSONObject(req.body).getString("item_id")
+            path == downloadPath && req.method == "POST" -> {
+                if (!allowDownload) return json(403, JSONObject().put("message", "Download revoked"))
+                val body = JSONObject(req.body)
+                val item = body.getString("item_id")
+                if (body.length() != 2 || (body.getString("media_file_id") to item) !in plan) {
+                    return json(400, JSONObject().put("message", "Wrong file request"))
+                }
                 val obj = mapOf("i1" to "obj-1", "i2" to "obj-2")[item]
-                val res = JSONObject().put("session_id", "s").put("media_file_id", "m").put("subtitles", JSONArray())
                 if (obj == null) {
-                    json(200, res.put("delivery", "worker_stream").put("stream_url", "/api/v1/stream/m3"))
+                    json(400, JSONObject().put("message", "This file isn't on encrypted S3"))
                 } else {
                     json(
                         200,
-                        res.put("delivery", "s3_direct").put("stream_url", "$base/s3/$obj?sig=1").put(
+                        JSONObject().put("delivery", "s3_direct").put("stream_url", "$base/s3/$obj?sig=1").put(
                             "decryption",
                             JSONObject().put("source_object_id", obj).put("cipher_suite", "aes256_gcm_v1")
                                 .put("chunk_size_bytes", PrismCrypt.DEFAULT_CHUNK_SIZE)
@@ -143,7 +149,7 @@ class OfflineSyncTest {
         return Req(method, path, headers, String(body))
     }
 
-    private val session = { CarSession(base, "tok", "phone-1") }
+    private val session = { CarSession(base, "tok", "car-companion") }
     private lateinit var vault: OfflineVault
     private lateinit var manifest: OfflineManifest
 
@@ -170,14 +176,25 @@ class OfflineSyncTest {
         assertEquals(2000L, report.heldBytes)
         val reported = reports.last()
         assertEquals(setOf("m1", "m2"), (0 until reported.length()).map { reported.getJSONObject(it).getString("media_file_id") }.toSet())
-        val sessions = requests.filter { it.path == "/api/v1/playback/session" }.map { JSONObject(it.body).getString("media_file_id") }
-        assertEquals("plan order", listOf("m1", "m2", "m3"), sessions)
+        val downloads = requests.filter { it.path == downloadPath }.map { JSONObject(it.body).getString("media_file_id") }
+        assertEquals("plan order", listOf("m1", "m2", "m3"), downloads)
 
         // Nothing changed: the second run fetches nothing.
         requests.clear()
         val again = engine().run("phone-1")
         assertTrue(again.downloaded.isEmpty())
-        assertEquals(listOf("m3"), requests.filter { it.path == "/api/v1/playback/session" }.map { JSONObject(it.body).getString("media_file_id") })
+        assertEquals(listOf("m3"), requests.filter { it.path == downloadPath }.map { JSONObject(it.body).getString("media_file_id") })
+    }
+
+    @Test fun aRevokedDownloadNeverFallsBackToPlayback() {
+        plan = listOf("m1" to "i1")
+        allowDownload = false
+        val report = engine().run("phone-1")
+        assertEquals("Download revoked", report.failed.single().error)
+        assertFalse(report.retry)
+        assertTrue(requests.none { it.path.startsWith("/s3/") || it.path.startsWith("/api/v1/playback/") })
+        assertTrue(manifest.list().isEmpty())
+        assertEquals(0, reports.single().length())
     }
 
     @Test fun removesWhatThePlanDroppedBeforeDownloading() {

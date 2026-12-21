@@ -88,15 +88,7 @@ export function localVault(deviceId: string): OfflineVaultAdapter | null {
   return platformVault({
     manifestKey: vaultManifestKey(deviceId),
     store: localStorage,
-    openSession: (f) =>
-      prismClient.createPlaybackSession({
-        item_id: f.item_id,
-        media_file_id: f.media_file_id,
-        start_position_ms: null,
-        audio_stream_index: null,
-        subtitle_stream_index: null,
-        capabilities: { video_codecs: [], audio_codecs: [], containers: [], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
-      }),
+    openDownload: (request) => prismClient.openOfflineDownload(deviceId, request),
     downloadDecrypted: (url, decryption) => platform.downloadOfflineDecrypted!(url, decryption),
     removeCopy: (sourceObjectId) => platform.removeOfflineCopy!(sourceObjectId),
   });

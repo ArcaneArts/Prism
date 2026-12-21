@@ -156,6 +156,8 @@ export type UpsertOfflineDeviceRequest = Schemas["UpsertOfflineDeviceRequest"];
 export type UpsertOfflineRuleRequest = Schemas["UpsertOfflineRuleRequest"];
 export type OfflinePlanFileDto = Schemas["OfflinePlanFileDto"];
 export type OfflinePlanResponse = Schemas["OfflinePlanResponse"];
+export type OfflineDownloadRequest = Schemas["OfflineDownloadRequest"];
+export type OfflineDownloadDto = Schemas["OfflineDownloadDto"];
 export type CarBrowseResponse = Schemas["CarBrowseResponse"];
 export type CarNodeDto = Schemas["CarNodeDto"];
 export type OfflineHeldFileDto = Schemas["OfflineHeldFileDto"];
@@ -916,6 +918,9 @@ export class PrismClient {
   }
   getOfflinePlan(deviceId: string): Promise<OfflinePlanResponse> {
     return this.request("GET", `/api/v1/offline/plan?device_id=${encodeURIComponent(deviceId)}`);
+  }
+  openOfflineDownload(deviceId: string, req: OfflineDownloadRequest): Promise<OfflineDownloadDto> {
+    return this.request("POST", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/download`, req);
   }
   reportOfflineFiles(deviceId: string, files: OfflineHeldFileDto[]): Promise<OfflineDeviceDto> {
     return this.request("POST", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/report`, { files });

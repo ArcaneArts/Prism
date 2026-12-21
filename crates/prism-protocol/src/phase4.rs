@@ -175,9 +175,22 @@ pub struct OfflinePlanFileDto {
     pub size_bytes: i64,
     pub rule_id: Uuid,
     pub content_type: Option<String>,
-    /// On encrypted S3: the device gets this file's key from a playback session when it
-    /// downloads it, and decrypts into its own vault.
+    /// The device requests this file's key at download time and decrypts into its own vault.
     pub encrypted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OfflineDownloadRequest {
+    pub item_id: Uuid,
+    pub media_file_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OfflineDownloadDto {
+    pub delivery: prism_core::DeliveryMode,
+    pub stream_url: String,
+    pub expires_at: DateTime<Utc>,
+    pub decryption: crate::dto::S3DecryptionParamsDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

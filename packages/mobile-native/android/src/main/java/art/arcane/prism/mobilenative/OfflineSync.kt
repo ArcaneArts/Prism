@@ -158,7 +158,7 @@ class OfflineSyncEngine(
             if (shouldStop()) return finish(s, deviceId, downloaded, removed, failed, "stopped", retry)
             onProgress(file.title, i, todo.size)
             try {
-                download(file, shouldStop)
+                download(deviceId, file, shouldStop)
                 downloaded += file.mediaFileId
             } catch (e: StoppedException) {
                 return finish(s, deviceId, downloaded, removed, failed, "stopped", retry)
@@ -203,16 +203,12 @@ class OfflineSyncEngine(
         }
     }
 
-    private fun download(file: PlannedOfflineFile, shouldStop: () -> Boolean) {
-        val s = session() ?: throw TransientSyncException("not signed in")
+    private fun download(deviceId: String, file: PlannedOfflineFile, shouldStop: () -> Boolean) {
+        val current = session() ?: throw TransientSyncException("not signed in")
         val req = JSONObject()
             .put("item_id", file.itemId)
             .put("media_file_id", file.mediaFileId)
-            .put("start_position_ms", JSONObject.NULL)
-            .put("audio_stream_index", JSONObject.NULL)
-            .put("subtitle_stream_index", JSONObject.NULL)
-            .put("capabilities", CarPlaybackClient.CAPABILITIES)
-        val res = call(s, "POST", "/api/v1/playback/session", req)
+        val res = call(current, "POST", "/api/v1/offline/devices/${enc(deviceId)}/download", req)
         val dec = res.optJSONObject("decryption")
         if (res.optString("delivery") != "s3_direct" || dec == null) {
             throw IllegalStateException("\"${file.title}\" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files")
@@ -314,5 +310,5 @@ class OfflineSyncEngine(
         }
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+    private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 }

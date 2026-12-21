@@ -582,6 +582,10 @@ pub fn build_router(state: WorkerState) -> Router {
             put(offline::update_rule).delete(offline::delete_rule),
         )
         .route(
+            "/api/v1/offline/devices/{device_id}/download",
+            post(offline::download),
+        )
+        .route(
             "/api/v1/offline/devices/{device_id}/report",
             post(offline::report),
         )

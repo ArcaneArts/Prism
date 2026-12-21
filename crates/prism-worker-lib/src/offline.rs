@@ -4,36 +4,39 @@
 //! session may play. The client diffs the plan against its vault (`reconcile` in
 //! `@prism/player`) and reports back what it holds.
 //!
-//! Keys: the plan carries no keys. For an encrypted S3 file the device opens a playback session
-//! for that file when it downloads it, which hands out that one file's key, and decrypts into its
-//! own vault. A key is never stored with the plan, and a file the profile can't play never gets
-//! one.
+//! Plans carry no keys. The offline download endpoint authorizes one original file at a time.
 
 use std::collections::HashSet;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
-use prism_core::{PrismError, Result};
+use prism_core::{DeliveryMode, PrismError, Result};
 use prism_db::repos::offline::{self as repo, CandidateRow, OfflineDeviceRow, PlanFileRow};
+use prism_db::repos::playback::{lock_playback, PlaybackPurpose};
 use prism_db::repos::profiles::{self as profiles_repo, ProfileScope};
-use prism_db::repos::{playlists as pl_repo, reading as reading_repo};
+use prism_db::repos::{catalog, playlists as pl_repo, reading as reading_repo, storage};
 use prism_protocol::{
-    OfflineDeviceDto, OfflineDeviceListResponse, OfflinePlanFileDto, OfflinePlanResponse,
-    OfflinePlanSkipDto, OfflineReportRequest, OfflineRuleDto, OfflineRuleKind,
-    UpsertOfflineDeviceRequest, UpsertOfflineRuleRequest,
+    OfflineDeviceDto, OfflineDeviceListResponse, OfflineDownloadDto, OfflineDownloadRequest,
+    OfflinePlanFileDto, OfflinePlanResponse, OfflinePlanSkipDto, OfflineReportRequest,
+    OfflineRuleDto, OfflineRuleKind, UpsertOfflineDeviceRequest, UpsertOfflineRuleRequest,
 };
+use prism_transcode::BitrateLimit;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::routes::catalog::parse_item_kind;
+use crate::routes::playback::{
+    check_delivery, check_original_bitrate, is_playable_role, sign_s3_link,
+};
 use crate::routes::playlists::{smart_item_ids, Viewer};
-use crate::state::WorkerState;
+use crate::state::{ResolvedDriver, WorkerState};
 
-/// How keys reach the device: per file, through a playback session at download time.
+/// The original wire value for per-file key delivery at download time.
 pub const KEYS_POLICY: &str = "playback_session_per_file";
 const MAX_ITEM_COUNT: i32 = 200;
 
@@ -360,6 +363,76 @@ pub async fn delete_rule(
     repo::delete_rule(state.db.pool(), auth.user.id, rule_id).await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
     Ok(Json(device_dto(&state, &auth, d).await?))
+}
+
+pub async fn download(
+    State(state): State<WorkerState>,
+    auth: AuthUser,
+    Path(device_id): Path<String>,
+    Json(request): Json<OfflineDownloadRequest>,
+) -> AppResult<impl IntoResponse> {
+    let pool = state.db.pool();
+    let device = device_or_404(&state, &auth, &device_id).await?;
+    if auth.active_profile_id(&state).await? != device.profile_id {
+        return Err(PrismError::NotFound("no such offline device".into()).into());
+    }
+    let viewer = device_viewer(&state, &auth, &device).await?;
+    let item = catalog::get_media_item(pool, request.item_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
+    if !viewer.libraries.contains(&item.library_id) {
+        return Err(PrismError::Forbidden("no download access to library".into()).into());
+    }
+    if !profiles_repo::item_allowed(pool, item.id, &viewer.restrictions).await? {
+        return Err(PrismError::NotFound("media item not found".into()).into());
+    }
+    let file = catalog::get_media_file_joined(pool, request.media_file_id)
+        .await?
+        .filter(|file| file.item_id == item.id && is_playable_role(&file.role))
+        .ok_or_else(|| PrismError::NotFound("offline file unavailable".into()))?;
+    if !file.is_encrypted_s3 {
+        return Err(PrismError::BadRequest(format!(
+            "\"{}\" isn't on encrypted S3. Offline sync only stores encrypted S3 files.",
+            item.title
+        ))
+        .into());
+    }
+    let limit = viewer
+        .restrictions
+        .max_bitrate_bps
+        .map(BitrateLimit::new)
+        .transpose()?;
+    check_original_bitrate(&file, limit)?;
+    let source = storage::get_source(pool, file.source_id)
+        .await?
+        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
+    let ResolvedDriver::S3(driver) = state.resolve_source_driver(&source).await? else {
+        return Err(PrismError::NotFound("offline source unavailable".into()).into());
+    };
+    let link = sign_s3_link(&state, driver, &file, None).await?;
+    let grant = lock_playback(
+        pool,
+        auth.session_id,
+        viewer.scope,
+        item.library_id,
+        &file,
+        PlaybackPurpose::Offline {
+            device_id: &device_id,
+        },
+    )
+    .await?;
+    let _grant = check_delivery(grant, &file, None)?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(OfflineDownloadDto {
+            delivery: DeliveryMode::S3Direct,
+            stream_url: link.url,
+            expires_at: link.expires_at,
+            decryption: link
+                .decryption
+                .ok_or_else(|| PrismError::Storage("missing offline file key".into()))?,
+        }),
+    ))
 }
 
 /// `POST /api/v1/offline/devices/{device_id}/report`: what the device holds now.

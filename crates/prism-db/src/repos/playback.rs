@@ -7,6 +7,11 @@ use super::catalog::MediaFileJoinedRow;
 use super::db_err;
 use super::profiles::{self, ContentRestrictions, ProfileScope};
 
+pub enum PlaybackPurpose<'a> {
+    Stream,
+    Offline { device_id: &'a str },
+}
+
 #[must_use = "keep the grant until playback is published"]
 pub struct PlaybackGrant {
     pub(super) transaction: Transaction<'static, Postgres>,
@@ -34,6 +39,7 @@ pub async fn lock_playback(
     scope: ProfileScope,
     library_id: Uuid,
     file: &MediaFileJoinedRow,
+    purpose: PlaybackPurpose<'_>,
 ) -> Result<PlaybackGrant> {
     let mut transaction = pool.begin().await.map_err(db_err("begin playback check"))?;
     let viewer = sqlx::query_as::<_, Viewer>(
@@ -68,18 +74,36 @@ pub async fn lock_playback(
         limits.apply_profile(profile_id, rating, unrated, bitrate);
     }
     if !viewer.all_libraries {
-        sqlx::query("SELECT 1 FROM user_library_permissions WHERE user_id = $1 AND library_id = $2 FOR SHARE")
+        let can_download: bool = sqlx::query_scalar("SELECT can_download FROM user_library_permissions WHERE user_id = $1 AND library_id = $2 FOR SHARE")
             .bind(scope.user_id)
             .bind(library_id)
             .fetch_optional(&mut *transaction)
             .await
             .map_err(db_err("lock library access"))?
             .ok_or_else(|| PrismError::Forbidden("no access to library".into()))?;
+        if !can_download && matches!(purpose, PlaybackPurpose::Offline { .. }) {
+            return Err(PrismError::Forbidden(
+                "no download access to library".into(),
+            ));
+        }
+    }
+    if let PlaybackPurpose::Offline { device_id } = purpose {
+        sqlx::query(
+            "SELECT 1 FROM offline_devices WHERE user_id = $1 AND device_id = $2
+             AND profile_id IS NOT DISTINCT FROM $3 FOR SHARE",
+        )
+        .bind(scope.user_id)
+        .bind(device_id)
+        .bind(scope.profile_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(db_err("lock offline device"))?
+        .ok_or_else(|| PrismError::NotFound("no such offline device".into()))?;
     }
     let file_bitrate_bps = sqlx::query_scalar(
         "SELECT bitrate_bps FROM attached_media_files
          WHERE id = $1 AND item_id = $2 AND library_id = $3 AND source_object_id = $4
-           AND source_id = $5 AND storage_key = $6 AND role = $7 FOR SHARE",
+           AND source_id = $5 AND storage_key = $6 AND role = $7 AND is_encrypted_s3 = $8 FOR SHARE",
     )
     .bind(file.id)
     .bind(file.item_id)
@@ -88,6 +112,7 @@ pub async fn lock_playback(
     .bind(file.source_id)
     .bind(&file.storage_key)
     .bind(&file.role)
+    .bind(file.is_encrypted_s3)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(db_err("lock playback file"))?

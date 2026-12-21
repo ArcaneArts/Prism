@@ -1251,6 +1251,19 @@ export interface components {
         OfflineDeviceListResponse: {
             devices: components["schemas"]["OfflineDeviceDto"][];
         };
+        OfflineDownloadDto: {
+            decryption: components["schemas"]["S3DecryptionParamsDto"];
+            delivery: components["schemas"]["DeliveryMode"];
+            /** Format: date-time */
+            expires_at: string;
+            stream_url: string;
+        };
+        OfflineDownloadRequest: {
+            /** Format: uuid */
+            item_id: string;
+            /** Format: uuid */
+            media_file_id: string;
+        };
         OfflineHeldFileDto: {
             /** Format: uuid */
             media_file_id: string;
@@ -1259,10 +1272,7 @@ export interface components {
         };
         OfflinePlanFileDto: {
             content_type?: string | null;
-            /**
-             * @description On encrypted S3: the device gets this file's key from a playback session when it
-             *     downloads it, and decrypts into its own vault.
-             */
+            /** @description The device requests this file's key at download time and decrypts into its own vault. */
             encrypted: boolean;
             /** Format: uuid */
             item_id: string;

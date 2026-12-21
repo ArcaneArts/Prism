@@ -521,23 +521,37 @@ def section_offline(ctx):
     print("[ok] Offline UI: removed a deleted shelf's rule by keyboard without changing the other plan")
 
     # Desktop/mobile vault sync flow in a second context with a platform vault adapter.
-    enc_shelf = api("POST", "/api/v1/bookshelves", {"name": "Encrypted Only"})
-    api("POST", f"/api/v1/bookshelves/{enc_shelf['id']}/items", {"item_id": vault_book["id"]})
+    password = os.urandom(18).hex()
+    member = api("POST", "/api/v1/admin/users", {
+        "username": "reader", "display_name": "Reader", "password": password, "is_admin": False,
+    })
+
+    def allow_download(enabled):
+        api("PUT", f"/api/v1/admin/users/{member['id']}/permissions", {"permissions": [{
+            "library_id": ctx["library"]["id"], "access_level": "read", "can_download": enabled, "can_delete": False,
+        }]})
+
+    allow_download(True)
     dctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
     dctx.add_init_script(
-        "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
         "localStorage.setItem('prism_offline_device_id', 'desktop-e2e-vault');"
         "window.__VAULT_CALLS__ = [];"
         "window.__PRISM_PLATFORM__ = {"
         "  runtime: 'desktop',"
         "  getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},"
-        "  downloadOfflineDecrypted: async (url, dec) => { window.__VAULT_CALLS__.push(['dl', dec.source_object_id, url]); return '/vault/' + dec.source_object_id; },"
+        "  downloadOfflineDecrypted: async (url, dec) => { window.__VAULT_CALLS__.push(['dl', dec.source_object_id]); return '/vault/' + dec.source_object_id; },"
         "  removeOfflineCopy: async (id) => { window.__VAULT_CALLS__.push(['rm', id]); }"
         "};"
     )
     dpage = dctx.new_page()
     dpage.goto(ctx["base"], wait_until="networkidle")
+    dpage.get_by_test_id("auth-username").fill(member["username"])
+    dpage.get_by_test_id("auth-password").fill(password)
+    dpage.get_by_test_id("auth-submit").click()
     dpage.get_by_test_id("watch-tab").wait_for(timeout=15_000)
+    reader = Api(ctx["base"], dpage.evaluate("() => JSON.parse(localStorage.getItem('prism_session_v1')).accessToken"))
+    enc_shelf = reader("POST", "/api/v1/bookshelves", {"name": "Encrypted Only"})
+    reader("POST", f"/api/v1/bookshelves/{enc_shelf['id']}/items", {"item_id": vault_book["id"]})
     go(dpage, "settings", "offline")
     dpage.get_by_test_id("offline-register-this").click()
     dpage.wait_for_function(
@@ -550,13 +564,33 @@ def section_offline(ctx):
     dpage.get_by_test_id("offline-rule-dialog").wait_for(state="detached")
     dpage.get_by_test_id("offline-plan-list").wait_for(timeout=10_000)
 
+    download_url = ctx["base"] + "/api/v1/offline/devices/desktop-e2e-vault/download"
+    playback_calls = []
+    dpage.on("request", lambda request: playback_calls.append(request.method)
+             if request.url.endswith("/api/v1/playback/session") else None)
+
+    def revoke_after_plan(route):
+        allow_download(False)
+        route.continue_()
+
+    dpage.route(download_url, revoke_after_plan, times=1)
+    with dpage.expect_response(download_url) as denied:
+        dpage.get_by_test_id("offline-sync-now").click()
+    assert denied.value.status == 403
+    assert "no download access" in dpage.get_by_test_id("offline-sync-warning").inner_text()
+    assert dpage.evaluate("() => window.__VAULT_CALLS__") == [] and not playback_calls
+    assert reader("GET", "/api/v1/offline/devices")["devices"][0]["held_files"] == 0
+    print("[ok] Offline vault sync: revocation after planning denied the download without playback or a vault write")
+
+    allow_download(True)
     dpage.get_by_test_id("offline-sync-now").click()
     dpage.wait_for_function(
         "() => document.querySelector('[data-testid=\"offline-space-summary\"]')?.textContent?.includes('1 file synced')",
         timeout=15_000,
     )
     vault_calls = dpage.evaluate("() => window.__VAULT_CALLS__")
-    assert len(vault_calls) == 1 and vault_calls[0][0] == "dl", vault_calls
+    assert len(vault_calls) == 1 and vault_calls[0][0] == "dl" and not playback_calls, vault_calls
+    assert dpage.get_by_test_id("offline-sync-warning").count() == 0
 
     # Pause the rule and sync again -> vault removes the file and reports 0 synced.
     dpage.locator('[data-testid^="offline-rule-toggle-"]').first.click()
@@ -569,7 +603,7 @@ def section_offline(ctx):
     vault_calls = dpage.evaluate("() => window.__VAULT_CALLS__")
     assert len(vault_calls) == 2 and vault_calls[1][0] == "rm", vault_calls
     dctx.close()
-    print("[ok] Offline vault sync: Sync now downloaded encrypted S3 book via playback session and removed it when paused")
+    print("[ok] Offline vault sync: restoring Download let Sync now store the encrypted S3 book and remove it when paused")
 
 
 CAST_MOCK_SCRIPT = r"""

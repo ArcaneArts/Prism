@@ -131,10 +131,10 @@ describe("platformVault", () => {
     const vault = platformVault({
       manifestKey: "vault",
       store,
-      openSession: async (f) => ({
+      openDownload: async (request) => ({
         delivery,
-        stream_url: `https://s3.example/${f.media_file_id}`,
-        decryption: delivery === "s3_direct" ? decryption(`obj-${f.media_file_id}`) : null,
+        stream_url: `https://s3.example/${request.media_file_id}`,
+        decryption: delivery === "s3_direct" ? decryption(`obj-${request.media_file_id}`) : null,
       }),
       downloadDecrypted: async (url, d) => {
         downloads.push(`${url}|${d.source_object_id}`);
@@ -145,7 +145,7 @@ describe("platformVault", () => {
     return { vault, downloads, removed, map };
   }
 
-  it("downloads through a session, remembers the cache entry and removes it by source object", async () => {
+  it("requests each download, remembers the cache entry and removes it by source object", async () => {
     const { vault, downloads, removed, map } = setup();
     await reconcile([file("a", 7)], vault);
     expect(downloads).toEqual(["https://s3.example/a|obj-a"]);

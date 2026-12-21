@@ -20,7 +20,8 @@ use axum::response::Response;
 use chrono::{Duration as ChronoDuration, Utc};
 use prism_core::{DriverKind, PrismError};
 use prism_db::repos::{
-    cast as cast_repo, catalog as catalog_repo, phase2 as phase2_repo, playback::lock_playback,
+    cast as cast_repo, catalog as catalog_repo, phase2 as phase2_repo,
+    playback::{PlaybackPurpose, lock_playback},
     profiles as profiles_repo, storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
@@ -238,9 +239,16 @@ pub async fn create_link(
     };
 
     let publish = async {
-        let grant = lock_playback(pool, auth.session_id, scope, item.library_id, primary_file)
-            .await
-            .map_err(cast_error)?;
+        let grant = lock_playback(
+            pool,
+            auth.session_id,
+            scope,
+            item.library_id,
+            primary_file,
+            PlaybackPurpose::Stream,
+        )
+        .await
+        .map_err(cast_error)?;
         let grant = check_delivery(grant, primary_file, pending.as_ref())?;
         cast_repo::insert_cast_link(
             grant,
@@ -334,13 +342,20 @@ pub async fn direct(
     };
     let signed = sign_s3_link(&state, s3, &file, Some(link.expires_at)).await?;
     let scope = profiles_repo::ProfileScope::new(link.user_id, link.profile_id);
-    let mut grant = lock_playback(pool, link.session_id, scope, access.item.library_id, &file)
-        .await
-        .and_then(|grant| check_delivery(grant, &file, None))
-        .map_err(|error| match error {
-            PrismError::NotFound(_) => PrismError::Unauthorized("cast item unavailable".into()),
-            other => cast_error(other),
-        })?;
+    let mut grant = lock_playback(
+        pool,
+        link.session_id,
+        scope,
+        access.item.library_id,
+        &file,
+        PlaybackPurpose::Stream,
+    )
+    .await
+    .and_then(|grant| check_delivery(grant, &file, None))
+    .map_err(|error| match error {
+        PrismError::NotFound(_) => PrismError::Unauthorized("cast item unavailable".into()),
+        other => cast_error(other),
+    })?;
     cast_repo::lock_direct_cast(&mut grant, link.id, signed.expires_at).await?;
     Ok(Json(CastDirectResponse {
         url: signed.url,
