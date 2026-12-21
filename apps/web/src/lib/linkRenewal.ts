@@ -1,6 +1,7 @@
 import { PrismApiError, type PlaybackSessionResponse, type RenewedPlaybackDto } from "@prism/api-client";
 import { MIN_RENEW_MARGIN_MS, renewAt, renewingFetch } from "@prism/player";
 import { errorText } from "@prism/ui";
+import type { PlaybackPoint } from "../features/cast/airplay";
 import { prismClient } from "./store";
 
 /** A playing S3-direct link, and how to put a renewed one in its place. */
@@ -33,7 +34,13 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
   let state: "scheduled" | "renewing" | "backoff" | "failed" = "scheduled";
   let retries = 0;
   let resume = false;
+  let recoveryStart: number | null = null;
 
+  const fail = (message: string) => {
+    window.clearTimeout(timer);
+    state = "failed";
+    if (!signal.aborted) onFailed(message);
+  };
   const schedule = (delay: number) => {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => void renew(), delay);
@@ -54,8 +61,7 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
         schedule(delay);
         return;
       }
-      state = "failed";
-      onFailed(errorText(error));
+      fail(`Couldn't renew the stream link: ${errorText(error)}`);
       return;
     }
     if (signal.aborted) return;
@@ -65,11 +71,11 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
     try {
       await apply(renewed);
     } catch (error) {
-      state = "failed";
-      if (!signal.aborted) onFailed(errorText(error));
+      fail(`Couldn't apply the renewed stream link: ${errorText(error)}`);
       return;
     }
     if (signal.aborted) return;
+    if (media && recoveryStart !== null) recoveryStart = media.currentTime;
     state = "scheduled";
     retries = 0;
     if (dueAt !== null) schedule(dueAt - Date.now());
@@ -90,7 +96,19 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
     media.pause();
     wake();
   }, { signal });
-  media?.addEventListener("error", wake, { signal });
+  media?.addEventListener("error", () => {
+    if (!media.error || media.error.code === MediaError.MEDIA_ERR_ABORTED || state === "failed") return;
+    if (state === "scheduled" && recoveryStart !== null) {
+      fail("The renewed link couldn't load this file.");
+      return;
+    }
+    recoveryStart = media.currentTime;
+    if (state === "scheduled") void renew();
+  }, { signal });
+  media?.addEventListener("timeupdate", () => {
+    if (recoveryStart === null || state !== "scheduled" || media.error || media.paused || media.seeking) return;
+    if (media.readyState >= media.HAVE_CURRENT_DATA && media.currentTime > recoveryStart) recoveryStart = null;
+  }, { signal });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") wake();
   }, { signal });
@@ -103,11 +121,11 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
  * Points a media element at a new URL for the same file without losing its place: the position,
  * speed and whether it was playing carry over.
  */
-export function swapMediaSource(el: HTMLMediaElement, url: string, signal: AbortSignal): void {
+export function swapMediaSource(el: HTMLMediaElement, url: string, signal: AbortSignal, lastGood: PlaybackPoint): void {
   signal.throwIfAborted();
-  const at = el.currentTime;
-  const rate = el.playbackRate;
-  const wasPlaying = !el.paused && !el.ended;
+  const at = el.error ? lastGood.positionMs / 1000 : el.currentTime;
+  const rate = el.error ? lastGood.rate : el.playbackRate;
+  const wasPlaying = el.error ? !lastGood.paused : !el.paused && !el.ended;
   el.src = url;
   if (at > 0) el.currentTime = at;
   el.playbackRate = rate;

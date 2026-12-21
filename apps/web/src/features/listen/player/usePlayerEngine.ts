@@ -249,14 +249,19 @@ export function usePlayerEngine() {
             session: sess,
             signal,
             media: audio,
-            onFailed: (message) => fail(`Couldn't renew the stream link: ${message}`),
+            onFailed: (message) => fail(`${message} Press Play to retry.`),
             apply: async (renewed) => {
               const local = await source.renew(renewed);
               if (signal.aborted) return;
               const next = await sourceFor(itemId, sess.media_file_id, local);
               if (signal.aborted) return;
               normalizerRef.current?.prepareSource(next);
-              swapMediaSource(audio, next, signal);
+              const state = useAudioStore.getState();
+              swapMediaSource(audio, next, signal, {
+                positionMs: Math.max(0, state.positionMs - baseMs),
+                paused: !state.isPlaying,
+                rate: state.playbackRate,
+              });
             },
           });
         }
@@ -381,7 +386,7 @@ export function usePlayerEngine() {
 
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
     onTimeUpdate: (e) => {
-      if (loadedItemRef.current !== currentItem?.id || !e.currentTarget.readyState || e.currentTarget.seeking) return;
+      if (loadedItemRef.current !== currentItem?.id || e.currentTarget.error || !e.currentTarget.readyState || e.currentTarget.seeking) return;
       const fileMs = Math.floor(mediaPositionMs(e.currentTarget));
       const playingFileId = sessionFileIdRef.current;
       const ch = playingFileId ? chapters.find((c) => c.media_file_id === playingFileId) : null;

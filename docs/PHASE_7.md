@@ -11,7 +11,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 verified subtitle timing, selection, fallback and short mpv seeks. | Test uncached seeks on long mpv streams, Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
-| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycle 62 verified mpv track selection and recovery, plus WebKit and Chromium subtitles. | Fix early media delivery failure. Check encrypted native renewal. Measure peak memory and relay traffic independently. |
+| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
@@ -1318,6 +1318,27 @@ paused start opens the file paused, including after a failed renewal.
   Phase 7 mpv suite, Phase 4 `engine`, Phase 5 `mpv_sidecars` and Phase 6
   `link_renewal` passed. Next: a 403 before renewal left Chromium paused
   without an error even after the replacement link loaded.
+
+## Cycle 63: recover when storage refuses a link early
+
+At `b30cf6e`, a 403 at startup left both Chromium players paused at zero
+without an error, even after the scheduled renewal succeeded. Watch and
+Listen now renew on a media error, using the last good frame or the queue's
+file-relative position. A second failure stops playback until the user retries.
+Chromium can emit `timeupdate` with old played ranges before loading any data.
+Only a running clock past the recovery point earns another automatic attempt.
+
+- `python3 -Bu tests/e2e/run_phase7_renewal_e2e.py` strips the signature on
+  requests to disposable MinIO until the worker reauthorizes the session.
+  After one renewal, Chromium passed 0.6 s of video in 0.86 s and audio in
+  0.65 s. WebKit took 1.13 and 1.05 s. Two refused links produced one
+  renewal and an error. Retry survived another refusal, kept the film paused
+  at 7.33 s with French captions at 1.5× and resumed the song from 7.33 s.
+  Closing either player discarded a held success response in both browsers.
+- The scheduled browser and real mpv cases passed, as did 212 web/player
+  tests, both typechecks, the web and embedded worker builds, Phase 5
+  `airplay,s3_fallback,s3_ranges` and Phase 6 `link_renewal`. Revoking access
+  still stopped each player on one 403 from the worker.
 
 ## Encoding baseline
 

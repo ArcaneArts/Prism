@@ -525,6 +525,12 @@ Changing the song, chapter or video cancels the old
 session's renewal. Next starts a new song at zero, even while the previous
 song's replacement link is loading. Restoring the queue on launch is separate.
 
+If the browser reports that a direct media link failed before its expiry,
+Watch and Listen ask the worker for a new link immediately. They resume from
+the last good position, even if the browser reset its clock or paused on error.
+If the replacement also fails before playback advances, Prism stops and shows
+an error instead of repeatedly requesting links.
+
 For signed links loaded directly by the web player or desktop mpv, a network
 failure, timeout, HTTP 408, 429 or 5xx gets up to three more renewal attempts,
 after 1, 2 and 4 seconds. Bringing the tab to the foreground doesn't bypass the

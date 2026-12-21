@@ -51,7 +51,7 @@ describe("direct link lifetime", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     expect(renew).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
-    expect(onFailed).toHaveBeenCalledExactlyOnceWith("Reopen this title");
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith("Couldn't renew the stream link: Reopen this title");
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -88,7 +88,7 @@ describe("direct link lifetime", () => {
     expect(onFailed).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(renew).toHaveBeenCalledTimes(4);
-    expect(onFailed).toHaveBeenCalledExactlyOnceWith("Try again");
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith("Couldn't renew the stream link: Try again");
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -103,6 +103,24 @@ describe("direct link lifetime", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(renew).toHaveBeenCalledTimes(1);
     expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("doesn't retry a rejected replacement source (closed: %s)", async (closed) => {
+    const playback = new AbortController();
+    const onFailed = vi.fn();
+    renew.mockImplementation(async () => ({ ...link(), stream_url: "fresh" }));
+    const apply = vi.fn(async () => {
+      if (closed) playback.abort();
+      throw new Error("Playback stopped");
+    });
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    await vi.advanceTimersByTimeAsync(60_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    if (closed) expect(onFailed).not.toHaveBeenCalled();
+    else expect(onFailed).toHaveBeenCalledExactlyOnceWith("Couldn't apply the renewed stream link: Playback stopped");
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not spin when a fresh link is already due by the device clock", async () => {

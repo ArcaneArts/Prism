@@ -225,7 +225,6 @@ export function VideoPlayerModal({
       setError(message || "Playback failed.");
       setStatusMsg("Playback stopped");
     };
-    const renewalFailed = (message: string) => fail(`Couldn't renew the stream link: ${message}`);
     const useBrowser = (message: string) => {
       if (cancelled || failed || owner !== progressOwner()) return;
       failed = true;
@@ -383,7 +382,7 @@ export function VideoPlayerModal({
             keepLinkFresh({
               session: res,
               signal: playback.signal,
-              onFailed: renewalFailed,
+              onFailed: fail,
               apply: async (renewed) => {
                 const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
                 const next = renewed.decryption && resolve
@@ -418,8 +417,8 @@ export function VideoPlayerModal({
               session: res,
               signal: playback.signal,
               media: video,
-              onFailed: renewalFailed,
-              apply: async (renewed) => swapMediaSource(video, await source.renew(renewed), playback.signal),
+              onFailed: fail,
+              apply: async (renewed) => swapMediaSource(video, await source.renew(renewed), playback.signal, resume),
             });
           } else {
             video.addEventListener("error", onMediaError);
