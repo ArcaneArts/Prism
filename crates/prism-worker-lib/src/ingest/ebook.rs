@@ -2,7 +2,8 @@ use std::path::Path;
 
 use prism_core::{ArtifactKind, IdentificationState, PrismError, ProcessingState, Result};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
-use prism_media::{is_opaque_name, scan_ebook_file, EbookScanResult};
+use prism_media::ebook::{scan_ebook_file_as, scan_ebook_name};
+use prism_media::{is_opaque_name, EbookScanResult};
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
 
@@ -17,7 +18,7 @@ pub async fn ingest_local_ebook_object(
     fingerprint: &str,
     pending_items: &[(Uuid, Uuid)],
 ) -> Result<bool> {
-    let scan = scan_ebook_file(local_path)?;
+    let scan = scan_ebook_file_as(local_path, Path::new(&obj.filename))?;
     ingest_ebook(state, obj, &scan, fingerprint, pending_items).await
 }
 
@@ -28,15 +29,7 @@ pub async fn ingest_named_ebook_object(
     obj: &catalog_repo::SourceObjectRow,
     pending_items: &[(Uuid, Uuid)],
 ) -> Result<bool> {
-    let format = Path::new(&obj.filename)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("pdf")
-        .to_ascii_lowercase();
-    let scan = EbookScanResult {
-        format,
-        ..Default::default()
-    };
+    let scan = scan_ebook_name(Path::new(&obj.filename));
     ingest_ebook(state, obj, &scan, "", pending_items).await
 }
 

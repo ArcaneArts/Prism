@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use prism_media::comic::{read_entry, scan_comic, sniff_file, ArchiveFormat};
+use prism_media::ebook::scan_ebook_name;
 use prism_media::scan_ebook_file;
 
 fn fixtures() -> (tempfile::TempDir, PathBuf) {
@@ -90,6 +91,40 @@ fn a_zip_named_cbr_opens_as_zip_and_takes_its_name() {
     assert_eq!(scan.series_index, Some(2.0));
     assert_eq!(scan.page_count, Some(4));
     assert_eq!(scan.author, None);
+}
+
+#[test]
+fn name_only_scan_needs_no_archive() {
+    let book = scan_ebook_name(Path::new("Books/Forest 004 (of 6) [Digital].CB7"));
+    assert_eq!(book.format, "cb7");
+    assert_eq!(book.title.as_deref(), Some("Forest #4"));
+    assert_eq!(book.series_name.as_deref(), Some("Forest"));
+    assert_eq!(book.series_index, Some(4.0));
+    assert!(book.comic_pages.is_none());
+    assert!(book.archive_format.is_none());
+    assert!(scan_ebook_name(Path::new("Forest 004.pdf"))
+        .series_index
+        .is_none());
+}
+
+#[test]
+fn untagged_issues_keep_the_number_before_release_notes() {
+    let (_dir, comics) = fixtures();
+    let original = comics.join("Starfall Rangers 002.cbr");
+    for name in [
+        "Northern Lights 007 (2017) (Digital) (Blue-Team).cbr",
+        "Northern Lights 07 (of 10).cbr",
+        "Northern_Lights_007_[2017].cbr",
+        "Northern Lights #007 (Digital).cbr",
+    ] {
+        let path = comics.join(name);
+        std::fs::copy(&original, &path).unwrap();
+        let book = scan_ebook_file(&path).unwrap();
+        assert_eq!(book.title.as_deref(), Some("Northern Lights #7"), "{name}");
+        assert_eq!(book.series_name.as_deref(), Some("Northern Lights"));
+        assert_eq!(book.series_index, Some(7.0));
+        assert_eq!(book.format, "cbz");
+    }
 }
 
 #[test]

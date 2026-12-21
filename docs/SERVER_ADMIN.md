@@ -286,7 +286,8 @@ worker. Passphrases come from `--passphrase-file`, then `PRISM_PASSPHRASE`, then
 - **`prism db inspect`**: PostgreSQL version, applied migrations and row counts per table.
 - **`prism scan --offline <dir>`**: what the scanner would make of a folder (kind, title,
   artist or year, episode numbers, ambiguous names that would wait in Pending), without a worker.
-  It only reads.
+  It only reads. Add `--names-only` to skip opening files. Comic series and issue numbers still
+  come from file names, but issue subtitles and writers from `ComicInfo.xml` need a full scan.
 - **`prism status`**, **`prism jobs`**, **`prism rescan [--source <name-or-id>]`** talk to a running worker
   (`--url`, `--username`/`--password` or `--token`, or `PRISM_URL` and friends).
   `prism rescan` tries every selected source, prints each result and exits nonzero if any

@@ -8,6 +8,7 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use prism_core::DetectedKind;
+use prism_media::ebook::scan_ebook_name;
 use prism_media::{
     classify_owned_media, parse_audio_filename, parse_video_filename, scan_audio_file,
     scan_ebook_file, OwnedMediaClassification,
@@ -100,12 +101,13 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
                     .or(parsed.artist);
             }
             DetectedKind::Ebook => {
-                if read {
-                    if let Ok(b) = scan_ebook_file(e.path()) {
-                        g.title = b.title;
-                        g.detail = b.author;
-                    }
-                }
+                let book = if read {
+                    scan_ebook_file(e.path()).unwrap_or_else(|_| scan_ebook_name(e.path()))
+                } else {
+                    scan_ebook_name(e.path())
+                };
+                g.title = book.title;
+                g.detail = book.author;
                 if g.title.is_none() {
                     g.title = Path::new(&name)
                         .file_stem()

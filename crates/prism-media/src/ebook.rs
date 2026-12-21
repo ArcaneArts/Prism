@@ -37,15 +37,34 @@ pub struct EbookScanResult {
 
 /// Dispatches EPUB or PDF pure-Rust scanning based on file extension.
 pub fn scan_ebook_file(path: &Path) -> Result<EbookScanResult> {
-    let ext = path
+    scan_ebook_file_as(path, path)
+}
+
+fn extension(filename: &Path) -> String {
+    filename
         .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+pub fn scan_ebook_name(filename: &Path) -> EbookScanResult {
+    let format = extension(filename);
+    let metadata = if crate::comic::is_comic_extension(&format) {
+        crate::comic::comic_metadata(filename, &Default::default())
+    } else {
+        EbookScanResult::default()
+    };
+    EbookScanResult { format, ..metadata }
+}
+
+pub fn scan_ebook_file_as(path: &Path, filename: &Path) -> Result<EbookScanResult> {
+    match extension(filename).as_str() {
         "epub" => scan_epub_file(path),
         "pdf" => scan_pdf_file(path),
-        "cbz" | "cbr" | "cb7" => crate::comic::scan_comic_file(path),
+        ext if crate::comic::is_comic_extension(ext) => {
+            crate::comic::scan_comic_file_as(path, filename)
+        }
         other => Err(PrismError::BadRequest(format!(
             "unsupported ebook extension: {other}"
         ))),

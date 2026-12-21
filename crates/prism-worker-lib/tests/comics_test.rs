@@ -274,6 +274,14 @@ async fn encrypted_s3(h: &Harness, minio: &str, comics: &Path) {
     let src = common::encrypted_minio_source(h, minio, "prism-comics", "comics").await;
     let rar_bytes = std::fs::read(comics.join("Moon Garden v01.cbr")).unwrap();
     let cbz_bytes = std::fs::read(comics.join("Starfall Rangers 001.cbz")).unwrap();
+    let untagged = comics.join("Starfall Rangers 002.cbr");
+    let uploaded = upload_encrypted(
+        h,
+        &src["id"],
+        "Comics/Cloud Atlas 012 (of 18) (2022) (Digital).cbr",
+        &std::fs::read(&untagged).unwrap(),
+    )
+    .await;
     upload_encrypted(h, &src["id"], "Vault Garden v02.cbr", &rar_bytes).await;
     upload_encrypted(h, &src["id"], "Vault Rangers 009.cbz", &cbz_bytes).await;
     // The probe reads each file (decrypting it on the worker) and files it from its ComicInfo.
@@ -288,6 +296,34 @@ async fn encrypted_s3(h: &Harness, minio: &str, comics: &Path) {
         assert_eq!(detail["files"][0]["is_encrypted_s3"], true, "{detail}");
     }
     assert_eq!(format_of(h, enc_cbr).await.as_deref(), Some("cbr"));
+
+    let detail = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let item: prism_protocol::MediaItemDetailDto =
+                h.get(&format!("/api/v1/items/{uploaded}")).await;
+            if item.ebook_meta.is_some() {
+                break item;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("untagged comic never filed");
+    assert_eq!(detail.summary.title, "Cloud Atlas #12");
+    assert!(detail.summary.poster_artifact_id.is_some());
+    let meta = detail.ebook_meta.unwrap();
+    assert_eq!(meta.series_name.as_deref(), Some("Cloud Atlas"));
+    assert_eq!(meta.series_index, Some(12.0));
+    let manifest: ComicManifestResponse = h.get(&format!("/api/v1/items/{uploaded}/comic")).await;
+    assert_eq!(manifest.delivery, "client_ranged");
+    assert_eq!(manifest.format, ComicArchiveFormat::Zip);
+    assert_eq!(manifest.pages.len(), 4);
+    let (status, _, bytes) = page_bytes(h, &manifest, 1).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        bytes,
+        read_entry(&untagged, ArchiveFormat::Zip, "Starfall Rangers 002/2.png").unwrap()
+    );
 
     // CBR on encrypted S3: the documented exception, extracted (and decrypted) on the worker.
     let m: ComicManifestResponse = h.get(&format!("/api/v1/items/{}/comic", enc_cbr.id)).await;

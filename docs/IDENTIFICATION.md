@@ -61,6 +61,11 @@ When tags leave gaps, the name fills them.
 - **Ebooks:** machine names (ULIDs, UUIDs, hex digests, timestamps, `-export`, `scan_0001`) are
   never used as titles. With nothing better, the book is "Untitled PDF" or "Untitled EPUB" and
   waits in Pending.
+- **Comics:** `ComicInfo.xml` takes precedence. Missing series and issue numbers come from the
+  original file name, even on encrypted storage. `Starfall Rangers 002 (of 12) (2022).cbr`
+  becomes `Starfall Rangers #2`. Prism recognizes `#12.5`, `v02`, `Vol. 2` and trailing release
+  labels such as `(Digital)`. A year alone doesn't become an issue. If an earlier scan used a
+  temporary `prism-analysis-…` name, use **Rescan all** to update automatic matches.
 
 ## 3. Online match and confidence
 

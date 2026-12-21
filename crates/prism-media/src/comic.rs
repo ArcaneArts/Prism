@@ -19,6 +19,9 @@ use quick_xml::Reader;
 
 use crate::ebook::EbookScanResult;
 
+mod name;
+pub(crate) use name::comic_metadata;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     Zip,
@@ -403,6 +406,10 @@ pub fn scan_comic(path: &Path) -> Result<ComicScan> {
 
 /// A comic as an ebook: metadata, page list and cover (the ComicInfo front cover, else page 1).
 pub fn scan_comic_file(path: &Path) -> Result<EbookScanResult> {
+    scan_comic_file_as(path, path)
+}
+
+pub(crate) fn scan_comic_file_as(path: &Path, filename: &Path) -> Result<EbookScanResult> {
     let scan = scan_comic(path)?;
     if scan.pages.is_empty() {
         return Err(PrismError::BadRequest(format!(
@@ -418,30 +425,9 @@ pub fn scan_comic_file(path: &Path) -> Result<EbookScanResult> {
     let cover = read_entry(path, scan.format, &scan.pages[cover_page])
         .ok()
         .map(|b| (page_mime(&scan.pages[cover_page]).to_string(), b));
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string());
-    let (name_series, name_number) = stem
-        .as_deref()
-        .map(series_from_name)
-        .unwrap_or((None, None));
-    let series = scan.info.series.clone().or(name_series);
-    let number = scan
-        .info
-        .number
-        .clone()
-        .or(scan.info.volume.clone())
-        .or(name_number);
-    let title = match (&scan.info.title, &series, &number) {
-        (Some(t), Some(s), Some(n)) => Some(format!("{s} #{n}: {t}")),
-        (Some(t), _, _) => Some(t.clone()),
-        (None, Some(s), Some(n)) => Some(format!("{s} #{n}")),
-        _ => stem,
-    };
     Ok(EbookScanResult {
         format: scan.format.ebook_format().to_string(),
-        title,
         author: scan.info.writer.clone(),
-        series_name: series,
-        series_index: number.as_deref().and_then(|n| n.parse::<f32>().ok()),
         publisher: scan.info.publisher.clone(),
         language: scan.info.language.clone(),
         description: scan.info.summary.clone(),
@@ -466,37 +452,8 @@ pub fn scan_comic_file(path: &Path) -> Result<EbookScanResult> {
                 })
                 .collect(),
         ),
-        ..Default::default()
+        ..comic_metadata(filename, &scan.info)
     })
-}
-
-/// "Starfall Rangers 002" → ("Starfall Rangers", "2"); "Moon Garden v01" → ("Moon Garden", "1").
-fn series_from_name(stem: &str) -> (Option<String>, Option<String>) {
-    let cleaned = stem.replace(['_', '.'], " ");
-    let trimmed = cleaned.trim();
-    let digits = trimmed
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| c.is_ascii_digit())
-        .last()
-        .map(|(i, _)| i);
-    let Some(start) = digits else {
-        return (Some(trimmed.to_string()), None);
-    };
-    let number = trimmed[start..].trim_start_matches('0');
-    let number = if number.is_empty() { "0" } else { number };
-    let mut head = trimmed[..start].trim_end();
-    for marker in ["#", "v", "V", "vol", "Vol", "Vol."] {
-        if let Some(h) = head.strip_suffix(marker) {
-            head = h.trim_end();
-            break;
-        }
-    }
-    let head = head.trim_end_matches(['-', ' ']);
-    if head.is_empty() {
-        return (None, Some(number.to_string()));
-    }
-    (Some(head.to_string()), Some(number.to_string()))
 }
 
 #[cfg(test)]
@@ -535,23 +492,6 @@ mod tests {
             Some(ArchiveFormat::SevenZ)
         );
         assert_eq!(sniff(b"%PDF-1.4"), None);
-    }
-
-    #[test]
-    fn names() {
-        assert_eq!(
-            series_from_name("Starfall Rangers 002"),
-            (Some("Starfall Rangers".into()), Some("2".into()))
-        );
-        assert_eq!(
-            series_from_name("Moon Garden v01"),
-            (Some("Moon Garden".into()), Some("1".into()))
-        );
-        assert_eq!(
-            series_from_name("Saga #54"),
-            (Some("Saga".into()), Some("54".into()))
-        );
-        assert_eq!(series_from_name("Oneshot"), (Some("Oneshot".into()), None));
     }
 
     #[test]

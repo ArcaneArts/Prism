@@ -80,6 +80,7 @@ def make_media(media_dir: Path, upload_dir: Path):
         comics.main()
     finally:
         sys.argv = argv
+    (out / "Starfall Rangers 002.cbr").rename(out / "Starfall Rangers 002 (of 12) (2022).cbr")
 
     movies_dir = media_dir / "Movies" / "Starlight Odyssey (2024)"
     movies_dir.mkdir(parents=True, exist_ok=True)
@@ -122,9 +123,14 @@ def make_media(media_dir: Path, upload_dir: Path):
         for name, data in comics.pages(5, prefix="vr_"):
             z.writestr(name, data)
 
+    untagged = upload_dir / "Solar Patrol 004 (2020) (Digital) (Red-Team).cbz"
+    with zipfile.ZipFile(untagged, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in comics.pages(3, prefix="sp_"):
+            archive.writestr(name, data)
+
     video_upload = upload_dir / "Nebula Drift (2024) {tmdb-77702}.mp4"
     shutil.copyfile(local_movie, video_upload)
-    return upload, video_upload
+    return upload, untagged, video_upload
 
 
 class Api:
@@ -401,13 +407,19 @@ def section_comics(ctx):
     # Encrypted S3 CBZ through Import All, read with 0 worker media requests.
     upload = ctx["comic_upload"]
     go(page, "settings", "import")
-    page.get_by_test_id("import-file-input").set_input_files([str(upload)])
-    # The probe sees only the file name and the catalogs are offline here; the worker files the
-    # comic from its ComicInfo once uploaded.
-    page.get_by_test_id(f"import-resolve-{upload.name}").wait_for(timeout=10_000)
-    page.get_by_test_id(f"import-row-{upload.name}").get_by_label("Upload anyway").check()
+    untagged = ctx["untagged_upload"]
+    page.get_by_test_id("import-file-input").set_input_files([str(upload), str(untagged)])
+    for comic in (upload, untagged):
+        page.get_by_test_id(f"import-resolve-{comic.name}").wait_for(timeout=10_000)
+        page.get_by_test_id(f"import-row-{comic.name}").get_by_label("Upload anyway").check()
     page.get_by_test_id("start-import-upload-btn").click()
     page.get_by_test_id(f"import-done-{upload.name}").wait_for(timeout=30_000)
+    page.get_by_test_id(f"import-done-{untagged.name}").wait_for(timeout=30_000)
+    patrol = "Solar Patrol #4"
+    book = wait_until(lambda: book_by_title(api, patrol), 60, "untagged issue on encrypted S3")
+    detail = api("GET", f"/api/v1/items/{book['id']}")
+    assert detail["files"][0]["is_encrypted_s3"] is True
+    assert detail["ebook_meta"]["series_name"] == "Solar Patrol" and detail["ebook_meta"]["series_index"] == 4
     vault = "Vault Rangers #9: Cipher Night"
     wait_until(lambda: book_by_title(api, vault), 60, "encrypted comic to be catalogued")
     vault_id = book_by_title(api, vault)["id"]
@@ -426,6 +438,14 @@ def section_comics(ctx):
     assert ranged, f"expected ranged GETs to MinIO, got {rec['minio']}"
     assert rec["worker_media"] == [], f"expected 0 worker media requests, got {rec['worker_media']}"
     shot(ctx, enc, "comic-encrypted")
+    enc.get_by_test_id("close-comic-btn").click()
+    rec["minio"].clear()
+    open_comic(enc, patrol)
+    wait_indicator(enc, "Page 1 of 3")
+    assert "Direct Encrypted S3 (Ranged Zip)" in enc.get_by_test_id("comic-delivery-badge").inner_text()
+    reads = [header for method, header in rec["minio"] if method == "GET" and header.startswith("bytes=")]
+    assert reads and not rec["worker_media"]
+    print(f"[ok] Untagged {patrol} opened by issue title ({len(reads)} ranged GETs, 0 worker media requests)")
     assert stored_file_keys(enc) == 0, "encrypted CBZ left a file key in localStorage"
     enc_ctx.close()
     print(f"[ok] Encrypted S3 CBZ (Import All) read from MinIO by range ({len(ranged)} ranged GETs, 0 worker media requests)")
@@ -1233,7 +1253,7 @@ def main():
     log_fh = None
     ok = False
     try:
-        comic_upload, video_upload = make_media(media_dir, upload_dir)
+        comic_upload, untagged_upload, video_upload = make_media(media_dir, upload_dir)
 
         minio_id, minio_port = start_minio(tmp_dir)
         # MinIO answers health checks a moment before its S3 API takes requests (503).
@@ -1306,7 +1326,7 @@ def main():
             ctx = {
                 "base": base, "api": api, "browser": browser, "admin_page": page, "tmp": tmp_dir,
                 "session": session, "minio_port": minio_port, "library": library, "media_dir": media_dir,
-                "comic_upload": comic_upload, "video_upload": video_upload,
+                "comic_upload": comic_upload, "untagged_upload": untagged_upload, "video_upload": video_upload,
             }
             for name, fn in SECTIONS:
                 if only and name not in only:
