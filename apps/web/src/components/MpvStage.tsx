@@ -108,7 +108,7 @@ export function MpvStage({
           </button>
         </div>
       )}
-      <div className="pointer-events-auto m-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-black/70 px-3 py-2 text-white backdrop-blur-md">
+      <div className="pointer-events-auto m-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-black/70 px-3 py-2 text-white backdrop-blur-md [&_select]:text-foreground">
         <Button variant="ghost" size="icon" onClick={toggle} aria-label={paused ? "Play" : "Pause"} data-testid="mpv-play-toggle">
           {paused ? <Play className="size-5" /> : <Pause className="size-5" />}
         </Button>

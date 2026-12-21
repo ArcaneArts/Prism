@@ -170,14 +170,9 @@ def check_position(video, target=7.33):
     return position
 
 
-def check_layout(page, track):
-    modal = page.get_by_test_id("video-player-modal")
-    capture(page, modal, "soundtrack")
-    original = page.viewport_size
-    for theme in ("dark", "light"):
-        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
-        page.wait_for_function("theme => document.documentElement.dataset.theme === theme", arg=theme)
-        contrast = track.evaluate("""control => {
+def check_contrast(page, controls):
+    def measure(field):
+        return field.evaluate("""control => {
             function luminance(value) {
                 const rgb = value.match(/[0-9]+/g).slice(0, 3).map(channel => channel / 255)
                     .map(part => part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
@@ -187,8 +182,22 @@ def check_layout(page, track):
             const ink = luminance(style.color), background = luminance(style.backgroundColor);
             return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
         }""")
-        assert contrast >= 4.5, (theme, contrast)
-        print(f"[ok] {theme} track selector contrast {contrast:.1f}:1")
+
+    for theme in ("dark", "light"):
+        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+        page.wait_for_function("theme => document.documentElement.dataset.theme === theme", arg=theme)
+        for field in controls:
+            label = field.get_attribute("aria-label")
+            contrast = measure(field)
+            assert contrast >= 4.5, (theme, label, contrast)
+            print(f"[ok] {theme} {label} contrast {contrast:.1f}:1")
+
+
+def check_layout(page, track):
+    modal = page.get_by_test_id("video-player-modal")
+    capture(page, modal, "soundtrack")
+    original = page.viewport_size
+    check_contrast(page, [track])
     for width in (390, 820, 1280, 1920):
         page.set_viewport_size({"width": width, "height": 844})
         for control in (track, page.get_by_test_id("close-player-btn"), page.get_by_test_id(VIDEO)):

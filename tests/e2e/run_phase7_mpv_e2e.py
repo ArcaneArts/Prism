@@ -13,7 +13,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from run_phase7_audio_e2e import (
-    FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie,
+    FILM, VIDEO, add_subtitles, attach_meter, check_contrast, check_position, expect_captions, hear, make_subtitled_movie,
     run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import movie
@@ -163,11 +163,16 @@ def markers(ctx, item_id):
         landed(3000)
         button = page.get_by_test_id("skip-intro-btn")
         capture(page, page.get_by_test_id("video-player-modal"), "mpv-skip")
+        menus = [page.get_by_test_id(f"mpv-{kind}-select") for kind in ("audio", "subtitle", "rate")]
+        check_contrast(page, menus)
         for width in (390, 820, 1280, 1920):
             page.set_viewport_size({"width": width, "height": 844})
             button.click(trial=True, timeout=3000)
             box = button.bounding_box()
             assert box["y"] + box["height"] <= stage.bounding_box()["y"], (width, box)
+            for menu in menus:
+                box = menu.bounding_box()
+                assert box and 0 <= box["x"] <= width - box["width"] and 0 <= box["y"] <= 844 - box["height"], (width, box)
         edit_intro(page, api, item_id)
         landed(7330)
         print(f"[ok] mpv paused, recap before intro, Space reached edited end at {positions[-1]} ms")
