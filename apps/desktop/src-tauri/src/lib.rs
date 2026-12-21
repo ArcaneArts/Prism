@@ -10,7 +10,7 @@ use std::sync::Arc;
 use daemon::{DesktopDaemonStatus, DesktopWorkerDaemon};
 use loopback_decrypt::LoopbackDecryptorServer;
 use media_controls::OsMediaControls;
-use mpv_engine::{MpvEngine, MpvEvent, MpvRenderTarget, MpvSidecar, MpvTrackDto};
+use mpv_engine::{MpvEngine, MpvEvent, MpvLoadMode, MpvRenderTarget, MpvSidecar, MpvTrackDto};
 use prism_protocol::S3DecryptionParamsDto;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
@@ -286,6 +286,7 @@ async fn mpv_load(
     start_position_ms: Option<u64>,
     stream_start_ms: Option<u64>,
     subtitles: Option<Vec<MpvSidecar>>,
+    mode: Option<MpvLoadMode>,
 ) -> Result<(), String> {
     let mut guard = state.lock_mpv()?;
     if guard.engine.is_none() {
@@ -306,6 +307,7 @@ async fn mpv_load(
         start_position_ms,
         stream_start_ms,
         subtitles.unwrap_or_default(),
+        mode.unwrap_or_default(),
     );
     if result.is_err() {
         let failed = guard.take();

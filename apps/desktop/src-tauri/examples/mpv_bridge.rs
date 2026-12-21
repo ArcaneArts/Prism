@@ -1,7 +1,9 @@
 use std::io::{self, BufRead};
 use std::sync::mpsc;
 
-use prism_desktop_lib::mpv_engine::{MpvEngine, MpvRenderTarget, MpvSidecar, MpvTrackDto};
+use prism_desktop_lib::mpv_engine::{
+    MpvEngine, MpvLoadMode, MpvRenderTarget, MpvSidecar, MpvTrackDto,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -17,6 +19,7 @@ enum Command {
         start_position_ms: Option<u64>,
         stream_start_ms: Option<u64>,
         subtitles: Option<Vec<MpvSidecar>>,
+        mode: Option<MpvLoadMode>,
     },
     MpvPlay,
     MpvPause,
@@ -47,12 +50,14 @@ impl Command {
                 start_position_ms,
                 stream_start_ms,
                 subtitles,
+                mode,
             } => {
                 engine.load_with_subtitles(
                     &url,
                     start_position_ms,
                     stream_start_ms,
                     subtitles.unwrap_or_default(),
+                    mode.unwrap_or_default(),
                 )?;
             }
             Self::MpvPlay => engine.play()?,

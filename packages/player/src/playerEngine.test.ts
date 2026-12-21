@@ -302,6 +302,23 @@ describe("startMpvEngine", () => {
     await engine.destroy();
   });
 
+  it("preserves pause and speed only when replacing the same file's link", async () => {
+    const load = vi.fn<NativeMpvBridge["load"]>();
+    const engine = createMpvPlayerEngine(bridgeWith(load, []));
+    await engine.load({ url: "first", startPositionMs: 7330, mode: "paused" });
+    await engine.setRate(1.5);
+    await engine.load({ url: "replacement", startPositionMs: 7330, mode: "renew" });
+    expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "renew", startPositionMs: 7330 }));
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
+    expect(events).toEqual([{ kind: "paused", paused: true }, { kind: "rate", rate: 1.5 }]);
+    await engine.load({ url: "another movie", startPositionMs: 0 });
+    const next = vi.fn();
+    engine.subscribe(next);
+    expect(next).not.toHaveBeenCalled();
+    await engine.destroy();
+  });
+
   it("replays early state and fatal errors only for the current load", async () => {
     let emit: (event: NativeMpvEventPayload) => void = () => {};
     const bridge = bridgeWith(async ({ url }) => {

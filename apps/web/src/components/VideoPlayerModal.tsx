@@ -326,6 +326,7 @@ export function VideoPlayerModal({
           }));
           const started = await startMpvEngine(mpvBridge, {
             url,
+            mode: selection.paused ? "paused" : "play",
             startPositionMs: effectiveStartMs,
             decryption: res.decryption,
             subtitles: sidecars(),
@@ -375,8 +376,6 @@ export function VideoPlayerModal({
             mpvPointRef.current = resume;
             if (event.kind === "eof") saveSpot();
           });
-          if (failed) return;
-          if (selection.paused) await engine.pause();
           if (cancelled || failed) return;
           await engine.setRate(selection.rate);
           if (cancelled || failed) return;
@@ -391,14 +390,13 @@ export function VideoPlayerModal({
                   ? await resolve(renewed.stream_url, renewed.decryption, "video/mp4")
                   : renewed.stream_url;
                 playback.signal.throwIfAborted();
-                const wasPaused = resume.paused;
                 await engine.load({
                   url: next,
+                  mode: "renew",
                   startPositionMs: resume.positionMs,
                   decryption: renewed.decryption,
                   subtitles: sidecars(),
                 });
-                if (wasPaused && !playback.signal.aborted) await engine.pause();
               },
             });
           }

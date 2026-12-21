@@ -16,7 +16,9 @@ mod macos {
 
     use objc2_app_kit::{NSColorSpace, NSImageView, NSView};
     use prism_desktop_lib::configure_video_window;
-    use prism_desktop_lib::mpv_engine::{MpvEngine, MpvEvent, MpvRenderTarget, MpvSidecar};
+    use prism_desktop_lib::mpv_engine::{
+        MpvEngine, MpvEvent, MpvLoadMode, MpvRenderTarget, MpvSidecar,
+    };
     use tauri::{LogicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
     #[derive(Debug)]
@@ -108,6 +110,7 @@ mod macos {
                     title: Some("Overlay".into()),
                     lang: Some("en".into()),
                 }],
+                MpvLoadMode::Play,
             )
             .unwrap();
         let mut paused = false;

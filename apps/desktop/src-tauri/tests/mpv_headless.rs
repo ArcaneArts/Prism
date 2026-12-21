@@ -14,7 +14,9 @@ use base64::engine::general_purpose::STANDARD;
 use prism_core::CipherSuite;
 use prism_crypto::{PRISM_CRYPT_DEFAULT_CHUNK_SIZE, PrismCryptFileKey, encrypt_all};
 use prism_desktop_lib::loopback_decrypt::LoopbackDecryptorServer;
-use prism_desktop_lib::mpv_engine::{MpvEngine, MpvEvent, MpvRenderTarget, MpvSidecar};
+use prism_desktop_lib::mpv_engine::{
+    MpvEngine, MpvEvent, MpvLoadMode, MpvRenderTarget, MpvSidecar,
+};
 use prism_protocol::S3DecryptionParamsDto;
 use uuid::Uuid;
 
@@ -215,7 +217,13 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     Vec::new()
                 };
                 engine
-                    .load_with_subtitles(path.to_str().unwrap(), Some(500), None, subtitles)
+                    .load_with_subtitles(
+                        path.to_str().unwrap(),
+                        Some(500),
+                        None,
+                        subtitles.clone(),
+                        MpvLoadMode::Play,
+                    )
                     .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
 
                 let dur = wait_for_event(
@@ -291,6 +299,27 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     assert_eq!(audio.source_index, Some(3));
                     engine.set_rate(1.25).unwrap();
                     engine.set_volume(70.0).unwrap();
+                    let embedded = tracks
+                        .iter()
+                        .find(|track| track.track_type == "sub" && track.sidecar_id.is_none())
+                        .unwrap();
+                    engine.set_subtitle_track(Some(embedded.id)).unwrap();
+                    events.lock().unwrap().clear();
+                    engine
+                        .load_with_subtitles(
+                            path.to_str().unwrap(),
+                            Some(500),
+                            None,
+                            subtitles,
+                            MpvLoadMode::Renew,
+                        )
+                        .unwrap();
+                    assert!(wait_for_event(&events, Duration::from_secs(5), |event| {
+                        matches!(event, MpvEvent::Tracks { tracks } if tracks.iter().any(|track| track.sidecar_id.is_some())
+                            && tracks.iter().any(|track| track.selected && track.track_type == "audio" && track.source_index == Some(3))
+                            && tracks.iter().any(|track| track.selected && track.track_type == "sub" && track.id == embedded.id))
+                    }).is_some(), "renewal lost selected streams: {:?}", engine.tracks());
+                    engine.set_subtitle_track(Some(external.id)).unwrap();
                 }
 
                 events.lock().unwrap().clear();
@@ -755,6 +784,7 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
                         lang: None,
                     },
                 ],
+                MpvLoadMode::Play,
             )
             .expect("mpv load over loopback decryptor must succeed");
 

@@ -55,9 +55,12 @@ export interface PlayerSidecarSubtitle {
   readonly lang?: string | null;
 }
 
+type MpvLoadMode = "play" | "paused" | "renew";
+
 export interface NativeMpvBridge {
   load(opts: {
     url: string;
+    mode?: MpvLoadMode;
     startPositionMs?: number;
     streamStartMs?: number;
     subtitles?: readonly PlayerSidecarSubtitle[];
@@ -75,6 +78,7 @@ export interface NativeMpvBridge {
 
 export interface PlayerEngineLoadOptions {
   readonly url: string;
+  readonly mode?: MpvLoadMode;
   readonly startPositionMs: number;
   readonly decryption?: S3DecryptionParamsDto | null;
   /** mpv only: sidecar subtitles to add as tracks (HTML5 uses `<track>` elements). */
@@ -209,17 +213,21 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
   return {
     kind: "mpv",
     async load(opts) {
-      transportRevision++;
-      latest.clear();
+      const revision = ++transportRevision;
+      if (opts.mode !== "renew") latest.clear();
       lastSeekableMs = -1;
       if (hls?.durationMs) publish({ kind: "duration", durationMs: hls.durationMs });
       const localMs = fileTime(opts.startPositionMs) - (hls?.startMs ?? 0);
       await bridge.load({
         url: opts.url,
+        mode: opts.mode,
         startPositionMs: localMs > 0 ? localMs : undefined,
         streamStartMs: hls?.startMs,
         subtitles: opts.subtitles,
       });
+      if (opts.mode === "paused" && revision === transportRevision && !latest.has("paused")) {
+        publish({ kind: "paused", paused: true });
+      }
     },
     play: () => setPaused(false),
     pause: () => setPaused(true),

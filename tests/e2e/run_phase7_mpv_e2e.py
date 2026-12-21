@@ -49,7 +49,7 @@ setInterval(async () => {
 
 
 @contextmanager
-def native_engine(base, *, subtitle_base=None):
+def native_engine(base, *, subtitle_base=None, s3_prefix=None):
     env = os.environ.copy()
     if path := env.get("PRISM_TEST_LIBMPV_PATH"):
         env["PRISM_LIBMPV_PATH"] = path
@@ -69,7 +69,7 @@ def native_engine(base, *, subtitle_base=None):
 
     def send(command):
         if command["command"] == "mpv_load":
-            assert command["url"].startswith(base + "/api/v1/")
+            assert command["url"].startswith(base + "/api/v1/") or (s3_prefix and command["url"].startswith(s3_prefix))
             assert all(sub["url"].startswith((subtitle_base or base) + "/api/v1/subtitles/")
                        for sub in command.get("subtitles") or [])
         print(json.dumps(command), file=process.stdin, flush=True)

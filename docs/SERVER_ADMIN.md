@@ -519,7 +519,9 @@ can still renew an existing link. These checks cannot recall a presigned URL tha
 client already received.
 
 When a direct S3 link changes, Watch and Listen keep the same position, speed
-and play or pause state. Changing the song, chapter or video cancels the old
+and play or pause state. Watch keeps the selected captions or **Subtitles off**.
+Desktop mpv also keeps the selected soundtrack and embedded subtitles.
+Changing the song, chapter or video cancels the old
 session's renewal. Next starts a new song at zero, even while the previous
 song's replacement link is loading. Restoring the queue on launch is separate.
 

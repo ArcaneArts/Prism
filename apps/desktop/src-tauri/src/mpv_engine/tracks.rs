@@ -27,30 +27,62 @@ pub struct MpvSidecar {
     pub lang: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MpvLoadMode {
+    #[default]
+    Play,
+    Paused,
+    Renew,
+}
+
 #[derive(Default)]
-pub(super) struct Sidecars {
+pub(super) struct FileTracks {
     stream_start_ms: u64,
     files: Vec<MpvSidecar>,
+    audio: Option<String>,
+    subtitle: Option<String>,
 }
 
 impl MpvHandle {
-    pub(super) fn set_sidecars(&self, stream_start_ms: u64, files: Vec<MpvSidecar>) {
-        let mut current = self.sidecars.lock().unwrap_or_else(|err| err.into_inner());
-        *current = Arc::new(Sidecars {
+    pub(super) fn prepare_tracks(
+        &self,
+        stream_start_ms: u64,
+        files: Vec<MpvSidecar>,
+        mode: MpvLoadMode,
+    ) -> Result<(), String> {
+        let mut tracks = FileTracks {
             stream_start_ms,
             files,
-        });
+            ..FileTracks::default()
+        };
+        match mode {
+            MpvLoadMode::Play => self.set_prop_str("pause", "no")?,
+            MpvLoadMode::Paused => self.set_prop_str("pause", "yes")?,
+            MpvLoadMode::Renew => {
+                tracks.audio = self.get_prop_str("aid");
+                if !tracks.files.iter().any(|sub| sub.selected) {
+                    tracks.subtitle = self.get_prop_str("sid");
+                }
+            }
+        }
+        let mut current = self
+            .file_tracks
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *current = Arc::new(tracks);
+        Ok(())
     }
 
-    fn sidecars(&self) -> Arc<Sidecars> {
-        self.sidecars
+    fn file_tracks(&self) -> Arc<FileTracks> {
+        self.file_tracks
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
     }
 
     pub(super) fn read_tracks(&self) -> Vec<MpvTrackDto> {
-        let sidecars = self.sidecars();
+        let sidecars = self.file_tracks();
         let count = self.get_prop_i64("track-list/count").unwrap_or(0).max(0);
         let mut tracks = Vec::with_capacity(count as usize);
         for idx in 0..count {
@@ -97,8 +129,15 @@ impl MpvHandle {
         tracks
     }
 
-    pub(super) fn add_sidecars(&self, callback: &dyn Fn(MpvEvent)) {
-        let sidecars = self.sidecars();
+    pub(super) fn restore_tracks(&self, callback: &dyn Fn(MpvEvent)) {
+        let sidecars = self.file_tracks();
+        if let Some(audio) = &sidecars.audio
+            && let Err(message) = self.set_prop_str("aid", audio)
+        {
+            callback(MpvEvent::Error {
+                message: format!("Couldn't restore audio: {message}"),
+            });
+        }
         let delay = -(sidecars.stream_start_ms as f64) / 1000.0;
         if let Err(message) = self.set_prop_str("sub-delay", &format!("{delay:.3}"))
             && !sidecars.files.is_empty()
@@ -121,6 +160,13 @@ impl MpvHandle {
                     message: format!("{name} didn't load: {err}"),
                 });
             }
+        }
+        if let Some(subtitle) = &sidecars.subtitle
+            && let Err(message) = self.set_prop_str("sid", subtitle)
+        {
+            callback(MpvEvent::Error {
+                message: format!("Couldn't restore subtitles: {message}"),
+            });
         }
     }
 }

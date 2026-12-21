@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 mod macos;
 mod tracks;
 
-pub use tracks::{MpvSidecar, MpvTrackDto};
+pub use tracks::{MpvLoadMode, MpvSidecar, MpvTrackDto};
 
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
@@ -108,7 +108,7 @@ struct MpvSymbols {
 struct MpvHandle {
     ctx: *mut c_void,
     syms: MpvSymbols,
-    sidecars: Mutex<Arc<tracks::Sidecars>>,
+    file_tracks: Mutex<Arc<tracks::FileTracks>>,
     _library: Library,
 }
 
@@ -322,7 +322,7 @@ impl MpvEngine {
         let handle = Arc::new(MpvHandle {
             ctx,
             syms,
-            sidecars: Mutex::default(),
+            file_tracks: Mutex::default(),
             _library: lib,
         });
 
@@ -401,7 +401,7 @@ impl MpvEngine {
     }
 
     pub fn load(&self, url: &str, start_position_ms: Option<u64>) -> Result<(), String> {
-        self.load_with_subtitles(url, start_position_ms, None, Vec::new())
+        self.load_with_subtitles(url, start_position_ms, None, Vec::new(), MpvLoadMode::Play)
     }
 
     pub fn load_with_subtitles(
@@ -410,9 +410,10 @@ impl MpvEngine {
         start_position_ms: Option<u64>,
         stream_start_ms: Option<u64>,
         subtitles: Vec<MpvSidecar>,
+        mode: MpvLoadMode,
     ) -> Result<(), String> {
         self.handle
-            .set_sidecars(stream_start_ms.unwrap_or_default(), subtitles);
+            .prepare_tracks(stream_start_ms.unwrap_or_default(), subtitles, mode)?;
         self.handle.finish_preroll()?;
         let hls = stream_start_ms.is_some();
         self.handle
@@ -430,9 +431,7 @@ impl MpvEngine {
         } else {
             self.handle.set_prop_str("start", "none")?;
         }
-        self.handle.run_cmd(&["loadfile", url, "replace"])?;
-        let _ = self.handle.set_prop_str("pause", "no");
-        Ok(())
+        self.handle.run_cmd(&["loadfile", url, "replace"])
     }
 
     pub fn play(&self) -> Result<(), String> {
@@ -526,7 +525,7 @@ fn event_loop(
             MPV_EVENT_FILE_LOADED => {
                 ended = false;
                 last_pos_emit = None;
-                handle.add_sidecars(callback.as_ref());
+                handle.restore_tracks(callback.as_ref());
                 callback(MpvEvent::Tracks {
                     tracks: handle.read_tracks(),
                 });

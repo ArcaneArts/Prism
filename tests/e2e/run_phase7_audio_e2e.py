@@ -12,7 +12,9 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import sync_playwright
 
-from run_phase6_web_e2e import ADMIN_PASSWORD, Api, sign_in, start_worker, stop_worker, wait_until
+from run_phase6_web_e2e import (
+    ADMIN_PASSWORD, S3_BUCKET, Api, plain_s3_library, sign_in, sigv4, start_worker, stop_worker, wait_until,
+)
 from run_phase7_web_e2e import capture
 
 
@@ -85,18 +87,24 @@ def expect_captions(video, language, text, start=None, end=None):
     print(f"[ok] {language or 'Off'}: {text or 'no active cue'} at {video.evaluate('video => video.currentTime'):.3f} s")
 
 
-def add_library(api, media):
+def add_library(api, media, s3_host=None):
     auth = api("POST", "/api/v1/auth/bootstrap", {
         "setup_token": None, "username": "admin", "display_name": "Admin",
         "password": ADMIN_PASSWORD, "worker_display_name": "Phase 7 E2E",
     })
     api.token = auth["access_token"]
+    if s3_host:
+        for path in media.rglob("*"):
+            if path.is_file():
+                key = f"/{S3_BUCKET}/media/{path.relative_to(media).as_posix()}"
+                assert sigv4(s3_host, "PUT", key, path.read_bytes()) == 200
+        return plain_s3_library(api, s3_host)
     source = api("POST", "/api/v1/admin/sources", {
         "name": "Films", "driver_kind": "local_fs", "storage_connection_id": None,
         "encrypt_s3": False, "s3_filename_mode": "plaintext", "root_path_or_prefix": str(media),
         "access_mode": "read_only", "watch_enabled": False,
     })
-    api("POST", "/api/v1/admin/libraries", {
+    return api("POST", "/api/v1/admin/libraries", {
         "name": "Movies", "content_type": "mixed", "description": None,
         "default_upload_source_id": None, "default_upload_subpath": None,
         "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [],
@@ -424,7 +432,7 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False):
+def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         media = root / "media"
@@ -436,6 +444,8 @@ def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, web
         originals = digests()
         env = {key: value for key, value in os.environ.items()
                if key != "DATABASE_URL" and not key.startswith("PRISM_")}
+        if s3_host:
+            env["PRISM_PLAYBACK_LINK_TTL_SECS"] = "10"
         if pace_hls:
             wrapper = root / "ffmpeg"
             wrapper.write_text(f"""#!{sys.executable}
@@ -455,12 +465,13 @@ os.execv(binary, [binary, *args])
         worker, log, base = start_worker(env, root / "worker", root / "worker.log")
         try:
             api = Api(base)
-            add_library(api, media)
+            library = add_library(api, media, s3_host)
             items = prepare_items(api)
             with sync_playwright() as playwright:
                 engine = playwright.webkit if webkit else playwright.chromium
                 browser = engine.launch(headless=True)
-                ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log"}
+                ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log",
+                       "library_id": library["id"], "s3_host": s3_host}
                 exercise(ctx, items)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]

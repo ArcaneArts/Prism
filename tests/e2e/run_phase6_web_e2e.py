@@ -1289,6 +1289,24 @@ def denied_renewal(ctx, library_id, title, host):
         bctx.close()
 
 
+def plain_s3_library(api, host):
+    conn = api("POST", "/api/v1/admin/storage-connections", {
+        "name": "MinIO P6", "endpoint_url": f"http://{host}", "presign_public_endpoint_url": None,
+        "region": "us-east-1", "bucket": S3_BUCKET, "path_style": True,
+        "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
+    })
+    source = api("POST", "/api/v1/admin/sources", {
+        "name": "Plain S3", "driver_kind": "s3", "storage_connection_id": conn["id"], "encrypt_s3": False,
+        "s3_filename_mode": "plaintext", "root_path_or_prefix": "media", "access_mode": "read_only",
+        "watch_enabled": False,
+    })
+    return api("POST", "/api/v1/admin/libraries", {
+        "name": "Phase 6 S3", "content_type": "mixed", "description": None,
+        "default_upload_source_id": None, "default_upload_subpath": None,
+        "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False}],
+    })
+
+
 def section_link_renewal(ctx):
     api = ctx["api"]
     minio_id, port = start_minio(ctx["tmp"])
@@ -1303,21 +1321,7 @@ def section_link_renewal(ctx):
         song = ctx["tmp"] / "s3" / f"01 {title}.mp3"
         audio(song, 55, 510, tags={"title": title, "artist": "Blue Shoal", "album": "Shorelines", "track": "1"})
         assert sigv4(host, "PUT", f"/{S3_BUCKET}/media/Music/Blue Shoal/Shorelines/{song.name}", song.read_bytes()) == 200
-        conn = api("POST", "/api/v1/admin/storage-connections", {
-            "name": "MinIO P6", "endpoint_url": f"http://{host}", "presign_public_endpoint_url": None,
-            "region": "us-east-1", "bucket": S3_BUCKET, "path_style": True,
-            "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
-        })
-        source = api("POST", "/api/v1/admin/sources", {
-            "name": "Plain S3", "driver_kind": "s3", "storage_connection_id": conn["id"], "encrypt_s3": False,
-            "s3_filename_mode": "plaintext", "root_path_or_prefix": "media", "access_mode": "read_only",
-            "watch_enabled": False,
-        })
-        library = api("POST", "/api/v1/admin/libraries", {
-            "name": "Phase 6 S3", "content_type": "mixed", "description": None,
-            "default_upload_source_id": None, "default_upload_subpath": None,
-            "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False}],
-        })
+        library = plain_s3_library(api, host)
         wait_until(lambda: next((x for x in api("GET", "/api/v1/watch/home")["recent_movies"] if x["title"] == RENEW_FILM), None),
                    90, "the film on MinIO")
 
