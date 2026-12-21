@@ -824,6 +824,7 @@ pub struct PlaybackSessionResponse {
     pub media_file_id: Uuid,
     pub delivery: DeliveryMode,
     pub stream_url: String,
+    pub stream_start_ms: Option<i64>,
     pub expires_at: Option<DateTime<Utc>>,
     pub decryption: Option<S3DecryptionParamsDto>,
     pub subtitles: Vec<SubtitleTrackDto>,

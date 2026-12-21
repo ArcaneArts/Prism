@@ -15,10 +15,52 @@ use crate::{HwAccelBackend, TranscodeInput, TranscodeMode, TranscodeRequest};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+const FIRST_PACKET: &str = "first-video.framecrc";
 const REMOTE_FORMATS: &str = concat!(
     "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,flac,wav,",
     "aac,ac3,eac3,dts,truehd,aiff,ape,wv,musepack,musepack8,dsf,caf,amr,h264,hevc,av1,obu,ivf"
 );
+
+pub(super) fn seeks_to_keyframe(req: &TranscodeRequest) -> bool {
+    req.start_position_ms.is_some_and(|start| start > 0)
+        && matches!(
+            req.plan.mode(),
+            TranscodeMode::Remux
+                | TranscodeMode::AudioOnly {
+                    copy_video: true,
+                    ..
+                }
+        )
+}
+
+fn first_pts_ms(report: &str) -> Option<i64> {
+    let mut lines = report.lines();
+    let (num, den) = lines
+        .find_map(|line| line.strip_prefix("#tb 0: "))?
+        .split_once('/')?;
+    let numerator: i128 = num.parse().ok()?;
+    let denominator: i128 = den.parse().ok()?;
+    if numerator <= 0 || denominator <= 0 {
+        return None;
+    }
+    let packet = lines.find(|line| line.starts_with("0,"))?;
+    let pts: i64 = packet.split(',').nth(2)?.trim().parse().ok()?;
+    let millis = (i128::from(pts) * 1000).checked_mul(numerator)? / denominator;
+    millis.try_into().ok()
+}
+
+pub(super) async fn keyframe_start_ms(output: &Path, requested_ms: i64) -> i64 {
+    let report = fs::read_to_string(output.join(FIRST_PACKET))
+        .await
+        .unwrap_or_default();
+    match first_pts_ms(&report) {
+        Some(offset) => requested_ms.saturating_add(offset).clamp(0, requested_ms),
+        None => {
+            tracing::warn!("FFmpeg did not report the first copied video timestamp");
+            requested_ms
+        }
+    }
+}
 
 fn command(req: &TranscodeRequest, output: &Path) -> Command {
     let mut cmd = Command::new("ffmpeg");
@@ -26,6 +68,9 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
     if let Some(start_ms) = req.start_position_ms.filter(|&ms| ms > 0) {
         cmd.arg("-ss")
             .arg(format!("{:.3}", start_ms as f64 / 1000.0));
+        if seeks_to_keyframe(req) {
+            cmd.arg("-noaccurate_seek");
+        }
     }
     match &req.input {
         TranscodeInput::Local(path) => {
@@ -101,8 +146,20 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
         .args(["-hls_flags", flags, "-hls_fmp4_init_filename", "init.mp4"])
         .arg("-hls_segment_filename")
         .arg(output.join("seg_%05d.m4s"))
-        .arg(output.join("index.m3u8"))
-        .stdin(Stdio::null())
+        .arg(output.join("index.m3u8"));
+    if seeks_to_keyframe(req) {
+        cmd.args(["-map", "0:V:0?", "-c", "copy", "-frames", "1"])
+            .args([
+                "-avoid_negative_ts",
+                "disabled",
+                "-flush_packets",
+                "1",
+                "-f",
+                "framecrc",
+            ])
+            .arg(output.join(FIRST_PACKET));
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);

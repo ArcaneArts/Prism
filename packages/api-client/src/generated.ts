@@ -1435,6 +1435,8 @@ export interface components {
             media_file_id: string;
             /** Format: uuid */
             session_id: string;
+            /** Format: int64 */
+            stream_start_ms?: number | null;
             stream_url: string;
             subtitles: components["schemas"]["SubtitleTrackDto"][];
         };

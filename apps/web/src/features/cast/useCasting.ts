@@ -62,13 +62,14 @@ function castErrorText(err: unknown): string {
 export function useCasting(opts: {
   itemId: string | null;
   mediaFileId?: string | null;
+  audioStreamIndex?: number | null;
   mediaEl: HTMLMediaElement | null;
   getLocalPositionMs: () => number;
   onHandbackPositionMs?: (posMs: number) => void;
   /** An AirPlay controller that outlives this component (Listen's player engine owns one). */
   airplay?: AirPlayController;
 }) {
-  const { itemId, mediaFileId, mediaEl, getLocalPositionMs, onHandbackPositionMs } = opts;
+  const { itemId, mediaFileId, audioStreamIndex, mediaEl, getLocalPositionMs, onHandbackPositionMs } = opts;
   const getLocalPosRef = useRef(getLocalPositionMs);
   getLocalPosRef.current = getLocalPositionMs;
   const onHandbackRef = useRef(onHandbackPositionMs);
@@ -95,14 +96,14 @@ export function useCasting(opts: {
         percent_complete: pct,
         playback_rate: 1,
         completed: pct >= 0.92,
-        selected_audio_stream: null,
+        selected_audio_stream: audioStreamIndex ?? null,
         selected_subtitle_stream: null,
       });
     },
-    [itemId],
+    [itemId, audioStreamIndex],
   );
 
-  const ownAirplay = useAirPlay({ mediaEl, itemId, mediaFileId, enabled: !opts.airplay });
+  const ownAirplay = useAirPlay({ mediaEl, itemId, mediaFileId, audioStreamIndex, enabled: !opts.airplay });
   const airplay = opts.airplay ?? ownAirplay;
 
   const teardownCast = useCallback((handback: boolean) => {
@@ -157,6 +158,7 @@ export function useCasting(opts: {
       const link = await prismClient.createCastLink({
         item_id: itemId,
         media_file_id: mediaFileId ?? null,
+        audio_stream_index: audioStreamIndex,
         receiver: "chromecast",
         custom_receiver: Boolean(appId),
       });
@@ -259,7 +261,7 @@ export function useCasting(opts: {
       setCastState(IDLE_CAST);
       toast(castErrorText(err), "error");
     }
-  }, [itemId, mediaFileId, mediaEl, pushProgress, teardownCast]);
+  }, [itemId, mediaFileId, audioStreamIndex, mediaEl, pushProgress, teardownCast]);
 
   const stopChromecast = useCallback(() => {
     const fw = window.cast?.framework;

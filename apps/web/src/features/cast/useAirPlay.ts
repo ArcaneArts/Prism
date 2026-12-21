@@ -30,9 +30,10 @@ export function useAirPlay(opts: {
   mediaEl: HTMLMediaElement | null;
   itemId: string | null;
   mediaFileId?: string | null;
+  audioStreamIndex?: number | null;
   enabled?: boolean;
 }): AirPlayController {
-  const { mediaEl, itemId, mediaFileId, enabled = true } = opts;
+  const { mediaEl, itemId, mediaFileId, audioStreamIndex, enabled = true } = opts;
   const [webkitWireless, setWebkitWireless] = useState(false);
   const [route, setRoute] = useState<AudioRouteInfo | null>(null);
   const linkRef = useRef<AirPlayLink | null>(null);
@@ -40,8 +41,8 @@ export function useAirPlay(opts: {
   const wirelessRef = useRef(false);
   // The local source the element should go back to when wireless playback ends.
   const localSrcRef = useRef<string | null>(null);
-  const idsRef = useRef({ itemId, mediaFileId });
-  idsRef.current = { itemId, mediaFileId };
+  const idsRef = useRef({ itemId, mediaFileId, audioStreamIndex });
+  idsRef.current = { itemId, mediaFileId, audioStreamIndex };
   const platform = typeof window === "undefined" ? undefined : window.__PRISM_PLATFORM__;
   const nativePicker = enabled && Boolean(platform?.showAudioRoutePicker);
 
@@ -62,7 +63,7 @@ export function useAirPlay(opts: {
       if (wireless && id && isLocalOnlyUrl(current)) {
         localSrcRef.current = current;
         void link
-          .sourceFor(id, fileId ?? null, current)
+          .sourceFor(id, fileId ?? null, current, idsRef.current.audioStreamIndex)
           .then((url) => swapSource(wk, url, wk.currentTime))
           .catch((err) => toast(errorText(err), "error"));
       } else if (!wireless && link.active) {
@@ -107,7 +108,7 @@ export function useAirPlay(opts: {
   const sourceFor = useCallback(async (id: string, fileId: string | null, localUrl: string) => {
     localSrcRef.current = localUrl;
     if (!wirelessRef.current) return localUrl;
-    return linkRef.current!.sourceFor(id, fileId, localUrl);
+    return linkRef.current!.sourceFor(id, fileId, localUrl, idsRef.current.audioStreamIndex);
   }, []);
 
   return {

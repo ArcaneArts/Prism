@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. Cycle 31 decoded selected audio from player and Cast links. | Switch tracks in clients and verify position, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. Cycles 31–32 decoded selected audio from player and Cast links and checked switching and rewind in Chromium. | Test midstream recovery, native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry against MinIO. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -620,6 +620,30 @@ transcode tests passed. Clippy passed for those four crates, `pnpm typecheck` pa
 and repeating `pnpm generate:api` produced identical files. These tests check link
 output, not receiver hardware. Client switching, HLS timeline continuity, native
 playback and per-series preferences still need separate checks.
+
+## Cycle 32: change audio without moving the picture
+
+At `c79dafa` there was no HTML5 audio picker. Switching to copied video at 7.330 s
+initially showed the wrong frame and a duration of 25.298 s for a 24 s film. FFmpeg
+had started at 6 s. The worker now reports the first copied video timestamp and
+keeps the matching audio when converting to AAC. Hls.js uses the original timeline.
+Switching versions resets the track. Rewinding before the first keyframe opens a
+fresh session on the selected track. Closing also stops late arrivals.
+
+- Build `pnpm --filter @prism/web build` then `cargo build --locked --bin prism-worker`.
+  Run `python3 tests/e2e/run_phase7_audio_e2e.py`. Chromium measured **439 → 879 →
+  439 Hz**. The paused switch kept the red frame at 7.330 s and 1.25×. Rewinding from
+  21.45 s saved 7330 ms, the right fraction and track 2. A touch retry after a `503`
+  restored the same picture. Closing during negotiation released the resulting job.
+- Reviewed both themes at 390, 820, 1280 and 1920 px with `PRISM_P7_SHOTS` set.
+  Fixed a white-on-white selector. Contrast measured 19.2:1 light and 19.1:1 dark.
+- `audio_selection_test` checked copied AAC and converted FLAC at 2750 ms against
+  a 2000 ms keyframe, with converted audio and video starts within 50 ms. In
+  `remote_transcode_test`, a 90 s seek read 1,588,376 raw or 1,624,374 encrypted
+  bytes through the first playlist of a 16,868,267-byte movie. Both suites used
+  isolated MinIO. All 15 transcode tests passed.
+- Phase 3 and 7 web suites and Phase 6 `offline_replay,resume_on_launch,scrubbing`
+  passed. These tests don't establish physical receiver, native HLS or mpv behavior.
 
 ## Encoding baseline
 

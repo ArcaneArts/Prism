@@ -287,6 +287,15 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   `cast-media-player` with a status pill in the lower left. It has no other UI; the TV remote and
   the sender control it.
 
+### Video tracks
+
+- The HTML5 player header shows **Version** for multiple copies and **Audio track** for
+  multiple soundtracks on the active copy. The track label includes available language,
+  title, codec and channels. Track numbers distinguish otherwise identical choices.
+- Changing audio keeps the version, position, speed and pause state. Changing versions
+  uses the new file's default audio. Choose tracks before casting or joining a room.
+  The mpv player has its own track controls.
+
 ### Desktop player engine
 
 - Settings → Watch → Player engine (desktop app only) switches `VideoPlayerModal` between the

@@ -11,7 +11,7 @@ import {
   startMpvEngine,
   type PlayerEngine,
 } from "@prism/player";
-import { Badge, Button, Select, Sheet, type ScrubMark } from "@prism/ui";
+import { Badge, Button, Sheet, type ScrubMark } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemChildren, useItemDetail } from "../lib/queries";
@@ -24,9 +24,18 @@ import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
 import { UpNextOverlay } from "./UpNextOverlay";
+import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
-import { saveProgress } from "../lib/progressSync";
+import { progressOwner, saveProgress } from "../lib/progressSync";
 import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../lib/linkRenewal";
+
+interface PlaybackSelection {
+  fileId: string | null;
+  audioIndex: number | null;
+  positionMs: number;
+  paused: boolean;
+  rate: number;
+}
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -65,15 +74,19 @@ export function VideoPlayerModal({
   // An S3-direct link, renewed before it expires so long films and long pauses keep playing.
   const [renewable, setRenewable] = useState<RenewableLink | null>(null);
   useLinkRenewal(renewable, videoEl, (message) => setStatusMsg(`Couldn't renew the stream link: ${message}`));
-  const startPausedRef = useRef(startPaused);
   // The header says Paused rather than Playing while the browser's player is paused.
   const [paused, setPaused] = useState(startPaused);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
   const [error, setError] = useState<string | null>(null);
   const { prefs, update: updatePrefs } = usePlaybackPreferences();
   // Multi-version items (1080p / 4K / editions): switching re-negotiates at the current position.
-  const [versionFileId, setVersionFileId] = useState<string | null>(null);
-  const resumeMsRef = useRef<number | null>(null);
+  const [selection, setSelection] = useState<PlaybackSelection>({
+    fileId: party?.media_file_id ?? null,
+    audioIndex: null,
+    positionMs: party ? 0 : startPositionMs,
+    paused: startPaused || Boolean(party),
+    rate: 1,
+  });
   const detailQuery = useItemDetail(itemId);
   const trickplayCues = useTrickplayCues(
     detailQuery.data?.trickplay_vtt_artifact_id,
@@ -120,7 +133,8 @@ export function VideoPlayerModal({
       : Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
   const casting = useCasting({
     itemId,
-    mediaFileId: versionFileId ?? session?.media_file_id ?? null,
+    mediaFileId: selection.fileId ?? session?.media_file_id ?? null,
+    audioStreamIndex: selection.audioIndex,
     mediaEl: videoEl,
     getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
@@ -136,33 +150,62 @@ export function VideoPlayerModal({
   const castingActiveRef = useRef(false);
   castingActiveRef.current = casting.castState.active;
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
+  const selectTrack = (fileId: string | null, audioIndex: number | null) => {
+    const video = videoRef.current;
+    const loaded = mpvEngine || (video && video.readyState >= 1);
+    setSelection({
+      fileId,
+      audioIndex,
+      positionMs: loaded ? currentMs() : selection.positionMs,
+      paused: loaded ? (video?.paused ?? paused) : selection.paused,
+      rate: loaded ? (video?.playbackRate ?? 1) : selection.rate,
+    });
+    setSession(null);
+    setError(null);
+    setStatusMsg("Loading…");
+  };
 
   useEffect(() => {
     let cancelled = false;
     let hls: Hls | null = null;
     let blobUrlToRevoke: string | null = null;
-    let activeSessionId: string | null = null;
-    let activeDelivery: string | null = null;
+    let hlsSessionId: string | null = null;
+    let streamStartMs = 0;
+    let knownDurationMs: number | null = null;
     let mpv: PlayerEngine | null = null;
     const useMpv = wantMpv && mpvBridge !== undefined;
 
-    const inParty = Boolean(initialPartyRef.current);
-    const effectiveStartMs = inParty ? 0 : (resumeMsRef.current ?? startPositionMs);
+    const effectiveStartMs = selection.positionMs;
+    const owner = progressOwner();
+    let element: HTMLVideoElement | null = null;
+    const stopHls = () => {
+      if (!hlsSessionId) return;
+      void prismClient.stopTranscode(hlsSessionId).catch(() => {});
+      hlsSessionId = null;
+    };
+    const onSeeking = () => {
+      if (!element || element.currentTime * 1000 >= streamStartMs - 1 || cancelled) return;
+      setSelection({
+        ...selection,
+        positionMs: Math.round(element.currentTime * 1000),
+        paused: element.paused,
+        rate: element.playbackRate,
+      });
+    };
 
     async function boot() {
       try {
         const res = await prismClient.createPlaybackSession({
           item_id: itemId,
-          media_file_id: initialPartyRef.current?.media_file_id ?? versionFileId,
+          media_file_id: selection.fileId,
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
-          audio_stream_index: null,
+          audio_stream_index: selection.audioIndex,
           subtitle_stream_index: null,
           capabilities: useMpv ? MPV_CAPABILITIES : HTML5_CAPABILITIES,
         });
-        if (cancelled) return;
+        if (res.delivery === "worker_hls") hlsSessionId = res.session_id;
+        if (cancelled) return stopHls();
         setSession(res);
-        activeSessionId = res.session_id;
-        activeDelivery = res.delivery;
 
         if (useMpv) {
           let url: string;
@@ -203,10 +246,10 @@ export function VideoPlayerModal({
           }
           mpv = started.engine;
           const engine = started.engine;
-          if (startPausedRef.current) void engine.pause();
+          if (selection.paused) void engine.pause();
           mpvClockRef.current = { positionMs: effectiveStartMs, durationMs: 0 };
           if (res.delivery === "s3_direct") {
-            let paused = startPausedRef.current;
+            let paused = selection.paused;
             engine.subscribe((evt) => {
               if (evt.kind === "paused") paused = evt.paused;
             });
@@ -239,6 +282,8 @@ export function VideoPlayerModal({
 
         const video = videoRef.current;
         if (!video) return;
+        element = video;
+        video.defaultPlaybackRate = selection.rate;
 
         if (res.delivery === "s3_direct") {
           if (res.decryption) {
@@ -301,21 +346,35 @@ export function VideoPlayerModal({
           const { default: HlsPlayer } = await import("hls.js");
           if (cancelled) return;
           if (HlsPlayer.isSupported()) {
+            streamStartMs = res.stream_start_ms ?? effectiveStartMs;
+            knownDurationMs = res.duration_ms ?? null;
             hls = new HlsPlayer({
+              startPosition: (effectiveStartMs - streamStartMs) / 1000,
+              timelineOffset: streamStartMs / 1000,
               xhrSetup: (xhr) => {
                 if (accessToken) {
                   xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
                 }
               },
             });
+            hls.on(HlsPlayer.Events.ERROR, (_, data) => {
+              if (!cancelled && data.fatal) {
+                setError(`Couldn't play the stream (${data.details}).`);
+                stopHls();
+              }
+            });
             hls.loadSource(hlsUrl);
             hls.attachMedia(video);
+            if (effectiveStartMs > 0) video.currentTime = effectiveStartMs / 1000;
+            if (streamStartMs > 0) video.addEventListener("seeking", onSeeking);
           } else {
             video.src = hlsUrl;
+            video.currentTime = (effectiveStartMs - (res.stream_start_ms ?? effectiveStartMs)) / 1000;
           }
           setStatusMsg("Playing (Worker HLS)");
         }
       } catch (err) {
+        stopHls();
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Playback failed");
         }
@@ -325,7 +384,7 @@ export function VideoPlayerModal({
     boot();
 
     const saveSpot = () => {
-      if (castingActiveRef.current) return;
+      if (castingActiveRef.current || owner !== progressOwner()) return;
       let posMs: number;
       let pct: number;
       let rate = 1;
@@ -335,10 +394,10 @@ export function VideoPlayerModal({
         posMs = positionMs;
         pct = Math.min(1, positionMs / durationMs);
       } else {
-        const video = videoRef.current;
-        if (!video || !video.duration || Number.isNaN(video.duration)) return;
+        const video = element;
+        if (!video || video.readyState < 1 || video.seeking || !Number.isFinite(video.duration) || video.duration <= 0) return;
         posMs = Math.round(video.currentTime * 1000);
-        pct = Math.min(1, video.currentTime / video.duration);
+        pct = Math.min(1, posMs / (knownDurationMs || video.duration * 1000));
         rate = video.playbackRate;
       }
       saveProgress(itemId, {
@@ -346,7 +405,7 @@ export function VideoPlayerModal({
         percent_complete: pct,
         playback_rate: rate,
         completed: pct >= 0.92,
-        selected_audio_stream: null,
+        selected_audio_stream: selection.audioIndex,
         selected_subtitle_stream: null,
       });
     };
@@ -359,18 +418,23 @@ export function VideoPlayerModal({
       setRenewable(null);
       window.clearInterval(syncInterval);
       window.removeEventListener("pagehide", saveSpot);
+      saveSpot();
+      element?.removeEventListener("seeking", onSeeking);
       hls?.destroy();
+      if (element) {
+        element.pause();
+        element.removeAttribute("src");
+        element.load();
+      }
       if (mpv) {
         void mpv.destroy();
         setMpvEngine(null);
       }
       if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
-      if (activeDelivery === "worker_hls" && activeSessionId) {
-        void prismClient.stopTranscode(activeSessionId);
-      }
+      stopHls();
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
-  }, [itemId, startPositionMs, accessToken, workerId, versionFileId, wantMpv]);
+  }, [itemId, accessToken, workerId, selection, wantMpv]);
 
   // mpv draws under the webview: clear the page behind the player while it plays.
   useEffect(() => {
@@ -439,8 +503,8 @@ export function VideoPlayerModal({
       data-testid="video-player-modal"
       data-engine={mpvEngine ? "mpv" : "html5"}
     >
-      <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/90">
-        <div className="flex items-center gap-3 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b border-zinc-800 bg-zinc-950/90 text-white">
+        <div className="flex flex-1 basis-56 items-center gap-3 min-w-0">
           <h2 className="font-semibold text-sm truncate">{title}</h2>
           {session && (
             <Badge
@@ -462,32 +526,18 @@ export function VideoPlayerModal({
               )}
             </Badge>
           )}
-          <span className="text-xs text-muted-foreground hidden sm:inline">
+          <span className="text-xs text-zinc-400 hidden sm:inline">
             {paused && !mpvEngine && statusMsg.startsWith("Playing") ? "Paused" : statusMsg}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <div className="hidden sm:flex mr-2">
+        <div className="flex min-w-0 w-full items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full sm:flex-wrap">
+          <div className="hidden md:flex mr-2">
             <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
           </div>
-          {!partyRoom && versions.length > 1 && (
-            <Select compact
-              aria-label="Version"
-              className="w-auto"
-              value={versionFileId ?? session?.media_file_id ?? ""}
-              onChange={(e) => {
-                resumeMsRef.current = currentMs();
-                setVersionFileId(e.target.value);
-              }}
-              data-testid="version-select"
-            >
-              {versions.map((f) => (
-                <option key={f.id} value={f.id} data-testid={`version-option-${f.version_label ?? f.filename}`}>
-                  {f.version_label ?? f.filename}
-                  {f.height ? ` · ${f.height}p` : ""}
-                </option>
-              ))}
-            </Select>
+          {!partyRoom && !casting.castState.active && !casting.airplayActive && (
+            <VideoTrackControls versions={versions} fileId={selection.fileId ?? session?.media_file_id ?? null}
+              audioIndex={selection.audioIndex} native={wantMpv} disabled={casting.castState.busy || partyBusy}
+              onSelect={selectTrack} />
           )}
           {!partyRoom && session && !mpvEngine && (
             <Button
@@ -512,9 +562,10 @@ export function VideoPlayerModal({
                 }
               }}
               data-testid="watch-party-btn"
+              aria-label="Watch together"
             >
               <Users className="h-4 w-4" />
-              <span className="hidden sm:inline">Watch together</span>
+              <span className="hidden lg:inline">Watch together</span>
             </Button>
           )}
           {!partyRoom && session && !mpvEngine && <CastButtons casting={casting} />}
@@ -527,11 +578,12 @@ export function VideoPlayerModal({
               onClose();
             }}
             data-testid="minimize-to-audio-btn"
+            aria-label="Audio only"
           >
             <Headphones className="h-4 w-4" />
-            <span className="hidden sm:inline">Audio only</span>
+            <span className="hidden lg:inline">Audio only</span>
           </Button>
-          <Button variant="ghost" size="icon" onClick={onClose} data-testid="close-player-btn">
+          <Button variant="ghost" size="icon" aria-label="Close player" onClick={onClose} data-testid="close-player-btn">
             <X className="h-5 w-5" />
           </Button>
         </div>
@@ -541,7 +593,11 @@ export function VideoPlayerModal({
       <div className="flex-1 min-h-0 flex items-center justify-center p-4 relative">
         {error ? (
           <div className="rounded-lg border border-red-900 bg-red-950/60 p-4 text-sm text-red-200 max-w-lg">
-            {error}
+            <p role="alert">{error}</p>
+            <Button className="mt-3" variant="outline" size="sm"
+              onClick={() => selectTrack(selection.fileId, selection.audioIndex)}>
+              Retry playback
+            </Button>
           </div>
         ) : mpvEngine ? (
           <MpvStage engine={mpvEngine} trickplayCues={trickplayCues} marks={scrubMarks} />
@@ -549,7 +605,7 @@ export function VideoPlayerModal({
           <video
             ref={setVideoNode}
             controls={!partyRoom && !casting.castState.active}
-            autoPlay={!initialPartyRef.current && !startPausedRef.current}
+            autoPlay={!selection.paused}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             playsInline

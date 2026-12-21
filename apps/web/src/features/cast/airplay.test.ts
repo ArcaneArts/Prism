@@ -68,6 +68,15 @@ function api() {
 }
 
 describe("AirPlayLink", () => {
+  it("carries the selected file's absolute audio index into a wireless link", async () => {
+    const service = api();
+    const link = new AirPlayLink(service);
+    await link.sourceFor("film", "version", "blob:playlist", 3);
+    expect(service.created).toEqual([
+      { item_id: "film", media_file_id: "version", receiver: "airplay", audio_stream_index: 3 },
+    ]);
+  });
+
   it("mints a signed link for local-only sources and keeps one alive at a time", async () => {
     const a = api();
     const link = new AirPlayLink(a);

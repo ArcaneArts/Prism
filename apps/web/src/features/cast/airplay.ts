@@ -60,12 +60,14 @@ export class AirPlayLink {
   }
 
   /** The URL to play: a signed worker URL when `localUrl` can't reach the receiver, else `localUrl`. */
-  async sourceFor(itemId: string, mediaFileId: string | null, localUrl: string): Promise<string> {
+  async sourceFor(itemId: string, mediaFileId: string | null, localUrl: string, audioStreamIndex?: number | null): Promise<string> {
     if (!isLocalOnlyUrl(localUrl)) {
       this.revoke();
       return localUrl;
     }
-    const link = await this.api.createCastLink({ item_id: itemId, media_file_id: mediaFileId, receiver: "airplay" });
+    const link = await this.api.createCastLink({
+      item_id: itemId, media_file_id: mediaFileId, receiver: "airplay", audio_stream_index: audioStreamIndex,
+    });
     this.revoke();
     this.linkId = link.id;
     return link.url;

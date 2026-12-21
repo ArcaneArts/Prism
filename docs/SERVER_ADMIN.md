@@ -527,6 +527,10 @@ HLS, even for a custom Cast receiver, so the player gets just the chosen soundtr
 The worker copies compatible streams into fMP4 and converts audio to AAC when needed.
 Video conversion and bitrate limits still apply independently.
 
+In the web player, choose **Audio track** to change soundtracks on a multi-track file.
+Changing versions resets the soundtrack to that file's default. If opening a track fails,
+**Retry playback** requests the same track and position again.
+
 **Worker HLS.** Each playlist, initialization file and segment requires a valid sign-in for
 the account and profile that started playback. The worker checks library access, the title's
 current rating and the file's membership again on each request. A successful read counts as
@@ -536,10 +540,16 @@ the title. Administrators can still stop a transcode from the dashboard.
 For HLS playback and Cast, FFmpeg reads remote media through a temporary address on
 the worker's loopback interface. No extra port needs to be exposed. The worker fetches
 up to 512 KiB of plaintext per read, including the necessary whole encrypted chunks
-from S3. It decrypts in memory and writes only HLS output to scratch. Seeking can issue
+from S3. It decrypts in memory without writing a copy of the input to scratch. Seeking can issue
 new range requests elsewhere in the object. The S3 endpoint must honor byte ranges.
 The worker closes the input when FFmpeg exits, even while it keeps segments for replay.
 Compatible direct S3 playback still goes straight from the bucket to the client.
+
+The HLS session response reports `stream_start_ms` on the original file's timeline.
+When copying video, FFmpeg can start at the keyframe **before** the requested position.
+The same FFmpeg process writes the first packet's timing to `first-video.framecrc` in
+session scratch. It isn't a playable asset. The web player skips the difference and
+opens a new session if you rewind before that keyframe.
 
 **Transcoding settings.** From an administrator's main profile, open Admin → Server →
 Playback → Transcoding. Changes apply to new streams and casts on this worker without

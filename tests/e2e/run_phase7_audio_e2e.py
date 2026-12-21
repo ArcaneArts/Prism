@@ -1,0 +1,276 @@
+"""Exercise alternate audio in Chromium against the worker's embedded web build."""
+
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+from playwright.sync_api import sync_playwright
+
+from run_phase6_web_e2e import ADMIN_PASSWORD, Api, sign_in, start_worker, stop_worker, wait_until
+from run_phase7_web_e2e import capture
+
+
+FILM = "Daylight Signal"
+VIDEO = "prism-video-element"
+
+
+def make_movie(media):
+    folder = media / "Movies" / f"{FILM} (2024)"
+    folder.mkdir(parents=True)
+    path = folder / f"{folder.name}.webm"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+        "testsrc2=size=320x180:rate=24:duration=24,drawbox=x=0:y=0:w=80:h=80:color=black:t=fill,"
+        "drawbox=x=0:y=0:w=80:h=80:color=red:t=fill:enable='between(t,7,8)'",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=24",
+        "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=24",
+        "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libvpx-vp9", "-g", "48",
+        "-deadline", "realtime", "-cpu-used", "8", "-b:v", "240k", "-c:a", "libopus", "-b:a", "48k",
+        "-disposition:a:0", "default", "-disposition:a:1", "0", "-metadata:s:a:0", "language=eng",
+        "-metadata:s:a:1", "language=fra", "-metadata:s:a:1", "title=Commentary", str(path),
+    ], check=True)
+    return path
+
+
+def prepare(api, media):
+    auth = api("POST", "/api/v1/auth/bootstrap", {
+        "setup_token": None, "username": "admin", "display_name": "Admin",
+        "password": ADMIN_PASSWORD, "worker_display_name": "Phase 7 E2E",
+    })
+    api.token = auth["access_token"]
+    source = api("POST", "/api/v1/admin/sources", {
+        "name": "Films", "driver_kind": "local_fs", "storage_connection_id": None,
+        "encrypt_s3": False, "s3_filename_mode": "plaintext", "root_path_or_prefix": str(media),
+        "access_mode": "read_only", "watch_enabled": False,
+    })
+    api("POST", "/api/v1/admin/libraries", {
+        "name": "Movies", "content_type": "mixed", "description": None,
+        "default_upload_source_id": None, "default_upload_subpath": None,
+        "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [],
+                     "exclude_globs": [], "allow_uploads": False}],
+    })
+
+    def ready():
+        for movie in api("GET", "/api/v1/watch/home")["recent_movies"]:
+            if movie["title"] == FILM:
+                detail = api("GET", f"/api/v1/items/{movie['id']}")
+                if len(detail["files"][0].get("audio_streams", [])) == 2:
+                    return movie["id"]
+
+    return wait_until(ready, 45, "two probed soundtracks")
+
+
+def attach_meter(video):
+    video.evaluate("""async video => {
+        const context = new AudioContext();
+        await context.resume();
+        const meter = context.createAnalyser();
+        meter.fftSize = 8192;
+        meter.smoothingTimeConstant = 0;
+        context.createMediaElementSource(video).connect(meter).connect(context.destination);
+        const bins = new Float32Array(meter.frequencyBinCount);
+        video.tone = () => {
+            meter.getFloatFrequencyData(bins);
+            const peak = bins.indexOf(Math.max(...bins));
+            return Math.round(peak * context.sampleRate / meter.fftSize);
+        };
+    }""")
+
+
+def hear(video, hz):
+    def matched():
+        measured = video.evaluate("video => video.tone()")
+        if abs(measured - hz) > 6:
+            raise AssertionError(f"heard {measured} Hz")
+        return measured
+
+    return wait_until(matched, 10, f"{hz} Hz in browser output", 0.1)
+
+
+def check_position(video, target=7.33):
+    video.page.wait_for_function("""() => {
+        const video = document.querySelector('video[data-testid="prism-video-element"]');
+        return video?.readyState >= 2 && !video.seeking && video.videoWidth > 0;
+    }""", timeout=12_000)
+    state = video.evaluate("""video => {
+        const draw = document.createElement('canvas').getContext('2d');
+        draw.drawImage(video, 0, 0);
+        return [video.paused, video.currentTime, video.duration, ...draw.getImageData(65, 50, 1, 1).data];
+    }""")
+    paused, position, duration, red, green, blue, _ = state
+    assert paused and abs(position - target) < 0.12 and abs(duration - 24) < 0.2, state
+    if 7 <= target < 8:
+        assert red > 210 and green < 45 and blue < 45, f"wrong frame at {target} s: {state}"
+    else:
+        assert max(red, green, blue) < 45, f"wrong frame at {target} s: {state}"
+    assert video.evaluate("video => video.playbackRate") == 1.25
+    return position
+
+
+def check_layout(page, track):
+    modal = page.get_by_test_id("video-player-modal")
+    capture(page, modal, "soundtrack")
+    original = page.viewport_size
+    for theme in ("dark", "light"):
+        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+        page.wait_for_function("theme => document.documentElement.dataset.theme === theme", arg=theme)
+        contrast = track.evaluate("""control => {
+            function luminance(value) {
+                const rgb = value.match(/[0-9]+/g).slice(0, 3).map(channel => channel / 255)
+                    .map(part => part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
+                return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
+            }
+            const style = getComputedStyle(control);
+            const ink = luminance(style.color), background = luminance(style.backgroundColor);
+            return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
+        }""")
+        assert contrast >= 4.5, (theme, contrast)
+        print(f"[ok] {theme} track selector contrast {contrast:.1f}:1")
+    for width in (390, 820, 1280, 1920):
+        page.set_viewport_size({"width": width, "height": 844})
+        for control in (track, page.get_by_test_id("close-player-btn"), page.get_by_test_id(VIDEO)):
+            box = control.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (width, box)
+            assert box["y"] >= 0 and box["y"] + box["height"] <= 845, (width, box)
+    page.set_viewport_size(original)
+
+
+def section_audio(ctx, item_id):
+    browser_context, page, _ = sign_in(ctx, "tracks", touch=True)
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-play-btn").click()
+    video = page.get_by_test_id(VIDEO)
+    video.wait_for()
+    attach_meter(video)
+    original = hear(video, 440)
+    video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
+    before = check_position(video)
+    print(f"[ok] original {original} Hz, paused at {before:.3f} s")
+    track = page.get_by_role("combobox", name="Audio track", exact=True)
+    track.wait_for(timeout=5000)
+    assert track.input_value() == "1"
+    labels = track.locator("option").all_inner_texts()
+    assert len(labels) == 2 and "English" in labels[0] and "French" in labels[1] and "Commentary" in labels[1], labels
+    badge = page.get_by_test_id("playback-delivery-badge")
+    track.focus()
+    with page.expect_response("**/api/v1/playback/session") as pending:
+        track.press("f")
+    session = pending.value.json()
+    assert session["delivery"] == "worker_hls", session["delivery"]
+    assert abs(session["stream_start_ms"] - 6000) <= 20, session["stream_start_ms"]
+    badge.filter(has_text="Worker HLS").wait_for()
+    after = check_position(video)
+    assert track.input_value() == "2"
+    check_layout(page, track)
+    video.evaluate("video => video.play()")
+    alternate = hear(video, 880)
+    print(f"[ok] paused switch to {alternate} Hz at {after:.3f} s, same frame")
+    wait_until(lambda: video.evaluate("video => video.currentTime") > 8.5, 5, "alternate advancing")
+    playing_at = video.evaluate("video => video.currentTime")
+    with page.expect_response(lambda response: response.request.method == "DELETE" and
+                              response.url.endswith(f"/api/v1/transcode/{session['session_id']}")) as stopping:
+        track.select_option("1")
+    assert stopping.value.ok, stopping.value.status
+    page.get_by_text("Worker Direct Play", exact=True).wait_for()
+    restored = hear(video, 440)
+    returned = video.evaluate("video => video.currentTime")
+    assert playing_at - 0.1 <= returned < playing_at + 2, (playing_at, returned)
+    print(f"[ok] playing switch to {restored} Hz at {returned:.3f} s, previous HLS stopped")
+    video.evaluate("video => { video.pause(); video.currentTime = 21.45; }")
+    check_position(video, 21.45)
+    with page.expect_response("**/api/v1/playback/session") as late:
+        track.select_option("2")
+    assert abs(late.value.json()["stream_start_ms"] - 20000) <= 20
+    check_position(video, 21.45)
+    with page.expect_response("**/api/v1/playback/session", timeout=7000) as back:
+        video.evaluate("video => { video.currentTime = 7.33; }")
+    assert back.value.request.post_data_json["audio_stream_index"] == 2
+    resumed = back.value.json()
+    assert abs(resumed["stream_start_ms"] - 6000) <= 20
+    check_position(video)
+    with page.expect_response(lambda response: response.request.method == "DELETE" and
+                              response.url.endswith(f"/api/v1/transcode/{resumed['session_id']}")) as closed:
+        page.get_by_test_id("close-player-btn").click()
+    assert closed.value.ok
+
+    def saved():
+        progress = ctx["api"]("GET", f"/api/v1/items/{item_id}")["summary"].get("progress") or {}
+        if progress.get("selected_audio_stream") == 2 and abs(progress["position_ms"] - 7330) < 120:
+            return progress
+
+    progress = wait_until(saved, 8, "saved position and soundtrack")
+    assert progress["playback_rate"] == 1.25 and not progress["completed"], progress
+    assert abs(progress["percent_complete"] - 7.33 / 24) < 0.01, progress
+    print(f"[ok] rewind from 21.45 s to {progress['position_ms']} ms, track 2, 1.25x, HLS stopped")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_test_id("detail-play-btn").tap()
+    track.wait_for()
+    video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
+    check_position(video)
+    endpoint = "**/api/v1/playback/session"
+    page.route(endpoint, lambda route: route.fulfill(status=503, json={"message": "Busy"}), times=1)
+    track.select_option("2")
+    with page.expect_response(endpoint) as retry:
+        page.get_by_role("button", name="Retry playback").tap()
+    assert retry.value.request.post_data_json["audio_stream_index"] == 2
+    check_position(video)
+    track.select_option("1")
+    badge.filter(has_text="Worker Direct Play").wait_for()
+    check_position(video)
+    delayed = []
+    page.route(endpoint, lambda route: delayed.append(route), times=1)
+    track.select_option("2")
+    page.get_by_test_id("playback-delivery-badge").wait_for(state="detached")
+    def held_request():
+        page.wait_for_timeout(20)
+        return delayed.pop() if delayed else None
+
+    route = wait_until(held_request, 5, "held playback request", 0.05)
+    opened = route.fetch()
+    assert opened.ok and opened.json()["delivery"] == "worker_hls"
+    late_id = opened.json()["session_id"]
+    page.get_by_test_id("close-player-btn").tap()
+    modal = page.get_by_test_id("video-player-modal")
+    modal.wait_for(state="detached")
+    with page.expect_response(lambda response: response.request.method == "DELETE" and
+                              response.url.endswith(f"/api/v1/transcode/{late_id}")) as released:
+        route.fulfill(response=opened)
+    assert released.value.ok
+    print("[ok] phone retry kept the track and frame, closing during negotiation stopped late HLS")
+    browser_context.close()
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
+        root = Path(tmp)
+        movie = make_movie(root / "media")
+        digest = hashlib.sha256(movie.read_bytes()).digest()
+        env = {key: value for key, value in os.environ.items()
+               if key != "DATABASE_URL" and not key.startswith("PRISM_")}
+        for service in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE",
+                        "LRCLIB", "DEEZER", "ITUNES", "TVMAZE"):
+            env[f"PRISM_{service}_API_BASE_URL"] = "http://127.0.0.1:9"
+        worker, log, base = start_worker(env, root / "worker", root / "worker.log")
+        try:
+            api = Api(base)
+            item_id = prepare(api, root / "media")
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                ctx = {"base": base, "api": api, "browser": browser, "page_errors": []}
+                section_audio(ctx, item_id)
+                browser.close()
+                assert not ctx["page_errors"], ctx["page_errors"]
+        finally:
+            stop_worker(worker, log)
+        assert worker.returncode == 0, worker.returncode
+        assert hashlib.sha256(movie.read_bytes()).digest() == digest
+    print("PHASE 7 PLAYWRIGHT E2E PASSED")
+
+
+if __name__ == "__main__":
+    main()

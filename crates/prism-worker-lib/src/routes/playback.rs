@@ -233,6 +233,7 @@ pub async fn create_playback_session(
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::S3Direct,
                 stream_url: link.url,
+                stream_start_ms: None,
                 expires_at: Some(link.expires_at),
                 decryption: link.decryption,
                 subtitles,
@@ -246,6 +247,7 @@ pub async fn create_playback_session(
             media_file_id: primary_file.id,
             delivery: DeliveryMode::WorkerStream,
             stream_url: format!("/api/v1/stream/{}", primary_file.id),
+            stream_start_ms: None,
             expires_at: None,
             decryption: None,
             subtitles,
@@ -254,23 +256,24 @@ pub async fn create_playback_session(
             markers,
         },
         PlaybackDecision::WorkerHls { plan, reason } => {
-            pending = Some(
-                crate::transcode_input::start(
-                    &state,
-                    primary_file,
-                    driver,
-                    session_id,
-                    plan,
-                    req.start_position_ms,
-                )
-                .await?,
-            );
+            let job = crate::transcode_input::start(
+                &state,
+                primary_file,
+                driver,
+                session_id,
+                plan,
+                req.start_position_ms,
+            )
+            .await?;
+            let stream_start_ms = Some(job.stream_start_ms);
+            pending = Some(job);
 
             PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::WorkerHls,
                 stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
+                stream_start_ms,
                 expires_at: None,
                 decryption: None,
                 subtitles,

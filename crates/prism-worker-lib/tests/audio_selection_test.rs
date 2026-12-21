@@ -109,9 +109,19 @@ async fn download_segment(http: &reqwest::Client, base: &str, token: Option<&str
     std::fs::write(output, bytes).unwrap();
 }
 
-async fn first_segment(worker: &Harness, body: Value, output: &Path) -> String {
+async fn first_segment(
+    worker: &Harness,
+    body: Value,
+    output: &Path,
+    expected_start_ms: i64,
+) -> String {
     let session = worker.post("/api/v1/playback/session", body).await;
     assert_eq!(session["delivery"], "worker_hls");
+    let start_ms = session["stream_start_ms"].as_i64().unwrap();
+    assert!(
+        start_ms.abs_diff(expected_start_ms) <= 25,
+        "HLS started at {start_ms}, expected {expected_start_ms}"
+    );
     let base = format!(
         "{}/api/v1/transcode/{}",
         worker.base,
@@ -204,7 +214,7 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
         ])
     );
     let alternate = request(&item, &file, Some(2));
-    let reason = first_segment(&worker, alternate.clone(), &output).await;
+    let reason = first_segment(&worker, alternate.clone(), &output, 0).await;
     check_audio(&output, 880);
     assert!(reason.contains("flac"), "{reason}");
     assert_eq!(
@@ -212,14 +222,39 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
         first_packet(&media.path().join(mixed), "v:0")
     );
 
-    let reason = first_segment(&worker, request(&item, &file, None), &output).await;
+    let reason = first_segment(&worker, request(&item, &file, None), &output, 0).await;
     assert!(reason.contains("remux"), "{reason}");
     check_audio(&output, 440);
+
+    let mut seek = alternate.clone();
+    seek["start_position_ms"] = json!(2_750);
+    first_segment(&worker, seek, &output, 2_000).await;
+    check_audio(&output, 880);
+    let starts = run(Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=start_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&output));
+    let starts: Vec<f64> = std::str::from_utf8(&starts)
+        .unwrap()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert!(
+        (starts[0] - starts[1]).abs() < 0.05,
+        "video/audio start: {starts:?}"
+    );
 
     let mut limited = alternate;
     limited["capabilities"]["max_bitrate_bps"] = json!(160_000);
     limited["start_position_ms"] = json!(2_000);
-    let reason = first_segment(&worker, limited, &output).await;
+    let reason = first_segment(&worker, limited, &output, 2_000).await;
     assert!(reason.contains("bitrate cap"), "{reason}");
     check_audio(&output, 880);
 
@@ -239,7 +274,7 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
     let mut native = request(&item, &file, Some(2));
     native["capabilities"]["audio_codecs"] = json!(["aac", "truehd"]);
     native["capabilities"]["containers"] = json!(["mkv"]);
-    let reason = first_segment(&worker, native, &output).await;
+    let reason = first_segment(&worker, native, &output, 0).await;
     assert!(reason.contains("truehd"), "{reason}");
     check_audio(&output, 880);
     assert_eq!(
@@ -252,7 +287,7 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
         .post("/api/v1/playback/session", request(&item, &file, None))
         .await;
     assert_eq!(direct["delivery"], "worker_stream");
-    let reason = first_segment(&worker, request(&item, &file, Some(2)), &output).await;
+    let reason = first_segment(&worker, request(&item, &file, Some(2)), &output, 0).await;
     assert!(reason.contains("remux"), "{reason}");
     check_audio(&output, 880);
     assert_eq!(
@@ -263,6 +298,10 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
         first_packet(&output, "a:0"),
         first_packet(&media.path().join(compatible), "a:1")
     );
+    let mut seek = request(&item, &file, Some(2));
+    seek["start_position_ms"] = json!(2_750);
+    first_segment(&worker, seek, &output, 2_000).await;
+    check_audio(&output, 880);
     worker.worker.shutdown().await;
 }
 
@@ -297,9 +336,9 @@ async fn encrypted_s3_respects_a_later_default_and_maps_an_explicit_alternate() 
     assert_eq!(direct["delivery"], "s3_direct");
     assert!(direct["decryption"].is_object());
     automatic["capabilities"]["containers"] = json!(["webm"]);
-    first_segment(&worker, automatic, &output).await;
+    first_segment(&worker, automatic, &output, 0).await;
     check_audio(&output, 880);
-    first_segment(&worker, request(&item, &file, Some(1)), &output).await;
+    first_segment(&worker, request(&item, &file, Some(1)), &output, 0).await;
     check_audio(&output, 440);
     let cast = worker
         .post(

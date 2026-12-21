@@ -4904,6 +4904,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "stream_start_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "stream_url": {
             "type": "string"
           },

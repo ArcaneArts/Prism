@@ -66,6 +66,7 @@ export type MediaItemDetailDto = Schemas["MediaItemDetailDto"];
 export type MissingEpisodeDto = Schemas["MissingEpisodeDto"];
 export type CreditDto = Schemas["CreditDto"];
 export type MediaFileDto = Schemas["MediaFileDto"];
+export type AudioStreamDto = Schemas["AudioStreamDto"];
 export type PendingObjectDto = Schemas["PendingObjectDto"];
 export type IdentifyProbeRequest = Schemas["IdentifyProbeRequest"];
 export type IdentifyProbeResponse = Schemas["IdentifyProbeResponse"];
