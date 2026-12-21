@@ -115,6 +115,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     requests and `401` for Cast receivers. It can't revoke an S3 URL already issued.
 - **Libraries.** `GET`/`PUT …/permissions` (exists since phase 1), shown as one choice per library:
   No access, View, Download, Manage.
+  - Detaching a source stops new requests for its files through that library, including
+    ranges, subtitles, HLS assets, Cast and link renewals. Offline plans and the car's
+    Downloads list stop offering those files. Other libraries using the same source
+    keep working. Reattach the same source to restore the files without losing item IDs
+    or progress. Detaching does not delete the originals, recall bytes already downloaded
+    or invalidate a previously signed S3 URL before it expires.
   - Uploads need the main profile and Manage (`read_write`), or an admin or owner account.
     Even admins need a writable source attached to that library with uploads enabled.
     `GET /api/v1/uploads/targets` lists those destinations without paths or credentials.

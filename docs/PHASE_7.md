@@ -14,8 +14,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry against MinIO. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–22 covered changes of sign-in, profile, grants and limits during startup and signing. | Detach a shared source during playback. Test revocation during search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–23 covered changes of sign-in, profile, grants, source attachments and limits during startup, signing and playback. | Test revocation during search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -425,6 +425,27 @@ Shortening the Cast lifetime to ten minutes during signing also returned `401` w
 credentials. Retrying produced a URL within the new deadline. The wider run passed 58
 tests with MinIO, managed and external PostgreSQL, and strict all-target Clippy for
 db, transcode and worker-lib.
+
+## Cycle 23: honor the current library source list on existing links
+
+At `3296b69`, removing a shared folder from one library left its movie range readable
+(`206`), all eight player and Cast assets available (`200`) and both copies in the
+offline plan. Migration `0018` adds a view matching each file's source to its own
+item's library, without changing the stored catalog. Offline selection ranks only
+attached media, so an unlabeled subtitle cannot displace a labeled video version.
+
+`cargo test --locked -p prism-worker-lib --test source_attachment_test` uses a real
+H.264/AAC MKV and WebVTT file. The range, player playlist, init, segment and subtitle
+now return `404`; the four Cast requests return `401`. The other library still serves
+the original bytes and is the only one in the plan. Reattaching and scanning twice
+keeps the same two item and movie file IDs, progress and original bytes. The MinIO
+tests also check renewal, receiver credentials and fallback after detachment, and
+confirm that the prior presigned URL still returns the same ciphertext.
+
+The two scans left exactly two source objects and four file rows. The wider run passed
+46 worker tests with MinIO and 11 database tests, including the populated `0017` to
+`0018` upgrade on managed and external PostgreSQL (`attached_media_files_migration_test`).
+Strict all-target Clippy passed for `prism-db` and `prism-worker-lib`.
 
 ## Encoding baseline
 

@@ -370,7 +370,7 @@ pub async fn browse(
                     let sql = format!(
                         "SELECT DISTINCT ON (mi.id) {ITEM_COLS}
                          FROM offline_device_files f
-                         JOIN media_files mf ON mf.id = f.media_file_id
+                         JOIN attached_media_files mf ON mf.id = f.media_file_id
                          JOIN media_items mi ON mi.id = mf.item_id
                          WHERE mi.library_id = ANY($1) AND f.user_id = $5 AND f.device_id = $2
                            AND mi.client_tab = 'listen' AND {vis}

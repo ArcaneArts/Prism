@@ -798,8 +798,8 @@ pub async fn playback_file_attached(
     file_id: Uuid,
 ) -> Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM media_files f JOIN media_items i ON i.id = f.item_id
-                        WHERE i.library_id = $1 AND i.id = $2 AND f.id = $3)",
+        "SELECT EXISTS (SELECT 1 FROM attached_media_files
+                        WHERE library_id = $1 AND item_id = $2 AND id = $3)",
     )
     .bind(library_id)
     .bind(item_id)
@@ -815,15 +815,7 @@ pub async fn list_media_files_for_item(
 ) -> Result<Vec<MediaFileJoinedRow>> {
     sqlx::query_as::<_, MediaFileJoinedRow>(
         r#"
-        SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
-               so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
-               so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
-               mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
-               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced, mf.is_sdh,
-               mf.probe_data
-        FROM media_files mf
-        JOIN source_objects so ON so.id = mf.source_object_id
-        JOIN sources s ON s.id = so.source_id
+        SELECT * FROM attached_media_files mf
         WHERE mf.item_id = $1
         ORDER BY (mf.role = 'subtitle'), mf.is_default DESC, mf.created_at ASC
         "#,
@@ -838,24 +830,11 @@ pub async fn get_media_file_joined(
     pool: &PgPool,
     file_id: Uuid,
 ) -> Result<Option<MediaFileJoinedRow>> {
-    sqlx::query_as::<_, MediaFileJoinedRow>(
-        r#"
-        SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
-               so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
-               so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
-               mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
-               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced, mf.is_sdh,
-               mf.probe_data
-        FROM media_files mf
-        JOIN source_objects so ON so.id = mf.source_object_id
-        JOIN sources s ON s.id = so.source_id
-        WHERE mf.id = $1
-        "#,
-    )
-    .bind(file_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| PrismError::Database(format!("get_media_file_joined failed: {e}")))
+    sqlx::query_as::<_, MediaFileJoinedRow>("SELECT * FROM attached_media_files WHERE id = $1")
+        .bind(file_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| PrismError::Database(format!("get_media_file_joined failed: {e}")))
 }
 
 /// The (first) media file made from a source object.
@@ -865,17 +844,8 @@ pub async fn get_media_file_for_source_object(
 ) -> Result<Option<MediaFileJoinedRow>> {
     sqlx::query_as::<_, MediaFileJoinedRow>(
         r#"
-        SELECT mf.id, mf.item_id, mf.source_object_id, so.source_id, so.relative_path,
-               so.storage_key, so.filename, mf.role, mf.version_label, mf.part_index, so.size_bytes,
-               so.ciphertext_size_bytes, s.encrypt_s3 AS is_encrypted_s3,
-               mf.container, mf.video_codec, mf.audio_codec, mf.width, mf.height,
-               mf.hdr_format, mf.bitrate_bps, mf.language, mf.is_default, mf.is_forced, mf.is_sdh,
-               mf.probe_data
-        FROM media_files mf
-        JOIN source_objects so ON so.id = mf.source_object_id
-        JOIN sources s ON s.id = so.source_id
-        WHERE mf.source_object_id = $1
-        ORDER BY mf.created_at
+        SELECT * FROM attached_media_files WHERE source_object_id = $1
+        ORDER BY (role = 'primary') DESC, created_at, id
         LIMIT 1
         "#,
     )

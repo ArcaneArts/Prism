@@ -423,7 +423,7 @@ async fn deleting_a_profile_during_playback_start_leaves_no_stream() {
     let (status, body) = during_playback_start(
         &worker,
         "LOCK TABLE media_files IN ACCESS EXCLUSIVE MODE",
-        "%FROM media_files mf%WHERE mf.item_id = $1%",
+        "%FROM attached_media_files mf%WHERE mf.item_id = $1%",
         open_with_container(&worker, &kid, &item, "mkv"),
         call(&worker, Method::DELETE, &worker.token, &path, None),
     )
@@ -717,7 +717,7 @@ async fn tightening_limits_during_playback_start_cancels_player_and_cast_jobs() 
     let (kid, mut profile) = kids_session(&worker, true).await;
     let path = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
     let lock = "LOCK TABLE media_files IN ACCESS EXCLUSIVE MODE";
-    let query = "%FROM media_files mf%WHERE mf.item_id = $1%";
+    let query = "%FROM attached_media_files mf%WHERE mf.item_id = $1%";
     profile["max_bitrate_bps"] = json!(72_000);
     let player = during_playback_start(
         &worker,
@@ -1106,5 +1106,13 @@ async fn renewing_playback_links() {
 
     // The owner still can.
     assert_eq!(renew(&h, &main, &session).await.0, StatusCode::OK);
+    h.put(
+        &format!("/api/v1/admin/libraries/{}/sources", h.library.id),
+        json!({"sources":h.library.sources}),
+    )
+    .await;
+    let (status, denied) = renew(&h, &main, &session).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(denied.get("stream_url").is_none() && denied.get("decryption").is_none());
     h.worker.shutdown().await;
 }

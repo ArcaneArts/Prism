@@ -113,6 +113,7 @@ pub async fn lookup_active_cast_link(
                 cl.receiver, cl.direct, LEAST(cl.expires_at, s.expires_at) AS expires_at,
                 cl.revoked_at, cl.created_at
          FROM cast_links cl
+         JOIN attached_media_files mf ON mf.id = cl.media_file_id AND mf.item_id = cl.item_id
          JOIN users u ON u.id = cl.user_id
          JOIN sessions s ON s.id = cl.session_id AND s.user_id = cl.user_id
          WHERE cl.token_hash = $1

@@ -77,12 +77,9 @@ pub async fn lock_playback(
             .ok_or_else(|| PrismError::Forbidden("no access to library".into()))?;
     }
     let file_bitrate_bps = sqlx::query_scalar(
-        "SELECT mf.bitrate_bps FROM media_files mf
-         JOIN media_items mi ON mi.id = mf.item_id
-         JOIN source_objects so ON so.id = mf.source_object_id
-         JOIN library_sources ls ON ls.library_id = mi.library_id AND ls.source_id = so.source_id
-         WHERE mf.id = $1 AND mi.id = $2 AND mi.library_id = $3 AND so.id = $4
-           AND so.source_id = $5 AND so.storage_key = $6 AND mf.role = $7 FOR SHARE",
+        "SELECT bitrate_bps FROM attached_media_files
+         WHERE id = $1 AND item_id = $2 AND library_id = $3 AND source_object_id = $4
+           AND source_id = $5 AND storage_key = $6 AND role = $7 FOR SHARE",
     )
     .bind(file.id)
     .bind(file.item_id)

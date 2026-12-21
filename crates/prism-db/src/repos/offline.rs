@@ -426,12 +426,10 @@ pub struct PlanFileRow {
 pub async fn plan_files(pool: &PgPool, item_ids: &[Uuid]) -> Result<Vec<PlanFileRow>> {
     sqlx::query_as::<_, PlanFileRow>(
         "WITH f AS (
-             SELECT mf.item_id, mf.id AS media_file_id, so.size_bytes, mf.container,
-                    (s.encrypt_s3 AND s.driver_kind = 's3') AS is_encrypted_s3, mf.role, mf.part_index, mf.version_label,
-                    ROW_NUMBER() OVER (PARTITION BY mf.item_id ORDER BY mf.version_label NULLS FIRST, mf.id) AS v
-             FROM media_files mf JOIN source_objects so ON so.id = mf.source_object_id
-             JOIN sources s ON s.id = so.source_id
-             WHERE mf.item_id = ANY($1) AND NOT so.is_missing
+             SELECT item_id, id AS media_file_id, size_bytes, container, is_encrypted_s3, role, part_index,
+                    ROW_NUMBER() OVER (PARTITION BY item_id ORDER BY version_label NULLS FIRST, id) AS v
+             FROM attached_media_files
+             WHERE item_id = ANY($1) AND NOT is_missing AND role IN ('primary', 'version', 'audiobook_part')
          )
          SELECT item_id, media_file_id, size_bytes, container, is_encrypted_s3 FROM f
          WHERE role = 'audiobook_part'

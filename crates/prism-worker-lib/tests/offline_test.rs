@@ -206,7 +206,13 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
 
     // Two shows in progress: Dark Show (TV-MA) watched most recently, then Sunny Show (TV-G).
     let (sunny, sunny_eps, _) = seed.show("Sunny Show", "TV-G", 4, 1_000).await;
-    let (_dark, dark_eps, _) = seed.show("Dark Show", "TV-MA", 3, 1_000).await;
+    let (_dark, dark_eps, dark_files) = seed.show("Dark Show", "TV-MA", 3, 1_000).await;
+    seed.file(dark_eps[0], 5, "subtitle", None).await;
+    sqlx::query("UPDATE media_files SET role = 'version', version_label = 'HD' WHERE id = $1")
+        .bind(dark_files[0])
+        .execute(&pool)
+        .await
+        .unwrap();
     seed.progress(user, sunny_eps[0], true, 30).await;
     seed.progress(user, dark_eps[0], false, 5).await;
     // An audiobook in two parts, half heard.
@@ -346,6 +352,7 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
     assert_eq!(parts.len(), 2, "every audiobook part is planned");
     assert!(plan.files.iter().all(|f| !f.encrypted));
     assert_eq!(plan.files[0].subtitle.as_deref(), Some("Dark Show · S1E1"));
+    assert_eq!(plan.files[0].media_file_id, dark_files[0]);
     assert!(plan.skipped.is_empty(), "{:?}", skipped(&plan));
 
     // A rule pointed at one show; a disabled rule contributes nothing.

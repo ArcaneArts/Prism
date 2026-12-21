@@ -376,6 +376,33 @@ async fn encrypted_s3_direct_delivery() {
         "decrypted bytes match the upload"
     );
 
+    h.put(
+        &format!("/api/v1/admin/libraries/{}/sources", h.library.id),
+        json!({"sources":h.library.sources}),
+    )
+    .await;
+    assert_eq!(direct_status(&h, &custom).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        h.http
+            .get(&custom.url)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(bucket_get(&h, &d).await.bytes().await.unwrap() == ciphertext);
+    common::attach_upload_source(
+        &h.http,
+        &h.base,
+        &h.token,
+        &h.library,
+        serde_json::from_value(src["id"].clone()).unwrap(),
+    )
+    .await;
+    assert_eq!(direct_status(&h, &custom).await, StatusCode::OK);
+
     let short = link(&h, &item, "chromecast", true).await;
     let pool = h.worker.state.db.pool();
     let deadline = sqlx::query_scalar("UPDATE cast_links SET expires_at = NOW() + INTERVAL '4 seconds' WHERE id = $1 RETURNING expires_at")

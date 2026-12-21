@@ -296,6 +296,14 @@ async fn car_tree_branches_order_downloads_and_profiles() {
     )
     .await;
     assert_eq!(titles(&dl), ["Orbit A"]);
+    let sources = format!("/api/v1/admin/libraries/{}/sources", h.library.id);
+    let downloads = "/api/v1/car/browse?node=downloads&device_id=car-phone";
+    h.put(&sources, json!({"sources":[]})).await;
+    let detached: CarBrowseResponse = h.get(downloads).await;
+    assert!(detached.children.is_empty());
+    h.put(&sources, json!({"sources":h.library.sources})).await;
+    let restored: CarBrowseResponse = h.get(downloads).await;
+    assert_eq!(titles(&restored), ["Orbit A"]);
     let other: CarBrowseResponse = ok(
         &h,
         Method::GET,

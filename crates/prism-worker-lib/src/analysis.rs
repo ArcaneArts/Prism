@@ -217,17 +217,7 @@ pub(crate) async fn primary_file_for_object(
     state: &WorkerState,
     source_object_id: uuid::Uuid,
 ) -> Result<Option<catalog_repo::MediaFileJoinedRow>> {
-    let file_id: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM media_files WHERE source_object_id = $1 ORDER BY (role = 'primary') DESC, created_at LIMIT 1",
-    )
-    .bind(source_object_id)
-    .fetch_optional(state.db.pool())
-    .await
-    .map_err(|e| PrismError::Database(format!("primary_file_for_object: {e}")))?;
-    match file_id {
-        Some(id) => catalog_repo::get_media_file_joined(state.db.pool(), id).await,
-        None => Ok(None),
-    }
+    catalog_repo::get_media_file_for_source_object(state.db.pool(), source_object_id).await
 }
 
 /// Enqueues an R128 measurement for each primary file of a music track that has neither
