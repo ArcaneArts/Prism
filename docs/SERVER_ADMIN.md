@@ -583,8 +583,13 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
 (`DELETE`) removes both overrides from the worker database. There are no environment
 overrides for these two settings.
 
+For conversions the worker prefers H.264 and AAC. A client that lists VP9 but not H.264
+gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alternatives
+need FFmpeg with `libvpx-vp9` and `libopus`, respectively. If only the audio needs
+conversion and the bitrate limit permits it, the worker copies the original video.
+
 The HLS cap covers video, audio and fMP4 media overhead, not network headers, the playlist
-or the initialization file. The worker reserves room for AAC before assigning the video
+or the initialization file. The worker reserves room for audio before assigning the video
 rate. At low rates it scales down the picture and can use mono audio. The dashboard shows
 encoder targets, not measured network speed. With copied video and converted audio the
 combined target is unknown. The worker checks the bytes against each segment's duration,

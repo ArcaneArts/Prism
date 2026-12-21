@@ -1,7 +1,7 @@
 use prism_core::{DetectedKind, DriverKind, PrismError, Result};
 use prism_protocol::{AudioStreamDto, ClientCapabilitiesDto};
 
-use crate::{BitrateLimit, TranscodePlan};
+use crate::{AudioCodec, BitrateLimit, TranscodePlan, VideoCodec};
 
 #[derive(Debug, Clone)]
 pub enum PlaybackAudio {
@@ -175,7 +175,12 @@ fn choose_delivery(
         };
     }
 
-    // Audio-only streams needing codec or bandwidth reduction (e.g., FLAC -> AAC/Opus on mobile)
+    let (audio, audio_label) =
+        if !list_contains(&caps.audio_codecs, "aac") && list_contains(&caps.audio_codecs, "opus") {
+            (AudioCodec::Opus, "Opus")
+        } else {
+            (AudioCodec::Aac, "AAC")
+        };
     if video_codec.is_none()
         && (audio_codec.is_some()
             || matches!(
@@ -184,11 +189,11 @@ fn choose_delivery(
             ))
     {
         return PlaybackDecision::WorkerHls {
-            plan: TranscodePlan::audio(limit),
+            plan: TranscodePlan::audio(limit, audio),
             reason: if !bitrate_ok {
-                bitrate_reason(profile, caps)
+                format!("{} ({audio_label})", bitrate_reason(profile, caps))
             } else {
-                "transcoding audio to AAC HLS".into()
+                format!("transcoding audio to {audio_label} HLS")
             },
         };
     }
@@ -207,30 +212,34 @@ fn choose_delivery(
     }
 
     if copy_video && bitrate_ok && !copy_audio {
-        if let Some(plan) = TranscodePlan::copy_video(limit, profile.bitrate_bps) {
+        if let Some(plan) = TranscodePlan::copy_video(limit, profile.bitrate_bps, audio) {
             return PlaybackDecision::WorkerHls {
                 plan,
                 reason: format!(
-                    "copying video stream and transcoding audio codec '{}' to AAC",
+                    "copying video stream and transcoding audio codec '{}' to {audio_label}",
                     audio_codec.as_deref().unwrap_or("unknown")
                 ),
             };
         }
     }
 
-    if !bitrate_ok || (copy_video && !copy_audio) {
-        return PlaybackDecision::WorkerHls {
-            plan: TranscodePlan::video(limit),
-            reason: bitrate_reason(profile, caps),
+    let (video, video_label) =
+        if !list_contains(&caps.video_codecs, "h264") && list_contains(&caps.video_codecs, "vp9") {
+            (VideoCodec::Vp9, "VP9")
+        } else {
+            (VideoCodec::H264, "H.264")
         };
-    }
-
+    let reason = if !bitrate_ok || (copy_video && !copy_audio) {
+        bitrate_reason(profile, caps)
+    } else {
+        format!(
+            "transcoding {} video to fMP4 HLS",
+            video_codec.as_deref().unwrap_or("incompatible")
+        )
+    };
     PlaybackDecision::WorkerHls {
-        plan: TranscodePlan::video(limit),
-        reason: format!(
-            "transcoding video ({:?}) and audio ({:?}) to fMP4 HLS",
-            video_codec, audio_codec
-        ),
+        plan: TranscodePlan::video(limit, video, audio),
+        reason: format!("{reason} ({video_label}, {audio_label})"),
     }
 }
 
@@ -296,7 +305,7 @@ mod tests {
         };
         assert!(matches!(
             decide_playback(&hevc, &web_caps()).unwrap(),
-            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None)
+            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac)
         ));
     }
 
@@ -315,7 +324,7 @@ mod tests {
             filename: "episode.mkv".into(),
         };
         assert!(matches!(decide_playback(&source, &caps).unwrap(),
-            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None)));
+            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac)));
         source.video_codec = Some("h264".into());
         assert!(matches!(decide_playback(&source, &caps).unwrap(),
             PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::AudioOnly { copy_video: true, .. })));
@@ -341,7 +350,7 @@ mod tests {
             filename: "clip.mp4".into(),
         };
         assert!(matches!(decide_playback(&source, &caps).unwrap(),
-            PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::AudioOnly { copy_video: true, audio_bps: 85_000 })));
+            PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::AudioOnly { copy_video: true, audio_bps: 85_000, audio: AudioCodec::Aac })));
         for rate in [Some(295_000), Some(310_000), None, Some(0)] {
             source.bitrate_bps = rate;
             assert!(matches!(decide_playback(&source, &caps).unwrap(),

@@ -11,7 +11,9 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, Instant};
 use tracing::info;
 
-use crate::{HwAccelBackend, TranscodeInput, TranscodeMode, TranscodeRequest};
+use crate::{
+    AudioCodec, HwAccelBackend, TranscodeInput, TranscodeMode, TranscodeRequest, VideoCodec,
+};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -94,6 +96,7 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
             cmd.args(["-c:v", "copy", "-c:a", "copy"]);
         }
         TranscodeMode::AudioOnly {
+            audio,
             audio_bps,
             copy_video,
         } => {
@@ -102,19 +105,44 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
             } else {
                 cmd.arg("-vn");
             }
-            aac(&mut cmd, audio_bps);
+            encode_audio(&mut cmd, audio, audio_bps);
         }
         TranscodeMode::FullVideo {
+            video,
+            audio,
             video_bps,
             peak_bps,
             audio_bps,
         } => {
-            cmd.args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
-                .args(["-preset", "veryfast", "-pix_fmt", "yuv420p", "-b:v"])
+            match video {
+                VideoCodec::H264 => {
+                    cmd.args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
+                        .args(["-preset", "veryfast", "-flags:v", "+cgop"]);
+                }
+                VideoCodec::Vp9 => {
+                    cmd.args([
+                        "-c:v",
+                        "libvpx-vp9",
+                        "-deadline",
+                        "realtime",
+                        "-cpu-used",
+                        "5",
+                    ])
+                    .args(["-row-mt", "1", "-lag-in-frames", "0"]);
+                }
+            }
+            cmd.args(["-pix_fmt", "yuv420p", "-b:v"])
                 .arg(video_bps.to_string())
-                .args(["-flags:v", "+cgop", "-force_key_frames:v"])
+                .arg("-force_key_frames:v")
                 .arg(format!("expr:gte(t,n_forced*{segment_secs})"));
             if req.plan.limit_bps().is_some() {
+                let peak_bps = match video {
+                    VideoCodec::H264 => peak_bps,
+                    VideoCodec::Vp9 => {
+                        cmd.arg("-minrate:v").arg(video_bps.to_string());
+                        video_bps
+                    }
+                };
                 cmd.arg("-maxrate:v")
                     .arg(peak_bps.to_string())
                     .arg("-bufsize:v")
@@ -131,7 +159,7 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                     cmd.arg("-vf").arg(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
                 }
             }
-            aac(&mut cmd, audio_bps);
+            encode_audio(&mut cmd, audio, audio_bps);
         }
     }
     let flags = if matches!(req.plan.mode(), TranscodeMode::FullVideo { .. }) {
@@ -166,8 +194,12 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
     cmd
 }
 
-fn aac(cmd: &mut Command, audio_bps: i64) {
-    cmd.args(["-c:a", "aac", "-b:a"])
+fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
+    match audio {
+        AudioCodec::Aac => cmd.args(["-c:a", "aac"]),
+        AudioCodec::Opus => cmd.args(["-c:a", "libopus", "-ar", "48000", "-vbr", "off"]),
+    };
+    cmd.arg("-b:a")
         .arg(audio_bps.to_string())
         .args(["-ac", if audio_bps < 48_000 { "1" } else { "2" }]);
 }

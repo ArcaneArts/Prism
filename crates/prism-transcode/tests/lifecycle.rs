@@ -3,7 +3,9 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use prism_transcode::{TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest};
+use prism_transcode::{
+    AudioCodec, TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest, VideoCodec,
+};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Barrier};
@@ -161,7 +163,7 @@ async fn empty_playlist_is_not_playable() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
     let mut job = request(TranscodeInput::Local(clip(dir.path())));
-    job.plan = TranscodePlan::video(None);
+    job.plan = TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac);
     job.start_position_ms = Some(90_000);
     let result = manager.start_session(job).await;
     manager.shutdown_all().await;

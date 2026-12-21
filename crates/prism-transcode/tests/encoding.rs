@@ -3,8 +3,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use prism_core::DriverKind;
+use prism_protocol::ClientCapabilitiesDto;
 use prism_transcode::{
-    BitrateLimit, TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest,
+    decide_playback, AudioCodec, BitrateLimit, MediaStreamProfile, PlaybackAudio, PlaybackDecision,
+    TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest,
 };
 use tokio::time::{sleep, timeout};
 
@@ -82,13 +85,16 @@ fn timeline(path: &Path, stream: &str) -> (f64, f64) {
             .arg(path),
     );
     let mut first = None;
-    let mut end = 0.0_f64;
+    let mut last_presentation = None;
     let mut last_decode = f64::NEG_INFINITY;
     for line in packets.lines().filter(|line| !line.is_empty()) {
         let mut fields = line.split(',');
         let pts: f64 = fields.next().unwrap().parse().unwrap();
         let dts: f64 = fields.next().unwrap().parse().unwrap();
-        let duration: f64 = fields.next().unwrap().parse().unwrap();
+        let duration = fields.next().unwrap();
+        if last_presentation.is_none_or(|(last_pts, _)| pts > last_pts) {
+            last_presentation = Some((pts, duration));
+        }
         if first.is_none() && stream == "v:0" {
             assert!(
                 fields.next().unwrap().contains('K'),
@@ -98,9 +104,9 @@ fn timeline(path: &Path, stream: &str) -> (f64, f64) {
         first.get_or_insert(pts);
         assert!(dts > last_decode, "{stream} DTS went backwards: {line}");
         last_decode = dts;
-        end = end.max(pts + duration);
     }
-    (first.unwrap(), end)
+    let (last_pts, duration) = last_presentation.unwrap();
+    (first.unwrap(), last_pts + duration.parse::<f64>().unwrap())
 }
 
 fn check_budget(dir: &Path, durations: &[f64], limit: i64) {
@@ -127,16 +133,41 @@ fn durations(playlist: &str) -> Vec<f64> {
         .collect()
 }
 
-async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64) {
+async fn check_boundaries(
+    rate: &str,
+    audio_rate: u32,
+    start_ms: i64,
+    limit: i64,
+    codecs: (&str, &str),
+) {
     let scratch = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(scratch.path().into());
     let session_id = prism_core::new_id();
+    let source = MediaStreamProfile {
+        driver_kind: DriverKind::LocalFs,
+        is_encrypted_s3: false,
+        container: Some("mp4".into()),
+        video_codec: Some("h264".into()),
+        audio: PlaybackAudio::Unindexed(Some("aac".into())),
+        bitrate_bps: Some(8_000_000),
+        filename: "input.mp4".into(),
+    };
+    let caps = ClientCapabilitiesDto {
+        video_codecs: vec![codecs.0.into()],
+        audio_codecs: vec![codecs.1.into()],
+        containers: vec!["mp4".into()],
+        supports_s3_direct_decrypt: true,
+        max_bitrate_bps: Some(limit),
+    };
+    let PlaybackDecision::WorkerHls { plan, .. } = decide_playback(&source, &caps).unwrap() else {
+        panic!("over-budget source was not converted");
+    };
     let dir = manager
         .start_session(TranscodeRequest {
             session_id,
             settings: Default::default(),
             input: TranscodeInput::Local(movie(scratch.path(), rate, audio_rate)),
-            plan: TranscodePlan::video(Some(BitrateLimit::new(limit).unwrap())),
+            plan,
             start_position_ms: Some(start_ms),
         })
         .await
@@ -144,6 +175,19 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64
         .publish()
         .unwrap();
     let playlist = finished_playlist(&dir).await;
+    let actual = output(
+        Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(dir.join("init.mp4")),
+    );
+    assert_eq!(actual.lines().collect::<Vec<_>>(), [codecs.0, codecs.1]);
     let durations = durations(&playlist);
     check_budget(&dir, &durations, limit);
     let expected = 24.0 - start_ms as f64 / 1000.0;
@@ -190,13 +234,25 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64
 
 #[tokio::test]
 async fn full_encode_has_independent_four_second_segments_and_synced_audio() {
-    check_boundaries("24", 48_000, 0, 300_000).await;
-    check_boundaries("24000/1001", 44_100, 6_250, 300_000).await;
-    check_boundaries("24", 48_000, 0, 64_000).await;
+    check_boundaries("24", 48_000, 0, 300_000, ("h264", "aac")).await;
+    check_boundaries("24000/1001", 44_100, 6_250, 300_000, ("h264", "aac")).await;
+    check_boundaries("24", 48_000, 0, 64_000, ("h264", "aac")).await;
+}
+
+#[tokio::test]
+async fn vp9_opus_clients_get_decodable_segments_within_the_cap() {
+    check_boundaries("24", 48_000, 0, 300_000, ("vp9", "opus")).await;
+    check_boundaries("24000/1001", 44_100, 6_250, 300_000, ("vp9", "opus")).await;
+    check_boundaries("24", 48_000, 0, 64_000, ("vp9", "opus")).await;
 }
 
 #[tokio::test]
 async fn capped_audio_includes_fmp4_overhead() {
+    check_audio_budget(AudioCodec::Aac).await;
+    check_audio_budget(AudioCodec::Opus).await;
+}
+
+async fn check_audio_budget(codec: AudioCodec) {
     let scratch = tempfile::tempdir().unwrap();
     let input = scratch.path().join("noise.flac");
     output(
@@ -221,7 +277,7 @@ async fn capped_audio_includes_fmp4_overhead() {
             session_id,
             settings: Default::default(),
             input: TranscodeInput::Local(input),
-            plan: TranscodePlan::audio(Some(BitrateLimit::new(64_000).unwrap())),
+            plan: TranscodePlan::audio(Some(BitrateLimit::new(64_000).unwrap()), codec),
             start_position_ms: None,
         })
         .await

@@ -141,6 +141,10 @@ async fn first_segment(
 }
 
 fn check_audio(path: &Path, expected_hz: usize) {
+    check_streams(path, expected_hz, "h264\naac");
+}
+
+fn check_streams(path: &Path, expected_hz: usize, expected_codecs: &str) {
     let codecs = run(Command::new("ffprobe")
         .args([
             "-v",
@@ -151,7 +155,7 @@ fn check_audio(path: &Path, expected_hz: usize) {
             "csv=p=0",
         ])
         .arg(path));
-    assert_eq!(String::from_utf8(codecs).unwrap().trim(), "h264\naac");
+    assert_eq!(String::from_utf8(codecs).unwrap().trim(), expected_codecs);
     let pcm = run(Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-xerror", "-i"])
         .arg(path)
@@ -221,6 +225,20 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
         first_packet(&output, "v:0"),
         first_packet(&media.path().join(mixed), "v:0")
     );
+
+    let mut fallback = alternate.clone();
+    fallback["capabilities"]["audio_codecs"] = json!(["opus"]);
+    let reason = first_segment(&worker, fallback.clone(), &output, 0).await;
+    assert!(reason.contains("Opus"), "{reason}");
+    check_streams(&output, 880, "h264\nopus");
+    assert_eq!(
+        first_packet(&output, "v:0"),
+        first_packet(&media.path().join(mixed), "v:0")
+    );
+    fallback["capabilities"]["video_codecs"] = json!(["vp9"]);
+    let reason = first_segment(&worker, fallback, &output, 0).await;
+    assert!(reason.contains("VP9, Opus"), "{reason}");
+    check_streams(&output, 880, "vp9\nopus");
 
     let reason = first_segment(&worker, request(&item, &file, None), &output, 0).await;
     assert!(reason.contains("remux"), "{reason}");

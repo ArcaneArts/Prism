@@ -28,13 +28,28 @@ impl BitrateLimit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCodec {
+    H264,
+    Vp9,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioCodec {
+    Aac,
+    Opus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TranscodeMode {
     Remux,
     AudioOnly {
+        audio: AudioCodec,
         audio_bps: i64,
         copy_video: bool,
     },
     FullVideo {
+        video: VideoCodec,
+        audio: AudioCodec,
         video_bps: i64,
         peak_bps: i64,
         audio_bps: i64,
@@ -57,10 +72,11 @@ impl TranscodePlan {
         }
     }
 
-    pub fn audio(limit: Option<BitrateLimit>) -> Self {
+    pub fn audio(limit: Option<BitrateLimit>, audio: AudioCodec) -> Self {
         let audio_bps = limit.map_or(192_000, |cap| cap.payload().min(192_000));
         Self {
             mode: TranscodeMode::AudioOnly {
+                audio,
                 audio_bps,
                 copy_video: false,
             },
@@ -69,13 +85,18 @@ impl TranscodePlan {
         }
     }
 
-    pub(crate) fn copy_video(limit: Option<BitrateLimit>, source_bps: Option<i64>) -> Option<Self> {
+    pub(crate) fn copy_video(
+        limit: Option<BitrateLimit>,
+        source_bps: Option<i64>,
+        audio: AudioCodec,
+    ) -> Option<Self> {
         let audio_bps = match limit {
             None => 192_000,
             Some(cap) => (cap.payload() - source_bps.filter(|rate| *rate > 0)?).min(192_000),
         };
         (audio_bps >= 48_000).then_some(Self {
             mode: TranscodeMode::AudioOnly {
+                audio,
                 audio_bps,
                 copy_video: true,
             },
@@ -84,7 +105,7 @@ impl TranscodePlan {
         })
     }
 
-    pub fn video(limit: Option<BitrateLimit>) -> Self {
+    pub fn video(limit: Option<BitrateLimit>, video: VideoCodec, audio: AudioCodec) -> Self {
         let (video_bps, peak_bps, audio_bps) = match limit {
             None => (4_000_000, 4_000_000, 160_000),
             Some(cap) => {
@@ -96,6 +117,8 @@ impl TranscodePlan {
         };
         Self {
             mode: TranscodeMode::FullVideo {
+                video,
+                audio,
                 video_bps,
                 peak_bps,
                 audio_bps,
@@ -177,6 +200,7 @@ impl TranscodePlan {
             TranscodeMode::AudioOnly {
                 copy_video: false,
                 audio_bps,
+                ..
             } => Some(audio_bps),
             TranscodeMode::AudioOnly {
                 copy_video: true, ..

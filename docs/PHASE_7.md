@@ -720,6 +720,27 @@ names and loopback ports, with cleanup by the returned container ID.
 - `PRISM_P5_ONLY=s3_fallback` with `run_phase5_web_e2e.py` passed all eight
   paths. `pnpm typecheck` and `pnpm test` passed (241 Vitest, 4 desktop).
 
+## Cycle 36: encode HLS for clients without H.264 or AAC
+
+At `3cdf340`, Phase 4 casting and TV both hit `DEMUXER_ERROR_NO_SUPPORTED_STREAMS`
+on H.264/AAC MP4. A request listing only VP9 and Opus still got H.264 and AAC in
+`init.mp4`. The worker now chooses the two encoders independently from the client's
+codec lists. Direct delivery and remux still take priority. The decision reason names
+the conversion. Browser recovery after the first failed attempt remains open.
+
+- `RUST_TEST_THREADS=1 cargo test --locked -p prism-transcode -- --nocapture`
+  passed 16 tests. FFmpeg decoded the playlist and each independent segment. For
+  the 24 s, 24 fps baseline, VP9/Opus averaged 256,521 bps and peaked at 257,796
+  bps per full segment under a 300,000 bps cap. At 64,000 bps it averaged 52,675
+  and peaked at 53,508. After a 6.250 s seek at 24000/1001 fps, four 4.004 s
+  segments and a 1.75175 s tail decoded with A/V start and end within 50 ms.
+  AAC and Opus audio-only output also passed at 64,000 bps.
+- With isolated MinIO, `RUST_TEST_THREADS=1 cargo test --locked -p prism-worker-lib
+  --test audio_selection_test --test playback_and_transcode_test` passed three tests.
+  The alternate FLAC track decoded at 880 Hz after conversion to Opus with both
+  copied H.264 and encoded VP9. The copied first video packet matched the original.
+  `cargo clippy --locked -p prism-transcode --all-targets -- -D warnings` passed.
+
 ## Encoding baseline
 
 At `a431607`, a 24 s `testsrc2` clip (640×360 at 24 fps, sine audio) using the full-video
