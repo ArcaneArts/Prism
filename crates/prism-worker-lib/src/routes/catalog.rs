@@ -8,8 +8,7 @@ use prism_core::{
     PrismError, ProcessingState,
 };
 use prism_db::repos::profiles::{
-    self as profiles_repo, not_duplicate_track, visibility_predicate, ContentRestrictions,
-    ProfileScope,
+    self as profiles_repo, visibility_predicate, ContentRestrictions, ProfileScope,
 };
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
@@ -623,7 +622,7 @@ pub async fn listen_home(
         recent_audio_podcasts,
         pending_count,
         recent_playlists: crate::routes::music_shelves::recent_playlists(&state, &auth).await?,
-        artists: crate::routes::music_shelves::artists(&state, &lib_ids).await?,
+        artists: crate::routes::music_shelves::artists(&state, &lib_ids, &restrictions).await?,
     }))
 }
 
@@ -763,16 +762,19 @@ pub async fn get_item_detail(
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
-    ensure_item_allowed(&state, &auth, item_id).await?;
+    let restrictions = ensure_item_allowed(&state, &auth, item_id).await?;
     let prog = catalog_repo::get_progress(state.db.pool(), scope, item_id)
         .await?
         .map(|p| progress_to_dto(&p));
     let files = catalog_repo::list_media_files_for_item(state.db.pool(), item_id).await?;
+    let (rank, unrated) = restrictions.sql_binds();
     let child_count: i64 = sqlx::query_scalar(&format!(
         "SELECT COUNT(*) FROM media_items WHERE parent_id = $1 AND item_kind <> 'extra' AND {}",
-        not_duplicate_track("media_items.id")
+        visibility_predicate("media_items.id", 2)
     ))
     .bind(item_id)
+    .bind(rank)
+    .bind(unrated)
     .fetch_one(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("count children failed: {e}")))?;

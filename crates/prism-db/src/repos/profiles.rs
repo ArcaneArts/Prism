@@ -446,25 +446,28 @@ pub async fn allowed_item_ids(
 
 /// SQL predicate that passes when the item in column `item_col` satisfies the restrictions bound
 /// as `$rank_param` (INT rank ceiling, NULL = unrestricted) and `$rank_param + 1` (BOOL
-/// allow-unrated), and is not a duplicate copy of a song ([`not_duplicate_track`]). Bind the
+/// allow-unrated), and for songs is the preferred visible copy. Bind the
 /// restrictions with [`ContentRestrictions::sql_binds`].
 pub fn visibility_predicate(item_col: &str, rank_param: usize) -> String {
-    let (r, u) = (rank_param, rank_param + 1);
     format!(
-        "(${r}::int IS NULL OR EXISTS (SELECT 1 FROM media_item_effective_ratings er WHERE er.item_id = {item_col} \
-         AND CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN ${u}::bool \
-         ELSE prism_rating_rank(er.effective_rating) <= ${r}::int END)) AND {}",
-        not_duplicate_track(item_col)
+        "{} AND {}",
+        rating_predicate(item_col, rank_param),
+        not_duplicate_track(item_col, rank_param)
     )
 }
 
-/// SQL predicate that hides the extra copies of a song stored more than once: a track passes
-/// unless an earlier track (lower id) in the same library has a file with the same content
-/// fingerprint (size plus head, middle and tail bytes), the same length and the same title. The
-/// copies stay in the catalog; lists show one of them. Anything that differs (another encode, an
-/// edited tag) changes the fingerprint, so both show; so do identical untagged files whose names
-/// gave them different titles.
-pub fn not_duplicate_track(item_col: &str) -> String {
+pub fn rating_predicate(item_col: &str, rank_param: usize) -> String {
+    let unrated_param = rank_param + 1;
+    format!(
+        "(${rank_param}::int IS NULL OR EXISTS (SELECT 1 FROM media_item_effective_ratings er WHERE er.item_id = {item_col} \
+         AND CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN ${unrated_param}::bool \
+         ELSE prism_rating_rank(er.effective_rating) <= ${rank_param}::int END))"
+    )
+}
+
+/// Among identical songs the profile can see, prefer an attached source, then a present file,
+/// then the lowest item ID. Keep every copy in the catalog even if all sources are unavailable.
+fn not_duplicate_track(item_col: &str, rank_param: usize) -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM media_items dup_self \
          JOIN media_files dup_f ON dup_f.item_id = dup_self.id \
@@ -472,12 +475,17 @@ pub fn not_duplicate_track(item_col: &str) -> String {
          JOIN source_objects dup_o2 ON dup_o2.content_fingerprint = dup_o.content_fingerprint AND dup_o2.id <> dup_o.id \
          JOIN media_files dup_f2 ON dup_f2.source_object_id = dup_o2.id \
          JOIN media_items dup_other ON dup_other.id = dup_f2.item_id \
+         LEFT JOIN library_sources own_source ON own_source.library_id = dup_self.library_id AND own_source.source_id = dup_o.source_id \
+         LEFT JOIN library_sources other_source ON other_source.library_id = dup_other.library_id AND other_source.source_id = dup_o2.source_id \
          WHERE dup_self.id = {item_col} AND dup_self.item_kind = 'track' \
-         AND dup_o.content_fingerprint <> '' AND NOT dup_o2.is_missing \
+         AND dup_o.content_fingerprint <> '' AND dup_other.id <> dup_self.id \
+         AND dup_f.role IN ('primary', 'version') AND dup_f2.role IN ('primary', 'version') \
          AND dup_other.item_kind = 'track' AND dup_other.library_id = dup_self.library_id \
-         AND dup_other.id < dup_self.id \
+         AND (other_source.source_id IS NULL, dup_o2.is_missing, dup_other.id) \
+           < (own_source.source_id IS NULL, dup_o.is_missing, dup_self.id) \
          AND dup_other.duration_ms IS NOT DISTINCT FROM dup_self.duration_ms \
-         AND lower(btrim(dup_other.title)) = lower(btrim(dup_self.title)))"
+         AND lower(btrim(dup_other.title)) = lower(btrim(dup_self.title)) AND {})",
+        rating_predicate("dup_other.id", rank_param)
     )
 }
 

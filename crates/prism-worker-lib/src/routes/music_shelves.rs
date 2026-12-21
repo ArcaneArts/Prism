@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use prism_core::PrismError;
-use prism_db::repos::profiles::{not_duplicate_track, visibility_predicate};
+use prism_db::repos::profiles::{rating_predicate, visibility_predicate, ContentRestrictions};
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo};
 use prism_protocol::{
     ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, MediaItemSummaryDto, PlaylistShelfDto,
@@ -57,9 +57,11 @@ impl From<ArtistRow> for ArtistSummaryDto {
 async fn artist_rows(
     state: &WorkerState,
     libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
     only: Option<&str>,
     limit: i64,
 ) -> AppResult<Vec<ArtistRow>> {
+    let (rank, unrated) = restrictions.sql_binds();
     let rows = sqlx::query_as::<_, ArtistRow>(&format!(
         "SELECT MIN(d.artist_name) AS name,
                 COUNT(DISTINCT a.id) AS album_count,
@@ -72,19 +74,23 @@ async fn artist_rows(
          FROM media_items a
          JOIN music_album_details d ON d.item_id = a.id
          LEFT JOIN media_items t ON t.parent_id = a.id AND t.item_kind = 'track'
-                AND {unique_track}
+                AND t.library_id = a.library_id AND {visible_track}
          WHERE a.item_kind = 'album' AND a.library_id = ANY($1)
+           AND {visible_album}
            AND btrim(d.artist_name) <> '' AND NOT (lower(btrim(d.artist_name)) = ANY($2))
            AND ($3::text IS NULL OR lower(btrim(d.artist_name)) = lower(btrim($3)))
          GROUP BY lower(btrim(d.artist_name))
          ORDER BY COUNT(t.id) DESC, MAX(a.added_at) DESC
          LIMIT $4",
-        unique_track = not_duplicate_track("t.id")
+        visible_track = visibility_predicate("t.id", 5),
+        visible_album = rating_predicate("a.id", 5)
     ))
     .bind(libraries)
     .bind(NOT_ARTISTS.map(String::from).to_vec())
     .bind(only)
     .bind(limit)
+    .bind(rank)
+    .bind(unrated)
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("list artists: {e}")))?;
@@ -95,12 +101,15 @@ async fn artist_rows(
 pub(crate) async fn artists(
     state: &WorkerState,
     libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
 ) -> AppResult<Vec<ArtistSummaryDto>> {
-    Ok(artist_rows(state, libraries, None, ARTIST_LIMIT)
-        .await?
-        .into_iter()
-        .map(Into::into)
-        .collect())
+    Ok(
+        artist_rows(state, libraries, restrictions, None, ARTIST_LIMIT)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    )
 }
 
 /// Up to four distinct covers of these items, in order: their own art, else their album's.
@@ -221,16 +230,21 @@ pub async fn get_artist(
     auth: AuthUser,
     Query(q): Query<ArtistQuery>,
 ) -> AppResult<Json<ArtistDetailResponse>> {
-    let scope = auth.scope(&state).await?;
-    let mut libraries = state.accessible_library_ids(&auth.user).await?;
+    let mut viewer = Viewer::load(&state, &auth).await?;
     if let Some(only) = q.library_id {
-        libraries.retain(|l| *l == only);
+        viewer.libraries.retain(|library| *library == only);
     }
-    let artist = artist_rows(&state, &libraries, Some(&q.name), 1)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| PrismError::NotFound("artist not found".into()))?;
+    let artist = artist_rows(
+        &state,
+        &viewer.libraries,
+        &viewer.restrictions,
+        Some(&q.name),
+        1,
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| PrismError::NotFound("artist not found".into()))?;
     let pool = state.db.pool();
     let album_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT a.id FROM media_items a JOIN music_album_details d ON d.item_id = a.id
@@ -238,12 +252,11 @@ pub async fn get_artist(
            AND lower(btrim(d.artist_name)) = lower(btrim($2))
          ORDER BY a.year DESC NULLS LAST, a.added_at DESC",
     )
-    .bind(&libraries)
+    .bind(&viewer.libraries)
     .bind(&artist.name)
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("artist albums: {e}")))?;
-    let viewer = Viewer::load(&state, &auth).await?;
     let visible = viewer.visible_items(&state, &album_ids).await?;
     let album_rows = in_order(album_ids, &visible);
     let mut track_rows = Vec::new();
@@ -251,8 +264,8 @@ pub async fn get_artist(
         track_rows
             .extend(catalog_repo::list_children_items(pool, album.id, &viewer.restrictions).await?);
     }
-    let albums = enrich_summaries(&state, scope, &album_rows).await?;
-    let tracks = enrich_summaries(&state, scope, &track_rows).await?;
+    let albums = enrich_summaries(&state, viewer.scope, &album_rows).await?;
+    let tracks = enrich_summaries(&state, viewer.scope, &track_rows).await?;
     Ok(Json(ArtistDetailResponse {
         artist: artist.into(),
         albums,
@@ -292,7 +305,8 @@ pub async fn list_artists(
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<Vec<ArtistSummaryDto>>> {
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
-    let rows = artist_rows(&state, &libraries, None, BROWSE_LIMIT).await?;
+    let restrictions = auth.restrictions(&state).await?;
+    let rows = artist_rows(&state, &libraries, &restrictions, None, BROWSE_LIMIT).await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 
@@ -311,6 +325,7 @@ pub async fn list_genres(
     Query(q): Query<BrowseQuery>,
 ) -> AppResult<Json<Vec<GenreSummaryDto>>> {
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
+    let (rank, unrated) = auth.restrictions(&state).await?.sql_binds();
     let rows: Vec<GenreRow> = sqlx::query_as(&format!(
         "SELECT MIN(g.name) AS name,
                 COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'album') AS album_count,
@@ -321,14 +336,16 @@ pub async fn list_genres(
          FROM genres g
          JOIN media_tags t ON t.genre_id = g.id
          JOIN media_items i ON i.id = t.item_id
-         WHERE i.library_id = ANY($1) AND i.item_kind IN ('album', 'track') AND {unique_track}
+         WHERE i.library_id = ANY($1) AND i.item_kind IN ('album', 'track') AND {visible}
          GROUP BY lower(g.name)
          ORDER BY COUNT(DISTINCT i.id) FILTER (WHERE i.item_kind = 'track') DESC, MIN(g.name)
          LIMIT $2",
-        unique_track = not_duplicate_track("i.id")
+        visible = visibility_predicate("i.id", 3)
     ))
     .bind(&libraries)
     .bind(BROWSE_LIMIT)
+    .bind(rank)
+    .bind(unrated)
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("list genres: {e}")))?;

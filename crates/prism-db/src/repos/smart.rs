@@ -198,18 +198,15 @@ pub fn build_sql(compiled: &CompiledSmart) -> String {
              SELECT COUNT(*)::BIGINT AS plays, MAX(h.ended_at) AS last_played
              FROM play_history h WHERE h.user_id = $1 AND h.item_id = mi.id
          ) ph ON TRUE
-         LEFT JOIN media_item_effective_ratings er ON er.item_id = mi.id
          WHERE mi.library_id = ANY($2)
            AND mi.item_kind IN ('track', 'audiobook', 'podcast_episode')
-           AND ($3::int IS NULL OR CASE WHEN prism_rating_rank(er.effective_rating) >= 1000 THEN $4::boolean
-                                        ELSE prism_rating_rank(er.effective_rating) <= $3::int END)
-           AND {unique_track}
+           AND {visible}
            AND {where_sql}
          ORDER BY {order_sql}
          LIMIT $LIMIT",
         where_sql = compiled.where_sql,
         order_sql = compiled.order_sql,
-        unique_track = super::profiles::not_duplicate_track("mi.id"),
+        visible = super::profiles::visibility_predicate("mi.id", 3),
     )
 }
 
