@@ -6,7 +6,6 @@ import {
   HTML5_CAPABILITIES,
   MPV_CAPABILITIES,
   cacheFileDecryptionKey,
-  fetchAndDecryptDirectS3ToBlobUrl,
   findNextEpisode,
   startMpvEngine,
   type PlayerEngine,
@@ -27,6 +26,7 @@ import { UpNextOverlay } from "./UpNextOverlay";
 import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
+import { openMediaPlayback } from "../lib/mediaPlayback";
 import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
@@ -184,8 +184,7 @@ export function VideoPlayerModal({
     let cancelled = false;
     let failed = false;
     let hls: Hls | null = null;
-    let blobUrlToRevoke: string | null = null;
-    let hlsSessionId: string | null = null;
+    const playback = new AbortController();
     let streamStartMs = 0;
     let knownDurationMs: number | null = null;
     let mpv: PlayerEngine | null = null;
@@ -210,7 +209,7 @@ export function VideoPlayerModal({
       rememberFrame();
       failed = true;
       setSelection(resume);
-      setError(message);
+      setError(message || "Playback failed.");
       setStatusMsg("Playback stopped");
     };
     const onMediaError = () => {
@@ -218,11 +217,6 @@ export function VideoPlayerModal({
       fail(element.error.code === MediaError.MEDIA_ERR_NETWORK
         ? "The connection to the stream was lost."
         : "The player couldn't decode this video.");
-    };
-    const stopHls = () => {
-      if (!hlsSessionId) return;
-      void prismClient.stopTranscode(hlsSessionId).catch(() => {});
-      hlsSessionId = null;
     };
     const onSeeking = () => {
       if (!element || element.currentTime * 1000 >= streamStartMs - 1 || cancelled || failed) return;
@@ -236,17 +230,21 @@ export function VideoPlayerModal({
 
     async function boot() {
       try {
-        const res = await prismClient.createPlaybackSession({
+        const source = await openMediaPlayback({
           item_id: itemId,
           media_file_id: selection.fileId,
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: selection.audioIndex,
           subtitle_stream_index: null,
           capabilities: useMpv ? MPV_CAPABILITIES : HTML5_CAPABILITIES,
+        }, {
+          signal: playback.signal,
+          owner,
+          player: useMpv ? "mpv" : "video",
+          onFileSelected: (fileId) => { resume = { ...selection, fileId }; },
         });
-        if (res.delivery === "worker_hls") hlsSessionId = res.session_id;
-        if (cancelled) return stopHls();
-        resume = { ...selection, fileId: res.media_file_id };
+        if (cancelled) return;
+        const res = source.session;
         const { media_file_id, delivery, decision_reason, markers, subtitles } = res;
         setSession({ media_file_id, delivery, decision_reason, markers, subtitles, encrypted: Boolean(res.decryption) });
 
@@ -329,51 +327,17 @@ export function VideoPlayerModal({
         for (const event of frameEvents) video.addEventListener(event, rememberFrame);
         video.defaultPlaybackRate = selection.rate;
 
-        if (res.delivery === "s3_direct") {
-          if (res.decryption) {
-            if (workerId) cacheFileDecryptionKey(workerId, res.decryption);
-            setStatusMsg("Streaming & decrypting directly from S3 (AES-256-GCM)...");
-            const platform = window.__PRISM_PLATFORM__;
-            const resolveLocal = platform?.resolveEncryptedStreamUrl;
-            if (resolveLocal) {
-              const localUrl = await resolveLocal(
-                res.stream_url,
-                res.decryption,
-                "video/mp4"
-              );
-              if (cancelled) return;
-              video.src = localUrl;
-              // The loopback decryptor reads ranges from S3 as it plays: hand it each new link.
-              setRenewable({
-                sessionId: res.session_id,
-                expiresAt: res.expires_at ?? null,
-                apply: async (renewed) =>
-                  swapMediaSource(video, await resolveLocal(renewed.stream_url, renewed.decryption ?? res.decryption!, "video/mp4")),
-              });
-            } else {
-              // The whole file is decrypted into memory up front: nothing left to renew.
-              const blobUrl = await fetchAndDecryptDirectS3ToBlobUrl(
-                res.stream_url,
-                res.decryption,
-                "video/mp4"
-              );
-              if (cancelled) {
-                URL.revokeObjectURL(blobUrl);
-                return;
-              }
-              blobUrlToRevoke = blobUrl;
-              video.addEventListener("error", onMediaError);
-              video.src = blobUrl;
-            }
-          } else {
-            setStatusMsg("Streaming directly from S3...");
-            video.src = res.stream_url;
+        if (source.kind !== "session") {
+          if (source.kind === "direct") {
             setRenewable({
               sessionId: res.session_id,
               expiresAt: res.expires_at ?? null,
-              apply: (renewed) => swapMediaSource(video, renewed.stream_url),
+              apply: async (renewed) => swapMediaSource(video, await source.renew(renewed)),
             });
+          } else {
+            video.addEventListener("error", onMediaError);
           }
+          video.src = source.url;
           if (effectiveStartMs > 0) {
             video.currentTime = effectiveStartMs / 1000;
           }
@@ -480,8 +444,7 @@ export function VideoPlayerModal({
         void mpv.destroy();
         setMpvEngine(null);
       }
-      if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
-      stopHls();
+      playback.abort();
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
   }, [itemId, accessToken, workerId, selection, wantMpv, error]);

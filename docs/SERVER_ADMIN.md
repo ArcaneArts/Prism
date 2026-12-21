@@ -551,6 +551,14 @@ new range requests elsewhere in the object. The S3 endpoint must honor byte rang
 The worker closes the input when FFmpeg exits, even while it keeps segments for replay.
 Compatible direct S3 playback still goes straight from the bucket to the client.
 
+If a browser cannot fetch an encrypted object in Watch or Listen, Prism asks the
+worker once to authorize the same file and position without direct decryption.
+The worker rechecks access and bitrate limits. **Worker Direct Play** or **Worker
+Stream** means the worker now reads and decrypts ranges, so media counts toward
+its traffic. Check the bucket's CORS rules and public endpoint to restore direct
+play. An HTTP denial the browser can read, a failed integrity check or closing
+the player does not trigger this fallback.
+
 The HLS session response reports `stream_start_ms` on the original file's timeline.
 When copying video, FFmpeg can start at the keyframe **before** the requested position.
 The same FFmpeg process writes the first packet's timing to `first-video.framecrc` in

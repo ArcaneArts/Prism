@@ -41,6 +41,8 @@ screenshots for review.
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
     uploaded bytes and reports holdings. Pausing the rule removes the files on the next run.
+  * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
+    authorized worker ranges. Denial, corruption and closing the player don't start another stream.
 
 Google's Cast SDKs are never loaded: the sender mock is an init script and the receiver's
 gstatic script URL is routed to the shim.
@@ -56,6 +58,7 @@ import tempfile
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -72,7 +75,6 @@ from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_un
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p5-pass-123"
-MINIO_CONTAINER = "prism-test-minio-p5e2e"
 BUCKET = "prism-p5-e2e-bucket"
 CAF_RECEIVER_URL = "https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"
 APP_ID = "1A2B3C4D"
@@ -524,9 +526,8 @@ AIRPLAY_MOCK_SCRIPT = r"""
 """
 
 
-def section_airplay(ctx):
-    api, base = ctx["api"], ctx["base"]
-    album, artist, titles = ALBUM
+def encrypted_tracks(ctx):
+    api, titles = ctx["api"], ALBUM[2]
 
     def tracks():
         return {t["title"]: t for t in api("GET", "/api/v1/listen/items?kind=track")}
@@ -534,7 +535,13 @@ def section_airplay(ctx):
     if not all(t in tracks() for t in titles):
         import_files(ctx["admin_page"], ctx["track_uploads"])
         wait_until(lambda: all(t in tracks() for t in titles), 90, "encrypted tracks to be catalogued")
-    first = tracks()[titles[0]]
+    return tracks()
+
+
+def section_airplay(ctx):
+    api, base = ctx["api"], ctx["base"]
+    album, artist, titles = ALBUM
+    first = encrypted_tracks(ctx)[titles[0]]
     detail = api("GET", f"/api/v1/items/{first['id']}")
     assert detail["files"][0]["is_encrypted_s3"] is True, detail["files"]
 
@@ -1208,6 +1215,138 @@ def section_up_next_and_audiobook_prefs(ctx):
     print("[ok] Per-book prefs: Dune restored 1.75x + skip silence ON while Neuromancer kept 1.25x + skip silence OFF")
 
 
+def section_s3_fallback(ctx):
+    api = ctx["api"]
+    movie = ensure_encrypted_movie(ctx)
+    title = ALBUM[2][0]
+    track = encrypted_tracks(ctx)[title]
+    member = api("POST", "/api/v1/admin/users", {
+        "username": "listener", "display_name": "Listener", "password": ADMIN_PASSWORD,
+        "is_admin": False, "content_rating_limit": None, "max_bitrate_bps": None,
+    })
+    grants = f"/api/v1/admin/users/{member['id']}/permissions"
+    api("PUT", grants, {"permissions": [{
+        "library_id": ctx["library"]["id"], "access_level": "read", "can_delete": False, "can_download": False,
+    }]})
+    browser = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
+    page = browser.new_page()
+    page.goto(ctx["base"], wait_until="networkidle")
+    page.get_by_test_id("auth-username").fill(member["username"])
+    page.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+    page.get_by_test_id("auth-submit").click()
+    page.get_by_test_id("watch-tab").wait_for()
+    token = page.evaluate("() => JSON.parse(localStorage.getItem('prism_session_v1')).accessToken")
+    page.close()
+
+    def play(mode, audio=False):
+        item = track if audio else movie
+        original = ctx["track_uploads"][0] if audio else ctx["video_upload"]
+        file = api("GET", f"/api/v1/items/{item['id']}")["files"][0]
+        assert file["is_encrypted_s3"]
+        if not audio:
+            api("PUT", f"/api/v1/progress/{item['id']}", {"position_ms": 5250, "percent_complete": 0.2625}, token=token)
+        page = browser.new_page()
+        page.set_default_timeout(12_000)
+        sessions, streams, storage, held = [], [], [], []
+
+        def observe(response):
+            path = urlsplit(response.url).path
+            if path == "/api/v1/playback/session":
+                sessions.append((response.status, response.request.post_data_json))
+            if path.startswith(("/api/v1/stream/", "/api/v1/transcode/")):
+                streams.append((response.status, path))
+
+        def bucket(route):
+            response = route.fetch()
+            storage.append(response.status)
+            if mode == "hold":
+                held.append(route)
+            elif mode == "forbidden":
+                route.fulfill(status=403, headers={"access-control-allow-origin": "*"}, body="Forbidden")
+            elif mode == "corrupt":
+                body = bytearray(response.body())
+                body[-1] ^= 1
+                route.fulfill(response=response, body=bytes(body))
+            elif mode == "direct":
+                route.fulfill(response=response)
+            else:
+                if mode == "revoked":
+                    api("PUT", grants, {"permissions": []})
+                route.fulfill(response=response, headers={**response.headers, "access-control-allow-origin": "https://other.invalid"})
+
+        page.on("response", observe)
+        page.route(f"http://127.0.0.1:{ctx['minio_port']}/**", bucket)
+        page.goto(ctx["base"], wait_until="networkidle")
+        before = library_bytes(api, ctx["library"]["id"])
+        if audio:
+            go(page, "listen", "music")
+            page.get_by_test_id(f"track-row-{title}").get_by_role("button", name=f"Play {title}").click()
+        else:
+            go(page, "watch", "movies")
+            page.get_by_test_id(f"media-card-{ENC_TITLE}").first.click(position={"x": 20, "y": 20})
+            page.get_by_test_id("detail-play-btn").click()
+        element = page.get_by_test_id("prism-audio-element" if audio else "prism-video-element")
+        if mode == "hold":
+            with page.expect_event("requestfailed", predicate=lambda req: urlsplit(req.url).port == ctx["minio_port"]):
+                wait_until(lambda: page.wait_for_timeout(30) or held, 5, "pending bucket response")
+                page.get_by_test_id("close-player-btn").click()
+            held[0].abort()
+            page.get_by_test_id("video-player-modal").wait_for(state="hidden")
+        elif mode in ("forbidden", "corrupt", "revoked"):
+            alert = page.get_by_test_id("video-player-modal").get_by_role("alert")
+            alert.wait_for()
+            assert alert.inner_text().strip()
+            if mode == "forbidden":
+                assert "403" in alert.inner_text()
+            if mode == "corrupt":
+                assert "verify the encrypted media" in alert.inner_text(), alert.inner_text()
+        else:
+            page.wait_for_function("""audio => {
+                const media = document.querySelector(audio ? '[data-testid=prism-audio-element]' : '[data-testid=prism-video-element]');
+                return media && !media.paused && media.readyState >= 2 && media.currentTime > (audio ? 0.2 : 5.35)
+                    && (audio || media.videoWidth === 320);
+            }""", arg=audio)
+            assert element.evaluate("media => media.src.startsWith('blob:')") == (mode == "direct")
+            element.evaluate("media => { media.pause(); media.currentTime = 13.4; }")
+            page.wait_for_function("media => !media.seeking && media.readyState >= 2 && Math.abs(media.currentTime - 13.4) < 0.1",
+                                   arg=element.element_handle())
+            if mode == "cors":
+                assert streams and all(entry == (206, f"/api/v1/stream/{file['id']}") for entry in streams), streams
+                sample = element.evaluate("""async media => {
+                    const result = await fetch(media.src, {headers:{Range:'bytes=12345-12408'}});
+                    return result.status === 206 ? Array.from(new Uint8Array(await result.arrayBuffer())) : [];
+                }""")
+                assert bytes(sample) == original.read_bytes()[12345:12409]
+        assert storage == [200], storage
+        assert sessions[0][0] == 200 and sessions[0][1]["capabilities"]["supports_s3_direct_decrypt"]
+        if not audio:
+            assert sessions[0][1]["start_position_ms"] == 5250, sessions
+        if mode in ("cors", "revoked"):
+            assert len(sessions) == 2, sessions
+            first = sessions[0][1]
+            assert sessions[1] == (403 if mode == "revoked" else 200, {
+                **first, "media_file_id": file["id"],
+                "capabilities": {**first["capabilities"], "supports_s3_direct_decrypt": False},
+            }), sessions
+        else:
+            assert len(sessions) == 1, sessions
+        served = library_bytes(api, ctx["library"]["id"]) - before
+        if mode == "cors":
+            assert served >= 64, served
+        else:
+            assert not streams and served == 0, (streams, served)
+        assert not page.evaluate("() => Object.keys(localStorage).some(key => key.startsWith('prism_file_key:'))")
+        print(f"[ok] {item['title']} {mode}: sessions {[status for status, _ in sessions]}, worker media bytes {served}")
+        page.close()
+
+    for audio in (False, True):
+        play("direct", audio)
+        play("cors", audio)
+    for mode in ("forbidden", "corrupt", "hold", "revoked"):
+        play(mode)
+    browser.close()
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
@@ -1216,6 +1355,7 @@ SECTIONS = [
     ("ux_fixes", section_ux_fixes),
     ("search_and_trickplay", section_search_and_trickplay),
     ("up_next_and_audiobook_prefs", section_up_next_and_audiobook_prefs),
+    ("s3_fallback", section_s3_fallback),
 ]
 
 
@@ -1237,18 +1377,18 @@ def main():
     upload_dir.mkdir(parents=True)
     worker_log = tmp_dir / "worker.log"
     worker_proc = None
+    minio_id = None
     log_fh = None
     ok = False
     try:
         video_upload, track_uploads = make_media(media_dir, upload_dir)
 
         minio_port = pick_free_port()
-        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run([
-            "docker", "run", "-d", "--name", MINIO_CONTAINER, "-p", f"{minio_port}:9000",
+        minio_id = subprocess.check_output([
+            "docker", "run", "-d", "--name", f"prism-test-minio-{tmp_dir.name}", "-p", f"127.0.0.1:{minio_port}:9000",
             "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
             "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
-        ], check=True, stdout=subprocess.DEVNULL)
+        ], text=True).strip()
         wait_until(
             lambda: sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", BUCKET, "prismminio", "prismminiosecret") or True,
             60, "MinIO to accept the bucket", interval_s=0.5,
@@ -1338,7 +1478,8 @@ def main():
                 worker_proc.kill()
         if log_fh:
             log_fh.close()
-        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if minio_id:
+            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
         if not ok and worker_log.exists():
             print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
         shutil.rmtree(tmp_dir, ignore_errors=True)

@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type AudioHTMLAttrib
 import type { LoudnessDto } from "@prism/api-client";
 import {
   SilenceSkipper,
-  cacheFileDecryptionKey,
-  fetchAndDecryptDirectS3ToBlobUrl,
   findActiveChapter,
   normalizationGainDb,
   type NormalizationMode,
@@ -15,7 +13,8 @@ import { useAirPlay } from "../../cast/useAirPlay";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
-import { saveProgress } from "../../../lib/progressSync";
+import { progressOwner, saveProgress } from "../../../lib/progressSync";
+import { openMediaPlayback } from "../../../lib/mediaPlayback";
 import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../../../lib/linkRenewal";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
@@ -131,7 +130,8 @@ export function usePlayerEngine() {
       loadedItemRef.current = null;
     }
     let cancelled = false;
-    let blobUrlToRevoke: string | null = null;
+    const playback = new AbortController();
+    const owner = progressOwner();
 
     async function loadAudio() {
       if (!currentItem) return;
@@ -163,7 +163,7 @@ export function usePlayerEngine() {
         const initialChapter = findActiveChapter(chs, startMs);
         const mediaFileId = activeChapterFileId ?? initialChapter?.media_file_id ?? detail.files[0]?.id ?? null;
 
-        const sess = await prismClient.createPlaybackSession({
+        const source = await openMediaPlayback({
           item_id: currentItem.id,
           media_file_id: mediaFileId,
           start_position_ms: startMs || null,
@@ -176,32 +176,16 @@ export function usePlayerEngine() {
             supports_s3_direct_decrypt: true,
             max_bitrate_bps: null,
           },
-        });
+        }, { signal: playback.signal, owner, player: "audio" });
         if (cancelled) return;
+        const sess = source.session;
         sessionFileIdRef.current = sess.media_file_id;
         setSessionFileId(sess.media_file_id);
 
         let resolvedUrl: string;
-        // How a renewed S3 link becomes a playable URL (none when the file was decrypted up front).
-        let renewedUrl: ((stream: string, decryption: typeof sess.decryption) => Promise<string>) | null = null;
-        if (sess.delivery === "s3_direct") {
+        if (source.kind !== "session") {
           setDeliveryLabel(sess.decryption ? "Direct Encrypted S3" : "Direct S3");
-          if (sess.decryption) {
-            if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
-            const platform = window.__PRISM_PLATFORM__;
-            const resolveLocal = platform?.resolveEncryptedStreamUrl;
-            if (resolveLocal) {
-              resolvedUrl = await resolveLocal(sess.stream_url, sess.decryption, "audio/mpeg");
-              const firstDecryption = sess.decryption;
-              renewedUrl = (stream, decryption) => resolveLocal(stream, decryption ?? firstDecryption, "audio/mpeg");
-            } else {
-              blobUrlToRevoke = await fetchAndDecryptDirectS3ToBlobUrl(sess.stream_url, sess.decryption, "audio/mpeg");
-              resolvedUrl = blobUrlToRevoke;
-            }
-          } else {
-            resolvedUrl = sess.stream_url;
-            renewedUrl = async (stream) => stream;
-          }
+          resolvedUrl = source.url;
         } else {
           setDeliveryLabel("Worker Stream");
           resolvedUrl = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
@@ -216,10 +200,9 @@ export function usePlayerEngine() {
         audio.src = resolvedUrl;
         loadedItemRef.current = currentItem.id;
         audio.playbackRate = useAudioStore.getState().playbackRate;
-        const toUrl = renewedUrl;
         const playing = currentItem;
         setRenewable(
-          toUrl
+          source.kind === "direct"
             ? {
                 sessionId: sess.session_id,
                 expiresAt: sess.expires_at ?? null,
@@ -227,7 +210,7 @@ export function usePlayerEngine() {
                   const next = await airplaySourceRef.current(
                     playing.id,
                     sess.media_file_id,
-                    await toUrl(renewed.stream_url, renewed.decryption),
+                    await source.renew(renewed),
                   );
                   normalizerRef.current?.prepareSource(next);
                   await swapMediaSource(audio, next);
@@ -253,7 +236,7 @@ export function usePlayerEngine() {
         publishNowPlaying(currentItem, true, detail.summary.duration_ms ?? currentItem.durationMs);
       } catch (err) {
         if (!cancelled) {
-          setErrorMsg(err instanceof Error ? err.message : "Audio playback failed");
+          setErrorMsg(err instanceof Error && err.message ? err.message : "Audio playback failed");
         }
       }
     }
@@ -263,7 +246,7 @@ export function usePlayerEngine() {
     return () => {
       cancelled = true;
       setRenewable(null);
-      if (blobUrlToRevoke) URL.revokeObjectURL(blobUrlToRevoke);
+      playback.abort();
     };
   }, [currentItem?.id, activeChapterFileId, accessToken, workerId]);
 

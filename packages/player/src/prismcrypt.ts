@@ -302,21 +302,33 @@ export async function decryptAllWebCrypto(
   return out;
 }
 
-/**
- * Fetches an encrypted S3 object directly from a presigned URL and decrypts it into a playable Blob URL.
- * Zero media bytes traverse the Worker!
- */
+export class DirectS3TransportError extends Error {}
+
 export async function fetchAndDecryptDirectS3ToBlobUrl(
   presignedUrl: string,
   params: S3DecryptionParamsDto,
-  mimeType = "video/mp4"
+  mimeType = "video/mp4",
+  signal?: AbortSignal
 ): Promise<string> {
-  const res = await fetch(presignedUrl);
-  if (!res.ok) {
-    throw new Error(`Direct S3 fetch failed (${res.status})`);
+  let ciphertext: Uint8Array;
+  try {
+    const res = await fetch(presignedUrl, { signal });
+    if (!res.ok) throw new Error(`Direct S3 fetch failed (${res.status})`);
+    ciphertext = new Uint8Array(await res.arrayBuffer());
+  } catch (error) {
+    if (error instanceof TypeError && !signal?.aborted) {
+      throw new DirectS3TransportError("The browser couldn't reach the storage server.");
+    }
+    throw error;
   }
-  const ct = new Uint8Array(await res.arrayBuffer());
-  const plain = await decryptAllWebCrypto(params, ct);
+  signal?.throwIfAborted();
+  const plain = await decryptAllWebCrypto(params, ciphertext).catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === "OperationError") {
+      throw new Error("Couldn't verify the encrypted media. Check the file and its key.");
+    }
+    throw error;
+  });
+  signal?.throwIfAborted();
   const blob = new Blob([plain], { type: mimeType });
   return URL.createObjectURL(blob);
 }
