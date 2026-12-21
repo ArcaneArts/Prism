@@ -1342,6 +1342,15 @@
               "type": "string"
             }
           },
+          "max_audio_channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 255,
+            "minimum": 1
+          },
           "max_bitrate_bps": {
             "type": [
               "integer",
@@ -6156,6 +6165,9 @@
               "string",
               "null"
             ]
+          },
+          "supports_audio_channel_limit": {
+            "type": "boolean"
           },
           "tmdb_configured": {
             "type": "boolean"

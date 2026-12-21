@@ -5,7 +5,7 @@ use crate::{AudioCodec, BitrateLimit, TranscodePlan, VideoCodec};
 
 #[derive(Debug, Clone)]
 pub enum PlaybackAudio {
-    Unindexed(Option<String>),
+    Unindexed(Option<String>, Option<i32>),
     Track(AudioStreamDto),
 }
 
@@ -14,6 +14,7 @@ impl PlaybackAudio {
         tracks: Vec<AudioStreamDto>,
         requested: Option<i32>,
         fallback_codec: Option<String>,
+        fallback_channels: Option<i32>,
     ) -> Result<Self> {
         match requested {
             Some(index) => tracks
@@ -21,10 +22,10 @@ impl PlaybackAudio {
                 .find(|track| track.index == index)
                 .map(Self::Track)
                 .ok_or_else(|| PrismError::BadRequest("Audio track not found on this file".into())),
-            None => Ok(tracks
-                .into_iter()
-                .find(|track| track.is_default)
-                .map_or(Self::Unindexed(fallback_codec), Self::Track)),
+            None => Ok(tracks.into_iter().find(|track| track.is_default).map_or(
+                Self::Unindexed(fallback_codec, fallback_channels),
+                Self::Track,
+            )),
         }
     }
 }
@@ -105,11 +106,31 @@ pub fn decide_playback(
     caps: &ClientCapabilitiesDto,
 ) -> Result<PlaybackDecision> {
     let limit = caps.max_bitrate_bps.map(BitrateLimit::new).transpose()?;
-    let mut delivery = choose_delivery(profile, caps, limit);
-    if let (PlaybackDecision::WorkerHls { plan, .. }, PlaybackAudio::Track(track)) =
-        (&mut delivery, &profile.audio)
-    {
-        plan.audio_stream_index = Some(track.index);
+    if caps.max_audio_channels == Some(0) {
+        return Err(PrismError::BadRequest(
+            "Maximum audio channels must be positive or null".into(),
+        ));
+    }
+    let channels = match &profile.audio {
+        PlaybackAudio::Track(track) => track.channels,
+        PlaybackAudio::Unindexed(_, count) => *count,
+    };
+    let channels_ok = channels
+        .zip(caps.max_audio_channels)
+        .is_none_or(|(count, maximum)| count <= i32::from(maximum));
+    let mut delivery = choose_delivery(profile, caps, limit, channels_ok);
+    if let PlaybackDecision::WorkerHls { plan, reason } = &mut delivery {
+        if let PlaybackAudio::Track(track) = &profile.audio {
+            plan.audio_stream_index = Some(track.index);
+        }
+        plan.mono_audio = caps.max_audio_channels == Some(1) || channels == Some(1);
+        if let Some((source, output)) = channels
+            .zip(plan.encoded_audio_channels())
+            .filter(|(source, output)| *source > i32::from(*output))
+        {
+            let mix = if output == 1 { "mono" } else { "stereo" };
+            reason.push_str(&format!("; mixing {source} channels to {mix}"));
+        }
     }
     Ok(delivery)
 }
@@ -118,11 +139,12 @@ fn choose_delivery(
     profile: &MediaStreamProfile,
     caps: &ClientCapabilitiesDto,
     limit: Option<BitrateLimit>,
+    channels_ok: bool,
 ) -> PlaybackDecision {
     let container = normalize_container(profile.container.as_deref(), &profile.filename);
     let video_codec = normalize_codec(profile.video_codec.as_deref());
     let (codec, alternate) = match &profile.audio {
-        PlaybackAudio::Unindexed(codec) => (codec, false),
+        PlaybackAudio::Unindexed(codec, _) => (codec, false),
         PlaybackAudio::Track(track) => (&track.codec, !track.is_default),
     };
     let audio_codec = normalize_codec(codec.as_deref());
@@ -149,10 +171,11 @@ fn choose_delivery(
         Some(vc) => caps.video_codecs.is_empty() || list_contains(&caps.video_codecs, vc),
         None => true,
     };
-    let audio_ok = match audio_codec.as_deref() {
-        Some(ac) => caps.audio_codecs.is_empty() || list_contains(&caps.audio_codecs, ac),
-        None => true,
-    };
+    let audio_ok = channels_ok
+        && match audio_codec.as_deref() {
+            Some(ac) => caps.audio_codecs.is_empty() || list_contains(&caps.audio_codecs, ac),
+            None => true,
+        };
     let bitrate_ok = limit.is_none_or(|cap| cap.allows(profile.bitrate_bps));
 
     if !alternate && container_ok && video_ok && audio_ok && bitrate_ok {
@@ -216,10 +239,14 @@ fn choose_delivery(
         if let Some(plan) = TranscodePlan::copy_video(limit, profile.bitrate_bps, audio) {
             return PlaybackDecision::WorkerHls {
                 plan,
-                reason: format!(
-                    "copying video stream and transcoding audio codec '{}' to {audio_label}",
-                    audio_codec.as_deref().unwrap_or("unknown")
-                ),
+                reason: if !channels_ok {
+                    format!("copying video stream and encoding {audio_label} audio")
+                } else {
+                    format!(
+                        "copying video stream and transcoding audio codec '{}' to {audio_label}",
+                        audio_codec.as_deref().unwrap_or("unknown")
+                    )
+                },
             };
         }
     }
@@ -271,8 +298,57 @@ mod tests {
             audio_codecs: vec!["aac".into(), "opus".into(), "mp3".into()],
             containers: vec!["mp4".into(), "webm".into()],
             supports_s3_direct_decrypt: true,
+            max_audio_channels: None,
             max_bitrate_bps: None,
         }
+    }
+
+    #[test]
+    fn music_uses_known_file_channels_without_guessing_for_older_scans() {
+        let mut caps = web_caps();
+        caps.containers.push("flac".into());
+        caps.audio_codecs.push("flac".into());
+        let mut song = MediaStreamProfile {
+            driver_kind: DriverKind::LocalFs,
+            is_encrypted_s3: false,
+            container: Some("flac".into()),
+            video_codec: None,
+            video_long_edge: None,
+            audio: PlaybackAudio::select(vec![], None, Some("flac".into()), Some(6)).unwrap(),
+            bitrate_bps: Some(900_000),
+            filename: "concert.flac".into(),
+        };
+        for maximum in [None, Some(6), Some(8)] {
+            caps.max_audio_channels = maximum;
+            assert!(matches!(
+                decide_playback(&song, &caps).unwrap(),
+                PlaybackDecision::WorkerDirectStream { .. }
+            ));
+        }
+        for maximum in [1, 2] {
+            caps.max_audio_channels = Some(maximum);
+            let PlaybackDecision::WorkerHls { plan, .. } = decide_playback(&song, &caps).unwrap()
+            else {
+                panic!("surround must be mixed for {maximum} channels");
+            };
+            assert_eq!(plan.encoded_audio_channels(), Some(maximum));
+            assert!(matches!(
+                plan.mode(),
+                TranscodeMode::AudioOnly {
+                    copy_video: false,
+                    ..
+                }
+            ));
+        }
+        song.audio = PlaybackAudio::Unindexed(Some("flac".into()), None);
+        assert!(matches!(
+            decide_playback(&song, &caps).unwrap(),
+            PlaybackDecision::WorkerDirectStream { .. }
+        ));
+        song.audio = PlaybackAudio::Unindexed(Some("flac".into()), Some(1));
+        caps.max_bitrate_bps = Some(128_000);
+        assert!(matches!(decide_playback(&song, &caps).unwrap(),
+            PlaybackDecision::WorkerHls { plan, .. } if plan.encoded_audio_channels() == Some(1)));
     }
 
     #[test]
@@ -283,7 +359,7 @@ mod tests {
             container: Some("mov,mp4,m4a".into()),
             video_codec: Some("h264".into()),
             video_long_edge: Some(1920),
-            audio: PlaybackAudio::Unindexed(Some("aac".into())),
+            audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(5_000_000),
             filename: "movie.mp4".into(),
         };
@@ -298,7 +374,7 @@ mod tests {
             container: Some("matroska,webm".into()),
             video_codec: Some("h264".into()),
             video_long_edge: Some(1920),
-            audio: PlaybackAudio::Unindexed(Some("aac".into())),
+            audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(5_000_000),
             filename: "episode.mkv".into(),
         };
@@ -326,7 +402,7 @@ mod tests {
             container: Some("mp4".into()),
             video_codec: Some("hevc".into()),
             video_long_edge: None,
-            audio: PlaybackAudio::Unindexed(Some("aac".into())),
+            audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(4_000_000),
             filename: "film.mp4".into(),
         };
@@ -347,7 +423,7 @@ mod tests {
             assert_eq!(plan.adaptive(), expected);
             assert_eq!(reason.contains("adaptive"), expected);
         }
-        source.audio = PlaybackAudio::Unindexed(None);
+        source.audio = PlaybackAudio::Unindexed(None, None);
         assert!(matches!(decide_playback(&source, &caps).unwrap(),
             PlaybackDecision::WorkerHls { plan, .. } if !plan.adaptive()));
     }
@@ -363,7 +439,7 @@ mod tests {
             container: Some("mkv".into()),
             video_codec: Some("vp8".into()),
             video_long_edge: None,
-            audio: PlaybackAudio::Unindexed(Some("truehd".into())),
+            audio: PlaybackAudio::Unindexed(Some("truehd".into()), None),
             bitrate_bps: None,
             filename: "episode.mkv".into(),
         };
@@ -377,7 +453,7 @@ mod tests {
             decide_playback(&source, &caps).unwrap(),
             PlaybackDecision::WorkerDirectStream { .. }
         ));
-        assert!(PlaybackAudio::select(Vec::new(), Some(1), Some("aac".into())).is_err());
+        assert!(PlaybackAudio::select(Vec::new(), Some(1), Some("aac".into()), None).is_err());
     }
 
     #[test]
@@ -390,7 +466,7 @@ mod tests {
             container: Some("mp4".into()),
             video_codec: Some("h264".into()),
             video_long_edge: Some(1920),
-            audio: PlaybackAudio::Unindexed(Some("dts".into())),
+            audio: PlaybackAudio::Unindexed(Some("dts".into()), None),
             bitrate_bps: Some(200_000),
             filename: "clip.mp4".into(),
         };
@@ -401,7 +477,7 @@ mod tests {
             assert!(matches!(decide_playback(&source, &caps).unwrap(),
                 PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::FullVideo { .. })));
         }
-        source.audio = PlaybackAudio::Unindexed(Some("aac".into()));
+        source.audio = PlaybackAudio::Unindexed(Some("aac".into()), None);
         assert!(matches!(
             decide_playback(&source, &caps).unwrap(),
             PlaybackDecision::WorkerHls { .. }

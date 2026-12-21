@@ -61,6 +61,7 @@ pub async fn get_info(State(state): State<WorkerState>) -> AppResult<Json<Server
         display_name: cfg.display_name,
         version: env!("CARGO_PKG_VERSION").to_string(),
         initialized: user_count > 0,
+        supports_audio_channel_limit: true,
         relay_enabled,
         relay_url,
         tmdb_configured: secrets

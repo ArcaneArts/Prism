@@ -132,6 +132,7 @@ pub(crate) fn stream_profile(
             prism_media::probe::audio_streams(&file.probe_data),
             audio_stream_index,
             file.audio_codec.clone(),
+            file.channels,
         )?,
         bitrate_bps: file.bitrate_bps,
         filename: file.filename.clone(),

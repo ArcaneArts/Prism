@@ -40,17 +40,7 @@ def tracks(api):
     return songs, chapters
 
 
-def listen(ctx, prepared):
-    items, chapters = prepared
-    api = ctx["api"]
-    api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
-    kids = api("POST", "/api/v1/me/profiles", {
-        "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
-        "max_bitrate_bps": 128_000, "pin": None,
-    })
-    browser, page, token = sign_in(ctx, "listen-hls")
-    api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"], "pin": None}, token=token)
-    page.reload(wait_until="networkidle")
+def attach_listen_meter(page):
     page.evaluate("""() => {
         const create = AudioContext.prototype.createMediaElementSource;
         AudioContext.prototype.createMediaElementSource = function(element) {
@@ -67,6 +57,20 @@ def listen(ctx, prepared):
             return source;
         };
     }""")
+
+
+def listen(ctx, prepared):
+    items, chapters = prepared
+    api = ctx["api"]
+    api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
+    kids = api("POST", "/api/v1/me/profiles", {
+        "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+        "max_bitrate_bps": 128_000, "pin": None,
+    })
+    browser, page, token = sign_in(ctx, "listen-hls")
+    api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"], "pin": None}, token=token)
+    page.reload(wait_until="networkidle")
+    attach_listen_meter(page)
     assets = []
     sessions = []
     stopped = []

@@ -19,6 +19,17 @@ fn run(command: &mut Command) -> Vec<u8> {
 }
 
 fn movie(path: &Path, alternate: &str, second_default: bool) {
+    movie_with_track(
+        path,
+        alternate,
+        second_default,
+        "sine=frequency=880:sample_rate=48000:duration=6",
+    );
+}
+
+const CENTER: &str = "aevalsrc=0|0|0.1*sin(2*PI*880*t)|0|0|0:c=5.1:s=48000:d=6";
+
+fn movie_with_track(path: &Path, alternate: &str, second_default: bool, source: &str) {
     run(Command::new("ffmpeg")
         .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
         .arg("testsrc2=size=192x108:rate=24:duration=6")
@@ -28,12 +39,7 @@ fn movie(path: &Path, alternate: &str, second_default: bool) {
             "-i",
             "sine=frequency=440:sample_rate=48000:duration=6",
         ])
-        .args([
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=880:sample_rate=48000:duration=6",
-        ])
+        .args(["-f", "lavfi", "-i", source])
         .args(["-map", "0:v", "-map", "1:a", "-map", "2:a"])
         .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "24"])
         .args(["-c:a:0", "aac", "-c:a:1", alternate, "-strict", "-2"])
@@ -143,6 +149,25 @@ async fn first_segment(
 
 fn check_audio(path: &Path, expected_hz: usize) {
     check_streams(path, expected_hz, "h264\naac");
+}
+
+fn check_channels(path: &Path, channels: usize) {
+    let actual = run(Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "stream=channels",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path));
+    assert_eq!(
+        String::from_utf8(actual).unwrap().trim(),
+        channels.to_string()
+    );
 }
 
 fn check_streams(path: &Path, expected_hz: usize, expected_codecs: &str) {
@@ -331,6 +356,63 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn channel_limit_downmixes_the_selected_track_without_reencoding_compatible_video() {
+    let media = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let name = "Cinema Mix (2026).mp4";
+    let input = media.path().join(name);
+    let output = scratch.path().join("first.mp4");
+    movie_with_track(&input, "aac", false, CENTER);
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let (item, file) = probed(&worker, name).await;
+    assert_eq!(file["audio_streams"][1]["channels"], 6);
+    let mut body = request(&item, &file, None);
+    body["capabilities"]["max_audio_channels"] = json!(0);
+    let invalid = worker
+        .http
+        .post(format!("{}/api/v1/playback/session", worker.base))
+        .bearer_auth(&worker.token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), 400);
+    body["capabilities"]["max_audio_channels"] = json!(2);
+    let direct = worker.post("/api/v1/playback/session", body.clone()).await;
+    assert_eq!(direct["delivery"], "worker_stream");
+    body["audio_stream_index"] = json!(2);
+    body["start_position_ms"] = json!(2750);
+    let reason = first_segment(&worker, body.clone(), &output, 2000).await;
+    check_channels(&output, 2);
+    check_audio(&output, 880);
+    assert!(
+        reason.contains("6 channels") && reason.contains("stereo"),
+        "{reason}"
+    );
+    let video_hash = first_packet(&output, "v:0");
+    body["capabilities"]["max_audio_channels"] = json!(6);
+    let reason = first_segment(&worker, body.clone(), &output, 2000).await;
+    assert!(reason.contains("remux"), "{reason}");
+    check_channels(&output, 6);
+    assert_eq!(video_hash, first_packet(&output, "v:0"));
+    body["capabilities"]["max_audio_channels"] = json!(1);
+    body["capabilities"]["audio_codecs"] = json!(["opus"]);
+    first_segment(&worker, body.clone(), &output, 2000).await;
+    check_channels(&output, 1);
+    check_streams(&output, 880, "h264\nopus");
+    body["capabilities"]["max_bitrate_bps"] = json!(160_000);
+    let reason = first_segment(&worker, body, &output, 2750).await;
+    assert!(
+        reason.contains("bitrate cap") && reason.contains("mono"),
+        "{reason}"
+    );
+    check_channels(&output, 1);
+    check_streams(&output, 880, "h264\nopus");
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn encrypted_s3_respects_a_later_default_and_maps_an_explicit_alternate() {
     let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
         eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping encrypted S3 audio selection");
@@ -341,7 +423,7 @@ async fn encrypted_s3_respects_a_later_default_and_maps_an_explicit_alternate() 
     let name = "Second Soundtrack (2024).mp4";
     let input = scratch.path().join(name);
     let output = scratch.path().join("first.mp4");
-    movie(&input, "aac", true);
+    movie_with_track(&input, "aac", true, CENTER);
     let worker = Harness::start(media.path(), None).await;
     let source = common::encrypted_minio_source(&worker, &endpoint, "prism-tracks", "movies").await;
     common::upload_encrypted(
@@ -360,8 +442,15 @@ async fn encrypted_s3_respects_a_later_default_and_maps_an_explicit_alternate() 
         .await;
     assert_eq!(direct["delivery"], "s3_direct");
     assert!(direct["decryption"].is_object());
+    let mut stereo = automatic.clone();
+    stereo["capabilities"]["max_audio_channels"] = json!(2);
+    first_segment(&worker, stereo, &output, 0).await;
+    check_channels(&output, 2);
+    check_audio(&output, 880);
+    assert_eq!(first_packet(&input, "v:0"), first_packet(&output, "v:0"));
     automatic["capabilities"]["containers"] = json!(["webm"]);
     first_segment(&worker, automatic, &output, 0).await;
+    check_channels(&output, 6);
     check_audio(&output, 880);
     first_segment(&worker, request(&item, &file, Some(1)), &output, 0).await;
     check_audio(&output, 440);

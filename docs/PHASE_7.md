@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, clean EOF on truncated input, a full test volume, capped hardware rates, HDR and failure reporting after startup. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -1657,6 +1657,35 @@ On a worker with NVIDIA hardware and a matching FFmpeg build, run
 Substitute `qsv`, `amf` or `vaapi` on the corresponding host.
 Repeat with `--s3`. The named encoder must deliver both qualities without
 fallback. Those four hardware passes remain open.
+
+## Cycle 78: mix surround on this device
+
+On `64c6912`, a stereo request for the alternate 5.1 AAC track produced six
+channels locally. A later default 5.1 track on encrypted MinIO went direct.
+The worker now uses the selected track's channel count, or the scanned file
+count when there's no track list. Migration 0019 exposes that count without a
+rescan. Unknown counts alone don't trigger conversion. Older clients and Cast
+keep their previous defaults. Older workers don't show the switch.
+
+Run `python3 -Bu tests/e2e/run_phase7_channels_e2e.py` locally and again with
+`--s3`. In Chromium both Watch and Listen kept the two-channel limit through
+the AAC to Opus retry. The dashboard reported the mix. FFmpeg decoded 48,000
+samples per side with the 880 Hz center signal in both channels. Web Audio
+confirmed playback. Switching to the 440 Hz mono track remuxed at 7,426 ms
+locally and 7,532 ms on MinIO. A second browser kept direct playback. For
+cross-origin direct S3, the test checks advancing time and decoded bytes.
+
+Keyboard selection survived reload. Touch reset kept the current song playing
+and restored direct delivery on the next open. A failed preference write warned
+the user and kept the change for the tab. Reviewed Settings at 390, 820, 1280
+and 1920 px in light and dark. The audio, Listen and native WebKit HLS suites
+passed. This doesn't verify a physical surround receiver.
+
+All 33 transcode, 3 database and 32 focused worker tests passed, including a
+populated migration, both PostgreSQL modes and `audio_selection_test` with
+encrypted MinIO. The mixed stream preserved the video packets when uncapped.
+The 160 kbps case converted video too. Cycle 76's Clippy, API regeneration and
+pnpm checks passed.
 
 ## Encoding baseline
 

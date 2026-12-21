@@ -67,6 +67,19 @@ async fn upgrade(url: &str) {
         visible().fetch_all(&mut *transaction).await.unwrap(),
         inventory[1..]
     );
+    sqlx::query("UPDATE media_files SET channels = 6 WHERE id = $1")
+        .bind(inventory[1].0)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    through(19).run(&mut *transaction).await.unwrap();
+    assert_eq!(
+        sqlx::query_as::<_, (Uuid, i32)>("SELECT id, channels FROM attached_media_files")
+            .fetch_all(&mut *transaction)
+            .await
+            .unwrap(),
+        vec![(inventory[1].0, 6)]
+    );
     sqlx::query(
         "INSERT INTO library_sources (library_id, source_id)
          SELECT libraries.id, sources.id FROM libraries CROSS JOIN sources WHERE libraries.name = 'A'",

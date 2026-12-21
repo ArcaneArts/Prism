@@ -403,6 +403,8 @@ export interface components {
         ClientCapabilitiesDto: {
             audio_codecs: string[];
             containers: string[];
+            /** Format: int32 */
+            max_audio_channels?: number | null;
             /** Format: int64 */
             max_bitrate_bps?: number | null;
             supports_s3_direct_decrypt: boolean;
@@ -1795,6 +1797,7 @@ export interface components {
             initialized: boolean;
             relay_enabled: boolean;
             relay_url?: string | null;
+            supports_audio_channel_limit?: boolean;
             tmdb_configured: boolean;
             version: string;
             worker_id: string;

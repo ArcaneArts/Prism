@@ -3,6 +3,7 @@ import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism
 import { MAX_MEDIA_BLOB_BYTES, openBrowserMedia } from "./browserMedia";
 import { readerFetch } from "./linkRenewal";
 import { progressOwner } from "./progressSync";
+import { getStereoPref } from "./stereoPref";
 import { prismClient } from "./store";
 
 type MediaPlayback = { session: PlaybackSessionResponse } & (
@@ -38,7 +39,12 @@ export function createMediaPlayback() {
       checkOwner(options);
       return session;
     };
-    return openMediaPlayback(request, options, negotiate);
+    const { capabilities } = request;
+    const playback = getStereoPref() ? {
+      ...request,
+      capabilities: { ...capabilities, max_audio_channels: Math.min(capabilities.max_audio_channels ?? 2, 2) },
+    } : request;
+    return openMediaPlayback(playback, options, negotiate);
   };
 }
 

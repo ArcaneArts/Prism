@@ -16,7 +16,7 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
   other profiles; hidden when there are none), Settings, Manage profiles (main profile only) and
   Sign out.
-- Settings: General (account, profiles, and Startup's "Open where I left off"), Offline
+- Settings: General (account, profiles, theme, stereo mix and "Open where I left off"), Offline
   (per-device auto-sync rules, space budget and planned files), Watch (skip intros and credits;
   the player engine in the desktop app), Listen (volume leveling), and Import (Pending above
   Upload; main profile only, so a kids or parental profile never sees it). A mode with no options
@@ -212,6 +212,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
   and episodes resume from their saved position, and remember their own playback speed and
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
+- **Settings → General → Playback → Mix surround to stereo** applies to new Watch and Listen
+  sessions on this device. It's off by default. Older workers that don't support the setting
+  don't show it. Changing it doesn't interrupt the current song or change Cast playback.
 - When the worker converts audio, the web player keeps the full track or book timeline. Seeking
   into another part of a book preserves speed and pause state. If the stream stops or access
   changes, the mini-player shows the error. Press **Play** to retry at the same position or

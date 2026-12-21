@@ -73,6 +73,7 @@ fn receiver_capabilities(r: CastReceiver, max_bitrate_bps: Option<i64>) -> Clien
                 "wav".into(),
             ],
             supports_s3_direct_decrypt: false,
+            max_audio_channels: None,
             max_bitrate_bps,
         },
         CastReceiver::Airplay => ClientCapabilitiesDto {
@@ -89,6 +90,7 @@ fn receiver_capabilities(r: CastReceiver, max_bitrate_bps: Option<i64>) -> Clien
                 "wav".into(),
             ],
             supports_s3_direct_decrypt: false,
+            max_audio_channels: None,
             max_bitrate_bps,
         },
     }

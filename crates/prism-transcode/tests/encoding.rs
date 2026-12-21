@@ -149,7 +149,7 @@ async fn check_boundaries(
         container: Some("mp4".into()),
         video_codec: Some("h264".into()),
         video_long_edge: Some(640),
-        audio: PlaybackAudio::Unindexed(Some("aac".into())),
+        audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
         bitrate_bps: Some(8_000_000),
         filename: "input.mp4".into(),
     };
@@ -158,6 +158,7 @@ async fn check_boundaries(
         audio_codecs: vec![codecs.1.into()],
         containers: vec!["mp4".into()],
         supports_s3_direct_decrypt: true,
+        max_audio_channels: None,
         max_bitrate_bps: Some(limit),
     };
     let PlaybackDecision::WorkerHls { plan, .. } = decide_playback(&source, &caps).unwrap() else {

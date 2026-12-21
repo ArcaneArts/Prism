@@ -166,6 +166,7 @@ async fn dashboard_counts_traffic_and_shows_what_is_playing() {
                 audio_codecs: vec!["aac".into()],
                 containers: vec!["mp4".into()],
                 supports_s3_direct_decrypt: true,
+                max_audio_channels: None,
                 max_bitrate_bps: None,
             },
         })

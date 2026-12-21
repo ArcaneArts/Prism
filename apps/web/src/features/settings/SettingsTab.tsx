@@ -10,7 +10,8 @@ import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { usePlaybackPreferences } from "../../components/SkipMarkerOverlay";
 import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
-import { useProfiles } from "../../lib/queries";
+import { useProfiles, useServerInfo } from "../../lib/queries";
+import { getStereoPref, setStereoPref } from "../../lib/stereoPref";
 import { setThemePref, useThemePref, type ThemePref } from "../../lib/theme";
 import { setResumeOnLaunch, useResumeOnLaunchPref } from "../../lib/resumeOnLaunch";
 import {
@@ -142,6 +143,9 @@ function ListenSettings() {
 /** Who is signed in, the profiles on the account, and the theme on this device. */
 function GeneralSettings({ user }: { user: UserDto }) {
   const data = useProfiles().data;
+  const serverUrl = useAuthStore((state) => state.serverUrl);
+  const info = useServerInfo(serverUrl);
+  const [stereo, setStereo] = useState(getStereoPref);
   const [manage, setManage] = useState(false);
   const [editing, setEditing] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -220,6 +224,28 @@ function GeneralSettings({ user }: { user: UserDto }) {
           data-testid="settings-theme-row"
         />
       </List>
+
+      {info.data?.supports_audio_channel_limit && (
+        <List title="Playback">
+          <ListRow
+            leading={<SettingIcon icon={AudioLines} />}
+            title="Mix surround to stereo"
+            detail="Watch and Listen on this device"
+            trailing={
+              <Switch
+                checked={stereo}
+                onChange={(event) => {
+                  const enabled = event.currentTarget.checked;
+                  setStereo(enabled);
+                  if (!setStereoPref(enabled)) toast("Couldn't save. This change lasts until you reload.", "error");
+                }}
+                aria-label="Mix surround to stereo"
+                data-testid="settings-stereo"
+              />
+            }
+          />
+        </List>
+      )}
 
       <List title="Startup">
         <ListRow

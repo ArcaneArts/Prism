@@ -87,6 +87,7 @@ pub struct MediaFileJoinedRow {
     pub container: Option<String>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
+    pub channels: Option<i32>,
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub hdr_format: Option<String>,

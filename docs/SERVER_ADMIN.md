@@ -637,6 +637,21 @@ Desktop mpv can also reopen a finished playlist when the requested frames
 aren't in its local buffer. This is normal on slower connections. A complete
 playlist tells the player how long the movie is, not which frames it has read.
 
+**Stereo playback.** If dialogue is missing on stereo speakers, turn on **Settings →
+General → Playback → Mix surround to stereo**. This tells the worker to mix the
+selected soundtrack, not switch to a different one. Mixing uses one conversion slot
+and sends the media through the worker, even for S3. Compatible video stays intact
+when the bitrate limit allows it. The switch starts off. It affects new Watch and
+Listen sessions on this device, not Cast receivers. Turn it off to allow direct
+surround playback again.
+
+Workers that support this option return `supports_audio_channel_limit: true` from
+`GET /api/v1/info`. The switch sets `capabilities.max_audio_channels` to 2 on
+playback requests. Clients can send 1 for mono or any whole number through 255
+as a ceiling. Omit the field or send `null` for no channel limit. The worker checks
+the selected track, or the file's channel count for audio without a track list.
+An unknown count alone doesn't force conversion. Encoded audio is stereo or mono.
+
 **Transcoding settings.** From an administrator's main profile, open Admin → Server →
 Playback → Transcoding. Changes apply to new streams and casts on this worker without
 a restart. Lowering a limit doesn't interrupt conversions already running.

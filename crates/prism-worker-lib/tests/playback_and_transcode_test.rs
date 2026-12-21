@@ -201,6 +201,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
                 audio_codecs: vec!["aac".into()],
                 containers: vec!["mp4".into()],
                 supports_s3_direct_decrypt: true,
+                max_audio_channels: None,
                 max_bitrate_bps: None,
             },
         })
@@ -444,6 +445,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
                     audio_codecs: vec!["aac".into()],
                     containers: vec!["mp4".into()],
                     supports_s3_direct_decrypt: true,
+                    max_audio_channels: None,
                     max_bitrate_bps: None,
                 },
             })

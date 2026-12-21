@@ -62,6 +62,7 @@ pub struct TranscodePlan {
     mode: TranscodeMode,
     limit: Option<BitrateLimit>,
     pub(super) audio_stream_index: Option<i32>,
+    pub(super) mono_audio: bool,
 }
 
 impl TranscodePlan {
@@ -70,6 +71,7 @@ impl TranscodePlan {
             mode: TranscodeMode::Remux,
             limit,
             audio_stream_index: None,
+            mono_audio: false,
         }
     }
 
@@ -83,6 +85,7 @@ impl TranscodePlan {
             },
             limit,
             audio_stream_index: None,
+            mono_audio: false,
         }
     }
 
@@ -103,6 +106,7 @@ impl TranscodePlan {
             },
             limit,
             audio_stream_index: None,
+            mono_audio: false,
         })
     }
 
@@ -132,7 +136,21 @@ impl TranscodePlan {
             },
             limit,
             audio_stream_index: None,
+            mono_audio: false,
         }
+    }
+
+    pub(super) fn encoded_audio_channels(self) -> Option<u8> {
+        let rate = match self.mode {
+            TranscodeMode::Remux => return None,
+            TranscodeMode::AudioOnly { audio_bps, .. }
+            | TranscodeMode::FullVideo { audio_bps, .. } => audio_bps,
+        };
+        Some(if rate < 48_000 || self.mono_audio {
+            1
+        } else {
+            2
+        })
     }
 
     pub fn mode(self) -> TranscodeMode {

@@ -167,6 +167,9 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
             encode_audio(&mut cmd, audio, audio_bps);
         }
     }
+    if let Some(channels) = req.plan.encoded_audio_channels() {
+        cmd.arg("-ac").arg(channels.to_string());
+    }
     let flags = if matches!(req.plan.mode(), TranscodeMode::FullVideo { .. }) {
         "temp_file+independent_segments"
     } else {
@@ -248,9 +251,7 @@ fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
         AudioCodec::Aac => cmd.args(["-c:a", "aac"]),
         AudioCodec::Opus => cmd.args(["-c:a", "libopus", "-ar", "48000", "-vbr", "off"]),
     };
-    cmd.arg("-b:a")
-        .arg(audio_bps.to_string())
-        .args(["-ac", if audio_bps < 48_000 { "1" } else { "2" }]);
+    cmd.arg("-b:a").arg(audio_bps.to_string());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

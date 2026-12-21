@@ -316,6 +316,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         audio_codecs: vec!["mp3".into(), "aac".into()],
         containers: vec!["mp3".into()],
         supports_s3_direct_decrypt: true,
+        max_audio_channels: None,
         max_bitrate_bps: None,
     };
     let part_session = |media_file_id: Option<uuid::Uuid>| {
@@ -717,6 +718,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                             "pdf".into(),
                         ],
                         supports_s3_direct_decrypt: true,
+                        max_audio_channels: None,
                         max_bitrate_bps: None,
                     },
                 })
