@@ -290,6 +290,8 @@ worker. Passphrases come from `--passphrase-file`, then `PRISM_PASSPHRASE`, then
   come from file names, but issue subtitles and writers from `ComicInfo.xml` need a full scan.
   A generic name such as `ebook (2).epub` shows as untitled in a names-only scan. Run without
   `--names-only` to see whether the file provides a title before identifying it by hand.
+  For an untitled ebook with a valid ISBN, the CLI prints the number the worker can look up.
+  The offline scan itself never contacts Open Library.
 - **`prism status`**, **`prism jobs`**, **`prism rescan [--source <name-or-id>]`** talk to a running worker
   (`--url`, `--username`/`--password` or `--token`, or `PRISM_URL` and friends).
   `prism rescan` tries every selected source, prints each result and exits nonzero if any

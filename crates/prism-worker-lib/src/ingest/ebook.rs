@@ -69,8 +69,11 @@ async fn ingest_ebook(
         IdentificationState::Matched
     };
     let toc_json = serde_json::to_value(&scan.toc).unwrap_or_else(|_| serde_json::json!([]));
-    // A titled book with no author or no cover is looked up online.
-    let look_up = !needs_review && (scan.author.is_none() || poster_id.is_none());
+    let look_up = if needs_review {
+        scan.isbn.is_some()
+    } else {
+        scan.author.is_none() || poster_id.is_none()
+    };
     let mut lookups = Vec::new();
 
     for &(item_id, library_id) in pending_items {

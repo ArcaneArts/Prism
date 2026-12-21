@@ -2,6 +2,7 @@ use prism_core::{ItemKind, PrismError, Result};
 use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto};
 use serde::Deserialize;
 
+use crate::isbn::normalize_isbn;
 use crate::metadata_match::BookCandidate;
 
 const DEFAULT_OPENLIBRARY_BASE: &str = "https://openlibrary.org";
@@ -151,14 +152,21 @@ impl OpenLibraryClient {
     ) -> Result<Vec<BookCandidate>> {
         let mut url = url::Url::parse(&format!("{}/search.json", self.ol_base))
             .map_err(|e| PrismError::Internal(format!("invalid OpenLibrary URL: {e}")))?;
-        let isbn = isbn
-            .map(|i| i.replace(['-', ' '], ""))
-            .filter(|i| !i.is_empty());
+        let isbn = match isbn {
+            Some(value) => match normalize_isbn(value) {
+                Some(valid) => Some(valid),
+                None => return Ok(Vec::new()),
+            },
+            None => None,
+        };
         {
             let mut q = url.query_pairs_mut();
             match &isbn {
-                Some(i) => {
-                    q.append_pair("q", &format!("isbn:{i}"));
+                Some(number) => {
+                    q.append_pair("q", &format!("isbn:{number}")).append_pair(
+                        "fields",
+                        "key,title,author_name,first_publish_year,cover_i,isbn",
+                    );
                 }
                 None => {
                     q.append_pair("q", title);
@@ -170,7 +178,27 @@ impl OpenLibraryClient {
             }
             q.append_pair("limit", "10");
         }
-        let resp = self.search(url).await?;
+        let mut resp = self.search(url).await?;
+        if let Some(number) = &isbn {
+            if resp.num_found.is_some_and(|total| total > resp.docs.len()) {
+                return Ok(Vec::new());
+            }
+            resp.docs.retain(|doc| {
+                doc.isbn
+                    .iter()
+                    .flatten()
+                    .any(|edition| normalize_isbn(edition).as_ref() == Some(number))
+            });
+            let [work] = resp.docs.as_slice() else {
+                return Ok(Vec::new());
+            };
+            if work.key.trim_start_matches("/works/").trim().is_empty()
+                || crate::is_opaque_name(&work.title)
+                || work.title.trim().eq_ignore_ascii_case("unknown")
+            {
+                return Ok(Vec::new());
+            }
+        }
         Ok(resp
             .docs
             .into_iter()
@@ -192,6 +220,7 @@ impl OpenLibraryClient {
 struct OlSearchDoc {
     key: String,
     title: String,
+    isbn: Option<Vec<String>>,
     author_name: Option<Vec<String>>,
     first_publish_year: Option<i32>,
     cover_i: Option<i64>,
@@ -199,6 +228,8 @@ struct OlSearchDoc {
 
 #[derive(Debug, Deserialize)]
 struct OlSearchResponse {
+    #[serde(rename = "numFound")]
+    num_found: Option<usize>,
     #[serde(default)]
     docs: Vec<OlSearchDoc>,
 }

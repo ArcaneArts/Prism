@@ -63,7 +63,9 @@ When tags leave gaps, the name fills them.
   `book.epub` or `ebook (2).epub`. **Import All** lets you identify these yourself or choose
   **Upload anyway**. The scanner still reads the file: an embedded title like *Book* or a PDF
   heading wins. Without a title, the book opens in Read as *Untitled PDF* or *Untitled EPUB*
-  and stays in Pending until you identify it.
+  and stays in Pending unless you identify it or Prism confirms an ISBN.
+  For a file named only by ISBN, choose **Upload anyway** to let the worker read the book
+  before looking up the number. An embedded title takes priority over the file name.
 - **Comics:** `ComicInfo.xml` takes precedence. Missing series and issue numbers come from the
   original file name, even on encrypted storage. `Starfall Rangers 002 (of 12) (2022).cbr`
   becomes `Starfall Rangers #2`. Prism recognizes `#12.5`, `v02`, `Vol. 2` and trailing release
@@ -73,7 +75,8 @@ When tags leave gaps, the name fills them.
 ## 3. Online match and confidence
 
 With **Online matching for music and books** on (Admin > Settings, on by default), an `enrich_metadata`
-job looks up music missing an artist tag, an album or a cover, and ebooks with no author or cover.
+job looks up music missing an artist tag, an album or a cover, titled ebooks missing an author
+or cover, and untitled ebooks with a valid ISBN.
 Music asks three catalogs in turn and stops at the first confident match: **Deezer**, then
 **iTunes**, then **MusicBrainz** (Deezer and iTunes need no key and cover most electronic and
 independent releases; MusicBrainz is the open fallback). Books ask Open Library. The verdict comes
@@ -81,12 +84,18 @@ from `prism_media::metadata_match`:
 
 | Verdict | Music | Books (Open Library) |
 | --- | --- | --- |
-| Confident: applied | Title similarity >= 0.95 (`(Original Mix)`-style labels ignored, remixes not), a shared artist, length within 5 s (when both are known); MusicBrainz also needs search score >= 90 | An ISBN hit, or title >= 0.95 by a shared author |
+| Confident: applied | Title similarity >= 0.95 (`(Original Mix)`-style labels ignored, remixes not), a shared artist, length within 5 s (when both are known); MusicBrainz also needs search score >= 90 | A confirmed ISBN, or title >= 0.95 by a shared author |
 | Suggestion: item goes to Pending | Title >= 0.6 with a shared artist, or >= 0.8 when the artist is unknown; top 3 kept | Same thresholds against the author |
 | No match | Anything else; nothing stored | Anything else |
 
-Without a known artist or author a match is never applied, only suggested. When one recording is
-on several releases, the artist's own single or album beats a compilation that repeats it.
+Without a known artist or author, a title search can only suggest a match. When one recording
+is on several releases, the artist's own single or album beats a compilation that repeats it.
+
+Prism checks the ISBN-10 or ISBN-13 check digit before asking Open Library for the number
+alone. Exactly one work must list that ISBN and have a useful title. Missing, conflicting or
+truncated results leave the book as it was. A confirmed match can name an untitled book and
+fill missing details without replacing a local title, cover or manual choice. If you turn
+online matching back on, use **Rescan all** to retry earlier imports.
 
 A confident music match is applied in full: the track takes the catalog's title and artist, moves
 onto the release's album (created on first sight, credited to the main artists without featured

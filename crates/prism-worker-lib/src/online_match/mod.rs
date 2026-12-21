@@ -26,7 +26,7 @@ pub(crate) use music::{apply_agreed, apply_chosen, candidate_from_suggestion};
 use prism_core::{ArtifactKind, ItemKind, JobType, PrismError, Result};
 use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
 use prism_media::metadata_match::{judge_books, BookCandidate, BookQuery, MatchVerdict};
-use prism_protocol::IdentifyItemRequest;
+use prism_protocol::{IdentifyItemRequest, ServerEvent};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -127,44 +127,69 @@ pub async fn run_job(state: &WorkerState, item_id: Uuid, tagged: bool) -> Result
 }
 
 async fn match_ebook(state: &WorkerState, item_id: Uuid, item: &ItemForMatch) -> Result<()> {
-    // A book ingest could not title is waiting for a person; a title search would be noise.
     let format = item.format.as_deref().unwrap_or("").to_ascii_uppercase();
-    if item.title == format!("Untitled {format}") {
-        return Ok(());
-    }
+    let untitled = item.title == format!("Untitled {format}");
     let query = BookQuery {
         title: item.title.clone(),
         author: item.author.clone().filter(|a| !a.trim().is_empty()),
         isbn: item.isbn.clone().filter(|i| !i.trim().is_empty()),
     };
+    if untitled && query.isbn.is_none() {
+        return Ok(());
+    }
     let candidates = build_openlibrary_client(state)
         .find_books(query.isbn.as_deref(), &query.title, query.author.as_deref())
         .await?;
     match judge_books(&query, &candidates) {
-        MatchVerdict::Confident(c) => {
-            sqlx::query(
-                "UPDATE media_items SET external_ids = external_ids || $2,
-                        year = COALESCE(year, $3), updated_at = NOW()
-                 WHERE id = $1 AND metadata_locked = FALSE
-                   AND identification_state IN ('matched', 'uncategorized')",
+        MatchVerdict::Confident(candidate) => {
+            let recovered =
+                (untitled && candidate.by_isbn && item.identification_state == "uncategorized")
+                    .then(|| candidate.title.trim());
+            let library_id: Option<Uuid> = sqlx::query_scalar(
+                "WITH matched AS (
+                    UPDATE media_items AS item SET external_ids = external_ids || $2,
+                        year = COALESCE(year, $3), updated_at = NOW(),
+                        title = COALESCE($4, title), sort_title = COALESCE($5, sort_title),
+                        identification_state = CASE WHEN $4 IS NULL THEN identification_state ELSE 'matched' END
+                    FROM ebook_details AS book
+                    WHERE item.id = $1 AND book.item_id = item.id AND item.item_kind = 'ebook'
+                      AND NOT item.metadata_locked AND item.identification_state = $6
+                      AND item.title = $7 AND book.isbn IS NOT DISTINCT FROM $8
+                    RETURNING item.id, item.library_id
+                 )
+                 UPDATE ebook_details SET author = COALESCE(NULLIF(author, ''), $9)
+                 FROM matched WHERE item_id = matched.id RETURNING matched.library_id",
             )
             .bind(item_id)
-            .bind(json!({ "openlibrary": c.work_id }))
-            .bind(c.year)
-            .execute(state.db.pool())
+            .bind(json!({ "openlibrary": candidate.work_id }))
+            .bind(candidate.year)
+            .bind(recovered)
+            .bind(recovered.map(str::to_ascii_lowercase))
+            .bind(&item.identification_state)
+            .bind(&item.title)
+            .bind(&item.isbn)
+            .bind(candidate.authors.first())
+            .fetch_optional(state.db.pool())
             .await
-            .map_err(|e| PrismError::Database(format!("apply OpenLibrary match: {e}")))?;
-            let author = c.authors.first().map(String::as_str);
-            fill_book_details(
+            .map_err(|error| PrismError::Database(format!("apply OpenLibrary match: {error}")))?;
+            let Some(library_id) = library_id else {
+                return Ok(());
+            };
+            if let Some(title) = recovered {
+                state.emit(ServerEvent::ItemIdentified {
+                    item_id,
+                    library_id,
+                    title: title.into(),
+                });
+            }
+            fill_book_cover(
                 state,
                 item_id,
-                author,
                 false,
-                c.cover_url.as_deref(),
-                &c.work_id,
+                candidate.cover_url.as_deref(),
+                &candidate.work_id,
             )
-            .await?;
-            Ok(())
+            .await
         }
         MatchVerdict::Suggestions(list) => {
             let Some(so_id) = item.source_object_id else {
@@ -217,40 +242,30 @@ async fn suggest_book(
     Ok(())
 }
 
-/// Fills a book's author and cover from OpenLibrary. `replace_author` is for a match someone
-/// picked; an automatic match only fills an empty author. A cover is only added when the book has
-/// none, and a failed cover download leaves the book as it is.
-pub(crate) async fn fill_book_details(
+pub(crate) async fn fill_book_cover(
     state: &WorkerState,
     item_id: Uuid,
-    author: Option<&str>,
-    replace_author: bool,
+    manual: bool,
     cover_url: Option<&str>,
     work_id: &str,
 ) -> Result<()> {
     let pool = state.db.pool();
-    if let Some(author) = author {
-        let sql = if replace_author {
-            "UPDATE ebook_details SET author = $2 WHERE item_id = $1"
-        } else {
-            "UPDATE ebook_details SET author = $2 WHERE item_id = $1 AND COALESCE(author, '') = ''"
-        };
-        sqlx::query(sql)
-            .bind(item_id)
-            .bind(author)
-            .execute(pool)
-            .await
-            .map_err(|e| PrismError::Database(format!("fill book author: {e}")))?;
-    }
-    let has_cover: bool =
-        sqlx::query_scalar("SELECT poster_artifact_id IS NOT NULL FROM media_items WHERE id = $1")
-            .bind(item_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| PrismError::Database(format!("check book cover: {e}")))?;
-    let Some(url) = cover_url.filter(|_| !has_cover) else {
+    let Some(url) = cover_url else {
         return Ok(());
     };
+    let needs_cover: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM media_items WHERE id = $1 AND poster_artifact_id IS NULL
+            AND external_ids->>'openlibrary' = $2 AND ($3 OR NOT metadata_locked))",
+    )
+    .bind(item_id)
+    .bind(work_id)
+    .bind(manual)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| PrismError::Database(format!("check book cover: {error}")))?;
+    if !needs_cover {
+        return Ok(());
+    }
     let poster = match build_openlibrary_client(state).download_cover(url).await {
         Ok((bytes, mime)) => {
             cache_inline_artwork(
@@ -267,11 +282,14 @@ pub(crate) async fn fill_book_details(
     match poster {
         Ok(poster_id) => {
             sqlx::query(
-                "UPDATE media_items SET poster_artifact_id = COALESCE(poster_artifact_id, $2)
-                 WHERE id = $1",
+                "UPDATE media_items SET poster_artifact_id = $2
+                 WHERE id = $1 AND poster_artifact_id IS NULL AND external_ids->>'openlibrary' = $3
+                   AND ($4 OR (NOT metadata_locked AND identification_state IN ('matched', 'uncategorized')))",
             )
             .bind(item_id)
             .bind(poster_id)
+            .bind(work_id)
+            .bind(manual)
             .execute(pool)
             .await
             .map_err(|e| PrismError::Database(format!("set book cover: {e}")))?;

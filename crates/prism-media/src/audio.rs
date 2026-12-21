@@ -593,14 +593,8 @@ pub fn parse_opf_metadata(xml: &str) -> Option<AudiobookSidecarMeta> {
                         }
                     }
                     "identifier" if meta.isbn.is_none() => {
-                        let digits: String = text
-                            .chars()
-                            .filter(|c| c.is_ascii_digit() || *c == 'X')
-                            .collect();
-                        if digits.len() == 10 || digits.len() == 13 {
-                            meta.isbn = Some(digits);
-                            found_any = true;
-                        }
+                        meta.isbn = crate::isbn::normalize_isbn(&text);
+                        found_any |= meta.isbn.is_some();
                     }
                     _ => {}
                 }

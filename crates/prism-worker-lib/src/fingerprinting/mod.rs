@@ -233,7 +233,7 @@ pub async fn apply_suggestion(
     suggestion: &fp_repo::IdentifySuggestionRow,
     item_ids: &[Uuid],
 ) -> Result<Vec<Uuid>> {
-    let req: IdentifyItemRequest = serde_json::from_value(
+    let mut req: IdentifyItemRequest = serde_json::from_value(
         suggestion
             .payload
             .get("identify")
@@ -241,16 +241,18 @@ pub async fn apply_suggestion(
             .unwrap_or_default(),
     )
     .map_err(|e| PrismError::Internal(format!("suggestion has no identification: {e}")))?;
+    let text = |key: &str| suggestion.payload.get(key).and_then(|value| value.as_str());
+    if req.item_kind == ItemKind::Ebook && req.person.is_none() {
+        req.person = text("author").map(str::to_owned);
+    }
     let mut done = Vec::new();
     for item_id in item_ids {
         let final_id =
             crate::identifier::apply_identification_to_item(state, *item_id, &req, true).await?;
-        let text = |k: &str| suggestion.payload.get(k).and_then(|v| v.as_str());
         if req.item_kind == ItemKind::Ebook {
-            crate::online_match::fill_book_details(
+            crate::online_match::fill_book_cover(
                 state,
                 final_id,
-                text("author"),
                 true,
                 text("cover_url"),
                 &req.external_id,

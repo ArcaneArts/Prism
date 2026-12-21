@@ -5,17 +5,22 @@ use regex::Regex;
 
 use super::{extension, EbookScanResult};
 use crate::is_opaque_name;
+use crate::isbn::{looks_like_isbn, normalize_isbn};
+
+fn without_copy_suffix(stem: &str) -> &str {
+    static COPY_SUFFIX: OnceLock<Regex> = OnceLock::new();
+    let copy = COPY_SUFFIX.get_or_init(|| Regex::new(r"(?:\s*\(\d{1,3}\))+$").unwrap());
+    let stem = stem.trim();
+    copy.find(stem)
+        .map_or(stem, |suffix| &stem[..suffix.start()])
+}
 
 pub fn ebook_filename_title(filename: &Path) -> Option<String> {
-    static COPY_SUFFIX: OnceLock<Regex> = OnceLock::new();
     static GENERIC: OnceLock<Regex> = OnceLock::new();
     let stem = filename.file_stem()?.to_string_lossy();
     let mut candidate = stem.trim();
     if matches!(extension(filename).as_str(), "epub" | "pdf") {
-        let copy = COPY_SUFFIX.get_or_init(|| Regex::new(r"(?:\s*\(\d{1,3}\))+$").unwrap());
-        if let Some(suffix) = copy.find(candidate) {
-            candidate = &candidate[..suffix.start()];
-        }
+        candidate = without_copy_suffix(candidate);
         let generic = GENERIC.get_or_init(|| {
             Regex::new(
                 r"(?ix)^(?: (?:e[-_\s]?)?book
@@ -25,7 +30,7 @@ pub fn ebook_filename_title(filename: &Path) -> Option<String> {
             )
             .unwrap()
         });
-        if generic.is_match(candidate) {
+        if generic.is_match(candidate) || looks_like_isbn(candidate) {
             return None;
         }
     }
@@ -41,12 +46,25 @@ pub fn ebook_filename_title(filename: &Path) -> Option<String> {
 }
 
 impl EbookScanResult {
+    pub(super) fn with_filename_isbn(mut self, filename: &Path) -> Self {
+        if matches!(self.format.as_str(), "epub" | "pdf") && self.isbn.is_none() {
+            self.isbn = self.title.as_deref().and_then(normalize_isbn);
+            if self.isbn.is_none() && self.title.as_deref().is_none_or(is_opaque_name) {
+                self.isbn = filename
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .and_then(|stem| normalize_isbn(without_copy_suffix(stem)));
+            }
+        }
+        self
+    }
+
     pub fn catalog_title(&self, filename: &Path) -> (String, bool) {
         let title = self
             .title
             .as_deref()
             .map(str::trim)
-            .filter(|title| !is_opaque_name(title))
+            .filter(|title| !is_opaque_name(title) && !looks_like_isbn(title))
             .map(str::to_owned)
             .or_else(|| ebook_filename_title(filename));
         match title {
@@ -69,6 +87,36 @@ mod tests {
         let mut book = scan_ebook_name(filename);
         book.title = scanned.map(str::to_owned);
         book.catalog_title(filename)
+    }
+
+    #[test]
+    fn unrelated_identifiers_do_not_hide_the_real_isbn() {
+        let xml = "<package><metadata>
+            <dc:identifier>urn:uuid:0306406152</dc:identifier>
+            <dc:identifier>urn:isbn:9780306406158</dc:identifier>
+            <dc:identifier>urn:isbn:0-8044-2957-x</dc:identifier>
+        </metadata></package>";
+        let embedded = crate::ebook::parse_epub_opf(xml);
+        let sidecar = crate::audio::parse_opf_metadata(xml).unwrap();
+        assert_eq!(embedded.isbn.as_deref(), Some("080442957X"));
+        assert_eq!(sidecar.isbn, embedded.isbn);
+    }
+
+    #[test]
+    fn isbn_names_are_evidence_not_titles() {
+        let filename = Path::new("ISBN-10 0-8044-2957-x (2).epub");
+        let book = scan_ebook_name(filename);
+        assert_eq!(book.isbn.as_deref(), Some("080442957X"));
+        assert_eq!(book.catalog_title(filename), ("Untitled EPUB".into(), true));
+        let invalid = Path::new("ISBN-10 0-8044-2957-9.pdf");
+        assert!(scan_ebook_name(invalid).isbn.is_none());
+        assert!(ebook_filename_title(invalid).is_none());
+        let mut titled = scan_ebook_name(Path::new("book.epub"));
+        titled.title = Some("Local Title".into());
+        assert!(titled.with_filename_isbn(filename).isbn.is_none());
+        assert!(scan_ebook_name(Path::new("9780306406157.cbz"))
+            .isbn
+            .is_none());
     }
 
     #[test]

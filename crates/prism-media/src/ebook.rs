@@ -58,11 +58,11 @@ pub fn scan_ebook_name(filename: &Path) -> EbookScanResult {
     } else {
         EbookScanResult::default()
     };
-    EbookScanResult { format, ..metadata }
+    EbookScanResult { format, ..metadata }.with_filename_isbn(filename)
 }
 
 pub fn scan_ebook_file_as(path: &Path, filename: &Path) -> Result<EbookScanResult> {
-    match extension(filename).as_str() {
+    let book = match extension(filename).as_str() {
         "epub" => scan_epub_file(path),
         "pdf" => scan_pdf_file(path),
         ext if crate::comic::is_comic_extension(ext) => {
@@ -71,7 +71,8 @@ pub fn scan_ebook_file_as(path: &Path, filename: &Path) -> Result<EbookScanResul
         other => Err(PrismError::BadRequest(format!(
             "unsupported ebook extension: {other}"
         ))),
-    }
+    }?;
+    Ok(book.with_filename_isbn(filename))
 }
 
 /// Pure-Rust EPUB 2/3 scanner using `zip` + `quick-xml`.
@@ -452,13 +453,7 @@ fn parse_epub_opf(xml: &str) -> ParsedOpf {
                     "language" if out.language.is_none() => out.language = Some(text),
                     "description" if out.description.is_none() => out.description = Some(text),
                     "identifier" if out.isbn.is_none() => {
-                        let digits: String = text
-                            .chars()
-                            .filter(|c| c.is_ascii_digit() || *c == 'X')
-                            .collect();
-                        if digits.len() == 10 || digits.len() == 13 {
-                            out.isbn = Some(digits);
-                        }
+                        out.isbn = crate::isbn::normalize_isbn(&text);
                     }
                     _ => {}
                 }

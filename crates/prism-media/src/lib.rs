@@ -9,6 +9,7 @@ pub mod deezer;
 pub mod ebook;
 pub mod hashes;
 pub mod intro;
+mod isbn;
 pub mod itunes;
 pub mod keyframes;
 pub mod loudness;

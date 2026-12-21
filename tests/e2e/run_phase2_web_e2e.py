@@ -224,7 +224,12 @@ def start_mock_providers(port: int):
             if parsed.path == "/search.json":
                 q = (qs.get("q", [""])[0]).lower()
                 docs = []
-                if "codex" in q:
+                if q == "isbn:9780306406157":
+                    docs.append({
+                        "key": "/works/OL55W", "title": "Field Notes", "author_name": ["Robin Lake"],
+                        "isbn": ["978-0-306-40615-7"], "first_publish_year": 1998, "cover_i": 55,
+                    })
+                elif "codex" in q:
                     docs.append({
                         "key": "/works/OL777W",
                         "title": "The Encrypted Codex",
@@ -349,6 +354,8 @@ def main():
                     data = re.sub(rb"<dc:(title|creator)\b[^>]*>[^<]*</dc:\1>", b"", data)
                     data = data.replace(b"urn:isbn:9780000000001", b"urn:uuid:36ebcd8b-1bd1-42c0-b36a-73ea63c38816")
                 archive.writestr(entry, data)
+        numbered = upload_dir / "978-0-306-40615-7.epub"
+        shutil.copy2(unnamed, numbered)
         source_snapshot = snapshot_tree(media_dir)
         assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
@@ -614,9 +621,11 @@ def main():
                 str(upload_dir / "Elephants Dream (2006).mp4"),
                 str(upload_dir / "The Encrypted Codex.epub"),
                 str(unnamed),
+                str(numbered),
             ])
-            page.get_by_test_id(f"import-resolve-{unnamed.name}").wait_for(timeout=10_000)
-            page.get_by_test_id(f"import-row-{unnamed.name}").get_by_label("Upload anyway").check()
+            for book in (unnamed, numbered):
+                page.get_by_test_id(f"import-resolve-{book.name}").wait_for(timeout=10_000)
+                page.get_by_test_id(f"import-row-{book.name}").get_by_label("Upload anyway").check()
             # Wait for auto-match on FLAC and hold/warn on mystery_book.pdf
             page.get_by_test_id("import-resolve-mystery_book.pdf").wait_for(timeout=10_000)
             page.get_by_test_id("import-resolve-mystery_book.pdf").click()
@@ -631,6 +640,7 @@ def main():
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
             page.get_by_test_id(f"import-done-{unnamed.name}").wait_for(timeout=15_000)
+            page.get_by_test_id(f"import-done-{numbered.name}").wait_for(timeout=15_000)
             for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
             print("[ok] Unified Import All identified & uploaded encrypted FLAC/MP4/EPUB + manually matched PDF (Dune) to MinIO")
@@ -725,6 +735,21 @@ def main():
 
             minio_requests.clear()
             worker_stream_requests.clear()
+            page.get_by_test_id("book-card-Field Notes").click(timeout=15_000)
+            page.get_by_test_id("epub-content-viewport").filter(has_text="Prism keeps your books").wait_for(timeout=15_000)
+            matched = [book for book in api("GET", "/api/v1/read/home")["all_books"] if book["title"] == "Field Notes"]
+            assert len(matched) == 1 and matched[0]["identification_state"] == "matched", matched
+            recovered = api("GET", f"/api/v1/items/{matched[0]['id']}")
+            assert recovered["ebook_meta"]["isbn"] == "9780306406157" and recovered["ebook_meta"]["author"] == "Robin Lake"
+            assert recovered["external_ids"]["openlibrary"] == "OL55W" and recovered["files"][0]["is_encrypted_s3"]
+            assert all(entry["filename"] != numbered.name for entry in api("GET", "/api/v1/pending"))
+            requests = expect_direct_minio("ISBN epub")
+            assert stored_file_keys(page) == 0
+            page.get_by_test_id("close-epub-btn").click()
+            print(f"[ok] Verified ISBN from encrypted EPUB filename ({requests} direct GETs, 0 worker media bytes)")
+
+            minio_requests.clear()
+            worker_stream_requests.clear()
             page.get_by_test_id("book-card-Untitled EPUB").click(timeout=10_000)
             page.get_by_test_id("epub-content-viewport").filter(has_text="Prism keeps your books").wait_for(timeout=15_000)
             pending = [entry for entry in api("GET", "/api/v1/pending") if entry["filename"] == unnamed.name]
@@ -732,6 +757,7 @@ def main():
             detail = api("GET", f"/api/v1/items/{pending[0]['item_id']}")
             assert detail["summary"]["title"] == "Untitled EPUB" and detail["files"][0]["is_encrypted_s3"]
             assert detail["summary"]["poster_artifact_id"] and "openlibrary" not in detail["external_ids"]
+            assert detail["summary"]["poster_artifact_id"] == recovered["summary"]["poster_artifact_id"]
             requests = expect_direct_minio("untitled epub")
             assert stored_file_keys(page) == 0
             page.get_by_test_id("close-epub-btn").click()

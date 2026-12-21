@@ -1,10 +1,12 @@
 //! Automatic online matching against mock MusicBrainz / OpenLibrary servers (the keyless music
 //! catalogs point nowhere and are skipped): a confident match fills in ids, year and album; a
 //! plausible one lands in Pending with suggestions that apply in one step and move the track onto
-//! the suggested release; unrelated hits change nothing, a tagged track keeps its names, books
-//! with no usable title are never searched, and every request carries a generic User-Agent.
+//! the suggested release; unrelated hits change nothing, a tagged track keeps its names,
+//! and every request carries a generic User-Agent.
 
 mod common;
+#[path = "online_match/isbn.rs"]
+mod isbn;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,6 +23,7 @@ use prism_protocol::{
     PendingObjectDto, ReadHomeResponse,
 };
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 /// `(path, query, user agent)` of every request the mock served.
 type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
@@ -86,6 +89,23 @@ async fn books(
     Query(q): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     record(&seen, "/search.json", &q, &headers);
+    let search = q.get("q").map(String::as_str).unwrap_or_default();
+    if search.starts_with("isbn:") {
+        let work = json!({
+            "key": "/works/OL55W", "title": "Field Notes", "author_name": ["Robin Lake"],
+            "isbn": ["978-0-306-40615-7"], "first_publish_year": 1998, "cover_i": 55
+        });
+        let docs = match search {
+            "isbn:9780306406157" => json!([{"key":"/works/OL1W", "title":"Unrelated"}, work]),
+            "isbn:080442957X" => json!([work]),
+            "isbn:9780140328721" => json!([
+                {"key":"/works/OL2W", "title":"One", "isbn":["9780140328721"]},
+                {"key":"/works/OL3W", "title":"Two", "isbn":["9780140328721"]}
+            ]),
+            _ => json!([{"key":"/works/OL4W", "title":"Unknown", "author_name":["Wrong"]}]),
+        };
+        return Json(json!({ "docs": docs }));
+    }
     let title = q.get("title").cloned().unwrap_or_default();
     let docs = match title.as_str() {
         "Dune" => json!([{
@@ -115,12 +135,36 @@ async fn cover(
 }
 
 async fn start_mock() -> (String, Seen) {
+    serve_mock(None).await
+}
+
+struct Pause {
+    path: &'static str,
+    started: Notify,
+    resume: Notify,
+}
+
+async fn serve_mock(pause: Option<Arc<Pause>>) -> (String, Seen) {
     let seen: Seen = Arc::default();
     let app = Router::new()
         .route("/recording", get(recordings))
         .route("/search.json", get(books))
         .route("/b/id/{file}", get(cover))
-        .with_state(seen.clone());
+        .with_state(seen.clone())
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let pause = pause.clone();
+                async move {
+                    if let Some(gate) =
+                        pause.filter(|gate| request.uri().path().starts_with(gate.path))
+                    {
+                        gate.started.notify_one();
+                        gate.resume.notified().await;
+                    }
+                    next.run(request).await
+                }
+            },
+        ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {

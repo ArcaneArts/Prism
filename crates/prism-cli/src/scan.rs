@@ -110,8 +110,10 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
                 g.title = Some(title);
                 g.detail = book.author;
                 if needs_review {
-                    g.note
-                        .get_or_insert_with(|| "untitled, would stay in Pending".into());
+                    g.note.get_or_insert_with(|| match book.isbn {
+                        Some(isbn) => format!("untitled, worker can look up ISBN {isbn} online"),
+                        None => "untitled, would stay in Pending".into(),
+                    });
                 }
             }
             _ => {}
@@ -147,6 +149,7 @@ mod tests {
             "Book_Club.epub",
             "Scan 2025-06-11 12.34.56.pdf",
             "ebook (2).epub",
+            "isbn-10 0-8044-2957-X.pdf",
         ] {
             std::fs::write(dir.path().join(name), []).unwrap();
         }
@@ -156,13 +159,19 @@ mod tests {
             read_files: false,
         })
         .unwrap();
-        assert_eq!(guesses.len(), 3);
+        assert_eq!(guesses.len(), 4);
         assert_eq!(guesses[0].title.as_deref(), Some("Book Club"));
         assert!(guesses[0].note.is_none());
         assert_eq!(guesses[1].title.as_deref(), Some("Untitled PDF"));
         assert_eq!(guesses[2].title.as_deref(), Some("Untitled EPUB"));
-        for guess in &guesses[1..] {
+        for guess in &guesses[1..3] {
             assert!(guess.note.as_deref().unwrap().contains("Pending"));
         }
+        assert_eq!(guesses[3].title.as_deref(), Some("Untitled PDF"));
+        assert!(guesses[3]
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("ISBN 080442957X"));
     }
 }
