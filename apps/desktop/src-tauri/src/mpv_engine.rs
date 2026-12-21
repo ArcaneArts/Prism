@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "macos")]
 mod macos;
+mod tracks;
+
+pub use tracks::{MpvSidecar, MpvTrackDto};
 
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
@@ -63,25 +66,6 @@ struct MpvRawEventEndFile {
     error: c_int,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MpvTrackDto {
-    pub id: i64,
-    pub source_index: Option<i32>,
-    pub track_type: String,
-    pub title: Option<String>,
-    pub lang: Option<String>,
-    pub codec: Option<String>,
-    pub selected: bool,
-}
-
-/// A subtitle file to add next to the video (the worker's sidecar URL, token included).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MpvSidecar {
-    pub url: String,
-    pub title: Option<String>,
-    pub lang: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MpvEvent {
@@ -123,6 +107,7 @@ struct MpvSymbols {
 struct MpvHandle {
     ctx: *mut c_void,
     syms: MpvSymbols,
+    sidecars: Mutex<Arc<tracks::Sidecars>>,
     _library: Library,
 }
 
@@ -229,45 +214,6 @@ impl MpvHandle {
             Ok(())
         }
     }
-
-    fn read_tracks(&self) -> Vec<MpvTrackDto> {
-        let count = self.get_prop_i64("track-list/count").unwrap_or(0).max(0);
-        let mut tracks = Vec::with_capacity(count as usize);
-        for idx in 0..count {
-            let id = self
-                .get_prop_i64(&format!("track-list/{idx}/id"))
-                .unwrap_or(idx + 1);
-            let Some(track_type) = self.get_prop_str(&format!("track-list/{idx}/type")) else {
-                continue;
-            };
-            let title = self
-                .get_prop_str(&format!("track-list/{idx}/title"))
-                .filter(|s| !s.is_empty());
-            let lang = self
-                .get_prop_str(&format!("track-list/{idx}/lang"))
-                .filter(|s| !s.is_empty());
-            let codec = self
-                .get_prop_str(&format!("track-list/{idx}/codec"))
-                .filter(|s| !s.is_empty());
-            let selected = self
-                .get_prop_str(&format!("track-list/{idx}/selected"))
-                .is_some_and(|s| s == "yes" || s == "true" || s == "1");
-            let source_index = self
-                .get_prop_i64(&format!("track-list/{idx}/ff-index"))
-                .and_then(|index| i32::try_from(index).ok())
-                .filter(|index| *index >= 0);
-            tracks.push(MpvTrackDto {
-                id,
-                source_index,
-                track_type,
-                title,
-                lang,
-                codec,
-                selected,
-            });
-        }
-        tracks
-    }
 }
 
 pub fn candidate_libmpv_paths() -> Vec<String> {
@@ -323,8 +269,6 @@ pub struct MpvEngine {
     _renderer: Option<macos::Renderer>,
     handle: Arc<MpvHandle>,
     stopping: Arc<AtomicBool>,
-    /// Sidecars for the file being loaded; `sub-add` needs the file loaded first.
-    sidecars: Arc<Mutex<Vec<MpvSidecar>>>,
     event_thread: Option<JoinHandle<()>>,
 }
 
@@ -366,6 +310,7 @@ impl MpvEngine {
         let handle = Arc::new(MpvHandle {
             ctx,
             syms,
+            sidecars: Mutex::default(),
             _library: lib,
         });
 
@@ -407,10 +352,8 @@ impl MpvEngine {
         }
 
         let stopping = Arc::new(AtomicBool::new(false));
-        let sidecars = Arc::new(Mutex::new(Vec::new()));
         let pump_handle = Arc::clone(&handle);
         let pump_stopping = Arc::clone(&stopping);
-        let pump_sidecars = Arc::clone(&sidecars);
         let callback: Arc<dyn Fn(MpvEvent) + Send + Sync> = Arc::new(on_event);
         #[cfg(target_os = "macos")]
         let renderer = match target {
@@ -429,7 +372,6 @@ impl MpvEngine {
                 event_loop(
                     pump_handle,
                     pump_stopping,
-                    pump_sidecars,
                     callback,
                     #[cfg(target_os = "macos")]
                     picture,
@@ -442,26 +384,22 @@ impl MpvEngine {
             _renderer: renderer,
             handle,
             stopping,
-            sidecars,
             event_thread: Some(join),
         })
     }
 
     pub fn load(&self, url: &str, start_position_ms: Option<u64>) -> Result<(), String> {
-        self.load_with_subtitles(url, start_position_ms, Vec::new())
+        self.load_with_subtitles(url, start_position_ms, 0, Vec::new())
     }
 
-    /// Loads `url` and, once mpv has opened it, adds each sidecar as a subtitle track (not
-    /// selected). A sidecar mpv can't read is reported as an `Error` event; playback goes on.
     pub fn load_with_subtitles(
         &self,
         url: &str,
         start_position_ms: Option<u64>,
+        stream_start_ms: u64,
         subtitles: Vec<MpvSidecar>,
     ) -> Result<(), String> {
-        if let Ok(mut pending) = self.sidecars.lock() {
-            *pending = subtitles;
-        }
+        self.handle.set_sidecars(stream_start_ms, subtitles);
         if let Some(ms) = start_position_ms
             && ms > 0
         {
@@ -537,27 +475,9 @@ impl Drop for MpvEngine {
     }
 }
 
-fn add_sidecars(handle: &MpvHandle, sidecars: &[MpvSidecar], callback: &dyn Fn(MpvEvent)) {
-    for sub in sidecars {
-        let title = sub.title.as_deref().unwrap_or("");
-        let lang = sub.lang.as_deref().unwrap_or("");
-        if let Err(err) = handle.run_cmd(&["sub-add", &sub.url, "auto", title, lang]) {
-            let name = if title.is_empty() {
-                "A subtitle"
-            } else {
-                title
-            };
-            callback(MpvEvent::Error {
-                message: format!("{name} didn't load: {err}"),
-            });
-        }
-    }
-}
-
 fn event_loop(
     handle: Arc<MpvHandle>,
     stopping: Arc<AtomicBool>,
-    sidecars: Arc<Mutex<Vec<MpvSidecar>>>,
     callback: Arc<dyn Fn(MpvEvent) + Send + Sync>,
     #[cfg(target_os = "macos")] picture: Option<macos::Picture>,
 ) {
@@ -583,11 +503,7 @@ fn event_loop(
             MPV_EVENT_FILE_LOADED => {
                 ended = false;
                 last_pos_emit = None;
-                let pending = sidecars
-                    .lock()
-                    .map(|mut s| std::mem::take(&mut *s))
-                    .unwrap_or_default();
-                add_sidecars(&handle, &pending, callback.as_ref());
+                handle.add_sidecars(callback.as_ref());
                 callback(MpvEvent::Tracks {
                     tracks: handle.read_tracks(),
                 });

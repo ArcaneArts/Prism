@@ -139,6 +139,7 @@ function isNativeMpvTrack(val: unknown): val is NativeMpvTrackPayload {
     isRecord(val) &&
     typeof val.id === "number" &&
     (val.source_index == null || (typeof val.source_index === "number" && Number.isInteger(val.source_index) && val.source_index >= 0)) &&
+    (val.sidecar_id == null || typeof val.sidecar_id === "string") &&
     typeof val.track_type === "string" &&
     (val.title === null || typeof val.title === "string") &&
     (val.lang === null || typeof val.lang === "string") &&
@@ -172,11 +173,12 @@ function isNativeMpvEventPayload(val: unknown): val is NativeMpvEventPayload {
 
 function createTauriMpvBridge(tauri: TauriInternals): NativeMpvBridge {
   return {
-    load: ({ url, startPositionMs, subtitles }) =>
+    load: ({ url, startPositionMs, streamStartMs, subtitles }) =>
       tauri.invoke<void>("mpv_load", {
         url,
         startPositionMs: startPositionMs ?? null,
-        subtitles: subtitles?.map((s) => ({ url: s.url, title: s.title ?? null, lang: s.lang ?? null })) ?? null,
+        streamStartMs: streamStartMs ?? 0,
+        subtitles: subtitles ?? null,
       }),
     play: () => tauri.invoke<void>("mpv_play"),
     pause: () => tauri.invoke<void>("mpv_pause"),

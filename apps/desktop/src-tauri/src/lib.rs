@@ -284,6 +284,7 @@ async fn mpv_load(
     state: State<'_, DesktopAppState>,
     url: String,
     start_position_ms: Option<u64>,
+    stream_start_ms: Option<u64>,
     subtitles: Option<Vec<MpvSidecar>>,
 ) -> Result<(), String> {
     let mut guard = state.lock_mpv()?;
@@ -300,10 +301,12 @@ async fn mpv_load(
         }
         guard.engine = Some(engine);
     }
-    let result =
-        guard
-            .loaded()?
-            .load_with_subtitles(&url, start_position_ms, subtitles.unwrap_or_default());
+    let result = guard.loaded()?.load_with_subtitles(
+        &url,
+        start_position_ms,
+        stream_start_ms.unwrap_or_default(),
+        subtitles.unwrap_or_default(),
+    );
     if result.is_err() {
         let failed = guard.take();
         drop(guard);

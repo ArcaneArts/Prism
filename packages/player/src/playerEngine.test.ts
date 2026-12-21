@@ -64,7 +64,7 @@ describe("createMpvPlayerEngine", () => {
       async setSubtitleTrack(trackId) {
         calls.push(["sub", trackId]);
         return [
-          { id: 3, track_type: "sub", title: "English", lang: "eng", codec: "subrip", selected: trackId === 3 },
+          { id: 3, sidecar_id: "s1", track_type: "sub", title: "English", lang: "eng", codec: "subrip", selected: trackId === 3 },
         ];
       },
       async setVolume(volume0To100) {
@@ -86,7 +86,7 @@ describe("createMpvPlayerEngine", () => {
     const received: PlayerEngineEvent[] = [];
     engine.subscribe((evt) => received.push(evt));
 
-    const subtitles = [{ url: "http://w/api/v1/subtitles/s1?format=vtt&token=t", title: "English (Forced)", lang: "en" }];
+    const subtitles = [{ id: "s1", selected: false, url: "http://w/api/v1/subtitles/s1?format=vtt&token=t", title: "English (Forced)", lang: "en" }];
     await engine.load({ url: "http://127.0.0.1:9999/stream/abc", startPositionMs: 2500, subtitles });
     listener?.({ kind: "duration", duration_ms: 120_000 });
     listener?.({ kind: "position", position_ms: 2_600 });
@@ -122,10 +122,11 @@ describe("createMpvPlayerEngine", () => {
       {
         kind: "tracks",
         tracks: [
-          { id: 3, trackType: "sub", title: "English", lang: "eng", codec: "subrip", selected: true },
+          { id: 3, sidecarId: "s1", trackType: "sub", title: "English", lang: "eng", codec: "subrip", selected: true },
         ],
       },
       { kind: "rate", rate: 1.5 },
+      { kind: "paused", paused: true },
       { kind: "eof" },
     ]);
   });
@@ -161,16 +162,53 @@ describe("startMpvEngine", () => {
       subscribe: (listener) => { emit = listener; return vi.fn(); },
     });
     await engine.load({ url: "direct", startPositionMs: 2000 });
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
     emit({ kind: "eof" });
     await engine.play();
     expect(seek.mock.calls).toEqual([[0]]);
     expect(play).toHaveBeenCalledTimes(1);
     emit({ kind: "position", position_ms: 50 });
+    expect(events).toContainEqual({ kind: "paused", paused: false });
+    const late = vi.fn();
+    engine.subscribe(late);
+    expect(late).toHaveBeenCalledWith({ kind: "paused", paused: false });
+    expect(late).not.toHaveBeenCalledWith({ kind: "eof" });
     emit({ kind: "eof" });
     await engine.seek(5000);
+    const afterSeek = vi.fn();
+    engine.subscribe(afterSeek);
+    expect(afterSeek).toHaveBeenCalledWith({ kind: "paused", paused: true });
     await engine.play();
+    expect(events.at(-1)).toEqual({ kind: "paused", paused: false });
     expect(seek.mock.calls).toEqual([[0], [5000]]);
     expect(play).toHaveBeenCalledTimes(2);
+    await engine.destroy();
+  });
+
+  it("does not report playing after a rejected or superseded replay", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    let finish = () => {};
+    const play = vi.fn<NativeMpvBridge["play"]>()
+      .mockRejectedValueOnce(new Error("play failed"))
+      .mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), play,
+      subscribe: (listener) => { emit = listener; return vi.fn(); },
+    });
+    const events = vi.fn();
+    engine.subscribe(events);
+    emit({ kind: "eof" });
+    await expect(engine.play()).rejects.toThrow("play failed");
+    const pending = engine.play();
+    await engine.pause();
+    finish();
+    await pending;
+    const replay = engine.play();
+    emit({ kind: "eof" });
+    finish();
+    await replay;
+    expect(events).not.toHaveBeenCalledWith({ kind: "paused", paused: false });
     await engine.destroy();
   });
 
@@ -193,6 +231,7 @@ describe("startMpvEngine", () => {
     expect(last.at(-1)).toEqual({ kind: "eof" });
     await engine.play();
     expect(reopen.mock.calls).toEqual([[0, { paused: false }]]);
+    expect(last.at(-1)).toEqual({ kind: "eof" });
     expect(seek).not.toHaveBeenCalled();
     expect(play).not.toHaveBeenCalled();
     await engine.destroy();
@@ -211,8 +250,9 @@ describe("startMpvEngine", () => {
         return vi.fn();
       },
     }, { startMs: 20834, durationMs: 60000, reopen });
-    await engine.load({ url: "remux", startPositionMs: 30328 });
-    expect(load).toHaveBeenCalledWith(expect.objectContaining({ startPositionMs: 9494 }));
+    const subtitles = [{ id: "s2", selected: true, url: "french.vtt" }];
+    await engine.load({ url: "remux", startPositionMs: 30328, subtitles });
+    expect(load).toHaveBeenCalledWith({ url: "remux", startPositionMs: 9494, streamStartMs: 20834, subtitles });
     emit({ kind: "duration", duration_ms: 10417 });
     emit({ kind: "position", position_ms: 9494 });
     const events: PlayerEngineEvent[] = [];

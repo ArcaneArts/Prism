@@ -81,7 +81,13 @@ mod macos {
             .unwrap()
     }
 
-    fn exercise(window: &WebviewWindow, clip: &str, subtitle: &str, stop: bool) {
+    fn exercise(
+        window: &WebviewWindow,
+        clip: &str,
+        subtitle: &str,
+        stream_start_ms: u64,
+        stop: bool,
+    ) {
         assert!(capture(window).is_none());
         window.set_size(LogicalSize::new(960., 600.)).unwrap();
         let (events, receive) = mpsc::channel();
@@ -94,7 +100,10 @@ mod macos {
             .load_with_subtitles(
                 clip,
                 None,
+                stream_start_ms,
                 vec![MpvSidecar {
+                    id: Some("overlay".into()),
+                    selected: stream_start_ms > 0,
                     url: subtitle.into(),
                     title: Some("Overlay".into()),
                     lang: Some("en".into()),
@@ -104,7 +113,12 @@ mod macos {
         let mut paused = false;
         let mut position = 0;
         let mut ended = false;
-        for stage in ["play", "seek", "subtitle", "resize", "end", "replay"] {
+        let stages: &[&str] = if stream_start_ms > 0 {
+            &["play", "before cue", "during cue", "after cue"]
+        } else {
+            &["play", "seek", "subtitle", "resize", "end", "replay"]
+        };
+        for &stage in stages {
             let deadline = Instant::now() + Duration::from_secs(6);
             loop {
                 match receive.recv_timeout(Duration::from_millis(50)) {
@@ -135,6 +149,9 @@ mod macos {
                             && frame.red < 0.2
                     }
                     "subtitle" => paused && frame.green > 0.8 && frame.blue < 0.2,
+                    "before cue" => (2050..2300).contains(&position) && frame.blue > 0.8,
+                    "during cue" => (2300..2700).contains(&position) && frame.green > 0.8,
+                    "after cue" => (2750..3500).contains(&position) && frame.blue > 0.8,
                     "end" => ended && paused && position > 3700 && frame.blue > 0.8,
                     "replay" => !paused && (200..1500).contains(&position) && frame.red > 0.8,
                     _ => paused && frame.width == 390. && frame.height == 700. && frame.blue > 0.8,
@@ -148,16 +165,21 @@ mod macos {
                     "{stage}: {position} ms, paused={paused}, {frame:?}"
                 );
             }
-            if stage == "play" {
+            if stage == "play" && stream_start_ms == 0 {
                 engine.pause().unwrap();
                 engine.seek(2500).unwrap();
-            } else if stage == "seek" {
+            } else if stage == "seek" || stage == "play" {
                 let sidecar = engine
                     .tracks()
                     .into_iter()
-                    .find(|track| track.title.as_deref() == Some("Overlay"))
+                    .find(|track| track.sidecar_id.as_deref() == Some("overlay"))
                     .unwrap();
-                engine.set_subtitle_track(Some(sidecar.id)).unwrap();
+                assert_eq!(sidecar.title.as_deref(), Some("Overlay"));
+                if stream_start_ms > 0 {
+                    assert!(sidecar.selected);
+                } else {
+                    engine.set_subtitle_track(Some(sidecar.id)).unwrap();
+                }
             } else if stage == "subtitle" {
                 engine.set_subtitle_track(None).unwrap();
                 window.set_size(LogicalSize::new(390., 700.)).unwrap();
@@ -179,7 +201,7 @@ mod macos {
     pub(super) fn run() {
         let dir = tempfile::tempdir().unwrap();
         let subtitle = dir.path().join("overlay.ass");
-        std::fs::write(&subtitle, r"[Script Info]
+        let drawing = r"[Script Info]
 ScriptType: v4.00+
 PlayResX: 320
 PlayResY: 180
@@ -189,7 +211,14 @@ Style: Default,Arial,20,&H0000FF00,&H0000FF00,&H00000000,&H00000000,0,0,0,0,100,
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 80 50 0 50
-").unwrap();
+";
+        std::fs::write(&subtitle, drawing).unwrap();
+        let delayed = dir.path().join("delayed.ass");
+        std::fs::write(
+            &delayed,
+            drawing.replace("0:00:02.00,0:00:03.50", "0:00:23.20,0:00:23.47"),
+        )
+        .unwrap();
         let clips = [
             ("avc.mkv", &["libx264"][..]),
             (
@@ -232,6 +261,31 @@ Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 
             );
             clip
         });
+        let playlist = dir.path().join("window.m3u8");
+        assert!(
+            Command::new("ffmpeg")
+                .current_dir(dir.path())
+                .args([
+                    "-v",
+                    "error",
+                    "-i",
+                    "avc.mkv",
+                    "-c:v",
+                    "libx264",
+                    "-g",
+                    "24",
+                    "-bf",
+                    "0",
+                    "-hls_time",
+                    "1",
+                    "-hls_segment_type",
+                    "fmp4",
+                    "window.m3u8",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
         let mut app = tauri::Builder::default()
             .activate_ignoring_other_apps(false)
             .setup(move |app| {
@@ -253,9 +307,18 @@ Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 
                                 &window,
                                 clip.to_str().unwrap(),
                                 subtitle.to_str().unwrap(),
+                                0,
                                 index == 0,
                             );
                         }
+                        println!("[window] fMP4 window starting at file time 20834 ms");
+                        exercise(
+                            &window,
+                            playlist.to_str().unwrap(),
+                            delayed.to_str().unwrap(),
+                            20834,
+                            true,
+                        );
                     }));
                     app.exit(i32::from(result.is_err()));
                 });

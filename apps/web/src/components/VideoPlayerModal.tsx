@@ -35,6 +35,7 @@ import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 interface PlaybackSelection {
   fileId: string | null;
   audioIndex: number | null;
+  sidecarId?: string;
   positionMs: number;
   paused: boolean;
   rate: number;
@@ -177,6 +178,7 @@ export function VideoPlayerModal({
     setSelection({
       fileId,
       audioIndex,
+      sidecarId: fileId === point.fileId ? point.sidecarId : undefined,
       positionMs: currentMs(),
       paused: loaded ? video.paused : point.paused,
       rate: loaded ? video.playbackRate : point.rate,
@@ -313,16 +315,18 @@ export function VideoPlayerModal({
           }
           if (cancelled) return;
           setStatusMsg("Starting mpv...");
+          const sidecars = () => res.subtitles.map((sub) => ({
+            id: sub.id,
+            selected: sub.id === resume.sidecarId,
+            url: `${prismClient.absoluteUrl(sub.url)}${sub.url.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken ?? "")}`,
+            title: sub.label,
+            lang: sub.language,
+          }));
           const started = await startMpvEngine(mpvBridge, {
             url,
             startPositionMs: effectiveStartMs,
             decryption: res.decryption,
-            // Sidecar .srt / .vtt files, through the same token URLs the <track> elements use.
-            subtitles: res.subtitles.map((sub) => ({
-              url: `${prismClient.absoluteUrl(sub.url)}${sub.url.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken ?? "")}`,
-              title: sub.label,
-              lang: sub.language,
-            })),
+            subtitles: sidecars(),
           }, delivery === "worker_hls" ? {
             startMs: res.stream_start_ms ?? effectiveStartMs,
             durationMs: res.duration_ms ?? null,
@@ -358,9 +362,13 @@ export function VideoPlayerModal({
             if (event.kind === "duration") knownDurationMs = event.durationMs;
             if (event.kind === "paused") resume = { ...resume, paused: event.paused };
             if (event.kind === "rate") resume = { ...resume, rate: event.rate };
-            if (event.kind === "tracks" && delivery !== "worker_hls") {
+            if (event.kind === "tracks") {
+              if (event.tracks.some((track) => track.sidecarId != null)) {
+                const subtitle = event.tracks.find((track) => track.trackType === "sub" && track.selected);
+                resume = { ...resume, sidecarId: subtitle?.sidecarId };
+              }
               const audio = event.tracks.find((track) => track.trackType === "audio" && track.selected);
-              if (audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
+              if (delivery !== "worker_hls" && audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
             }
             mpvPointRef.current = resume;
             if (event.kind === "eof") saveSpot();
@@ -386,6 +394,7 @@ export function VideoPlayerModal({
                   url: next,
                   startPositionMs: resume.positionMs,
                   decryption: renewed.decryption,
+                  subtitles: sidecars(),
                 });
                 if (wasPaused && !playback.signal.aborted) await engine.pause();
               },

@@ -48,7 +48,7 @@ setInterval(async () => {
 
 
 @contextmanager
-def native_engine(base):
+def native_engine(base, *, subtitle_base=None):
     env = os.environ.copy()
     if path := env.get("PRISM_TEST_LIBMPV_PATH"):
         env["PRISM_LIBMPV_PATH"] = path
@@ -69,7 +69,8 @@ def native_engine(base):
     def send(command):
         if command["command"] == "mpv_load":
             assert command["url"].startswith(base + "/api/v1/")
-            assert all(sub["url"].startswith(base + "/api/v1/") for sub in command.get("subtitles") or [])
+            assert all(sub["url"].startswith((subtitle_base or base) + "/api/v1/subtitles/")
+                       for sub in command.get("subtitles") or [])
         print(json.dumps(command), file=process.stdin, flush=True)
         reply = replies.get(timeout=12)
         assert reply, "mpv_bridge exited before replying"
@@ -240,10 +241,18 @@ def observe_segments(receiver):
             thread.join()
 
 
+def subtitled_movie(media):
+    clip = movie(media)
+    clip.with_suffix(".en.srt").write_text("1\n00:00:27,000 --> 00:00:32,000\nEnglish\n")
+    clip.with_suffix(".fr.vtt").write_text("WEBVTT\n\n00:00:27.000 --> 00:00:32.000\nFrançais\n")
+    return clip
+
+
 def conversion(ctx, item_id):
     api = ctx["api"]
     receiver = Api(api.base)
     loads = []
+    offsets = []
     positions = []
     stop_before_open = False
 
@@ -263,13 +272,16 @@ def conversion(ctx, item_id):
 
                 assert b"#EXT-X-ENDLIST" not in wait_until(growing, 25, "six segments", 0.1)
             loads.append(command["startPositionMs"] or 0)
-            command = {**command, "url": proxy + path}
+            offsets.append(command.get("streamStartMs") or 0)
+            subtitles = sorted(command["subtitles"], key=lambda sub: sub["lang"], reverse=len(loads) % 2 == 0)
+            assert len(subtitles) == 2
+            command = {**command, "url": proxy + path, "subtitles": subtitles}
             positions.clear()
         result = send(command)
         positions.extend(event["position_ms"] for event in result["events"] if event["kind"] == "position")
         return result
 
-    with observe_segments(receiver) as (proxy, segments), native_engine(proxy) as send:
+    with observe_segments(receiver) as (proxy, segments), native_engine(proxy, subtitle_base=api.base) as send:
         browser, page, token, kids = desktop(ctx, invoke, capped=True)
         sessions, stopped = observe_jobs(page)
         page.get_by_test_id("detail-play-btn").click()
@@ -278,6 +290,17 @@ def conversion(ctx, item_id):
         toggle = page.get_by_test_id("mpv-play-toggle")
         timeline = page.get_by_test_id("mpv-seek")
         track = page.get_by_role("combobox", name="Audio track", exact=True)
+        subs = page.get_by_test_id("mpv-subtitle-select")
+
+        def selected(label):
+            wait_until(lambda: subs.locator("option:checked").inner_text(timeout=2000).startswith(label),
+                       5, f"selected subtitle: {label}")
+
+        def pick(label):
+            option = subs.locator("option").filter(has_text=label)
+            subs.select_option(option.get_attribute("value"))
+            selected(label)
+
         rate = page.get_by_test_id("mpv-rate-select")
 
         def position():
@@ -292,6 +315,8 @@ def conversion(ctx, item_id):
         assert segments[0].endswith("_00000.m4s"), segments[:4]
         assert timeline.get_attribute("aria-valuemax") == "60"
         assert track.input_value() == "2" and not page.get_by_test_id("mpv-audio-select").count()
+        pick("French")
+        assert subs.input_value() == "2"
         rate.select_option("1.25")
         wait_until(lambda: rate.input_value() == "1.25", 5, "rate")
         target = position() + 30_000
@@ -301,6 +326,9 @@ def conversion(ctx, item_id):
         assert abs(session["stream_start_ms"] - target) < 100
         wait_until(lambda: abs(position() - target) < 120 and len(loads) == 2 and positions, 12, "paused far seek")
         assert loads[-1] == 0 and positions[0] < 120, (loads, positions[:4])
+        selected("French")
+        assert subs.input_value() == "1" and offsets[-1] == session["stream_start_ms"]
+        pick("Subtitles off")
         assert toggle.get_attribute("aria-label") == "Play" and rate.input_value() == "1.25"
         print(f"[ok] mpv seek to {position()} ms, native clock starts at {positions[0]} ms")
         toggle.click()
@@ -312,10 +340,14 @@ def conversion(ctx, item_id):
         assert toggle.get_attribute("aria-label") == "Pause" and rate.input_value() == "1.25"
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused again")
+        selected("Subtitles off")
+        assert offsets[-1] == 0
+        pick("English")
         box = timeline.bounding_box()
         with page.expect_response(SESSION, timeout=12_000):
             timeline.click(position={"x": box["width"] * 29 / 60, "y": box["height"] / 2})
         wait_until(lambda: abs(position() - 29000) < 120 and len(loads) == 4 and positions, 12, "seek after rewind")
+        selected("English")
         target = position()
         print(f"[ok] playing rewind to start, then paused seek to {target} ms")
         api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
@@ -329,6 +361,9 @@ def conversion(ctx, item_id):
         assert abs(loads[-1] + start - target) < 100 and abs(positions[-1] - loads[-1]) < 120, (loads, positions[:4])
         assert toggle.get_attribute("aria-label") == "Play" and rate.input_value() == "1.25"
         assert track.input_value() == "1" and timeline.get_attribute("aria-valuemax") == "60"
+        selected("English")
+        assert offsets[-1] == start
+        print(f"[ok] French followed track 2 to 1, off survived rewind, English kept through remux at {start} ms")
         hz = decode(api.base + session["native_hls_url"], 440)
         print(f"[ok] remux {start} + {positions[-1]} ms, soundtrack {hz} Hz")
         for key, desired in [("ArrowLeft", target - 5000), ("ArrowRight", target)]:
@@ -388,5 +423,5 @@ def replay_conversion(ctx, item_id):
 
 if __name__ == "__main__":
     run_movie_test(make_movie, recovery)
-    run_movie_test(movie, conversion, pace_hls=True)
+    run_movie_test(subtitled_movie, conversion, pace_hls=True)
     run_movie_test(movie, replay_conversion, pace_hls=True)

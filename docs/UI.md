@@ -329,7 +329,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   without changing speed or starting a paused video.
 - Sidecar `.srt` / `.vtt` / `.ass` files reach mpv as subtitle tracks (`mpv_load`'s `subtitles`),
   named like the HTML5 `<track>` labels ("English", "French (Forced)"). The `<video>` element gets
-  only SRT and WebVTT. If mpv can't read one, a small dismissible notice sits above the control
+  only SRT and WebVTT. In mpv, changing the soundtrack or seeking into a new
+  conversion keeps the chosen sidecar or **Subtitles off**. Cues follow the movie
+  clock even if the worker starts at an earlier keyframe.
+  If mpv can't read a subtitle, a small dismissible notice sits above the control
   bar with mpv's message, and playback goes on.
 - If libmpv won't load or direct playback fails, Watch switches to HTML5 once.
   `MpvFallbackNotice` shows the original error and can be dismissed. The switch

@@ -205,6 +205,8 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                 events.lock().unwrap().clear();
                 let subtitles = if expect_subs {
                     vec![MpvSidecar {
+                        id: Some("external-vtt".into()),
+                        selected: false,
                         url: sidecar.to_str().unwrap().into(),
                         title: Some("External".into()),
                         lang: Some("fr".into()),
@@ -213,7 +215,7 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     Vec::new()
                 };
                 engine
-                    .load_with_subtitles(path.to_str().unwrap(), Some(500), subtitles)
+                    .load_with_subtitles(path.to_str().unwrap(), Some(500), 0, subtitles)
                     .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
 
                 let dur = wait_for_event(
@@ -262,6 +264,13 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                         .find(|track| track.title.as_deref() == Some("External"))
                         .unwrap();
                     assert!(!external.selected);
+                    assert_eq!(external.sidecar_id.as_deref(), Some("external-vtt"));
+                    assert!(
+                        tracks
+                            .iter()
+                            .filter(|track| track.track_type == "sub" && track.id != external.id)
+                            .all(|track| track.sidecar_id.is_none())
+                    );
                     let selected = engine.set_subtitle_track(Some(external.id)).unwrap();
                     assert!(selected.iter().any(|track| track.track_type == "sub"
                         && track.id == external.id
@@ -567,6 +576,7 @@ char *mpv_get_property_string(void *p, const char *k) {
     if (strcmp(k, "track-list/count") == 0) return dup_str(c->extra_subs ? "4" : "3");
     if (c->extra_subs && strcmp(k, "track-list/3/id") == 0) return dup_str("4");
     if (c->extra_subs && strcmp(k, "track-list/3/type") == 0) return dup_str("sub");
+    if (c->extra_subs && strcmp(k, "track-list/3/external-filename") == 0) return dup_str(c->sub_url);
     if (c->extra_subs && strcmp(k, "track-list/3/title") == 0) return dup_str(c->sub_title);
     if (c->extra_subs && strcmp(k, "track-list/3/lang") == 0) return dup_str(c->sub_lang);
     if (c->extra_subs && strcmp(k, "track-list/3/codec") == 0) return dup_str(strstr(c->sub_url, "format=vtt") ? "webvtt" : "subrip");
@@ -728,13 +738,18 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
             .load_with_subtitles(
                 &loopback_url,
                 Some(500),
+                0,
                 vec![
                     MpvSidecar {
+                        id: Some("abc".into()),
+                        selected: false,
                         url: "http://127.0.0.1:9/api/v1/subtitles/abc?format=vtt&token=t".into(),
                         title: Some("English (Forced)".into()),
                         lang: Some("en".into()),
                     },
                     MpvSidecar {
+                        id: Some("missing".into()),
+                        selected: false,
                         url: "bad:missing.srt".into(),
                         title: Some("Broken".into()),
                         lang: None,
@@ -763,6 +778,8 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
             .find(|t| t.id == 4)
             .expect("sidecar track");
         assert_eq!(sidecar.track_type, "sub");
+        assert_eq!(sidecar.sidecar_id.as_deref(), Some("abc"));
+        assert!(!serde_json::to_string(&sidecar).unwrap().contains("token="));
         assert_eq!(sidecar.title.as_deref(), Some("English (Forced)"));
         assert_eq!(sidecar.lang.as_deref(), Some("en"));
         assert_eq!(sidecar.codec.as_deref(), Some("webvtt"));

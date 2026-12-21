@@ -15,6 +15,7 @@ enum Command {
     MpvLoad {
         url: String,
         start_position_ms: Option<u64>,
+        stream_start_ms: Option<u64>,
         subtitles: Option<Vec<MpvSidecar>>,
     },
     MpvPlay,
@@ -44,11 +45,13 @@ impl Command {
             Self::MpvLoad {
                 url,
                 start_position_ms,
+                stream_start_ms,
                 subtitles,
             } => {
                 engine.load_with_subtitles(
                     &url,
                     start_position_ms,
+                    stream_start_ms.unwrap_or_default(),
                     subtitles.unwrap_or_default(),
                 )?;
             }
