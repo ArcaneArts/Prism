@@ -931,6 +931,19 @@ against disposable MinIO. Focused strict Clippy, `pnpm typecheck` and `pnpm test
 passed (265 Vitest, four desktop tests). Receiver tests include a paused retry,
 rejected retry, late lookup, blob expiry and missing service worker API.
 
+## Cycle 46: isolate the Phase 6 browser renewal fixture
+
+The browser test tried to delete a fixed-name container before starting MinIO
+on all interfaces. It now uses the Phase 2 helper, a unique name and a loopback
+port. Cleanup removes only the returned container ID and reports failures.
+The HTTP diagnostics and renewal assertions no longer print signed URLs.
+
+Two concurrent `PRISM_P6_ONLY=link_renewal python3 -Bu tests/e2e/run_phase6_web_e2e.py`
+runs used separate ports and played to 26.1 and 26.2 s with one renewal apiece.
+Both original 20 s links returned `403`. Forcing a third section to fail just
+after launch removed its container and left both active IDs intact. Both runs
+cleaned up. The older shell acceptance wrappers still need scoped cleanup.
+
 ## Encoding baseline
 
 At `a431607`, a 24 s `testsrc2` clip (640×360 at 24 fps, sine audio) using the full-video

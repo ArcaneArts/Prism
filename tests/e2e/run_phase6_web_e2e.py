@@ -79,7 +79,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, start_minio  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import Api, go, wait_until  # noqa: E402
 
@@ -95,7 +95,6 @@ PAPER_BOOK = "Paper Atlas"
 # Link renewal: a film on MinIO, and how long the worker's links last.
 RENEW_FILM = "Driftwood"
 LINK_TTL_SECS = 20
-MINIO_CONTAINER = "prism-test-minio-p6e2e"
 S3_BUCKET = "prism-p6-e2e-bucket"
 
 
@@ -394,7 +393,7 @@ def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=Fa
     page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
     page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
     page.on("crash", lambda _: print(f"[{label}] THE PAGE CRASHED", flush=True))
-    page.on("response", lambda r: print(f"[{label}:http] {r.status} {r.request.method} {r.url}") if r.status >= 400 else None)
+    page.on("response", lambda r: print(f"[{label}:http] {r.status} {r.request.method} {r.request.resource_type}") if r.status >= 400 else None)
     page.goto(ctx["base"], wait_until="networkidle")
     page.get_by_test_id("auth-username").fill(username)
     page.get_by_test_id("auth-password").fill(password)
@@ -1187,12 +1186,7 @@ def section_link_renewal(ctx):
     api = ctx["api"]
     port = pick_free_port()
     host = f"127.0.0.1:{port}"
-    subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run([
-        "docker", "run", "-d", "--name", MINIO_CONTAINER, "-p", f"{port}:9000",
-        "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
-        "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
-    ], check=True, stdout=subprocess.DEVNULL)
+    minio_id = start_minio(ctx["tmp"], port)
     try:
         wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO to take the bucket", interval_s=0.5)
         film = ctx["tmp"] / "s3" / f"{RENEW_FILM} (2021).webm"
@@ -1225,17 +1219,17 @@ def section_link_renewal(ctx):
         page.get_by_test_id("detail-play-btn").click()
         page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
         first = wait_until(lambda: media_state(page, "prism-video-element"), 20, "the film to load")
-        assert host in first["src"], f"not played straight from MinIO: {first['src'][:120]}"
+        assert host in first["src"], "not played straight from MinIO"
         played = play_until(page, "prism-video-element", LINK_TTL_SECS + 6)
         now = media_state(page, "prism-video-element")
         assert renewals and all(s == 200 for s in renewals), f"renewals: {renewals}"
         assert now["src"] != first["src"] and host in now["src"], "the source wasn't swapped for the renewed link"
-        assert not now["error"] and not now["paused"], now
+        assert not now["error"] and not now["paused"], (now["error"], now["paused"])
         assert status_of(first["src"]) == 403, "the first link still works past its lifetime"
         print(f"  {len(renewals)} renewal(s); played to {played:.1f}s on {LINK_TTL_SECS}s links, the first link now refused")
         bctx.close()
     finally:
-        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
 
 
 AUDIT_SIZES = (("phone", 390, 844), ("tablet", 820, 1180), ("desktop", 1280, 900), ("wide", 1920, 1080))
