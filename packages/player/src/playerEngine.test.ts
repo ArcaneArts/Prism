@@ -152,6 +152,52 @@ describe("startMpvEngine", () => {
     expect(log).toEqual([]);
   });
 
+  it("rewinds on Play after EOF but respects an explicit seek before the next position event", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const seek = vi.fn<NativeMpvBridge["seek"]>().mockResolvedValue(undefined);
+    const play = vi.fn<NativeMpvBridge["play"]>();
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), seek, play,
+      subscribe: (listener) => { emit = listener; return vi.fn(); },
+    });
+    await engine.load({ url: "direct", startPositionMs: 2000 });
+    emit({ kind: "eof" });
+    await engine.play();
+    expect(seek.mock.calls).toEqual([[0]]);
+    expect(play).toHaveBeenCalledTimes(1);
+    emit({ kind: "position", position_ms: 50 });
+    emit({ kind: "eof" });
+    await engine.seek(5000);
+    await engine.play();
+    expect(seek.mock.calls).toEqual([[0], [5000]]);
+    expect(play).toHaveBeenCalledTimes(2);
+    await engine.destroy();
+  });
+
+  it("replays an offset conversion on the replacement engine, never the finished one", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const play = vi.fn<NativeMpvBridge["play"]>();
+    const seek = vi.fn<NativeMpvBridge["seek"]>();
+    const reopen = vi.fn();
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), seek, play,
+      subscribe: (listener) => { emit = listener; return vi.fn(); },
+    }, { startMs: 58000, durationMs: 60000, reopen });
+    await engine.load({ url: "ending", startPositionMs: 58000 });
+    emit({ kind: "position", position_ms: 1980 });
+    emit({ kind: "paused", paused: true });
+    emit({ kind: "eof" });
+    emit({ kind: "position", position_ms: 2023 });
+    const last: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => last.push(event));
+    expect(last.at(-1)).toEqual({ kind: "eof" });
+    await engine.play();
+    expect(reopen.mock.calls).toEqual([[0, { paused: false }]]);
+    expect(seek).not.toHaveBeenCalled();
+    expect(play).not.toHaveBeenCalled();
+    await engine.destroy();
+  });
+
   it("maps mpv time from a copied keyframe and reopens beyond the known playlist", async () => {
     let emit: (event: NativeMpvEventPayload) => void = () => {};
     const load = vi.fn<NativeMpvBridge["load"]>();

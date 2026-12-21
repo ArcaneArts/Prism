@@ -103,7 +103,8 @@ mod macos {
             .unwrap();
         let mut paused = false;
         let mut position = 0;
-        for stage in ["play", "seek", "subtitle", "resize"] {
+        let mut ended = false;
+        for stage in ["play", "seek", "subtitle", "resize", "end", "replay"] {
             let deadline = Instant::now() + Duration::from_secs(6);
             loop {
                 match receive.recv_timeout(Duration::from_millis(50)) {
@@ -112,7 +113,11 @@ mod macos {
                     }
                     Ok(MpvEvent::Position { position_ms }) => position = position_ms,
                     Ok(MpvEvent::Paused { paused: value }) => paused = value,
-                    Ok(MpvEvent::Eof) => panic!("unexpected EOF in {stage}"),
+                    Ok(MpvEvent::Eof) => {
+                        assert_eq!(stage, "end");
+                        assert!(!ended);
+                        ended = true;
+                    }
                     _ => {}
                 }
                 let frame = capture(window).expect("video host missing");
@@ -130,6 +135,8 @@ mod macos {
                             && frame.red < 0.2
                     }
                     "subtitle" => paused && frame.green > 0.8 && frame.blue < 0.2,
+                    "end" => ended && paused && position > 3700 && frame.blue > 0.8,
+                    "replay" => !paused && (200..1500).contains(&position) && frame.red > 0.8,
                     _ => paused && frame.width == 390. && frame.height == 700. && frame.blue > 0.8,
                 };
                 if matches {
@@ -154,6 +161,11 @@ mod macos {
             } else if stage == "subtitle" {
                 engine.set_subtitle_track(None).unwrap();
                 window.set_size(LogicalSize::new(390., 700.)).unwrap();
+            } else if stage == "resize" {
+                engine.play().unwrap();
+            } else if stage == "end" {
+                engine.seek(0).unwrap();
+                engine.play().unwrap();
             }
         }
         if stop {

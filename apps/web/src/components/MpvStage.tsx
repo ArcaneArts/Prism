@@ -31,7 +31,6 @@ export function MpvStage({
   const [durationMs, setDurationMs] = useState(0);
   const [paused, setPaused] = useState(false);
   const [buffering, setBuffering] = useState(false);
-  const [ended, setEnded] = useState(false);
   const [tracks, setTracks] = useState<readonly PlayerTrack[]>([]);
   const [rate, setRate] = useState(1);
   const [volume, setVolume] = useState(1);
@@ -45,7 +44,6 @@ export function MpvStage({
         switch (evt.kind) {
           case "position":
             setPositionMs(evt.positionMs);
-            setEnded(false);
             break;
           case "duration":
             setDurationMs(evt.durationMs);
@@ -63,7 +61,6 @@ export function MpvStage({
             setTracks(evt.tracks);
             break;
           case "eof":
-            setEnded(true);
             setPaused(true);
             break;
           case "error":
@@ -74,16 +71,8 @@ export function MpvStage({
     [engine],
   );
 
-  const toggle = () => {
-    if (ended) {
-      setEnded(false);
-      void engine.seek(0).then(() => engine.play());
-    } else if (paused) {
-      void engine.play();
-    } else {
-      void engine.pause();
-    }
-  };
+  const showError = (error: unknown) => setNotice(error instanceof Error ? error.message : String(error));
+  const toggle = () => void (paused ? engine.play() : engine.pause()).catch(showError);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -137,7 +126,7 @@ export function MpvStage({
             onScrub={setScrubMs}
             onSeek={(ms) => {
               setPositionMs(ms);
-              void engine.seek(ms);
+              void engine.seek(ms).catch(showError);
             }}
             data-testid="mpv-seek"
           />

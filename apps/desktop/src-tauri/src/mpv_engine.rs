@@ -376,12 +376,12 @@ impl MpvEngine {
             let _ = handle.set_opt_str("input-default-bindings", "no");
             let _ = handle.set_opt_str("input-vo-keyboard", "no");
             let _ = handle.set_opt_str("idle", "yes");
+            handle.set_opt_str("keep-open", "yes")?;
             handle.set_opt_str("demuxer-lavf-o", "live_start_index=0")?;
             match &target {
                 MpvRenderTarget::Headless => {
                     handle.set_opt_str("vo", "null")?;
                     handle.set_opt_str("ao", "null")?;
-                    let _ = handle.set_opt_str("keep-open", "no");
                 }
                 #[cfg(target_os = "macos")]
                 MpvRenderTarget::Webview(_) => {
@@ -392,7 +392,6 @@ impl MpvEngine {
                 MpvRenderTarget::WindowId(wid) => {
                     handle.set_opt_str("wid", &wid.to_string())?;
                     let _ = handle.set_opt_str("hwdec", "auto-safe");
-                    let _ = handle.set_opt_str("keep-open", "yes");
                 }
             }
             let rc = unsafe { (handle.syms.initialize)(handle.ctx) };
@@ -404,6 +403,7 @@ impl MpvEngine {
             handle.observe(3, "paused-for-cache", MPV_FORMAT_FLAG)?;
             handle.observe(4, "pause", MPV_FORMAT_FLAG)?;
             handle.observe(5, "track-list/count", MPV_FORMAT_INT64)?;
+            handle.observe(6, "eof-reached", MPV_FORMAT_FLAG)?;
         }
 
         let stopping = Arc::new(AtomicBool::new(false));
@@ -563,6 +563,7 @@ fn event_loop(
 ) {
     let mut last_pos_emit: Option<Instant> = None;
     let mut last_pos_ms: u64 = u64::MAX;
+    let mut ended = false;
 
     while !stopping.load(Ordering::SeqCst) {
         let ev_ptr = unsafe { (handle.syms.wait_event)(handle.ctx, 0.25) };
@@ -580,6 +581,8 @@ fn event_loop(
                 }
             }
             MPV_EVENT_FILE_LOADED => {
+                ended = false;
+                last_pos_emit = None;
                 let pending = sidecars
                     .lock()
                     .map(|mut s| std::mem::take(&mut *s))
@@ -592,7 +595,8 @@ fn event_loop(
             MPV_EVENT_END_FILE => {
                 if !ev.data.is_null() {
                     let end = unsafe { &*(ev.data.cast::<MpvRawEventEndFile>()) };
-                    if end.reason == MPV_END_FILE_REASON_EOF {
+                    if end.reason == MPV_END_FILE_REASON_EOF && !ended {
+                        ended = true;
                         callback(MpvEvent::Eof);
                     } else if end.reason == MPV_END_FILE_REASON_ERROR {
                         callback(MpvEvent::PlaybackError {
@@ -611,6 +615,13 @@ fn event_loop(
                 }
                 let name = unsafe { CStr::from_ptr(prop.name).to_string_lossy() };
                 match name.as_ref() {
+                    "eof-reached" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
+                        let reached = unsafe { *prop.data.cast::<c_int>() } != 0;
+                        if reached && !ended {
+                            callback(MpvEvent::Eof);
+                        }
+                        ended = reached;
+                    }
                     "time-pos" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
                         let secs = unsafe { *(prop.data.cast::<c_double>()) };
                         if secs.is_finite() && secs >= 0.0 {

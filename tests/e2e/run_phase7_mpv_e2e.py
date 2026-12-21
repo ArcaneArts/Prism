@@ -35,6 +35,10 @@ async function invoke(command, args) {
     return result.Ok;
 }
 window.__TAURI_INTERNALS__ = {invoke};
+window.nativeEnds = 0;
+window.addEventListener('prism:mpv-event', event => {
+    if (event.detail.kind === 'eof') window.nativeEnds++;
+});
 setInterval(async () => {
     if (!active || polling) return;
     polling = true;
@@ -97,6 +101,26 @@ def desktop(ctx, send, *, capped=False):
     return browser, page, token, kids
 
 
+def replay(page, api, item_id, token, duration, track):
+    toggle = page.get_by_test_id("mpv-play-toggle")
+    stage = page.get_by_test_id("mpv-stage")
+    page.wait_for_function("window.nativeEnds === 1", timeout=10_000)
+    wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "mpv paused at EOF")
+
+    def completed():
+        progress = api("GET", f"/api/v1/items/{item_id}", token=token)["summary"].get("progress") or {}
+        return progress if progress.get("completed") and progress["percent_complete"] > 0.99 else None
+
+    progress = wait_until(completed, 2, "completion without closing the player")
+    assert abs(progress["position_ms"] - duration) < 220 and progress["selected_audio_stream"] == track, progress
+    assert progress["playback_rate"] == 1.25
+    toggle.click()
+    wait_until(lambda: 250 < int(stage.get_attribute("data-position-ms")) < 2000, 12, "replay from zero", 0.05)
+    assert toggle.get_attribute("aria-label") == "Pause" and page.evaluate("window.nativeEnds") == 1
+    assert page.get_by_test_id("mpv-rate-select").input_value() == "1.25"
+    print(f"[ok] mpv finished at {progress['position_ms']} ms and replayed at 1.25x, track {track}")
+
+
 def recovery(ctx, item_id):
     failure = None
     loads = 0
@@ -149,6 +173,12 @@ def recovery(ctx, item_id):
         wait_until(lambda: audio.input_value() == "2", 5, "native commentary selected")
         scrub = page.get_by_test_id("mpv-seek")
         box = scrub.bounding_box()
+        scrub.click(position={"x": box["width"] * 22.5 / 24, "y": box["height"] / 2})
+        toggle.click()
+        replay(page, ctx["api"], item_id, token, 24000, 2)
+        assert audio.input_value() == "2" and loads == 2 and stops == 1
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused after replay")
         scrub.click(position={"x": box["width"] * 7.33 / 24, "y": box["height"] / 2})
 
         def saved():
@@ -158,7 +188,7 @@ def recovery(ctx, item_id):
                 return progress
 
         progress = wait_until(saved, 9, "native progress saved")
-        assert progress["playback_rate"] == 1.25 and progress["selected_audio_stream"] == 2, progress
+        assert not progress["completed"] and progress["playback_rate"] == 1.25 and progress["selected_audio_stream"] == 2, progress
         print(f"[ok] real mpv saved commentary at {progress['position_ms']} ms, paused at 1.25x")
         with page.expect_response(SESSION, timeout=8000) as replacement:
             page.evaluate("detail => window.dispatchEvent(new CustomEvent('prism:mpv-event', {detail}))", failure)
@@ -328,6 +358,35 @@ def conversion(ctx, item_id):
         browser.close()
 
 
+def replay_conversion(ctx, item_id):
+    with native_engine(ctx["base"]) as send:
+        browser, page, token, _ = desktop(ctx, send, capped=True)
+        sessions, stopped = observe_jobs(page)
+        page.get_by_test_id("detail-play-btn").click()
+        stage = page.get_by_test_id("mpv-stage")
+        rate = page.get_by_test_id("mpv-rate-select")
+        track = page.get_by_role("combobox", name="Audio track", exact=True)
+        timeline = page.get_by_test_id("mpv-seek")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 250, 10, "first conversion")
+        rate.select_option("1.25")
+        wait_until(lambda: rate.input_value() == "1.25", 5, "rate")
+        with page.expect_response(SESSION):
+            track.select_option("1")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 500 and track.input_value() == "1",
+                   10, "converted commentary")
+        box = timeline.bounding_box()
+        with page.expect_response(SESSION) as ending:
+            timeline.click(position={"x": box["width"] * 58 / 60, "y": box["height"] / 2})
+        assert abs(ending.value.json()["stream_start_ms"] - 58000) < 120
+        replay(page, ctx["api"], item_id, token, 60000, 1)
+        assert len(sessions) == 4 and sessions[-1].json()["stream_start_ms"] == 0
+        assert sessions[-1].request.post_data_json["audio_stream_index"] == 1 and track.input_value() == "1"
+        close_player(page, sessions, stopped, 4)
+        print("[ok] one conversion slot, restarted the offset playlist at zero, all four jobs closed")
+        browser.close()
+
+
 if __name__ == "__main__":
     run_movie_test(make_movie, recovery)
     run_movie_test(movie, conversion, pace_hls=True)
+    run_movie_test(movie, replay_conversion, pace_hls=True)

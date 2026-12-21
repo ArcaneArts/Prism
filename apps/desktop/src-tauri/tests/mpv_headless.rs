@@ -304,10 +304,56 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     matches!(e, MpvEvent::Eof)
                 });
                 assert!(eof.is_some(), "{label}: expected EOF with vo=null/ao=null");
+                assert_eq!(
+                    events
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|event| matches!(event, MpvEvent::Eof))
+                        .count(),
+                    1
+                );
+                events.lock().unwrap().clear();
+                engine.seek(0).expect("seek after EOF");
+                engine.play().unwrap();
+                assert!(
+                    wait_for_event(&events, Duration::from_secs(5), |event| {
+                        matches!(
+                            event,
+                            MpvEvent::Position {
+                                position_ms: 100..=450
+                            }
+                        )
+                    })
+                    .is_some(),
+                    "{label}: replay did not advance from zero"
+                );
+                if expect_subs {
+                    let tracks = engine.tracks();
+                    assert!(
+                        tracks
+                            .iter()
+                            .any(|track| track.selected && track.lang.as_deref() == Some("jpn"))
+                    );
+                    assert!(
+                        tracks
+                            .iter()
+                            .any(|track| track.selected
+                                && track.title.as_deref() == Some("External"))
+                    );
+                }
+                assert!(
+                    wait_for_event(&events, Duration::from_secs(5), |event| matches!(
+                        event,
+                        MpvEvent::Eof
+                    ))
+                    .is_some(),
+                    "{label}: replay did not finish"
+                );
             }
             engine.shutdown();
             eprintln!(
-                "mpv_headless: real libmpv reported a missing file, played HEVC, AV1 and MKV from 500 ms to EOF, switched audio and sidecar, and sought while paused"
+                "mpv_headless: real libmpv reported a missing file, played HEVC, AV1 and MKV from 500 ms to EOF, sought while paused and replayed from zero with audio and sidecar selections intact"
             );
         }
         Err(err) => {

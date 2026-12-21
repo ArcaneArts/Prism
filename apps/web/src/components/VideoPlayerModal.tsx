@@ -326,8 +326,10 @@ export function VideoPlayerModal({
           }, delivery === "worker_hls" ? {
             startMs: res.stream_start_ms ?? effectiveStartMs,
             durationMs: res.duration_ms ?? null,
-            reopen: (positionMs) => {
-              if (!cancelled && !failed && owner === progressOwner()) setSelection({ ...resume, positionMs });
+            reopen: (positionMs, state) => {
+              if (cancelled || failed || owner !== progressOwner()) return;
+              setUpNextActive(false);
+              setSelection({ ...resume, positionMs, ...state });
             },
           } : undefined);
           if (cancelled) {
@@ -361,6 +363,7 @@ export function VideoPlayerModal({
               if (audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
             }
             mpvPointRef.current = resume;
+            if (event.kind === "eof") saveSpot();
           });
           if (failed) return;
           if (selection.paused) await engine.pause();
@@ -524,8 +527,8 @@ export function VideoPlayerModal({
     if (mpvEngine) {
       return mpvEngine.subscribe((evt) => {
         if (evt.kind === "eof") setUpNextActive(true);
-        if (evt.kind === "position" && creditsStartMs !== null && evt.positionMs >= creditsStartMs) {
-          setUpNextActive(true);
+        if (evt.kind === "position") {
+          setUpNextActive(creditsStartMs !== null && evt.positionMs >= creditsStartMs);
         }
       });
     }

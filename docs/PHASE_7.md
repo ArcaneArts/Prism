@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–57 verified real libmpv decode, tracks, seeks, recovery and macOS window pixels with ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–58 verified real libmpv decode, tracks, seeks, recovery, replay and macOS window pixels with ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
@@ -1204,6 +1204,27 @@ destroying the mpv handle. A cancelled open cannot install a late engine.
   does not run the web client. Still test packaged controls, sound, HDR,
   sustained high-resolution playback and Windows/Linux output. Next: replay
   after natural EOF.
+
+## Cycle 58: replay a finished video in mpv
+
+On `e168fc4`, mpv unloaded the file at the end on macOS. Seek returned
+`-12` and Play did nothing. The engine now holds the last frame and reports
+one end per play. Watch saves the last measured position immediately. A late
+timestamp no longer cancels replay. An explicit seek still takes precedence.
+If a conversion starts after zero, Play requests a new window in the playing
+state instead of unpausing the old one.
+
+- Repeat the `mpv_headless`, `mpv_window` and `run_phase7_mpv_e2e.py` commands
+  from Cycles 55 and 57. HEVC, AV1 and MKV finished twice. The MKV retained
+  Japanese audio and external WebVTT. In the hidden macOS window all three
+  blue final frames changed to red 208 ms into replay at 390×700.
+- Chromium with real libmpv saved 23,917 ms of 24 s before closing and replayed
+  without reloading. Seeking to 7,332 ms cleared completion. A conversion
+  starting at 58 s saved 59,938 ms of 60 s and restarted at zero. Both kept
+  the selected audio and 1.25× speed. All four conversion jobs closed with
+  one slot. Desktop Clippy, the loader failure path, player/web typechecks,
+  208 unit tests, both builds, Phase 4 `engine` and Phase 5 `mpv_sidecars`
+  passed. Next: align external subtitles after a conversion seek.
 
 ## Encoding baseline
 

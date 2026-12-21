@@ -138,7 +138,7 @@ export function mapNativeMpvEvent(payload: NativeMpvEventPayload): PlayerEngineE
 interface MpvHlsTimeline {
   readonly startMs: number;
   readonly durationMs: number | null;
-  readonly reopen: (positionMs: number) => void;
+  readonly reopen: (positionMs: number, state?: { paused: boolean }) => void;
 }
 
 export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimeline): PlayerEngine {
@@ -147,12 +147,12 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
   let lastSeekableMs = -1;
   const fileTime = (ms: number) => Math.max(0, Math.min(Math.round(ms), hls?.durationMs || Infinity));
   const publish = (event: PlayerEngineEvent) => {
-    if (event.kind === "position") latest.delete("eof");
     latest.delete(event.kind);
     latest.set(event.kind, event);
     for (const listener of listeners) listener(event);
   };
   const unsubscribeBridge = bridge.subscribe((raw) => {
+    if (raw.kind === "position" && latest.has("eof")) return;
     if (hls && raw.kind === "position") {
       lastSeekableMs = Math.max(lastSeekableMs, raw.position_ms);
       publish({ kind: "position", positionMs: fileTime(hls.startMs + raw.position_ms) });
@@ -162,6 +162,20 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
       publish(mapNativeMpvEvent(raw));
     }
   });
+
+  const seekWithinStream = async (target: number) => {
+    const localMs = target - (hls?.startMs ?? 0);
+    if (hls && (localMs < 0 || localMs > lastSeekableMs)) return false;
+    const ended = latest.delete("eof");
+    try {
+      await bridge.seek(localMs);
+      return true;
+    } catch (error) {
+      if (ended) latest.set("eof", { kind: "eof" });
+      if (hls) return false;
+      throw error;
+    }
+  };
 
   return {
     kind: "mpv",
@@ -176,14 +190,16 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
         subtitles: opts.subtitles,
       });
     },
-    play: () => bridge.play(),
+    async play() {
+      if (latest.has("eof") && !(await seekWithinStream(0))) {
+        return hls?.reopen(0, { paused: false });
+      }
+      await bridge.play();
+    },
     pause: () => bridge.pause(),
     async seek(positionMs) {
       const target = fileTime(positionMs);
-      if (!hls) return bridge.seek(target);
-      const localMs = target - hls.startMs;
-      if (localMs < 0 || localMs > lastSeekableMs) return hls.reopen(target);
-      await bridge.seek(localMs).catch(() => hls.reopen(target));
+      if (!(await seekWithinStream(target))) hls?.reopen(target);
     },
     async setAudioTrack(trackId) {
       const updated = await bridge.setAudioTrack(trackId);

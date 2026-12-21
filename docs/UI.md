@@ -307,6 +307,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   uses the new file's default audio. Choose tracks before casting or joining a room.
   For direct playback, mpv has its own track controls. During conversion, use
   **Audio track** in the header to change the soundtrack, just as in HTML5.
+- At the end of a video, mpv holds the last frame. **Play** starts again from
+  the beginning. To replay just a scene, seek to it first, then press **Play**.
 - After a stream stops, **Retry playback** opens the same version and soundtrack at
   the last playable position, keeping the speed and pause state. The header still
   shows how the worker delivered the video. Casting and Watch together return when
