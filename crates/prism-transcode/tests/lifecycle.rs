@@ -6,7 +6,7 @@ use std::time::Duration;
 use prism_transcode::{
     AudioCodec, TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest, VideoCodec,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, Barrier};
 use tokio::task::JoinSet;
@@ -65,11 +65,23 @@ async fn assert_input_closed(address: std::net::SocketAddr) {
 }
 
 fn clip(dir: &Path) -> PathBuf {
-    let path = dir.join("movie.mp4");
+    movie(dir.join("movie.mp4"), 1, &["-pix_fmt", "yuv420p"])
+}
+
+fn faststart_movie(dir: &Path) -> PathBuf {
+    movie(
+        dir.join("private-movie.mp4"),
+        24,
+        &["-g", "20", "-bf", "0", "-movflags", "+faststart"],
+    )
+}
+
+fn movie(path: PathBuf, seconds: u32, args: &[&str]) -> PathBuf {
     let result = Command::new("ffmpeg")
         .args(["-loglevel", "error", "-nostdin", "-f", "lavfi", "-i"])
-        .arg("testsrc2=size=160x90:rate=10:duration=1")
-        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .arg(format!("testsrc2=size=160x90:rate=10:duration={seconds}"))
+        .args(["-c:v", "libx264"])
+        .args(args)
         .arg(&path)
         .output()
         .unwrap();
@@ -79,6 +91,157 @@ fn clip(dir: &Path) -> PathBuf {
         String::from_utf8_lossy(&result.stderr)
     );
     path
+}
+
+async fn interrupted_input(
+    dir: &Path,
+) -> (TranscodeRequest, std::net::SocketAddr, oneshot::Sender<()>) {
+    let bytes = std::fs::read(faststart_movie(dir)).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (finish, paused) = oneshot::channel();
+    let mut job = request(TranscodeInput::Loopback {
+        url: format!("http://{address}/private-token"),
+        serve: Box::pin(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() > 2 {
+                line.clear();
+            }
+            let mut socket = reader.into_inner();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            socket.write_all(header.as_bytes()).await.unwrap();
+            let (first, last) = bytes.split_at(bytes.len() * 2 / 3);
+            socket.write_all(first).await.unwrap();
+            if paused.await.is_ok() {
+                socket.write_all(last).await.unwrap();
+            }
+            socket.shutdown().await.unwrap();
+            std::future::pending().await
+        }),
+    });
+    job.settings.max_concurrent_transcodes = 1;
+    job.settings.hls_segment_duration_secs = 2;
+    (job, address, finish)
+}
+
+async fn assert_reaped(manager: &TranscodeManager, output: &Path) {
+    timeout(Duration::from_secs(3), async {
+        while !manager.active_sessions().await.is_empty() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("an incomplete stream must not remain available for replay");
+    assert!(!output.exists());
+    let mut next = request(TranscodeInput::Local(clip(manager.base_dir())));
+    next.settings.max_concurrent_transcodes = 1;
+    manager.start_session(next).await.unwrap().cancel().await;
+}
+
+#[tokio::test]
+async fn incomplete_movie_cannot_publish_a_shorter_endlist() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let source = faststart_movie(dir.path());
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=pos",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let offset = String::from_utf8(probe.stdout)
+        .unwrap()
+        .lines()
+        .nth(160)
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let original = std::fs::read(source).unwrap();
+    let partial = &original[..offset - 1];
+    let path = dir.path().join("unfinished.mp4");
+    std::fs::write(&path, partial).unwrap();
+    let mut job = request(TranscodeInput::Local(path.clone()));
+    job.settings.max_concurrent_transcodes = 1;
+    let output = dir.path().join(job.session_id.to_string());
+    match manager.start_session(job).await {
+        Ok(open) => assert_eq!(open.publish().unwrap(), output),
+        Err(error) => {
+            let reason = error.to_string();
+            assert!(reason.contains("damaged media input"), "{reason}");
+            assert!(!reason.contains("unfinished.mp4"), "{reason}");
+        }
+    }
+    assert_reaped(&manager, &output).await;
+    assert_eq!(std::fs::read(path).unwrap(), partial);
+}
+
+#[tokio::test]
+async fn lost_segment_invalidates_a_finished_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let (job, address, finish) = interrupted_input(dir.path()).await;
+    let session = job.session_id;
+    let output = manager.start_session(job).await.unwrap().publish().unwrap();
+    let second = manager
+        .resolve_segment_path(session, "seg_00001.m4s", None)
+        .await
+        .unwrap();
+    let index = std::fs::read_to_string(output.join("index.m3u8")).unwrap();
+    assert!(index.contains("seg_00001.m4s") && !index.contains("#EXT-X-ENDLIST"));
+    std::fs::remove_file(second).unwrap();
+    finish.send(()).unwrap();
+    assert_reaped(&manager, &output).await;
+    assert_input_closed(address).await;
+}
+
+#[tokio::test]
+async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let (job, address, mut finish) = interrupted_input(dir.path()).await;
+    let session = job.session_id;
+    let output = manager.start_session(job).await.unwrap().publish().unwrap();
+    let index = manager
+        .resolve_segment_path(session, "index.m3u8", None)
+        .await
+        .unwrap();
+    let playlist = std::fs::read_to_string(&index).unwrap();
+    assert!(playlist.contains("seg_00000.m4s") && !playlist.contains("#EXT-X-ENDLIST"));
+    let started = tokio::time::Instant::now();
+    for _ in 0..7 {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::time::resume();
+        if timeout(Duration::from_millis(100), finish.closed())
+            .await
+            .is_ok()
+        {
+            assert!(started.elapsed() >= Duration::from_secs(120));
+            break;
+        }
+        assert_eq!(
+            manager
+                .resolve_segment_path(session, "index.m3u8", None)
+                .await
+                .unwrap(),
+            index
+        );
+    }
+    assert_reaped(&manager, &output).await;
+    assert_input_closed(address).await;
+    assert!(finish.is_closed());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

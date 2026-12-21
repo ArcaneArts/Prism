@@ -3,7 +3,7 @@ use std::path::Path;
 use prism_core::{PrismError, Result};
 use tokio::fs;
 
-use crate::hls::Playlist;
+use crate::hls::{segment_duration, Playlist};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BitrateLimit(i64);
@@ -174,11 +174,7 @@ impl TranscodePlan {
             let Some(segment) = lines.next().filter(|entry| playlist.is_segment(entry)) else {
                 break;
             };
-            let Some(mut seconds) = value
-                .split_once(',')
-                .and_then(|(duration, _)| duration.parse::<f64>().ok())
-                .filter(|duration| duration.is_finite() && *duration > 0.0)
-            else {
+            let Some(mut seconds) = segment_duration(value) else {
                 break;
             };
             if segment != name {

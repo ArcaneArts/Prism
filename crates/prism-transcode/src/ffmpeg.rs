@@ -68,7 +68,14 @@ pub(super) async fn keyframe_start_ms(output: &Path, requested_ms: i64) -> i64 {
 
 fn command(req: &TranscodeRequest, output: &Path) -> Command {
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error"]);
+    cmd.args([
+        "-y",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-xerror",
+    ]);
     if let Some(start_ms) = req.start_position_ms.filter(|&ms| ms > 0) {
         cmd.arg("-ss")
             .arg(format!("{:.3}", start_ms as f64 / 1000.0));
@@ -266,7 +273,9 @@ async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
                 "No such file or directory",
                 "input or scratch directory unavailable",
             ),
-            ("Invalid data found", "invalid media input"),
+            ("corrupt input packet", "incomplete or damaged media input"),
+            ("partial file", "incomplete or damaged media input"),
+            ("Invalid data found", "incomplete or damaged media input"),
             ("Unknown encoder", "requested encoder unavailable"),
         ] {
             if text.contains(message) {

@@ -678,8 +678,11 @@ counting a final fragment under two seconds with its predecessor. If the result 
 the cap, the worker reports a transcode error rather than serving the oversized segment.
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
-adding segments for two minutes, the worker ends the job. Completed segments stay available
-for seeking until the session stops or goes 15 minutes without a successful asset read.
+adding segments for two minutes, the worker ends the job even if a player keeps polling.
+If FFmpeg reports damaged input or a finished playlist references a missing or empty
+segment, the worker discards the conversion. For an incomplete input, let the copy finish
+or restore the file before retrying. Completed segments stay available for seeking
+until the session stops or goes 15 minutes without a successful asset read.
 After expiry, reopen the title to start a fresh session. Stopping a session or shutting
 down the worker releases the process and its temporary files, not the source media.
 

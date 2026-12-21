@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycle 68 verified mid-packet damage, a missing segment and stalled input. | Check clean EOF on truncated input, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1414,6 +1414,30 @@ can start with its first segment instead of waiting for the next keyframe.
   the window test separately read back H.264, HEVC, AV1 and short HLS frames.
   `python3 -Bu tests/e2e/run_phase7_adaptive_e2e.py` decoded both Cast
   variants and switched 960 → 480 → 960 in Chromium without stalls.
+
+## Cycle 68: discard incomplete HLS conversions
+
+FFmpeg 8.1.2 returned success and a 16 s playlist for a 24 s fast-start MP4
+cut one byte before packet 161. With `-xerror` it still wrote `ENDLIST` but
+exited 183. Prism now waits for a successful exit before accepting a closed
+playlist and checks every duration and file in each finished quality. A growing
+playlist still starts with one segment per quality. Removing the second segment
+during a remux used to leave the stream available for replay. Both failures now
+release the output and the only conversion slot. Cutting at the exact packet
+boundary still gives a clean EOF with no FFmpeg error. This is not a general
+test for truncated source media.
+
+`cargo test --locked -p prism-transcode` passed 22 tests. The three new
+`lifecycle` cases passed three more runs. The stall test blocked a real FFmpeg
+HTTP read and advanced Tokio's clock past two minutes while fetching the playlist.
+The worker dropped the listener and accepted another job. With disposable MinIO
+and managed Postgres, all 29 worker tests passed across `playback_and_transcode`,
+`remote_transcode`, `cast`, `cast_receiver`, `audio_selection`, `dashboard`,
+`transcode_settings` and `launch_and_renew` with the `_test` suffix. Strict
+all-target Clippy passed for both crates. `python3 -Bu tests/e2e/run_phase7_adaptive_e2e.py`
+decoded both Cast qualities and switched 960 → 480 → 960 in Chromium with no
+stalls through 60.017 s. `python3 -Bu tests/e2e/run_phase7_seek_e2e.py` landed
+at 7.332 s in 0.84 s and closed all ten single and adaptive jobs.
 
 ## Encoding baseline
 
