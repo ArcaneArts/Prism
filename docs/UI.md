@@ -276,7 +276,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
-  playback position back to the local player.
+  playback position back to the local player. Local playback continues while the link is being
+  created. If the receiver rejects the load or disconnects during it, Prism resumes the local
+  player only if it was playing. Closing the player cancels setup and revokes even a late link.
 - `Cast` launches the receiver app ID from `GET /api/v1/cast/config`: Prism's receiver when an
   admin set one, else Google's Default Media Receiver. With Prism's receiver, `CastActiveBar` shows
   a line under the title with what the TV is doing ("Decrypting on the TV, straight from

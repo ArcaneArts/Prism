@@ -76,14 +76,14 @@ export function useCasting(opts: {
   onHandbackRef.current = onHandbackPositionMs;
   const [castState, setCastState] = useState<CastState>(IDLE_CAST);
 
-  const castLinkIdRef = useRef<string | null>(null);
+  const castLifetime = useRef<AbortController | null>(null);
   const remoteRef = useRef<{
     player: RemotePlayer;
     controller: RemotePlayerController;
     session: CastSession;
     cc: ChromeCastNamespace;
+    initialDur: number;
   } | null>(null);
-  const cleanupCastRef = useRef<(() => void) | null>(null);
   const lastCastPosMsRef = useRef<number>(0);
 
   const pushProgress = useCallback(
@@ -107,15 +107,13 @@ export function useCasting(opts: {
   const airplay = opts.airplay ?? ownAirplay;
 
   const teardownCast = useCallback((handback: boolean) => {
-    cleanupCastRef.current?.();
-    cleanupCastRef.current = null;
+    const lifetime = castLifetime.current;
+    if (!lifetime) return;
+    castLifetime.current = null;
+    lifetime.abort();
+    const active = remoteRef.current;
     remoteRef.current = null;
-    const linkId = castLinkIdRef.current;
-    castLinkIdRef.current = null;
-    if (linkId) {
-      void prismClient.revokeCastLink(linkId).catch(() => {});
-    }
-    if (handback && lastCastPosMsRef.current > 0) {
+    if (handback && active) {
       onHandbackRef.current?.(lastCastPosMsRef.current);
     }
     setCastState(IDLE_CAST);
@@ -123,37 +121,48 @@ export function useCasting(opts: {
 
   useEffect(() => {
     return () => teardownCast(false);
-  }, [itemId, teardownCast]);
+  }, [itemId, mediaFileId, audioStreamIndex, mediaEl, teardownCast]);
 
   const startChromecast = useCallback(async () => {
-    if (!itemId) return;
+    if (!itemId || castLifetime.current) return;
+    const lifetime = new AbortController();
+    castLifetime.current = lifetime;
+    const { signal } = lifetime;
     setCastState((s) => ({ ...s, busy: true }));
-    let session: CastSession | null = null;
-    let onMessage: CastMessageListener | null = null;
+    let resumeLocal: (() => void) | null = null;
+    const disconnect = () => {
+      if (signal.aborted) return;
+      const active = remoteRef.current;
+      if (active) {
+        const duration = active.player.duration > 0 ? active.player.duration : active.initialDur;
+        pushProgress(lastCastPosMsRef.current / 1000, duration);
+      }
+      teardownCast(true);
+      if (!active) resumeLocal?.();
+    };
     try {
       const config = await prismClient.getCastConfig();
+      if (signal.aborted) return;
       const appId = config.receiver_app_id ?? null;
       const { fw, cc } = await ensureCastFramework(appId);
+      if (signal.aborted) return;
       const ctx: CastContext = fw.CastContext.getInstance();
       if (!ctx.getCurrentSession()) {
         await ctx.requestSession();
+        if (signal.aborted) return;
       }
-      session = ctx.getCurrentSession();
-      if (!session) {
-        setCastState(IDLE_CAST);
+      const castSession = ctx.getCurrentSession();
+      if (!castSession) {
+        teardownCast(false);
         return;
       }
-      const castSession = session;
-      // Prism's receiver says where it reads the media from (and why it fell back); listen before
-      // LOAD so the first status isn't missed.
-      onMessage = (_ns, raw) => {
-        const status = parseReceiverMessage(raw);
-        if (status) setCastState((prev) => ({ ...prev, receiverStatus: status }));
+      const onSessionState = (event: { sessionState?: string }) => {
+        if (event.sessionState === fw.SessionState.SESSION_ENDED) disconnect();
       };
-      if (appId) castSession.addMessageListener(PRISM_CAST_NAMESPACE, onMessage);
-
-      const startMs = getLocalPosRef.current();
-      mediaEl?.pause();
+      ctx.addEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
+      signal.addEventListener("abort", () => {
+        ctx.removeEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
+      });
 
       const link = await prismClient.createCastLink({
         item_id: itemId,
@@ -162,7 +171,20 @@ export function useCasting(opts: {
         receiver: "chromecast",
         custom_receiver: Boolean(appId),
       });
-      castLinkIdRef.current = link.id;
+      const revoke = () => void prismClient.revokeCastLink(link.id).catch(() => {});
+      if (signal.aborted) {
+        revoke();
+        return;
+      }
+      signal.addEventListener("abort", revoke);
+      if (appId) {
+        const onMessage: CastMessageListener = (_namespace, raw) => {
+          const status = parseReceiverMessage(raw);
+          if (status && !signal.aborted) setCastState((prev) => ({ ...prev, receiverStatus: status }));
+        };
+        castSession.addMessageListener(PRISM_CAST_NAMESPACE, onMessage);
+        signal.addEventListener("abort", () => castSession.removeMessageListener(PRISM_CAST_NAMESPACE, onMessage));
+      }
 
       const mediaInfo = new cc.media.MediaInfo(link.url, link.content_type);
       const meta = new cc.media.GenericMediaMetadata();
@@ -176,18 +198,27 @@ export function useCasting(opts: {
 
       const loadReq = new cc.media.LoadRequest(mediaInfo);
       loadReq.autoplay = true;
+      const startMs = getLocalPosRef.current();
       const effectiveStartMs = startMs > 0 ? startMs : (link.start_ms ?? 0);
       loadReq.currentTime = effectiveStartMs / 1000;
       if (subs.activeTrackId !== null) loadReq.activeTrackIds = [subs.activeTrackId];
+      if (mediaEl && !mediaEl.paused) {
+        const localSrc = mediaEl.src;
+        resumeLocal = () => {
+          if (mediaEl.src === localSrc && mediaEl.paused) void mediaEl.play().catch(() => {});
+        };
+        mediaEl.pause();
+      }
       await castSession.loadMedia(loadReq);
+      if (signal.aborted) return;
 
       const player = new fw.RemotePlayer();
       const controller = new fw.RemotePlayerController(player);
-      remoteRef.current = { player, controller, session: castSession, cc };
       const receiverName = castSession.getReceiverFriendlyName() || "Chromecast";
       const initialDur = player.duration > 0 ? player.duration : (link.duration_ms ?? 0) / 1000;
       const initialPos = player.currentTime > 0 ? player.currentTime : loadReq.currentTime;
       lastCastPosMsRef.current = Math.round(initialPos * 1000);
+      remoteRef.current = { player, controller, session: castSession, cc, initialDur };
 
       setCastState((prev) => ({
         active: true,
@@ -203,9 +234,9 @@ export function useCasting(opts: {
       }));
 
       const syncFromRemote = () => {
+        if (signal.aborted) return;
         if (!player.isConnected) {
-          pushProgress(lastCastPosMsRef.current / 1000, initialDur);
-          teardownCast(true);
+          disconnect();
           return;
         }
         const dur = player.duration > 0 ? player.duration : initialDur;
@@ -220,21 +251,17 @@ export function useCasting(opts: {
 
       const onPausedChanged = () => {
         syncFromRemote();
-        pushProgress(player.currentTime, player.duration > 0 ? player.duration : initialDur);
+        if (!signal.aborted) pushProgress(player.currentTime, player.duration > 0 ? player.duration : initialDur);
       };
 
-      const onSessionState = (ev: { sessionState?: string }) => {
-        if (ev.sessionState === fw.SessionState.SESSION_ENDED) {
-          pushProgress(lastCastPosMsRef.current / 1000, initialDur);
-          teardownCast(true);
-        }
+      const listen = (event: string, handler: () => void) => {
+        controller.addEventListener(event, handler);
+        signal.addEventListener("abort", () => controller.removeEventListener(event, handler));
       };
-
-      controller.addEventListener(fw.RemotePlayerEventType.CURRENT_TIME_CHANGED, syncFromRemote);
-      controller.addEventListener(fw.RemotePlayerEventType.DURATION_CHANGED, syncFromRemote);
-      controller.addEventListener(fw.RemotePlayerEventType.IS_PAUSED_CHANGED, onPausedChanged);
-      controller.addEventListener(fw.RemotePlayerEventType.IS_CONNECTED_CHANGED, syncFromRemote);
-      ctx.addEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
+      listen(fw.RemotePlayerEventType.CURRENT_TIME_CHANGED, syncFromRemote);
+      listen(fw.RemotePlayerEventType.DURATION_CHANGED, syncFromRemote);
+      listen(fw.RemotePlayerEventType.IS_PAUSED_CHANGED, onPausedChanged);
+      listen(fw.RemotePlayerEventType.IS_CONNECTED_CHANGED, syncFromRemote);
 
       const timer = window.setInterval(() => {
         if (!player.isConnected) return;
@@ -243,33 +270,20 @@ export function useCasting(opts: {
         pushProgress(player.currentTime, dur);
       }, 5000);
 
-      const listener = onMessage;
-      cleanupCastRef.current = () => {
-        window.clearInterval(timer);
-        if (appId) castSession.removeMessageListener(PRISM_CAST_NAMESPACE, listener);
-        controller.removeEventListener(fw.RemotePlayerEventType.CURRENT_TIME_CHANGED, syncFromRemote);
-        controller.removeEventListener(fw.RemotePlayerEventType.DURATION_CHANGED, syncFromRemote);
-        controller.removeEventListener(fw.RemotePlayerEventType.IS_PAUSED_CHANGED, onPausedChanged);
-        controller.removeEventListener(fw.RemotePlayerEventType.IS_CONNECTED_CHANGED, syncFromRemote);
-        ctx.removeEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, onSessionState);
-      };
+      signal.addEventListener("abort", () => window.clearInterval(timer));
     } catch (err) {
-      if (session && onMessage) session.removeMessageListener(PRISM_CAST_NAMESPACE, onMessage);
-      const linkId = castLinkIdRef.current;
-      castLinkIdRef.current = null;
-      if (linkId) void prismClient.revokeCastLink(linkId).catch(() => {});
-      setCastState(IDLE_CAST);
+      if (signal.aborted) return;
+      disconnect();
       toast(castErrorText(err), "error");
     }
   }, [itemId, mediaFileId, audioStreamIndex, mediaEl, pushProgress, teardownCast]);
 
   const stopChromecast = useCallback(() => {
-    const fw = window.cast?.framework;
-    const session = fw?.CastContext.getInstance().getCurrentSession();
+    const session = remoteRef.current?.session;
     const dur = castState.durationSec;
     pushProgress(lastCastPosMsRef.current / 1000, dur);
-    session?.endSession(true);
     teardownCast(true);
+    session?.endSession(true);
   }, [castState.durationSec, pushProgress, teardownCast]);
 
   const toggleCastPlayPause = useCallback(() => {

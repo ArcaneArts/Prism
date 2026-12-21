@@ -211,7 +211,19 @@ SENDER_MOCK_SCRIPT = r"""
     async requestSession() {
       state.session = {
         getReceiverFriendlyName: () => 'Living Room TV',
-        async loadMedia(req) { state.loaded.push(JSON.parse(JSON.stringify(req))); },
+        async loadMedia(req) {
+          state.loaded.push(JSON.parse(JSON.stringify(req)));
+          if (state.holdNext) {
+            state.holdNext = false;
+            await new Promise((resolve, reject) => {
+              window.__FINISH_LOAD__ = (ok) => {
+                delete window.__FINISH_LOAD__;
+                if (ok) resolve();
+                else reject({code: 'load_media_failed'});
+              };
+            });
+          }
+        },
         endSession() {
           state.session = null;
           if (state.player) state.player.isConnected = false;
@@ -362,6 +374,77 @@ def set_app_id(page, value):
     dialog.wait_for(state="detached")
 
 
+def exercise_cast_startup(page, base):
+    cast = page.get_by_test_id("chromecast-btn")
+    video = page.get_by_test_id("prism-video-element")
+
+    def listener_count():
+        return page.evaluate("""() => {
+            const state = window.__CAST_MOCK__;
+            return [state.listeners, state.ctxListeners, state.messageListeners]
+                .flatMap(bag => Object.values(bag)).flat().length;
+        }""")
+
+    def direct_url(response):
+        token = response.json()["url"].rsplit("/", 1)[1]
+        return f"{base}/api/v1/cast/direct/{token}"
+
+    def hold_load():
+        page.evaluate("() => window.__CAST_MOCK__.holdNext = true")
+        with page.expect_response("**/api/v1/cast/links") as issuing:
+            cast.click()
+        page.wait_for_function("() => Boolean(window.__FINISH_LOAD__)", timeout=5000)
+        url = direct_url(issuing.value)
+        assert unauthed_get(url)[0] == 200
+        return url
+
+    def close_before_reply(route):
+        reply = route.fetch()
+        assert unauthed_get(direct_url(reply))[0] == 200
+        page.get_by_test_id("close-player-btn").click()
+        page.get_by_test_id("video-player-modal").wait_for(state="detached")
+        route.fulfill(response=reply)
+
+    attempts = page.evaluate("() => window.__CAST_MOCK__.loaded.length")
+    page.route("**/api/v1/cast/links", close_before_reply, times=1)
+    with page.expect_response("**/api/v1/cast/links") as late:
+        cast.click()
+    late_url = direct_url(late.value)
+    wait_until(lambda: unauthed_get(late_url)[0] == 401, 5, "close before Cast link reply revoked direct link")
+    assert page.evaluate("() => window.__CAST_MOCK__.loaded.length") == attempts
+    assert listener_count() == 0
+    print("[ok] Closed sender: late direct link went from 200 to 401 without LOAD")
+
+    page.get_by_test_id("detail-play-btn").click()
+    advancing = """start => {
+        const video = document.querySelector('[data-testid="prism-video-element"]');
+        return video?.readyState >= 2 && !video.paused && video.currentTime > start + 0.2;
+    }"""
+    page.wait_for_function(advancing, arg=0, timeout=10_000)
+    failed_url = hold_load()
+    stopped_at = video.evaluate("video => video.currentTime")
+    page.evaluate("() => window.__FINISH_LOAD__(false)")
+    wait_until(lambda: unauthed_get(failed_url)[0] == 401, 5, "rejected LOAD revoked direct link")
+    assert listener_count() == 0
+    assert video.evaluate("video => !video.paused"), "rejected LOAD left the local movie paused"
+    page.wait_for_function(advancing, arg=stopped_at, timeout=5000)
+    video.evaluate("video => video.pause()")
+    paused_url = hold_load()
+    page.evaluate("() => window.__FINISH_LOAD__(false)")
+    wait_until(lambda: unauthed_get(paused_url)[0] == 401, 5, "paused LOAD revoked direct link")
+    assert video.evaluate("video => video.paused") and listener_count() == 0
+    print("[ok] Rejected LOAD: kept playing or stayed paused, both links revoked, no sender listeners")
+
+    video.evaluate("video => video.play()")
+    pending_url = hold_load()
+    page.evaluate("() => window.__CAST_MOCK__.session.endSession(true)")
+    wait_until(lambda: unauthed_get(pending_url)[0] == 401, 5, "disconnect during LOAD revoked direct link")
+    assert listener_count() == 0 and cast.is_enabled() and video.evaluate("video => !video.paused")
+    page.evaluate("() => window.__FINISH_LOAD__(true)")
+    assert listener_count() == 0 and page.get_by_test_id("cast-active-bar").count() == 0
+    print("[ok] Receiver disconnect during LOAD: late success did not restore Cast controls or listeners")
+
+
 def section_cast_receiver(ctx):
     api, page, base = ctx["api"], ctx["admin_page"], ctx["base"]
     assert api("GET", "/api/v1/cast/config")["receiver_app_id"] is None
@@ -401,6 +484,7 @@ def section_cast_receiver(ctx):
     spage.get_by_test_id(f"media-card-{ENC_TITLE}").click(position={"x": 20, "y": 20})
     spage.get_by_test_id("detail-play-btn").click()
     spage.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+    exercise_cast_startup(spage, base)
     spage.get_by_test_id("chromecast-btn").click()
     spage.get_by_test_id("cast-active-bar").wait_for(timeout=10_000)
     mock = spage.evaluate("() => window.__CAST_MOCK__")

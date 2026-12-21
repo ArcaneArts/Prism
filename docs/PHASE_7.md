@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycle 40 verified WebKit handoff cancellation with simulated wireless events. Builds and fallback tests do not establish device playback. | Check Cast setup cancellation and AirPlay handback after decode failure. Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 verified AirPlay and Chromecast setup cancellation with simulated events. Builds and fallback tests do not establish device playback. | Check AirPlay handback after decode failure. Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
@@ -821,6 +821,24 @@ arrives later, the player revokes that link, not the current track's.
 - Five of ten focused tests failed before the fix. All eleven now pass, including
   out-of-order replies, failed requests and reopening the same URL. `pnpm test`
   (249 Vitest, four desktop), `pnpm typecheck` and web and worker builds passed.
+
+## Cycle 41: release Chromecast links during setup
+
+On `b830304`, closing the sender before the link arrived left the direct endpoint
+accessible after five seconds. A rejected receiver LOAD left a playing movie paused.
+`useCasting` now tracks each attempt from the settings request through playback,
+listens for disconnect before requesting a link and releases each resource on teardown.
+
+- `PRISM_P5_ONLY=cast_receiver,airplay python3 tests/e2e/run_phase5_web_e2e.py`:
+  a late direct link went from 200 to 401 without a LOAD. Rejected loads preserved
+  play and pause. Disconnect during LOAD revoked the link before the SDK replied;
+  late success left zero sender listeners and no Cast bar. A retry played encrypted
+  video in a second Chromium context with two ranged MinIO reads and zero worker
+  media bytes. Forced receiver failure moved traffic to the worker. The SDKs and
+  wireless events were simulated, not physical receivers.
+- `PRISM_P4_ONLY=casting python3 tests/e2e/run_phase4_web_e2e.py` passed signed
+  video and audio, progress sync, disconnect and the local codec retry from 5.250 s.
+- `pnpm typecheck`, `pnpm test` (249 Vitest, four desktop) and web and worker builds passed.
 
 ## Encoding baseline
 
