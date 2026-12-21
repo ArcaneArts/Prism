@@ -293,6 +293,10 @@ worker. Passphrases come from `--passphrase-file`, then `PRISM_PASSPHRASE`, then
   failed. Check **Admin → Libraries** for offline locations. Restore access and run
   `prism rescan --source "Archive"` to retry just that location. This is **Scan**, not
   **Rescan all**: it doesn't redo identification for unchanged, finished files.
+  An online source means Prism could list it. If `prism jobs` reports read failures, check
+  the worker's file permissions or S3 `GetObject` access and free space for temporary files.
+  For decryption failures, check the original encrypted file and its key backup. Don't remove
+  the source to retry. After fixing access, use **Rescan all** to revisit matched files.
 
 **The sealed format.** Backups and key files start with a 48-byte header: magic `PRSMSEAL`,
 version, kind (backup or key), the Argon2id cost (64 MiB, 3 passes by default) and salt, and the

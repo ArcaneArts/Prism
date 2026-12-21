@@ -161,7 +161,7 @@ pub async fn requeue_interrupted_jobs(pool: &PgPool) -> Result<u64> {
 
 pub async fn complete_job(pool: &PgPool, id: Uuid) -> Result<()> {
     sqlx::query(
-        "UPDATE jobs SET state = 'succeeded', progress_pct = 100.0, finished_at = NOW() WHERE id = $1",
+        "UPDATE jobs SET state = 'succeeded', progress_pct = 100.0, error_message = NULL, finished_at = NOW() WHERE id = $1",
     )
     .bind(id)
     .execute(pool)

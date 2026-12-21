@@ -14,9 +14,9 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycle 90 verified folder and bucket listing failures, empty mounts and recovery. | Test read failures after a successful listing and interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. | Test interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 90 reproduced the [Phase 6 benchmark](./PHASE_6.md) before and after scan changes: 31 wrong with TMDB and 33 keyless out of 364. | Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
+| Identification | Partial: Cycles 90–91 reproduced the [Phase 6 benchmark](./PHASE_6.md) before and after scan changes: 31 wrong with TMDB and 33 keyless out of 364. Cycle 91 verified plaintext hashes on encrypted S3. | Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2018,6 +2018,26 @@ gave identical results before and after. Each cell is correct / incomplete / Pen
 Six storage and 22 worker tests ran with MinIO available. Two additional cloud-only tests
 returned early without a disposable synced folder. Strict workspace Clippy, API check,
 typecheck, 291 Vitest tests, four desktop tests, builds and cleanup audits passed.
+
+## Cycle 91: preserve matches when a listed file won't open
+
+On `f074262`, Rescan all reported success after three denied S3 reads. A decryption
+failure demoted a ready item and erased its review suggestion. An encrypted video's
+hash differed from the original. Identification now reads the file before replacing
+its match or suggestions and hashes the same plaintext copy used for analysis.
+
+Repeat the Cycle 90 browser and CLI command with MinIO. The proxy allowed listing
+but denied GET. The source stayed online. Rescan all made one denied request, reported
+1 of 3 unreadable files once and kept the match. A new file stayed in Pending with a
+redacted job error. After access returned, the 30 s retry kept its ID and cleared the
+error on attempt two. A touch rescan succeeded and all four tracks played byte for byte.
+
+With the MinIO test variables set, `cargo test --locked -p prism-worker-lib --test removal_test
+--test s3_ingest_test` covered a vanished local file, a wrong decryption key alongside
+a readable track, restored bytes, scratch cleanup and both plaintext hashes on a video
+over 33 MiB. In total 26 worker tests and 92 `prism-media` tests passed, as did strict
+workspace Clippy and cleanup audits. Both 364-file benchmark runs matched every cell
+in the [Cycle 90 table](#cycle-90-keep-scanning-when-a-location-goes-offline) before and after.
 
 ## Encoding baseline
 

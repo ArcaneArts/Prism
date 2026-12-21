@@ -9,8 +9,8 @@
 //! their names. Online lookups queue on their own paced lane as after any ingest.
 
 use prism_core::{PrismError, Result};
-use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
-use tracing::{info, warn};
+use prism_db::repos::jobs as jobs_repo;
+use tracing::info;
 use uuid::Uuid;
 
 use crate::state::WorkerState;
@@ -39,18 +39,27 @@ pub async fn run_job(state: &WorkerState, job_id: Uuid, library_id: Uuid) -> Res
     let total = objects.len().max(1) as f32;
     let mut failed = 0usize;
     for (done, source_object_id) in objects.iter().enumerate() {
-        // Suggestions describe the old identification; the new one makes its own.
-        fp_repo::clear_suggestions(pool, *source_object_id).await?;
-        if let Err(e) = crate::identifier::reidentify_object(state, *source_object_id).await {
-            failed += 1;
-            warn!(%source_object_id, error = %e, "re-identifying a file failed");
+        match crate::identifier::reidentify_object(state, *source_object_id).await {
+            Ok(()) => {}
+            Err(PrismError::Storage(_)) => failed += 1,
+            Err(err) => return Err(err),
         }
         jobs_repo::set_job_progress(pool, job_id, 100.0 * (done + 1) as f32 / total).await?;
         crate::activity::touch();
     }
+    if failed > 0 {
+        let mut message = format!(
+            "Couldn't read {failed} of {} files. Check file access, encryption keys and free space, then rescan.",
+            objects.len()
+        );
+        if let Err(PrismError::Storage(listing)) = scan.ensure_complete() {
+            message = format!("{listing} {message}");
+        }
+        return Err(PrismError::Storage(message));
+    }
     scan.ensure_complete()?;
     let removed = remove_empty_albums(state, library_id).await?;
-    info!(%library_id, files = objects.len(), failed, empty_albums_removed = removed, "library re-identified");
+    info!(%library_id, files = objects.len(), empty_albums_removed = removed, "library re-identified");
     Ok(())
 }
 

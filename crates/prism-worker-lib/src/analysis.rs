@@ -108,50 +108,38 @@ pub async fn materialize_media_file(
         });
     }
 
-    let (temp, mut out) = analysis_temp_file(state, file).await?;
+    stage_remote_file(state, file, &driver, AnalysisCopy::Whole).await
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum AnalysisCopy {
+    Whole,
+    VideoProbe,
+}
+
+pub(crate) async fn stage_remote_file(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+    driver: &ResolvedDriver,
+    scope: AnalysisCopy,
+) -> Result<MaterializedFile> {
     let total = file.size_bytes.max(0) as u64;
-    copy_range(state, file, &driver, &mut out, 0..total).await?;
+    let (temp, mut out) = analysis_temp_file(state, file).await?;
+    if scope == AnalysisCopy::VideoProbe && total > 2 * PROBE_EDGE {
+        out.set_len(total)
+            .await
+            .map_err(|e| PrismError::Storage(format!("size probe temp file: {e}")))?;
+        copy_range(state, file, driver, &mut out, 0..PROBE_EDGE).await?;
+        out.seek(std::io::SeekFrom::Start(total - PROBE_EDGE))
+            .await
+            .map_err(|e| PrismError::Storage(format!("seek probe temp file: {e}")))?;
+        copy_range(state, file, driver, &mut out, total - PROBE_EDGE..total).await?;
+    } else {
+        copy_range(state, file, driver, &mut out, 0..total).await?;
+    }
     out.flush()
         .await
         .map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
-    Ok(MaterializedFile {
-        path: temp.to_path_buf(),
-        temp: Some(temp),
-        _cloud: Default::default(),
-    })
-}
-
-/// A stand-in for an S3 video that `ffprobe` reads like the real file: its first and last
-/// [`PROBE_EDGE`] bytes (decrypted for encrypted sources) at their real offsets in a sparse temp
-/// file of the full size, so the middle takes no disk. A small video is copied whole. Local
-/// files are used in place. Removed when dropped.
-pub async fn materialize_probe_copy(
-    state: &WorkerState,
-    file: &catalog_repo::MediaFileJoinedRow,
-) -> Result<MaterializedFile> {
-    let total = file.size_bytes.max(0) as u64;
-    if total <= 2 * PROBE_EDGE {
-        return materialize_media_file(state, file).await;
-    }
-    let source = storage_repo::get_source(state.db.pool(), file.source_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
-    let driver = state.resolve_source_driver(&source).await?;
-    if matches!(driver, ResolvedDriver::Local(_)) {
-        return materialize_media_file(state, file).await;
-    }
-    let (temp, mut out) = analysis_temp_file(state, file).await?;
-    out.set_len(total)
-        .await
-        .map_err(|e| PrismError::Storage(format!("size probe temp file: {e}")))?;
-    copy_range(state, file, &driver, &mut out, 0..PROBE_EDGE).await?;
-    out.seek(std::io::SeekFrom::Start(total - PROBE_EDGE))
-        .await
-        .map_err(|e| PrismError::Storage(format!("seek probe temp file: {e}")))?;
-    copy_range(state, file, &driver, &mut out, total - PROBE_EDGE..total).await?;
-    out.flush()
-        .await
-        .map_err(|e| PrismError::Storage(format!("flush probe temp file: {e}")))?;
     Ok(MaterializedFile {
         path: temp.to_path_buf(),
         temp: Some(temp),

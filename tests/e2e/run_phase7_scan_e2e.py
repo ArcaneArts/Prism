@@ -3,7 +3,10 @@
 import os
 import subprocess
 import sys
+import threading
 import urllib.request
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.dont_write_bytecode = True
 
@@ -14,6 +17,31 @@ from run_phase7_audio_e2e import run_media_test
 from run_phase7_web_e2e import capture
 
 SOURCES = "/api/v1/admin/sources"
+
+
+class BucketReads(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.server.deny_reads.is_set() and self.path.startswith(f"/{S3_BUCKET}/records/"):
+            self.server.denied.append(self.path.split("?")[0])
+            self.send_error(403, "Access denied")
+            return
+        upstream = HTTPConnection(self.server.minio, timeout=10)
+        try:
+            upstream.request("GET", self.path, headers=dict(self.headers))
+            response = upstream.getresponse()
+            body = response.read()
+            self.send_response(response.status)
+            for key, value in response.getheaders():
+                if key.lower() not in ("connection", "transfer-encoding", "content-length"):
+                    self.send_header(key, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        finally:
+            upstream.close()
 
 
 def song(folder, title, frequency):
@@ -42,8 +70,9 @@ def play(api, item_id, original, delivery):
     return session["media_file_id"]
 
 
-def scan(ctx, first, host):
+def scan(ctx, first, proxy):
     api = ctx["api"]
+    host = proxy.minio
 
     def cli(*args):
         return subprocess.run([WORKER_BIN.with_name("prism"), "rescan", "--url", ctx["base"], *args],
@@ -56,7 +85,8 @@ def scan(ctx, first, host):
     original = (drive / "Outbound.mp3").read_bytes()
     file_id = play(api, first, original, "worker_stream")
     connection = api("POST", "/api/v1/admin/storage-connections", {
-        "name": "Archive", "endpoint_url": f"http://{host}", "region": "us-east-1", "bucket": S3_BUCKET,
+        "name": "Archive", "endpoint_url": f"http://127.0.0.1:{proxy.server_port}", "region": "us-east-1",
+        "bucket": S3_BUCKET, "presign_public_endpoint_url": f"http://{host}",
         "path_style": True, "access_key_id": "prismminio", "secret_access_key": "prismminiosecret",
     })
     disk = api("GET", SOURCES)[0]["id"]
@@ -142,7 +172,8 @@ def scan(ctx, first, host):
         assert report["total_objects"] == 3 and report["newly_discovered"] == 0
     assert play(api, track(api, "Outbound"), original, "worker_stream") == file_id
     assert play(api, track(api, "Inbound"), added, "worker_stream") == second_file
-    play(api, track(api, "Arrival"), uploaded, "s3_direct")
+    third = track(api, "Arrival")
+    third_file = play(api, third, uploaded, "s3_direct")
     assert (inbox / "Inbound.mp3").read_bytes() == added
     assert api("GET", "/api/v1/admin/library-stats")[0]["file_count"] == 3
     drive.rename(detached)
@@ -151,8 +182,47 @@ def scan(ctx, first, host):
     detached.rename(drive)
     assert cli("--source", "Films").returncode == 0
     expect(row).not_to_contain_text(after[disk]["last_error"])
+    proxy.deny_reads.set()
+    last_listing = sources()[remote]["last_scanned_at"]
+    page.get_by_test_id("library-reidentify-Movies").tap()
+    with page.expect_response(f"**{library}/reidentify") as response:
+        page.get_by_test_id("admin-reidentify-confirm").tap()
+    job_id = response.value.json()["job_id"]
+
+    def finished(key):
+        return next((job for job in api("GET", "/api/v1/admin/jobs")
+                     if job["id"] == key and job["state"] in ("succeeded", "failed")), None)
+
+    failed = wait_until(lambda: finished(job_id), 15, "rescan after denied GET")
+    assert sources()[remote]["last_scanned_at"] != last_listing and sources()[remote]["status"] == "online"
+    assert f"/{S3_BUCKET}/records/Arrival.mp3" in proxy.denied
+    print("[scan] denied GETs:", len(proxy.denied), "rescan:", failed["state"])
+    assert failed["state"] == "failed" and failed["attempts"] == 1
+    expect(page.get_by_text("Rescan incomplete. Couldn't read 1 of 3 files.", exact=False)).to_be_visible(timeout=5000)
+    assert track(api, "Arrival") == third
+    assert not any(entry["source_id"] == remote for entry in api("GET", "/api/v1/pending"))
+    fresh = song(root, "Return", 770)
+    assert sigv4(host, "PUT", f"/{S3_BUCKET}/records/04.mp3", fresh) == 200
+    assert api("POST", f"{SOURCES}/{remote}/scan")["newly_discovered"] == 1
+    retry = wait_until(lambda: next((job for job in api("GET", "/api/v1/admin/jobs")
+                                     if job["job_type"] == "probe_object" and job["state"] == "queued"
+                                     and job["attempts"] == 1), None), 15, "queued read retry")
+    pending = next(entry for entry in api("GET", "/api/v1/pending") if entry["filename"] == "04.mp3")
+    assert pending["processing_state"] == "failed" and pending["processing_error"]
+    for error in (pending["processing_error"], retry["error_message"], failed["error_message"]):
+        assert not any(secret in error for secret in (host, "127.0.0.1", "records/", "prismminio", api.token))
+    proxy.deny_reads.clear()
+    recovered = wait_until(lambda: finished(retry["id"]), 42, "automatic read retry")
+    assert recovered["state"] == "succeeded" and recovered["attempts"] == 2 and not recovered["error_message"]
+    assert track(api, "Return") == pending["item_id"]
+    play(api, pending["item_id"], fresh, "s3_direct")
+    page.get_by_test_id("library-reidentify-Movies").tap()
+    page.get_by_test_id("admin-reidentify-confirm").tap()
+    expect(page.get_by_text("Movies rescanned")).to_be_visible(timeout=15000)
+    assert play(api, track(api, "Arrival"), uploaded, "s3_direct") == third_file
+    assert api("GET", "/api/v1/admin/library-stats")[0]["file_count"] == 4
     browser.close()
-    print("[ok] disconnected disk and bucket, healthy folder scanned, touch recovery, three byte-exact tracks")
+    print("[ok] disk and bucket outages, denied GET, automatic retry, touch recovery, four byte-exact tracks")
 
 
 def exercise(ctx, first):
@@ -160,7 +230,17 @@ def exercise(ctx, first):
     try:
         host = f"127.0.0.1:{port}"
         wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO bucket")
-        scan(ctx, first, host)
+        with ThreadingHTTPServer(("127.0.0.1", 0), BucketReads) as proxy:
+            proxy.minio = host
+            proxy.deny_reads = threading.Event()
+            proxy.denied = []
+            thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+            thread.start()
+            try:
+                scan(ctx, first, proxy)
+            finally:
+                proxy.shutdown()
+                thread.join()
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
 

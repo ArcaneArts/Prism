@@ -20,6 +20,14 @@ pub fn compute_opensubtitles_hash(file_size: u64, head: &[u8], tail: &[u8]) -> S
 }
 
 pub fn compute_opensubtitles_hash_from_file(path: &Path) -> Result<(String, String)> {
+    file_hashes(path, true)
+}
+
+pub fn compute_edge_hashes_from_file(path: &Path) -> Result<(String, String)> {
+    file_hashes(path, false)
+}
+
+fn file_hashes(path: &Path, include_middle: bool) -> Result<(String, String)> {
     let mut f = File::open(path).map_err(|e| {
         PrismError::Media(format!("open failed for hashing {}: {e}", path.display()))
     })?;
@@ -34,7 +42,11 @@ pub fn compute_opensubtitles_hash_from_file(path: &Path) -> Result<(String, Stri
         .map_err(|e| PrismError::Media(format!("read head failed: {e}")))?;
 
     let mid_offset = size / 2;
-    let mid_len = ((size.saturating_sub(mid_offset)) as usize).min(HASH_CHUNK);
+    let mid_len = if include_middle {
+        ((size - mid_offset) as usize).min(HASH_CHUNK)
+    } else {
+        0
+    };
     let mut mid = vec![0u8; mid_len];
     if mid_len > 0 {
         f.seek(SeekFrom::Start(mid_offset))

@@ -149,7 +149,10 @@ file name agree") or says the fingerprint stands alone and what the file says in
   - Otherwise the file waits in Pending.
 - Video on S3 is probed at identification, so its running time is known: from a temporary sparse
   copy holding the first and last 16 MiB (files up to 32 MiB are copied whole), decrypted when the
-  source is encrypted and deleted right after ffprobe.
+  source is encrypted and deleted right after ffprobe. For S3, Prism computes the OpenSubtitles
+  hash and content fingerprint from the size and first and last 64 KiB of the same plaintext
+  copy. It never samples the sparse middle. For audio and books it uses the whole temporary
+  copy for tags and the same edge samples for hashes.
 
 ### Extras and missing episodes
 
@@ -211,14 +214,19 @@ each storage location it files from:
   A library scan tries the other locations if it can't list a folder or bucket. The failed
   location shows as **offline** with its last successful scan time unchanged. Reconnect the
   drive or restore access to the bucket, then choose **Scan** on that row to clear the error.
+  A successful listing leaves the location online even if a file can't be read. A new file
+  stays in Pending while its background job retries. A successful retry keeps its item ID.
 - **Rescan all** (a library) scans its sources, then runs steps 1 to 3 again with today's logic
   for files it found whose items were identified automatically, failed, were never identified,
   or need review. Files it didn't find keep their catalog entries and suggestions, even when
-  an unmounted drive leaves an empty folder. Online lookups and AcoustID fingerprinting are
+  an unmounted drive leaves an empty folder. If a listed file can't be read or decrypted,
+  Prism keeps its previous match, hashes and suggestions and continues with the other files.
+  Online lookups and AcoustID fingerprinting are
   queued again, so Prism retries work that failed during an outage or with a wrong API key.
   A show's extra that an older run filed as a movie
   goes back to an unidentified video. It never touches `manual` or `metadata_locked` items. Old
-  suggestions are cleared and albums left empty are removed (curated ones stay). It runs as a
+  suggestions are cleared on reidentification. A complete run removes empty albums except
+  those you curated. It runs as a
   `reidentify_library` job with progress.
 - **Remove** (a source) drops its indexed files and the items that played only those files, with
   albums, seasons and shows left empty. An encrypted S3 source needs explicit confirmation: Prism
@@ -226,9 +234,8 @@ each storage location it files from:
   sources stay. Neither touches the files themselves.
 
 Most failed background jobs run again after 30 s, 2 min and 8 min before Prism marks them
-failed. An incomplete **Rescan all** reports how many locations it scanned and stops rather
-than repeating work on the accessible files. Run it again after restoring access if you want
-to redo identification on the other files too.
+failed. An incomplete **Rescan all** reports listing or file read failures once. Restore
+access and run **Rescan all** again to redo identification for previously matched files.
 
 **Files that aren't media.** A scan or upload names each file's kind from its name
 (`DetectedKind::from_file_name`). System files (`.DS_Store` and other dot files, `Thumbs.db`,

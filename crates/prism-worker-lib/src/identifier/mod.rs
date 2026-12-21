@@ -5,16 +5,19 @@
 //! - [`video`]: `.nfo`, explicit ids and TMDB search for video files
 //! - [`artifacts`]: provider artwork and trickplay sprites
 
+use std::path::PathBuf;
+
 use prism_core::{PrismError, ProcessingState, RelPath, Result};
-use prism_db::repos::{catalog as catalog_repo, storage as storage_repo};
+use prism_db::repos::{catalog as catalog_repo, fingerprints, storage as storage_repo};
 use prism_media::{
-    compute_opensubtitles_hash, compute_opensubtitles_hash_from_file, probe_local_file, TmdbClient,
+    compute_opensubtitles_hash_from_file, hashes::compute_edge_hashes_from_file, probe_local_file,
+    TmdbClient,
 };
 use prism_protocol::ServerEvent;
-use prism_storage::{compute_fast_fingerprint_bytes, StorageDriver};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::analysis::{stage_remote_file, AnalysisCopy, MaterializedFile};
 use crate::state::{ResolvedDriver, WorkerState};
 
 mod apply;
@@ -88,52 +91,98 @@ async fn run(state: &WorkerState, source_object_id: Uuid, mode: IdentifyMode) ->
     result
 }
 
-/// True when the object is a local cloud-only placeholder (outside the cloud lane).
-async fn is_cloud_only_object(
+enum ProbeInput {
+    CloudOnly(PathBuf),
+    Local(PathBuf),
+    RemoteTags(MaterializedFile),
+    RemoteVideo,
+}
+
+struct Probe {
+    input: ProbeInput,
+    hashes: Option<(String, String)>,
+    streams: Option<prism_media::MediaProbeResult>,
+}
+
+async fn set_probe_state(
+    state: &WorkerState,
+    source_object_id: Uuid,
+    processing: ProcessingState,
+    error: Option<&str>,
+) -> Result<()> {
+    catalog_repo::update_source_object_processing(
+        state.db.pool(),
+        source_object_id,
+        processing,
+        None,
+        None,
+        error,
+    )
+    .await?;
+    state.emit(ServerEvent::ItemProcessingUpdated {
+        source_object_id,
+        item_id: None,
+        state: processing,
+    });
+    Ok(())
+}
+
+async fn read_for_probe(
     state: &WorkerState,
     source: &storage_repo::SourceRow,
-    obj: &catalog_repo::SourceObjectRow,
-) -> Result<bool> {
-    let ResolvedDriver::Local(local) = state.resolve_source_driver(source).await? else {
-        return Ok(false);
+    file: &catalog_repo::MediaFileJoinedRow,
+    video: bool,
+    lease: &mut crate::cloud_files::CloudLease,
+) -> Result<Probe> {
+    let driver = state.resolve_source_driver(source).await?;
+    let (input, hashes, streams) = match &driver {
+        ResolvedDriver::Local(local) => {
+            let path = local.resolve_existing(&RelPath::parse(&file.storage_key)?)?;
+            if crate::cloud_files::is_cloud_only(&path) && !crate::cloud_files::in_cloud_lane() {
+                return Ok(Probe {
+                    input: ProbeInput::CloudOnly(path),
+                    hashes: None,
+                    streams: None,
+                });
+            }
+            *lease = crate::cloud_files::ensure_local(&path).await?;
+            let hashes = compute_opensubtitles_hash_from_file(&path)?;
+            let streams = if video {
+                video_streams(&path, file.source_object_id).await
+            } else {
+                None
+            };
+            (ProbeInput::Local(path), hashes, streams)
+        }
+        ResolvedDriver::S3(_) if video => {
+            let copy = stage_remote_file(state, file, &driver, AnalysisCopy::VideoProbe).await?;
+            let hashes = compute_edge_hashes_from_file(copy.path())?;
+            let streams = video_streams(copy.path(), file.source_object_id).await;
+            (ProbeInput::RemoteVideo, hashes, streams)
+        }
+        ResolvedDriver::S3(_) => {
+            let copy = stage_remote_file(state, file, &driver, AnalysisCopy::Whole).await?;
+            let hashes = compute_edge_hashes_from_file(copy.path())?;
+            (ProbeInput::RemoteTags(copy), hashes, None)
+        }
     };
-    let full = local.resolve_existing(&RelPath::parse(&obj.relative_path)?)?;
-    Ok(crate::cloud_files::is_cloud_only(&full) && !crate::cloud_files::in_cloud_lane())
+    Ok(Probe {
+        input,
+        hashes: Some(hashes),
+        streams,
+    })
 }
 
-/// A local copy of an S3 object's primary file for reading tags.
-async fn stage_s3_copy(
-    state: &WorkerState,
-    source_object_id: Uuid,
-) -> Result<crate::analysis::MaterializedFile> {
-    let file = crate::analysis::primary_file_for_object(state, source_object_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("the object has no media file yet".into()))?;
-    crate::analysis::materialize_media_file(state, &file).await
-}
-
-/// `ffprobe` on an S3 video, read through [`crate::analysis::materialize_probe_copy`].
-async fn probe_s3_video(
-    state: &WorkerState,
-    source_object_id: Uuid,
+async fn video_streams(
+    path: &std::path::Path,
+    object: Uuid,
 ) -> Option<prism_media::MediaProbeResult> {
-    let file = crate::analysis::primary_file_for_object(state, source_object_id)
+    probe_local_file(path)
         .await
-        .ok()??;
-    let copy = match crate::analysis::materialize_probe_copy(state, &file).await {
-        Ok(copy) => copy,
-        Err(e) => {
-            warn!(%source_object_id, error = %e, "couldn't read the S3 video to probe it");
-            return None;
-        }
-    };
-    match probe_local_file(copy.path()).await {
-        Ok(p) => Some(p),
-        Err(e) => {
-            debug!(%source_object_id, error = %e, "ffprobe failed on the S3 video");
-            None
-        }
-    }
+        .inspect_err(|err| {
+            debug!(source_object_id = %object, reason = err.error_code(), "ffprobe failed on video");
+        })
+        .ok()
 }
 
 async fn probe_and_identify_inner(
@@ -149,114 +198,52 @@ async fn probe_and_identify_inner(
     let Some(source) = storage_repo::get_source(state.db.pool(), obj.source_id).await? else {
         return Ok(());
     };
-    // A cloud-only audio file or ebook that was once read from its contents: its name says less
-    // than the tags already filed, and re-identify never downloads, so it stays as it is.
+    let Some(file) = crate::analysis::primary_file_for_object(state, obj.id).await? else {
+        return Ok(());
+    };
+    if !matches!(obj.detected_kind.as_str(), "video" | "audio" | "ebook") {
+        return set_probe_state(state, obj.id, ProcessingState::Uncategorized, None).await;
+    }
+    if mode == IdentifyMode::Ingest {
+        set_probe_state(state, obj.id, ProcessingState::Probing, None).await?;
+    }
+    crate::activity::step(Some("Reading tags and streams"));
+    let probe = match read_for_probe(state, &source, &file, obj.detected_kind == "video", lease)
+        .await
+    {
+        Ok(probe) => probe,
+        Err(err @ (PrismError::Database(_) | PrismError::NeedsCloudDownload(_))) => {
+            return Err(err)
+        }
+        Err(err) => {
+            warn!(source_object_id = %obj.id, reason = err.error_code(), "cannot read media for identification");
+            let message = if matches!(err, PrismError::Crypto(_)) {
+                "Can't decrypt this file. Check the encrypted file and its key backup."
+            } else {
+                "Can't read this file. Check storage access and free space on the worker."
+            };
+            if mode == IdentifyMode::Ingest {
+                set_probe_state(state, obj.id, ProcessingState::Failed, Some(message)).await?;
+            }
+            return Err(PrismError::Storage(message.into()));
+        }
+    };
+    let cloud_only = matches!(probe.input, ProbeInput::CloudOnly(_));
     if mode == IdentifyMode::Reidentify
+        && cloud_only
         && obj.detected_kind != "video"
         && obj.content_fingerprint.is_some()
-        && is_cloud_only_object(state, &source, &obj).await?
     {
         return Ok(());
     }
-
-    catalog_repo::update_source_object_processing(
-        state.db.pool(),
-        obj.id,
-        ProcessingState::Probing,
-        None,
-        None,
-        None,
-    )
-    .await?;
-    state.emit(ServerEvent::ItemProcessingUpdated {
-        source_object_id: obj.id,
-        item_id: None,
-        state: ProcessingState::Probing,
-    });
-    crate::activity::step(Some("Reading tags and streams"));
-
-    let driver = state.resolve_source_driver(&source).await?;
-    let rel_path = RelPath::parse(&obj.relative_path)?;
-
-    // Set when a cloud-only file is cataloged by name only; its contents are analyzed later (when
-    // its source allows the download).
-    let mut cloud_only = false;
-    let mut local_full: Option<std::path::PathBuf> = None;
-    // A temp copy of an S3 object, deleted when this goes out of scope.
-    let mut _staged: Option<crate::analysis::MaterializedFile> = None;
-    let (fingerprint, os_hash, probe_opt, local_path_opt) = match driver {
-        ResolvedDriver::Local(local) => {
-            let full = local.resolve_existing(&rel_path)?;
-            local_full = Some(full.clone());
-            if crate::cloud_files::is_cloud_only(&full) && !crate::cloud_files::in_cloud_lane() {
-                cloud_only = true;
-                (None, None, None, None)
-            } else {
-                *lease = crate::cloud_files::ensure_local(&full).await?;
-                let (os_h, fp) = compute_opensubtitles_hash_from_file(&full)?;
-                // Avoid spawning ffprobe for pure audio files (handled in pure Rust by lofty/symphonia!)
-                let probe = if obj.detected_kind == "video" {
-                    match probe_local_file(&full).await {
-                        Ok(p) => Some(p),
-                        Err(e) => {
-                            debug!(error = %e, file = %full.display(), "ffprobe skipped/failed on file");
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-                (Some(fp), Some(os_h), probe, Some(full))
-            }
-        }
-        ResolvedDriver::S3(s3) => {
-            let size = obj.size_bytes as u64;
-            let head_end = size.min(65_536);
-            let head = if head_end > 0 {
-                s3.read_range(&RelPath::parse(&obj.storage_key)?, 0..head_end)
-                    .await
-                    .unwrap_or_default()
-            } else {
-                bytes::Bytes::new()
-            };
-            let tail_start = size.saturating_sub(65_536);
-            let tail = if size > 0 {
-                s3.read_range(&RelPath::parse(&obj.storage_key)?, tail_start..size)
-                    .await
-                    .unwrap_or_default()
-            } else {
-                bytes::Bytes::new()
-            };
-            let fp = compute_fast_fingerprint_bytes(size, &head, &[], &tail);
-            let os_h = compute_opensubtitles_hash(size, &head, &tail);
-            // Audio is filed from its tags and books from their metadata, so those are read from
-            // a temp copy (decrypted when the source is encrypted; plaintext stays on this disk
-            // and is removed when identification ends).
-            let local = if matches!(obj.detected_kind.as_str(), "audio" | "ebook") {
-                match stage_s3_copy(state, obj.id).await {
-                    Ok(copy) => {
-                        let path = copy.path().to_path_buf();
-                        _staged = Some(copy);
-                        Some(path)
-                    }
-                    Err(e) => {
-                        warn!(source_object_id = %obj.id, error = %e, "couldn't read the S3 object's tags; filing it by name");
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            // Video is probed from a temp copy of its two ends (removed right after), so S3
-            // films get their running time, streams and runtime check like local ones.
-            let probe = if obj.detected_kind == "video" {
-                probe_s3_video(state, obj.id).await
-            } else {
-                None
-            };
-            (Some(fp), Some(os_h), probe, local)
-        }
+    let (local_full, local_path_opt) = match &probe.input {
+        ProbeInput::CloudOnly(path) => (Some(path.as_path()), None),
+        ProbeInput::Local(path) => (Some(path.as_path()), Some(path.as_path())),
+        ProbeInput::RemoteTags(copy) => (None, Some(copy.path())),
+        ProbeInput::RemoteVideo => (None, None),
     };
+    let probe_opt = probe.streams;
+    let (os_hash, fingerprint) = probe.hashes.unzip();
 
     let hashes_json = serde_json::json!({ "opensubtitles": os_hash });
     crate::activity::step(Some("Matching"));
@@ -320,11 +307,8 @@ async fn probe_and_identify_inner(
     }
 
     let trickplay = || async {
-        if obj.detected_kind != "video" {
-            return;
-        }
         if let (Some(local_path), Some(probe), Some(fingerprint)) =
-            (&local_path_opt, &probe_opt, &fingerprint)
+            (local_full, &probe_opt, &fingerprint)
         {
             if let Some(dur) = probe.duration_ms {
                 let _ =
@@ -377,16 +361,20 @@ async fn probe_and_identify_inner(
         return Ok(());
     }
 
+    if mode == IdentifyMode::Reidentify {
+        fingerprints::clear_suggestions(state.db.pool(), obj.id).await?;
+    }
+
     // Phase 2 pure-Rust Audio (Music, Audiobooks, Audio Podcasts) & Ebook (EPUB/PDF) ingestion!
     let fp = fingerprint.as_deref().unwrap_or_default();
     if obj.detected_kind == "audio" {
-        if let Some(ref lp) = local_path_opt {
+        if let Some(lp) = local_path_opt {
             if let Ok(true) =
                 crate::ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items).await
             {
                 return Ok(());
             }
-        } else if let (true, Some(full)) = (cloud_only, &local_full) {
+        } else if let (true, Some(full)) = (cloud_only, local_full) {
             if let Ok(true) =
                 crate::ingest::ingest_named_audio_object(state, &obj, full, &pending_items).await
             {
@@ -394,7 +382,7 @@ async fn probe_and_identify_inner(
             }
         }
     } else if obj.detected_kind == "ebook" {
-        if let Some(ref lp) = local_path_opt {
+        if let Some(lp) = local_path_opt {
             if let Ok(true) =
                 crate::ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items).await
             {
@@ -405,29 +393,6 @@ async fn probe_and_identify_inner(
                 crate::ingest::ingest_named_ebook_object(state, &obj, &pending_items).await
             {
                 return if hand_off { handed_off() } else { Ok(()) };
-            }
-        } else if let Some(file) =
-            catalog_repo::get_media_file_for_source_object(state.db.pool(), obj.id).await?
-        {
-            // On S3 the book is read down (and decrypted, for encrypted sources) into worker temp,
-            // so its metadata, cover and comic pages are read like a local file's.
-            match crate::analysis::materialize_media_file(state, &file).await {
-                Ok(m) => {
-                    if let Ok(true) = crate::ingest::ingest_local_ebook_object(
-                        state,
-                        &obj,
-                        m.path(),
-                        fp,
-                        &pending_items,
-                    )
-                    .await
-                    {
-                        return Ok(());
-                    }
-                }
-                Err(e) => {
-                    debug!(error = %e, object = %obj.id, "couldn't read the book down from S3")
-                }
             }
         }
     } else if obj.detected_kind == "video" {
@@ -460,7 +425,7 @@ async fn probe_and_identify_inner(
     let identified = video::identify_video(
         state,
         &obj,
-        local_full.as_deref(),
+        local_full,
         probe_opt.as_ref(),
         &pending_items,
         hand_off,

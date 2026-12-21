@@ -17,8 +17,10 @@ Jobs live in the `jobs` table and run in three lanes (`worker_loop.rs`):
   PostgreSQL advisory lock on its key (`CreateLock`), so it is created once.
 
 Most failed jobs run again after 30 s, 2 min and 8 min (`run_after`); the fourth failure is final.
-`scan_source` uses those retries. `reidentify_library` processes the files found on accessible
-sources, then reports a storage failure without rerunning the whole library if a listing failed.
+`scan_source` and `probe_object` use those retries. A successful retry clears the job error.
+`reidentify_library` processes readable files, then reports failed listings and file reads
+once without rerunning the whole library. It preserves previous matches and review suggestions
+until it can read the file and skips empty-album cleanup on an incomplete run.
 Scan and Rescan all queue unfinished work again (see `docs/IDENTIFICATION.md`).
 
 The connection pool is sized to match: two connections per main loop plus 16 for the API, at most

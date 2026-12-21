@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use common::{write_mp3, write_pdf, Harness};
 use prism_core::JobState;
-use prism_db::repos::fingerprints;
+use prism_db::repos::{catalog, fingerprints, storage};
 use prism_protocol::{
     JobDto, LibraryDto, MediaItemSummaryDto, ReadHomeResponse, ReidentifyLibraryResponse, SourceDto,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
+use uuid::Uuid;
 
 async fn call(h: &Harness, method: Method, path: &str, token: Option<&str>) -> (StatusCode, Value) {
     let mut req = h.http.request(method, format!("{}{path}", h.base));
@@ -99,7 +100,7 @@ async fn rescan_preserves_review_and_processing_state_until_the_file_returns() {
     let harness = Harness::start(&folder, None).await;
     ingest(&harness).await;
     let pool = harness.worker.state.db.pool().clone();
-    let object: uuid::Uuid = sqlx::query_scalar(
+    let object: Uuid = sqlx::query_scalar(
         "SELECT id FROM source_objects WHERE filename = 'EDRO - Subliminal.mp3'",
     )
     .fetch_one(&pool)
@@ -136,6 +137,8 @@ async fn rescan_preserves_review_and_processing_state_until_the_file_returns() {
     std::fs::create_dir(&folder).unwrap();
     let empty = rescan(&harness).await;
     let unmounted = snapshot().await;
+    let read = prism_worker_lib::identifier::reidentify_object(&harness.worker.state, object).await;
+    let vanished = snapshot().await;
     std::fs::remove_dir(&folder).unwrap();
     std::fs::rename(&detached, &folder).unwrap();
     let reconnected = rescan(&harness).await;
@@ -145,12 +148,141 @@ async fn rescan_preserves_review_and_processing_state_until_the_file_returns() {
     assert_eq!(before, ("ready".to_string(), true));
     assert_eq!(disconnected, before, "failed listing changed the catalog");
     assert_eq!(unmounted, before, "empty mount changed the catalog");
+    assert!(matches!(read, Err(prism_core::PrismError::Storage(_))));
+    assert_eq!(vanished, before, "failed file read changed the catalog");
     assert_eq!(offline.state, JobState::Failed);
     assert_eq!(offline.attempts, 1);
     assert!(offline.error_message.unwrap().contains("0 of 1"));
     assert_eq!(empty.state, JobState::Succeeded);
     assert_eq!(reconnected.state, JobState::Succeeded);
     assert_eq!(restored, ("ready".to_string(), false));
+}
+
+#[tokio::test]
+async fn rescan_keeps_reviews_and_tags_when_an_encrypted_file_cannot_be_read() {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the encrypted read recovery test");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let track = media.path().join("local.mp3");
+    write_mp3(&track, &[("artist", "Solar Winds"), ("title", "Outbound")]);
+    let harness = Harness::start(media.path(), None).await;
+    let source = common::encrypted_minio_source(&harness, &endpoint, "prism-read", "private").await;
+    let fixtures = tempfile::tempdir().unwrap();
+    let remote = fixtures.path().join("04.mp3");
+    write_mp3(&remote, &[("artist", "Solar Winds"), ("title", "Inbound")]);
+    let original = std::fs::read(&remote).unwrap();
+    common::upload_encrypted(&harness, &source["id"], "04.mp3", &original).await;
+    let state = &harness.worker.state;
+    let pool = state.db.pool();
+    let ids: Vec<Uuid> = wait_until("two ready songs", || async {
+        let ids = sqlx::query_scalar(
+            "SELECT id FROM source_objects WHERE processing_state = 'ready' ORDER BY filename",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        (ids.len() == 2).then_some(ids)
+    })
+    .await;
+    for object in &ids {
+        fingerprints::upsert_suggestion(
+            pool,
+            *object,
+            "test",
+            "track-1",
+            "track",
+            "Review me",
+            None,
+            0.7,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    }
+    #[derive(sqlx::FromRow, Debug, PartialEq)]
+    struct Snapshot {
+        file_id: Uuid,
+        item_id: Uuid,
+        title: String,
+        processing_state: String,
+        content_fingerprint: String,
+        media_hashes: Value,
+        review_id: Option<Uuid>,
+    }
+
+    let object = ids[0];
+    let snapshot = || async {
+        sqlx::query_as::<_, Snapshot>(
+            "SELECT mf.id AS file_id, mi.id AS item_id, mi.title, so.processing_state,
+                    so.content_fingerprint, so.media_hashes, review.id AS review_id
+             FROM source_objects so JOIN media_files mf ON mf.source_object_id = so.id
+             JOIN media_items mi ON mi.id = mf.item_id
+             LEFT JOIN identify_suggestions review ON review.source_object_id = so.id
+               AND review.provider = 'test' WHERE so.id = $1",
+        )
+        .bind(object)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let mut before = snapshot().await;
+    let key = catalog::get_file_encryption_key(pool, object)
+        .await
+        .unwrap()
+        .unwrap();
+    let set_salt = |salt: Vec<u8>| async move {
+        sqlx::query("UPDATE file_encryption_keys SET file_salt = $2 WHERE source_object_id = $1")
+            .bind(object)
+            .bind(salt)
+            .execute(pool)
+            .await
+            .unwrap();
+    };
+    let mut wrong_salt = key.file_salt.clone();
+    wrong_salt[0] ^= 1;
+    set_salt(wrong_salt).await;
+    let partial = rescan(&harness).await;
+    let unavailable = snapshot().await;
+    let scratch = state.config.data_dir.join("tmp/analysis");
+    let left = std::fs::read_dir(scratch).unwrap().count();
+    let healthy_reviews = fingerprints::list_suggestions(pool, ids[1]).await.unwrap();
+    set_salt(key.file_salt).await;
+    let recovered = rescan(&harness).await;
+    let restored = snapshot().await;
+    let file = catalog::get_media_file_for_source_object(pool, object)
+        .await
+        .unwrap()
+        .unwrap();
+    let source = storage::get_source(pool, file.source_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let driver = state.resolve_source_driver(&source).await.unwrap();
+    let bytes = prism_worker_lib::analysis::read_file_range(
+        state,
+        &file,
+        &driver,
+        0..original.len() as u64,
+    )
+    .await
+    .unwrap();
+    harness.worker.shutdown().await;
+
+    assert_eq!(before.title, "Inbound");
+    assert_eq!(before.processing_state, "ready");
+    assert!(before.review_id.is_some());
+    assert_eq!(left, 0, "failed read left a scratch file");
+    assert_eq!(unavailable, before, "failed read changed the catalog");
+    assert!(healthy_reviews.is_empty());
+    assert_eq!(partial.state, JobState::Failed);
+    assert_eq!(partial.attempts, 1);
+    assert!(partial.error_message.unwrap().contains("1 of 2 files"));
+    assert_eq!(recovered.state, JobState::Succeeded);
+    before.review_id = None;
+    assert_eq!(restored, before);
+    assert_eq!(bytes.as_ref(), original);
 }
 
 #[tokio::test]

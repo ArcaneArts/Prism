@@ -161,6 +161,25 @@ async fn encrypted_s3_audio_and_books_are_filed_from_their_contents() {
     assert_eq!(probed[1], "h264", "{probed}");
     assert_eq!(probed[2], 640, "{probed}");
 
+    let (fingerprint, hash): (String, String) = sqlx::query_as(
+        "SELECT content_fingerprint, media_hashes->>'opensubtitles' FROM source_objects
+         WHERE filename = 'Noise Study (2024).mp4'",
+    )
+    .fetch_one(h.worker.state.db.pool())
+    .await
+    .unwrap();
+    let size = film_bytes.len() as u64;
+    let head = &film_bytes[..65_536];
+    let tail = &film_bytes[film_bytes.len() - 65_536..];
+    assert_eq!(
+        hash,
+        prism_media::compute_opensubtitles_hash(size, head, tail)
+    );
+    assert_eq!(
+        fingerprint,
+        prism_storage::compute_fast_fingerprint_bytes(size, head, &[], tail)
+    );
+
     // Nothing decrypted is left behind once identification is done.
     let tmp = h.worker.state.config.data_dir.join("tmp").join("analysis");
     let left: Vec<_> = std::fs::read_dir(&tmp)
