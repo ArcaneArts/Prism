@@ -1,11 +1,32 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  compatibleHlsRetry,
+  HTML5_CAPABILITIES,
   createMpvPlayerEngine,
   startMpvEngine,
   type NativeMpvBridge,
   type NativeMpvEventPayload,
   type PlayerEngineEvent,
 } from "./playerEngine";
+
+describe("compatibleHlsRetry", () => {
+  it("drops only the rejected formats with a supported replacement", () => {
+    const open = compatibleHlsRetry((type) => type.includes("vp09") || type.includes("opus"));
+    expect(open?.video_codecs).toEqual(["vp9", "av1"]);
+    expect(open?.audio_codecs).toEqual(["opus", "mp3"]);
+    expect(open?.supports_s3_direct_decrypt).toBe(false);
+    const audio = compatibleHlsRetry((type) => !type.includes("mp4a"));
+    expect(audio?.video_codecs).toContain("h264");
+    expect(audio?.audio_codecs).not.toContain("aac");
+    expect(HTML5_CAPABILITIES.audio_codecs).toContain("aac");
+    expect(HTML5_CAPABILITIES.video_codecs).toContain("h264");
+  });
+
+  it("does not repeat an unchanged request", () => {
+    expect(compatibleHlsRetry(() => false)).toBeNull();
+    expect(compatibleHlsRetry(() => true)).toBeNull();
+  });
+});
 
 describe("createMpvPlayerEngine", () => {
   it("Forwards load/seek/track/volume/rate commands and maps native events", async () => {

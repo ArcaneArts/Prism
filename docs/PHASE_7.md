@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. Cycles 31–33 decoded selected audio from player and Cast links and checked switching, rewind and explicit midstream retry in Chromium. | Test recovery on browsers without H.264/AAC, native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent segments, seek sync and bitrate enforcement. Cycles 31–33 covered audio selection, rewind and midstream retry. Cycles 36–38 verified VP9/Opus recovery in Chromium without H.264/AAC, including a kids cap. | Test native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry. Cycle 34 tested encrypted Watch and Listen direct traffic, CORS fallback and revocation. | Bound browser memory on large direct objects. Test raw S3 and native recovery and measure relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -754,6 +754,33 @@ generates 12 s of noisy 640×360 VP9 at 24 fps with Opus. The three four-second
 segments peaked at 430,136 bps. Six two-second segments peaked at 480,644 bps.
 The manager served every segment and FFmpeg decoded both playlists. All 17
 transcode tests, scoped formatting and strict all-target Clippy passed.
+
+## Cycle 38: recover after browser codec rejection
+
+Chromium could open a session for the Phase 4 H.264/AAC movies but never display
+a frame. Watch now retries a codec rejection once with supported replacements.
+Direct S3 offers a focused **Play through worker** action instead of automatically
+moving media through the worker outside Watch Together. The cast controls remain
+available. Closing or replacing HLS stops the old conversion.
+
+After `pnpm --filter @prism/web build` and `cargo build --locked --bin prism-worker`,
+run these scripts under `tests/e2e` with `python3 -Bu`:
+
+- `run_phase4_web_e2e.py`: the TV web client decoded 320×180 after one retry and
+  skipped the intro. Keyboard conversion of encrypted S3 resumed at 5.250 s and
+  advanced to 5.418 s. Inspected the action at 390, 820, 1280 and 1920 px in both
+  themes. Cast and AirPlay used simulated receivers, not physical devices.
+- `run_phase7_audio_e2e.py`: forced two real H.264/AAC HLS responses. Both session
+  IDs received DELETE 204. Manual retry played the selected file on track 2,
+  paused at 7.330 s and 1.25×. A corrupt direct response still required manual retry.
+- `run_phase3_web_e2e.py`: the 500 kbps kids case now checks moving video, not
+  just the badge. Both encrypted Watch Together clients read directly from MinIO.
+  `run_phase2_web_e2e.py` and `PRISM_P5_ONLY=s3_fallback run_phase5_web_e2e.py`
+  passed, including zero worker media bytes on direct playback and no automatic
+  retry on readable denial, corruption or cancellation.
+
+`pnpm typecheck` and `pnpm test` passed (243 Vitest and four desktop tests).
+Still test AirPlay disconnection during link creation and handback after failed local decode.
 
 ## Encoding baseline
 

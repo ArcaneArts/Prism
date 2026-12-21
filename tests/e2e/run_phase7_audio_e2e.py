@@ -214,6 +214,55 @@ def check_recovery(api, page, video, track):
     print("[ok] corrupt direct response, retry restored the original track and frame")
 
 
+def check_incompatible_hls(page, video, track):
+    endpoint = "**/api/v1/playback/session"
+    attempts = []
+    opened = []
+    stopped = []
+
+    def incompatible_worker(route):
+        request = route.request.post_data_json
+        caps = request["capabilities"]
+        attempts.append(request)
+        response = route.fetch(post_data={**request, "capabilities": {
+            **caps, "max_bitrate_bps": 140000, "video_codecs": ["h264"], "audio_codecs": ["aac"],
+        }})
+        assert response.ok and "H.264" in response.json()["decision_reason"]
+        opened.append(response.json()["session_id"])
+        route.fulfill(response=response)
+
+    def record_stop(response):
+        if response.request.method == "DELETE" and "/api/v1/transcode/" in response.url and response.status == 204:
+            stopped.append(response.url.split("/")[-1])
+
+    def both_stopped():
+        page.wait_for_timeout(20)
+        return sorted(stopped) == sorted(opened)
+
+    page.on("response", record_stop)
+    page.route(endpoint, incompatible_worker, times=2)
+    track.select_option("2")
+    retry = page.get_by_role("button", name="Retry playback")
+    retry.wait_for(timeout=10_000)
+    assert "format" in page.get_by_role("alert").inner_text()
+    assert len(attempts) == 2 and len(set(opened)) == 2
+    wait_until(both_stopped, 5, "both incompatible sessions stopped", 0.05)
+    page.remove_listener("response", record_stop)
+    first, second = attempts
+    assert "h264" in first["capabilities"]["video_codecs"] and "h264" not in second["capabilities"]["video_codecs"]
+    assert first["media_file_id"] == second["media_file_id"] and second["audio_stream_index"] == 2
+    assert abs(second["start_position_ms"] - 7330) < 120
+    with page.expect_response(endpoint) as replacement:
+        retry.press("Enter")
+    assert replacement.value.request.post_data_json == second
+    position = check_position(video)
+    assert track.input_value() == "2"
+    print(f"[ok] Two incompatible HLS sessions stopped. Manual retry kept track 2 paused at {position:.3f} s, 1.25x")
+    track.select_option("1")
+    page.get_by_test_id("playback-delivery-badge").filter(has_text="Worker Direct Play").wait_for()
+    check_position(video)
+
+
 def section_audio(ctx, item_id):
     browser_context, page, _ = sign_in(ctx, "tracks", touch=True)
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
@@ -297,6 +346,8 @@ def section_audio(ctx, item_id):
     badge.filter(has_text="Worker Direct Play").wait_for()
     check_position(video)
     check_recovery(ctx["api"], page, video, track)
+    if not page.evaluate("""MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')"""):
+        check_incompatible_hls(page, video, track)
     delayed = []
     page.route(endpoint, lambda route: delayed.append(route), times=1)
     track.select_option("2")

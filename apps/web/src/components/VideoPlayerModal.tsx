@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
-import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
+import type { ClientCapabilitiesDto, PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
 import {
   HTML5_CAPABILITIES,
   MPV_CAPABILITIES,
+  compatibleHlsRetry,
   findNextEpisode,
   startMpvEngine,
   type PlayerEngine,
@@ -34,6 +35,7 @@ interface PlaybackSelection {
   positionMs: number;
   paused: boolean;
   rate: number;
+  retryCaps?: ClientCapabilitiesDto;
 }
 
 type PlaybackDetails = Pick<PlaybackSessionResponse,
@@ -91,6 +93,7 @@ export function VideoPlayerModal({
   const [paused, setPaused] = useState(startPaused);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
   const [error, setError] = useState<string | null>(null);
+  const [workerRetry, setWorkerRetry] = useState<PlaybackSelection | null>(null);
   const { prefs, update: updatePrefs } = usePlaybackPreferences();
   // Multi-version items (1080p / 4K / editions): switching re-negotiates at the current position.
   const [selection, setSelection] = useState<PlaybackSelection>({
@@ -140,10 +143,12 @@ export function VideoPlayerModal({
   const mpvEngineRef = useRef<PlayerEngine | null>(null);
   mpvEngineRef.current = mpvEngine;
   const mpvClockRef = useRef({ positionMs: 0, durationMs: 0 });
-  const currentMs = () =>
-    mpvEngineRef.current
-      ? mpvClockRef.current.positionMs
-      : videoRef.current ? Math.floor(videoRef.current.currentTime * 1000) : selection.positionMs;
+  const currentMs = () => {
+    if (mpvEngineRef.current) return mpvClockRef.current.positionMs;
+    const video = videoRef.current;
+    if (video && video.readyState >= 1) return Math.floor(video.currentTime * 1000);
+    return workerRetry?.positionMs ?? selection.positionMs;
+  };
   const casting = useCasting({
     itemId,
     mediaFileId: selection.fileId ?? session?.media_file_id ?? null,
@@ -151,6 +156,7 @@ export function VideoPlayerModal({
     mediaEl: videoEl,
     getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
+      setWorkerRetry((retry) => retry && { ...retry, positionMs: posMs });
       if (videoRef.current) videoRef.current.currentTime = posMs / 1000;
     },
   });
@@ -169,10 +175,12 @@ export function VideoPlayerModal({
     setSelection({
       fileId,
       audioIndex,
-      positionMs: loaded ? currentMs() : selection.positionMs,
+      positionMs: currentMs(),
       paused: loaded ? (video?.paused ?? paused) : selection.paused,
       rate: loaded ? (video?.playbackRate ?? 1) : selection.rate,
+      retryCaps: fileId === selection.fileId ? selection.retryCaps : undefined,
     });
+    setWorkerRetry(null);
     setSession(null);
     setError(null);
     setStatusMsg("Loading…");
@@ -180,6 +188,7 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     if (error) return;
+    setWorkerRetry(null);
     let cancelled = false;
     let failed = false;
     let hls: Hls | null = null;
@@ -193,6 +202,7 @@ export function VideoPlayerModal({
     const owner = progressOwner();
     let element: HTMLVideoElement | null = null;
     let resume = selection;
+    let directS3 = false;
     const rememberFrame = () => {
       if (!element || element.error || element.readyState < 2 || element.seeking || failed || cancelled) return;
       resume = {
@@ -207,12 +217,37 @@ export function VideoPlayerModal({
       if (failed || cancelled) return;
       rememberFrame();
       failed = true;
+      setWorkerRetry(null);
       setSelection(resume);
       setError(message || "Playback failed.");
       setStatusMsg("Playback stopped");
     };
+    const retryFormat = () => {
+      if (cancelled || failed || selection.retryCaps || owner !== progressOwner()) return false;
+      if (typeof window.MediaSource?.isTypeSupported !== "function") return false;
+      const retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type));
+      if (!retryCaps) return false;
+      failed = true;
+      const retry = { ...resume, retryCaps };
+      if (directS3 && !initialPartyRef.current) {
+        setRenewable(null);
+        setWorkerRetry(retry);
+        setStatusMsg("Unsupported format");
+      } else {
+        setSession(null);
+        setSelection(retry);
+        setStatusMsg("Converting for this browser…");
+      }
+      return true;
+    };
+    const unsupportedStreams = () => element?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
+      element.error.message.includes("NO_SUPPORTED_STREAMS");
+    const onRenewableError = () => {
+      if (unsupportedStreams()) onMediaError();
+    };
     const onMediaError = () => {
       if (!element?.error || element.error.code === MediaError.MEDIA_ERR_ABORTED) return;
+      if (unsupportedStreams() && retryFormat()) return;
       fail(element.error.code === MediaError.MEDIA_ERR_NETWORK
         ? "The connection to the stream was lost."
         : "The player couldn't decode this video.");
@@ -235,7 +270,7 @@ export function VideoPlayerModal({
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: selection.audioIndex,
           subtitle_stream_index: null,
-          capabilities: useMpv ? MPV_CAPABILITIES : HTML5_CAPABILITIES,
+          capabilities: useMpv ? MPV_CAPABILITIES : selection.retryCaps ?? HTML5_CAPABILITIES,
         }, {
           signal: playback.signal,
           owner,
@@ -245,6 +280,7 @@ export function VideoPlayerModal({
         if (cancelled) return;
         const res = source.session;
         const { media_file_id, delivery, decision_reason, markers, subtitles } = res;
+        directS3 = delivery === "s3_direct";
         setSession({ media_file_id, delivery, decision_reason, markers, subtitles, encrypted: Boolean(res.decryption) });
 
         if (useMpv) {
@@ -327,6 +363,7 @@ export function VideoPlayerModal({
 
         if (source.kind !== "session") {
           if (source.kind === "direct") {
+            video.addEventListener("error", onRenewableError);
             setRenewable({
               sessionId: res.session_id,
               expiresAt: res.expires_at ?? null,
@@ -370,7 +407,9 @@ export function VideoPlayerModal({
               if (message) return fail(message);
               if (!data.fatal) return;
               if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
+                  data.details === HlsPlayer.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
                   data.details === HlsPlayer.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+                if (retryFormat()) return;
                 return fail("This browser can't play the stream's format. Try another version or browser.");
               }
               fail(`Couldn't play the stream (${data.details}).`);
@@ -431,6 +470,7 @@ export function VideoPlayerModal({
       saveSpot();
       for (const event of frameEvents) element?.removeEventListener(event, rememberFrame);
       element?.removeEventListener("error", onMediaError);
+      element?.removeEventListener("error", onRenewableError);
       element?.removeEventListener("seeking", onSeeking);
       hls?.destroy();
       if (element) {
@@ -519,7 +559,7 @@ export function VideoPlayerModal({
           <h2 className="font-semibold text-sm truncate">{title}</h2>
           {session && (
             <Badge
-              variant={!error && session.delivery === "s3_direct" ? "success" : "secondary"}
+              variant={!error && !workerRetry && session.delivery === "s3_direct" ? "success" : "secondary"}
               data-testid="playback-delivery-badge"
               data-reason={session.decision_reason}
               data-file-id={session.media_file_id}
@@ -542,15 +582,17 @@ export function VideoPlayerModal({
           </span>
         </div>
         <div className="flex min-w-0 w-full items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full sm:flex-wrap">
-          <div className="hidden md:flex mr-2">
-            <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
-          </div>
+          {!workerRetry && (
+            <div className="hidden md:flex mr-2">
+              <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
+            </div>
+          )}
           {!partyRoom && !casting.castState.active && !casting.airplayActive && (
             <VideoTrackControls versions={versions} fileId={selection.fileId ?? session?.media_file_id ?? null}
               audioIndex={selection.audioIndex} native={wantMpv} disabled={casting.castState.busy || partyBusy}
               onSelect={selectTrack} />
           )}
-          {!error && !partyRoom && session && !mpvEngine && (
+          {!error && !workerRetry && !partyRoom && session && !mpvEngine && (
             <Button
               variant="outline"
               size="sm"
@@ -620,7 +662,7 @@ export function VideoPlayerModal({
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             playsInline
-            className={casting.castState.active ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
+            className={casting.castState.active || (workerRetry && !casting.airplayActive) ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
             data-testid="prism-video-element"
           >
             {/* Browsers read WebVTT (SRT is converted by the worker); ASS stays with mpv. */}
@@ -636,14 +678,28 @@ export function VideoPlayerModal({
             ))}
           </video>
         )}
+        {workerRetry && !casting.castState.active && !casting.airplayActive && (
+          <div className="max-w-sm text-center text-sm text-zinc-200">
+            <p role="status">This browser can't play the original file. Your worker can convert it while you watch.</p>
+            <Button className="mt-3" disabled={casting.castState.busy} autoFocus
+              onClick={() => {
+                setSession(null);
+                setSelection(workerRetry);
+                setWorkerRetry(null);
+                setStatusMsg("Converting for this browser…");
+              }}>
+              Play through worker
+            </Button>
+          </div>
+        )}
         {!error && mpvError && mpvNoticeOpen && (
           <MpvFallbackNotice error={mpvError} onDismiss={() => setMpvNoticeOpen(false)} />
         )}
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
-        {!error && !casting.castState.active && !mpvEngine && !partyRoom && (
+        {!error && !workerRetry && !casting.castState.active && !mpvEngine && !partyRoom && (
           <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks} />
         )}
-        {!error && !casting.castState.active && !mpvEngine && (
+        {!error && !workerRetry && !casting.castState.active && !mpvEngine && (
           <SkipMarkerOverlay
             video={videoEl}
             markers={session?.markers ?? []}

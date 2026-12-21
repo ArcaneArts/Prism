@@ -763,6 +763,41 @@ def unauthed_get(url: str, range_hdr: str | None = None):
         return e.code, e.read()
 
 
+def playback_requests(page):
+    requests = []
+    page.on("request", lambda request: requests.append(request.post_data_json)
+            if request.method == "POST" and request.url.endswith("/api/v1/playback/session") else None)
+    return requests
+
+
+def wait_for_movie_frame(page, after):
+    page.wait_for_function("""after => {
+        const video = document.querySelector('[data-testid="prism-video-element"]');
+        return video?.readyState >= 2 && video.videoWidth === 320 && video.videoHeight === 180 &&
+            video.currentTime > after && !video.seeking && !video.paused;
+    }""", arg=after, timeout=15_000)
+
+
+def check_codec_retry(page, requests, file_id):
+    assert len(requests) == 2, len(requests)
+    original, retry = requests
+    assert original["capabilities"]["supports_s3_direct_decrypt"] is True
+    assert "h264" in original["capabilities"]["video_codecs"]
+    assert retry["media_file_id"] == file_id
+    for key in ("item_id", "start_position_ms", "audio_stream_index", "subtitle_stream_index"):
+        assert retry.get(key) == original.get(key), key
+    caps = retry["capabilities"]
+    assert caps["supports_s3_direct_decrypt"] is False
+    assert "h264" not in caps["video_codecs"] and "vp9" in caps["video_codecs"]
+    badge = page.get_by_test_id("playback-delivery-badge")
+    assert "Worker HLS" in badge.inner_text() and badge.get_attribute("data-file-id") == file_id
+    reason = badge.get_attribute("data-reason")
+    assert "VP9" in reason, reason
+    if not page.evaluate("""MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"')"""):
+        assert "aac" not in caps["audio_codecs"] and "opus" in caps["audio_codecs"] and "Opus" in reason
+    return reason
+
+
 def section_casting(ctx):
     api = ctx["api"]
     enc_movie = ensure_encrypted_movie(ctx)
@@ -775,6 +810,7 @@ def section_casting(ctx):
         + CAST_MOCK_SCRIPT
     )
     cpage = cctx.new_page()
+    requests = playback_requests(cpage)
     cpage.on("console", lambda m: print(f"[cast:{m.type}] {m.text}") if m.type == "error" else None)
     cpage.goto(ctx["base"], wait_until="networkidle")
     cpage.get_by_test_id("watch-tab").wait_for(timeout=15_000)
@@ -828,6 +864,33 @@ def section_casting(ctx):
     cpage.get_by_test_id("close-player-btn").click()
     cpage.get_by_test_id("video-player-modal").wait_for(state="detached")
     wait_until(lambda: unauthed_get(cast_url)[0] == 401, 10, "closing player revoked cast link")
+
+    if not cpage.evaluate("""MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')"""):
+        assert len(requests) == 1, "casting started an unnecessary local conversion"
+        requests.clear()
+        api("PUT", f"/api/v1/progress/{enc_movie['id']}", {"position_ms": 5250, "percent_complete": 0.4375})
+        cpage.reload(wait_until="networkidle")
+        go(cpage, "watch", "movies")
+        cpage.get_by_test_id(f"media-card-{enc_movie['title']}").click(position={"x": 20, "y": 20})
+        cpage.get_by_test_id("detail-play-btn").click()
+        convert = cpage.get_by_role("button", name="Play through worker")
+        convert.wait_for(timeout=15_000)
+        assert len(requests) == 1 and requests[0]["start_position_ms"] == 5250
+        assert convert.evaluate("button => document.activeElement === button")
+        shot(ctx, cpage, "play-through-worker", reveal=convert)
+        with cpage.expect_response("**/api/v1/playback/session") as replacement:
+            convert.press("Enter")
+        session_id = replacement.value.json()["session_id"]
+        wait_for_movie_frame(cpage, 5.4)
+        position = cpage.get_by_test_id("prism-video-element").evaluate("video => video.currentTime")
+        assert position < 6.5, position
+        reason = check_codec_retry(cpage, requests, detail["files"][0]["id"])
+        assert stored_file_keys(cpage) == 0
+        with cpage.expect_response(lambda response: response.request.method == "DELETE" and
+                                   response.url.endswith(f"/api/v1/transcode/{session_id}")) as stopping:
+            cpage.get_by_test_id("close-player-btn").click()
+        assert stopping.value.status == 204
+        print(f"[ok] Encrypted movie: manual conversion resumed at 5.250 s, playing at {position:.3f} s, stopped ({reason})")
 
     wait_until(lambda: len(api("GET", "/api/v1/listen/items?kind=track")) >= 1, 30, "music track scanned")
     go(cpage, "listen", "music")
@@ -924,8 +987,7 @@ def section_engine(ctx):
         page.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
 
     # 1. mpv plays encrypted S3 through the loopback decryptor, with mpv's codec list.
-    sessions = []
-    page.on("request", lambda r: sessions.append(json.loads(r.post_data or "{}")) if r.url.endswith("/api/v1/playback/session") and r.method == "POST" else None)
+    sessions = playback_requests(page)
     open_movie(enc_movie["title"])
     page.wait_for_function("() => document.querySelector('[data-testid=\"video-player-modal\"]')?.dataset.engine === 'mpv'", timeout=15_000)
     assert sessions and "mkv" in sessions[-1]["capabilities"]["containers"] and "hevc" in sessions[-1]["capabilities"]["video_codecs"], sessions
@@ -1054,15 +1116,18 @@ def section_tv(ctx):
     shot_tv(tv_page, "detail")
 
     # Play movie with Enter, wait for Skip Intro to auto-focus, press Enter to skip intro!
+    requests = playback_requests(tv_page)
     tv_page.keyboard.press("Enter")
     tv_page.get_by_test_id("video-player-modal").wait_for(timeout=15_000)
+    wait_for_movie_frame(tv_page, 0.15)
+    if not tv_page.evaluate("""MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"')"""):
+        file_id = api("GET", f"/api/v1/items/{movie['id']}")["files"][0]["id"]
+        reason = check_codec_retry(tv_page, requests, file_id)
+        print(f"[ok] TV decoded the original movie after one automatic retry ({reason})")
     tv_page.get_by_test_id("skip-intro-btn").wait_for(timeout=15_000)
     tv_page.wait_for_function("() => document.activeElement?.dataset?.testid === 'skip-intro-btn'", timeout=5_000)
     tv_page.keyboard.press("Enter")
-    tv_page.wait_for_function(
-        "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.currentTime ?? 0) >= 5.8",
-        timeout=10_000,
-    )
+    wait_for_movie_frame(tv_page, 6.1)
 
     # Back (Escape): closes player -> returns to detail -> Escape returns to Movies -> Escape returns to Home.
     tv_page.keyboard.press("Escape")

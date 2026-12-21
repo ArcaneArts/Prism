@@ -185,6 +185,18 @@ export const HTML5_CAPABILITIES: ClientCapabilitiesDto = {
   max_bitrate_bps: null,
 };
 
+export function compatibleHlsRetry(supports: (type: string) => boolean): ClientCapabilitiesDto | null {
+  const useVp9 = !supports('video/mp4; codecs="avc1.42E01E"') && supports('video/mp4; codecs="vp09.00.10.08"');
+  const useOpus = !supports('audio/mp4; codecs="mp4a.40.2"') && supports('audio/mp4; codecs="opus"');
+  if (!useVp9 && !useOpus) return null;
+  return {
+    ...HTML5_CAPABILITIES,
+    supports_s3_direct_decrypt: false,
+    video_codecs: HTML5_CAPABILITIES.video_codecs.filter((codec) => !useVp9 || codec !== "h264"),
+    audio_codecs: HTML5_CAPABILITIES.audio_codecs.filter((codec) => !useOpus || codec !== "aac"),
+  };
+}
+
 /** libmpv decodes through FFmpeg, so the worker can send nearly any file as it is. */
 export const MPV_CAPABILITIES: ClientCapabilitiesDto = {
   video_codecs: ["h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4", "vc1"],

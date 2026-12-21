@@ -524,7 +524,8 @@ track. Files still waiting for a probe can play automatically without a track li
 
 The default keeps direct playback when compatible. Choosing another track starts worker
 HLS, even for a custom Cast receiver, so the player gets just the chosen soundtrack.
-The worker copies compatible streams into fMP4 and converts audio to AAC when needed.
+The worker copies compatible streams into fMP4. If it needs to convert audio, it
+uses AAC by default or Opus for a client that supports Opus but not AAC.
 Video conversion and bitrate limits still apply independently.
 
 In the web player, choose **Audio track** to change soundtracks on a multi-track file.
@@ -540,8 +541,16 @@ the title. Administrators can still stop a transcode from the dashboard.
 If the web player loses access or the worker stops a stream, it shows the last
 delivery method and the error. **Retry playback** asks the worker to authorize a
 new session at the last playable position. It does not restart a stopped job
-automatically or restore revoked access. If the browser cannot decode the format,
-choose another version or use a browser that supports it.
+automatically or restore revoked access.
+
+**Unsupported video formats.** Watch tries the original playback decision first.
+If the browser rejects the codecs and reports support for VP9 instead of H.264
+or Opus instead of AAC, Watch can request one compatible replacement. It keeps
+the same version, soundtrack, position, speed and pause state. For direct S3,
+choose **Play through worker** to send media through the worker, or cast the
+original to a compatible receiver. Worker streams and Watch Together retry
+automatically. If conversion also fails, choose another version or browser.
+Access denials and integrity errors do not trigger codec retries.
 
 For HLS playback and Cast, FFmpeg reads remote media through a temporary address on
 the worker's loopback interface. No extra port needs to be exposed. The worker fetches

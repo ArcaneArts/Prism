@@ -1445,9 +1445,14 @@ def main():
                 alice.get_by_test_id("version-select").select_option(hi["id"])
             capped = alice.locator(f'[data-testid="playback-delivery-badge"][data-file-id="{hi["id"]}"]')
             capped.wait_for(timeout=10_000)
+            alice.wait_for_function("""() => {
+                const video = document.querySelector('[data-testid="prism-video-element"]');
+                return video?.readyState >= 2 && video.videoWidth > 0 && video.currentTime > 0.15 &&
+                    !video.seeking && !video.paused;
+            }""", timeout=15_000)
             reason = capped.get_attribute("data-reason")
             assert "500 kbps bitrate cap" in reason and "Worker HLS" in capped.inner_text(), (reason, capped.inner_text())
-            print(f"[ok] Kids profile bitrate cap: 2 Mbps version transcoded ({reason})")
+            print(f"[ok] Kids profile bitrate cap: 2 Mbps version decoded and playing ({reason})")
             alice.get_by_test_id("close-player-btn").click()
 
             # Leaving the kids profile needs the account password.
