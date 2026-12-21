@@ -37,14 +37,14 @@ pub async fn insert_cast_link(
     receiver: &str,
     direct: bool,
     expires_at: DateTime<Utc>,
-) -> Result<()> {
-    let inserted = sqlx::query(
+) -> Result<DateTime<Utc>> {
+    sqlx::query_scalar(
         "INSERT INTO cast_links (id, token_hash, user_id, session_id, profile_id, item_id, media_file_id, receiver, direct, expires_at)
-         SELECT $1, $2, s.user_id, s.id, s.active_profile_id, $6, $7, $8, $9, $10
+         SELECT $1, $2, s.user_id, s.id, s.active_profile_id, $6, $7, $8, $9, LEAST($10, s.expires_at)
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.user_id = $3 AND s.id = $4 AND s.active_profile_id IS NOT DISTINCT FROM $5
            AND s.revoked_at IS NULL AND s.expires_at > NOW() AND NOT u.is_disabled
-         FOR SHARE OF s",
+         FOR SHARE OF s RETURNING expires_at",
     )
     .bind(id)
     .bind(token_hash)
@@ -56,15 +56,10 @@ pub async fn insert_cast_link(
     .bind(receiver)
     .bind(direct)
     .bind(expires_at)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(db_err("insert_cast_link"))?;
-    if inserted.rows_affected() == 0 {
-        return Err(PrismError::Unauthorized(
-            "cast session or profile changed".into(),
-        ));
-    }
-    Ok(())
+    .map_err(db_err("insert_cast_link"))?
+    .ok_or_else(|| PrismError::Unauthorized("cast session or profile changed".into()))
 }
 
 pub async fn revoke_cast_link(pool: &PgPool, session_id: Uuid, id: Uuid) -> Result<bool> {
@@ -90,7 +85,8 @@ pub async fn lookup_active_cast_link(
 ) -> Result<Option<CastLinkRow>> {
     sqlx::query_as::<_, CastLinkRow>(
         "SELECT cl.id, cl.user_id, cl.session_id, cl.profile_id, cl.item_id, cl.media_file_id,
-                cl.receiver, cl.direct, cl.expires_at, cl.revoked_at, cl.created_at
+                cl.receiver, cl.direct, LEAST(cl.expires_at, s.expires_at) AS expires_at,
+                cl.revoked_at, cl.created_at
          FROM cast_links cl
          JOIN users u ON u.id = cl.user_id
          JOIN sessions s ON s.id = cl.session_id AND s.user_id = cl.user_id

@@ -100,8 +100,9 @@ async fn loopback_s3_aes256gcm_range_decryptor_and_offline_cache() {
                 .put_bytes(&rel, bytes::Bytes::from(ciphertext.clone()))
                 .await
                 .unwrap();
+            let expires_at = std::time::SystemTime::now() + Duration::from_secs(300);
             let url = driver
-                .presign_get(&rel, Duration::from_secs(300), PresignHeaders::default())
+                .presign_get(&rel, expires_at.into(), PresignHeaders::default())
                 .await
                 .unwrap()
                 .unwrap()

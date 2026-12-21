@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use chrono::{DateTime, NaiveDateTime, Utc};
 use common::Harness;
 use prism_crypto::{PrismCryptFileKey, decrypt_all};
 use prism_protocol::{CastConfigResponse, CastDirectResponse, CastLinkResponse};
@@ -88,6 +89,59 @@ async fn direct_status(h: &Harness, link: &CastLinkResponse) -> StatusCode {
         .await
         .unwrap()
         .status()
+}
+
+async fn credentials(worker: &Harness, cast: &CastLinkResponse) -> CastDirectResponse {
+    let response = worker
+        .http
+        .get(format!(
+            "{}/api/v1/cast/direct/{}",
+            worker.base,
+            token_of(cast)
+        ))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response
+        .json()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .unwrap()
+}
+
+fn check_deadline(direct: &CastDirectResponse, deadline: DateTime<Utc>) {
+    let url = url::Url::parse(&direct.url).unwrap();
+    let field = |name: &str| {
+        url.query_pairs()
+            .find(|(key, _)| key == name)
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    let signed = NaiveDateTime::parse_from_str(&field("X-Amz-Date"), "%Y%m%dT%H%M%SZ")
+        .unwrap()
+        .and_utc();
+    let seconds = field("X-Amz-Expires").parse::<i64>().unwrap();
+    let expiry = signed + chrono::Duration::seconds(seconds);
+    eprintln!(
+        "S3 GET: {seconds}s signed, {}ms until authorization ends",
+        (deadline - signed).num_milliseconds()
+    );
+    assert!((1..=7200).contains(&seconds));
+    assert!(expiry <= deadline);
+    assert_eq!(direct.expires_at, expiry);
+}
+
+async fn bucket_get(worker: &Harness, direct: &CastDirectResponse) -> reqwest::Response {
+    worker
+        .http
+        .get(&direct.url)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .unwrap()
 }
 
 async fn put_app_id(h: &Harness, id: Option<&str>) -> reqwest::Response {
@@ -197,6 +251,72 @@ async fn wait_filed(h: &Harness, title: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn raw_s3_cast_cannot_outlive_the_sending_session() {
+    use prism_storage::StorageDriver;
+    use prism_worker_lib::state::ResolvedDriver;
+
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping raw S3 Cast expiry");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let private =
+        common::unattached_minio_source(&worker, &endpoint, "prism-cast", "private").await;
+    let raw = worker.post("/api/v1/admin/sources", json!({
+        "name":"Raw S3", "driver_kind":"s3", "storage_connection_id":private["storage_connection_id"],
+        "encrypt_s3":false, "root_path_or_prefix":"raw", "access_mode":"read_write", "watch_enabled":false
+    })).await;
+    let id = serde_json::from_value(raw["id"].clone()).unwrap();
+    common::attach_upload_source(
+        &worker.http,
+        &worker.base,
+        &worker.token,
+        &worker.library,
+        id,
+    )
+    .await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    let source = prism_db::repos::storage::get_source(pool, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let ResolvedDriver::S3(driver) = state.resolve_source_driver(&source).await.unwrap() else {
+        panic!("expected S3 source");
+    };
+    let fixtures = tempfile::tempdir().unwrap();
+    let name = "Voyage (2024).mp4";
+    let path = fixtures.path().join(name);
+    make_clip(&path);
+    let clip = std::fs::read(&path).unwrap();
+    driver
+        .put_bytes(
+            &prism_core::RelPath::parse(name).unwrap(),
+            clip.clone().into(),
+        )
+        .await
+        .unwrap();
+    worker
+        .post(&format!("/api/v1/admin/sources/{id}/scan"), json!({}))
+        .await;
+    let item = wait_filed(&worker, "Voyage").await;
+    let existing = link(&worker, &item, "chromecast", true).await;
+    let deadline = sqlx::query_scalar("UPDATE sessions SET expires_at = NOW() + INTERVAL '20 seconds' WHERE id = (SELECT session_id FROM cast_links WHERE id = $1) RETURNING expires_at")
+        .bind(existing.id).fetch_one(pool).await.unwrap();
+    let direct = credentials(&worker, &existing).await;
+    check_deadline(&direct, deadline);
+    assert!(direct.decryption.is_none());
+    let response = bucket_get(&worker, &direct).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.bytes().await.unwrap().as_ref() == clip);
+    let new = link(&worker, &item, "chromecast", true).await;
+    assert_eq!(new.expires_at, deadline);
+    check_deadline(&credentials(&worker, &new).await, deadline);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn encrypted_s3_direct_delivery() {
     let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
         eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the encrypted S3 cast receiver test");
@@ -227,27 +347,14 @@ async fn encrypted_s3_direct_delivery() {
     // direct endpoint (no bearer header, only the token) hands over the S3 URL and the key.
     let custom = link(&h, &item, "chromecast", true).await;
     assert!(custom.direct);
-    assert!(
-        custom.url.contains("/api/v1/cast/stream/"),
-        "{}",
-        custom.url
-    );
-    let d: CastDirectResponse = reqwest::get(format!(
-        "{}/api/v1/cast/direct/{}",
-        h.base,
-        token_of(&custom)
-    ))
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap()
-    .json()
-    .await
-    .unwrap();
-    assert!(d.url.starts_with(&minio), "{}", d.url);
-    assert!(d.expires_at <= custom.expires_at + chrono::Duration::seconds(1));
-    let dec = d.decryption.expect("encrypted file carries its key");
-    let ciphertext = reqwest::get(&d.url).await.unwrap().bytes().await.unwrap();
+    assert!(custom.url.contains("/api/v1/cast/stream/"));
+    let d = credentials(&h, &custom).await;
+    assert!(d.url.starts_with(&minio));
+    let ciphertext = bucket_get(&h, &d).await.bytes().await.unwrap();
+    let dec = d
+        .decryption
+        .as_ref()
+        .expect("encrypted file carries its key");
     assert_eq!(ciphertext.len() as u64, dec.ciphertext_size_bytes);
     let fk = PrismCryptFileKey::from_parts(
         STANDARD
@@ -267,6 +374,24 @@ async fn encrypted_s3_direct_delivery() {
         decrypt_all(&fk, &ciphertext).unwrap(),
         clip,
         "decrypted bytes match the upload"
+    );
+
+    let short = link(&h, &item, "chromecast", true).await;
+    let pool = h.worker.state.db.pool();
+    let deadline = sqlx::query_scalar("UPDATE cast_links SET expires_at = NOW() + INTERVAL '4 seconds' WHERE id = $1 RETURNING expires_at")
+        .bind(short.id).fetch_one(pool).await.unwrap();
+    let limited = credentials(&h, &short).await;
+    check_deadline(&limited, deadline);
+    check_deadline(&d, custom.expires_at);
+    assert!(limited.decryption.is_some());
+    assert!(bucket_get(&h, &limited).await.bytes().await.unwrap() == ciphertext);
+    let last_second = deadline - chrono::Duration::milliseconds(750);
+    tokio::time::sleep((last_second - Utc::now()).to_std().unwrap_or_default()).await;
+    assert_eq!(direct_status(&h, &short).await, StatusCode::UNAUTHORIZED);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        bucket_get(&h, &limited).await.status(),
+        StatusCode::FORBIDDEN
     );
 
     set_account_limit(&h, Some(128_000)).await;

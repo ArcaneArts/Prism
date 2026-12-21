@@ -341,8 +341,10 @@ Read takes `.cbz`, `.cbr` and `.cb7` files as books, from a folder or through Im
 
 ## 9. Casting
 
-`POST /api/v1/cast/links` mints a 4-hour token (only its BLAKE3 hash is stored in `cast_links`)
-scoped to a single `media_file_id`. Receivers use only that token: no bearer header.
+`POST /api/v1/cast/links` mints a token for one `media_file_id`. It expires after four
+hours or when the sender's session expires, whichever comes first. Refreshing the session
+doesn't extend an existing link. `cast_links` stores only the token's BLAKE3 hash.
+Receivers use only that token: no bearer header.
 
 - `/api/v1/cast/stream/{token}` serves the file with `Range` support, or
   `/api/v1/cast/hls/{token}/index.m3u8` when the receiver needs a transcode.
@@ -366,8 +368,10 @@ AirPlay ends.
 **Prism's Cast receiver.** The worker serves a Cast receiver page at `/cast-receiver/`. When a
 receiver app ID is set, senders launch it and ask for a `direct` link. A link is `direct` when the
 file is on S3 and plays on a Chromecast as it is. The receiver then calls
-`GET /api/v1/cast/direct/{token}`, which returns a presigned S3 URL (and the file's key, when
-it's encrypted) that expires with the link, or within two hours. The receiver reads the bucket
+`GET /api/v1/cast/direct/{token}`, which returns a presigned S3 URL and, for encrypted files,
+the file's key. The URL expires within two hours and no later than the link or sender's
+session. The worker rounds the expiry down to a whole second and returns `401` if less
+than a second of authorization remains. The receiver reads the bucket
 itself and decrypts PrismCrypt in a service worker, range by range, so the worker sends no media
 bytes. If that fails, it downloads and decrypts the whole file instead. If it still can't play the
 file, it switches to the worker stream once. The sender's cast controls show which of these it's

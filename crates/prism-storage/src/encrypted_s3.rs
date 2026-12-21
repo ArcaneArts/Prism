@@ -1,9 +1,9 @@
 use std::ops::Range;
-use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use prism_core::{CipherSuite, PrismError, RelPath, Result};
 use prism_crypto::{
     decrypt_range_from_slice, encrypt_all, map_plaintext_range_to_ciphertext,
@@ -134,14 +134,14 @@ impl EncryptedS3Driver {
         storage_key: &RelPath,
         file_key: &PrismCryptFileKey,
         ciphertext_size: u64,
-        ttl: Duration,
+        expires_at: DateTime<Utc>,
     ) -> Result<EncryptedPresignedGet> {
         let plaintext_size = plaintext_size_for_ciphertext(ciphertext_size, file_key.chunk_size)?;
         let url = self
             .inner
             .presign_get(
                 storage_key,
-                ttl,
+                expires_at,
                 PresignHeaders {
                     content_type: Some("application/octet-stream".to_string()),
                     content_disposition: None,

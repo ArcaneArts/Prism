@@ -10,7 +10,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{CompletedMultipartUpload, CompletedPart};
 use aws_sdk_s3::Client;
 use bytes::{Bytes, BytesMut};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use prism_core::{PrismError, RelPath, Result};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -409,7 +409,7 @@ impl StorageDriver for S3Driver {
     async fn presign_get(
         &self,
         rel_path: &RelPath,
-        ttl: Duration,
+        expires_at: DateTime<Utc>,
         headers: PresignHeaders,
     ) -> Result<Option<Url>> {
         let key = self.full_key(rel_path);
@@ -424,7 +424,15 @@ impl StorageDriver for S3Driver {
         if let Some(cd) = headers.content_disposition {
             req = req.response_content_disposition(cd);
         }
-        let presign_cfg = PresigningConfig::expires_in(ttl)
+        let start = Utc::now().trunc_subsecs(0);
+        let seconds = (expires_at - start).num_seconds();
+        if seconds < 1 {
+            return Err(PrismError::Unauthorized("S3 link expired".into()));
+        }
+        let presign_cfg = PresigningConfig::builder()
+            .start_time(start.into())
+            .expires_in(Duration::from_secs(seconds as u64))
+            .build()
             .map_err(|e| PrismError::Storage(format!("invalid presign ttl: {e}")))?;
         let presigned = req
             .presigned(presign_cfg)

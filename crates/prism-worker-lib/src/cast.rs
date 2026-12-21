@@ -12,24 +12,21 @@
 //! - Expires after 4 hours (`CAST_TTL_SECS`), revocable immediately via `DELETE /api/v1/cast/links/{id}`,
 //!   and invalidated automatically if the originating session signs out or the user/profile loses access.
 
-use std::time::Duration;
-
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
 use chrono::{Duration as ChronoDuration, Utc};
-use prism_core::{DriverKind, PrismError, RelPath};
+use prism_core::{DriverKind, PrismError};
 use prism_db::repos::{
     cast as cast_repo, catalog as catalog_repo, phase2 as phase2_repo, profiles as profiles_repo,
     storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
     CastConfigResponse, CastDirectResponse, CastLinkResponse, CastReceiver, ClientCapabilitiesDto,
-    CreateCastLinkRequest, S3DecryptionParamsDto, SubtitleTrackDto, UpdateCastSettingsRequest,
+    CreateCastLinkRequest, SubtitleTrackDto, UpdateCastSettingsRequest,
 };
-use prism_storage::{EncryptedS3Driver, PresignHeaders, StorageDriver};
 use prism_transcode::{
     BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeRequest, decide_playback,
 };
@@ -39,7 +36,7 @@ use crate::auth::{AdminUser, AuthUser};
 use crate::error::AppResult;
 use crate::routes::catalog::{ensure_item_allowed, guess_mime_from_filename, parse_range_header};
 use crate::routes::playback::{
-    check_original_bitrate, load_file_key, pick_playable_file, srt_to_vtt,
+    check_original_bitrate, pick_playable_file, sign_s3_link, srt_to_vtt,
 };
 use crate::state::{ResolvedDriver, WorkerState};
 
@@ -246,7 +243,7 @@ pub async fn create_link(
         ),
     };
 
-    if let Err(error) = cast_repo::insert_cast_link(
+    let expires_at = match cast_repo::insert_cast_link(
         pool,
         link_id,
         &token_hash,
@@ -260,9 +257,12 @@ pub async fn create_link(
     )
     .await
     {
-        state.transcoder.stop_session(link_id).await;
-        return Err(error.into());
-    }
+        Ok(expiry) => expiry,
+        Err(error) => {
+            state.transcoder.stop_session(link_id).await;
+            return Err(error.into());
+        }
+    };
 
     let poster_url = item
         .poster_artifact_id
@@ -332,48 +332,12 @@ pub async fn direct(
     let ResolvedDriver::S3(s3) = state.resolve_source_driver(&source).await? else {
         return Err(PrismError::NotFound("the cast file is no longer on S3".into()).into());
     };
-    let left = (link.expires_at - Utc::now()).num_seconds().clamp(60, 7200) as u64;
-    let ttl = Duration::from_secs(left);
-    let expires_at = Utc::now() + ChronoDuration::seconds(left as i64);
-    let rel_key = RelPath::parse(&file.storage_key)?;
-    let content_type = guess_mime_from_filename(&file.filename).to_string();
-    if file.is_encrypted_s3 {
-        let fk = load_file_key(&state, file.source_object_id).await?;
-        let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
-        let p = EncryptedS3Driver::new(s3)
-            .presign_direct_encrypted(file.source_object_id, &rel_key, &fk, ct_size, ttl)
-            .await?;
-        return Ok(Json(CastDirectResponse {
-            url: p.url.to_string(),
-            content_type,
-            decryption: Some(S3DecryptionParamsDto {
-                source_object_id: p.source_object_id,
-                cipher_suite: p.cipher_suite,
-                chunk_size_bytes: p.chunk_size_bytes,
-                plaintext_size_bytes: p.plaintext_size_bytes,
-                ciphertext_size_bytes: p.ciphertext_size_bytes,
-                file_salt_b64: p.file_salt_b64,
-                file_key_b64: p.file_key_b64,
-            }),
-            expires_at,
-        }));
-    }
-    let url = s3
-        .presign_get(
-            &rel_key,
-            ttl,
-            PresignHeaders {
-                content_type: Some(content_type.clone()),
-                content_disposition: None,
-            },
-        )
-        .await?
-        .ok_or_else(|| PrismError::Storage("failed to presign S3 GET".into()))?;
+    let signed = sign_s3_link(&state, s3, &file, Some(link.expires_at)).await?;
     Ok(Json(CastDirectResponse {
-        url: url.to_string(),
-        content_type,
-        decryption: None,
-        expires_at,
+        url: signed.url,
+        content_type: guess_mime_from_filename(&file.filename).to_string(),
+        decryption: signed.decryption,
+        expires_at: signed.expires_at,
     }))
 }
 

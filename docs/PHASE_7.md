@@ -11,7 +11,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. | Check chosen tracks, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: `session.rs` owns cleanup and idle expiry. `ffmpeg.rs` monitors startup, progress and exit. See Cycle 2. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
-| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
+| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry against MinIO. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
@@ -352,6 +352,21 @@ The separate owner sign-in works. Deletion stopped both player and Cast HLS with
 remaining jobs, dashboard transcodes or scratch directories. `profile_sign_out_migration_test`
 upgraded populated version 16 schemas on managed and external PostgreSQL. All 26 worker
 cases with MinIO, ten database tests and strict all-target Clippy for both crates passed.
+
+## Cycle 19: keep direct Cast URLs within the sender's authorization
+
+On `1b559ce` a receiver got a 60-second S3 URL with four seconds left on its link
+and a 7,200-second URL with 20 seconds left on the sender's session. The worker now
+caps new and existing links at the sender's expiry. Cast, player and renewal requests
+use the same S3 signing path and report the exact whole-second expiry in the signature.
+
+With MinIO, `cargo test --locked -p prism-worker-lib --test cast_receiver_test -- --nocapture`
+measured 4 and 7,200 seconds for encrypted GETs and 20 seconds for both old and new raw
+links. The bytes matched. The worker refused a new URL in the final second (`401`),
+then MinIO refused the expired GET (`403`). Early revocation cannot recall a URL already
+issued. This tests receiver HTTP requests, not a physical Chromecast. All 15 worker,
+five storage and two desktop smoke tests passed, as did strict Clippy for those targets
+and `prism-db`.
 
 ## Encoding baseline
 

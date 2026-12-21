@@ -216,7 +216,7 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
             &obj_key,
             &file_key,
             meta.size_bytes,
-            Duration::from_secs(300),
+            chrono::Utc::now() + Duration::from_secs(300),
         )
         .await
         .unwrap();

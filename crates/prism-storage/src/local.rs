@@ -329,7 +329,7 @@ impl StorageDriver for LocalFsDriver {
     async fn presign_get(
         &self,
         _rel_path: &RelPath,
-        _ttl: Duration,
+        _expires_at: DateTime<Utc>,
         _headers: PresignHeaders,
     ) -> Result<Option<Url>> {
         Ok(None)

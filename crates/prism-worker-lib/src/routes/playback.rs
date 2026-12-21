@@ -1,11 +1,9 @@
-use std::time::Duration;
-
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration, SubsecRound, Utc};
 use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{catalog as catalog_repo, storage as storage_repo, users as users_repo};
@@ -29,36 +27,55 @@ use crate::state::{ResolvedDriver, WorkerState};
 
 /// How long a signed S3 playback link lasts: 2 hours, or `PRISM_PLAYBACK_LINK_TTL_SECS` (at
 /// least 10 s; tests use a short one to watch a link renew mid-playback).
-fn playback_link_ttl() -> Duration {
+fn playback_link_expiry(cast_deadline: Option<DateTime<Utc>>) -> AppResult<DateTime<Utc>> {
+    let now = Utc::now();
+    if let Some(deadline) = cast_deadline {
+        if deadline - now < Duration::seconds(1) {
+            return Err(PrismError::Unauthorized("cast link expired".into()).into());
+        }
+        return Ok(deadline.min(now + Duration::hours(2)).trunc_subsecs(0));
+    }
     let secs = std::env::var("PRISM_PLAYBACK_LINK_TTL_SECS")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|s| *s >= 10)
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|seconds| *seconds >= 10)
         .unwrap_or(7200);
-    Duration::from_secs(secs)
+    Duration::try_seconds(secs)
+        .and_then(|ttl| now.trunc_subsecs(0).checked_add_signed(ttl))
+        .ok_or_else(|| PrismError::Storage("invalid playback link lifetime".into()).into())
 }
 
 /// A signed S3 link to one file, with what decrypts it when the file is encrypted.
-struct SignedLink {
-    url: String,
-    expires_at: chrono::DateTime<Utc>,
-    decryption: Option<S3DecryptionParamsDto>,
+pub(crate) struct SignedLink {
+    pub url: String,
+    pub expires_at: DateTime<Utc>,
+    pub decryption: Option<S3DecryptionParamsDto>,
 }
 
-async fn sign_s3_link(
+pub(crate) async fn sign_s3_link(
     state: &WorkerState,
     s3: S3Driver,
     file: &catalog_repo::MediaFileJoinedRow,
+    cast_deadline: Option<DateTime<Utc>>,
 ) -> AppResult<SignedLink> {
     let rel_key = RelPath::parse(&file.storage_key)?;
-    let ttl = playback_link_ttl();
-    let expires_at = Utc::now() + ChronoDuration::seconds(ttl.as_secs() as i64);
-    if file.is_encrypted_s3 {
-        let fk = load_file_key(state, file.source_object_id).await?;
+    let file_key = if file.is_encrypted_s3 {
+        Some(load_file_key(state, file.source_object_id).await?)
+    } else {
+        None
+    };
+    let expires_at = playback_link_expiry(cast_deadline)?;
+    if let Some(file_key) = file_key {
         let enc = EncryptedS3Driver::new(s3);
         let ct_size = file.ciphertext_size_bytes.unwrap_or(file.size_bytes) as u64;
         let presigned = enc
-            .presign_direct_encrypted(file.source_object_id, &rel_key, &fk, ct_size, ttl)
+            .presign_direct_encrypted(
+                file.source_object_id,
+                &rel_key,
+                &file_key,
+                ct_size,
+                expires_at,
+            )
             .await?;
         return Ok(SignedLink {
             url: presigned.url.to_string(),
@@ -77,7 +94,7 @@ async fn sign_s3_link(
     let url = s3
         .presign_get(
             &rel_key,
-            ttl,
+            expires_at,
             PresignHeaders {
                 content_type: Some(guess_mime_from_filename(&file.filename).into()),
                 content_disposition: None,
@@ -193,7 +210,7 @@ pub async fn create_playback_session(
                     PrismError::Internal("DirectS3 decision on non-S3 driver".into()).into(),
                 );
             };
-            let link = sign_s3_link(&state, s3, primary_file).await?;
+            let link = sign_s3_link(&state, s3, primary_file, None).await?;
             PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
@@ -373,7 +390,7 @@ pub async fn renew_playback_session(
     let ResolvedDriver::S3(s3) = state.resolve_source_driver(&source).await? else {
         return Err(PrismError::BadRequest("the session's file is no longer on S3".into()).into());
     };
-    let link = sign_s3_link(&state, s3, &file).await?;
+    let link = sign_s3_link(&state, s3, &file, None).await?;
     state.live.renewed(session_id);
     Ok(Json(RenewedPlaybackDto {
         session_id,

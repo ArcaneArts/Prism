@@ -62,7 +62,7 @@ pub trait StorageDriver: Send + Sync {
     async fn presign_get(
         &self,
         rel_path: &RelPath,
-        ttl: Duration,
+        expires_at: DateTime<Utc>,
         headers: PresignHeaders,
     ) -> Result<Option<Url>>;
     async fn begin_upload(&self, rel_path: &RelPath) -> Result<UploadHandle>;
