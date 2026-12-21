@@ -248,30 +248,26 @@ pub async fn poll_token(
         return Err(PrismError::Forbidden("account is disabled".into()).into());
     }
 
-    let created = sessions_repo::create_session(
+    let created = match sessions_repo::create_session(
         pool,
-        user.id,
+        profiles_repo::ProfileScope::new(user.id, row.approved_profile_id),
         &row.device_id,
         &row.device_name,
         map_platform(&row.platform),
         row.client_ip.as_deref(),
         REFRESH_TOKEN_TTL_DAYS,
     )
-    .await?;
-
-    if let Some(profile_id) = row.approved_profile_id {
-        if let Some(p) = profiles_repo::get_profile(pool, profile_id).await? {
-            if p.user_id == user.id {
-                profiles_repo::set_session_family_profile(
-                    pool,
-                    created.session.id,
-                    None,
-                    Some(profile_id),
-                )
-                .await?;
-            }
+    .await
+    {
+        Ok(created) => created,
+        Err(PrismError::Unauthorized(_)) => {
+            return Ok(Json(DeviceCodePollResponse {
+                status: DeviceCodeStatus::Expired,
+                auth: None,
+            }));
         }
-    }
+        Err(error) => return Err(error.into()),
+    };
 
     let access_token = sign_access_jwt(
         &state.identity,

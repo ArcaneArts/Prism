@@ -276,6 +276,21 @@ impl LivePlayback {
         opened.insert(p.session_id, p);
     }
 
+    pub fn remove_profile(&self, profile_id: Uuid) -> Vec<Uuid> {
+        let mut opened = self.opened.lock().unwrap_or_else(|error| error.into_inner());
+        let mut transcodes = Vec::new();
+        opened.retain(|session_id, playback| {
+            if playback.profile_id != Some(profile_id) {
+                return true;
+            }
+            if playback.delivery == "transcode" {
+                transcodes.push(*session_id);
+            }
+            false
+        });
+        transcodes
+    }
+
     /// A session still known (opened or renewed within the last 12 hours).
     pub fn live_session(&self, session_id: Uuid) -> Option<OpenedPlayback> {
         let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());

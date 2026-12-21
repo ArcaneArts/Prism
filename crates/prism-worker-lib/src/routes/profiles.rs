@@ -240,8 +240,11 @@ pub(crate) async fn delete_for(
     user_id: Uuid,
     profile_id: Uuid,
 ) -> AppResult<()> {
-    profile_of(state, user_id, profile_id).await?;
-    profiles_repo::delete_profile(state.db.pool(), profile_id).await?;
+    let casts = profiles_repo::delete_profile(state.db.pool(), user_id, profile_id).await?;
+    let streams = state.live.remove_profile(profile_id);
+    for session_id in casts.into_iter().chain(streams) {
+        state.transcoder.stop_session(session_id).await;
+    }
     Ok(())
 }
 

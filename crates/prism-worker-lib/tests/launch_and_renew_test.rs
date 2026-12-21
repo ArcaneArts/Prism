@@ -316,6 +316,57 @@ async fn open_with_container(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_profile_stops_its_stream_and_cast() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let (kid, mut profile) = kids_session(&worker, true).await;
+    let id = profile["id"].as_str().unwrap().to_owned();
+    let owner: Value = worker.get("/api/v1/auth/me").await;
+    let path = format!(
+        "/api/v1/admin/users/{}/profiles/{id}",
+        owner["id"].as_str().unwrap()
+    );
+    profile["max_bitrate_bps"] = json!(64_000);
+    worker.put(&path, profile).await;
+    let (status, playback) = open_session(&worker, &kid, &item).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(playback["delivery"], "worker_hls");
+    let (status, cast) = call(
+        &worker,
+        Method::POST,
+        &kid,
+        "/api/v1/cast/links",
+        Some(json!({"item_id":item, "receiver":"chromecast"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let url = cast["url"].as_str().unwrap();
+    assert!(url.contains("/cast/hls/"));
+    let state = &worker.worker.state;
+    let paths = [&playback["session_id"], &cast["id"]]
+        .map(|value| state.transcode_dir.join(value.as_str().unwrap()));
+    assert!(paths.iter().all(|path| path.is_dir()));
+    assert_eq!(reqwest::get(url).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        call(&worker, Method::DELETE, &worker.token, &path, None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        reqwest::get(url).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(paths.iter().all(|path| !path.exists()));
+    assert!(state.transcoder.active_sessions().await.is_empty());
+    assert!(state.live.transcodes().is_empty());
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     let media = tempfile::tempdir().unwrap();
     make_clip(&media.path().join("Local Clip (2020).mp4"));

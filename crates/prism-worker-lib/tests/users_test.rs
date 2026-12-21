@@ -108,7 +108,8 @@ async fn race_session_writes(
     let pool = worker.worker.state.db.pool();
     let mut barrier = pool.begin().await.unwrap();
     sqlx::query(
-        "SELECT id FROM sessions WHERE device_id = 'tablet' AND revoked_at IS NULL FOR UPDATE",
+        "SELECT id FROM sessions WHERE device_id = 'tablet' AND revoked_at IS NULL
+         ORDER BY created_at, id LIMIT 1 FOR UPDATE",
     )
     .fetch_one(&mut *barrier)
     .await
@@ -132,7 +133,7 @@ fn refresh(worker: &Harness, auth: &AuthResponse) -> reqwest::RequestBuilder {
         .json(&json!({"refresh_token": auth.refresh_token}))
 }
 
-async fn assert_tablet_signed_out(worker: &Harness, token: &str) {
+async fn assert_signed_out(worker: &Harness, token: &str, device_id: &str) {
     assert_eq!(
         call(worker, token, Method::GET, "/api/v1/auth/me", None)
             .await
@@ -140,9 +141,11 @@ async fn assert_tablet_signed_out(worker: &Harness, token: &str) {
         401
     );
     let live: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM sessions WHERE device_id = 'tablet' AND revoked_at IS NULL),
-                (SELECT count(*) FROM relay_linkage_keys WHERE device_id = 'tablet' AND revoked_at IS NULL)",
-    ).fetch_one(worker.worker.state.db.pool()).await.unwrap();
+        "SELECT (SELECT count(*) FROM sessions WHERE device_id = $1 AND revoked_at IS NULL),
+                (SELECT count(*) FROM relay_linkage_keys WHERE device_id = $1 AND revoked_at IS NULL)",
+    )
+    .bind(device_id)
+    .fetch_one(worker.worker.state.db.pool()).await.unwrap();
     assert_eq!(live, (0, 0));
     let owner: UserDto = worker.get("/api/v1/auth/me").await;
     assert!(owner.is_owner);
@@ -162,7 +165,7 @@ async fn racing_refreshes_issue_once_then_revoke_the_replayed_family() {
         (200, 401)
     );
     let rotated: AuthResponse = first.json().await.unwrap();
-    assert_tablet_signed_out(&worker, &rotated.access_token).await;
+    assert_signed_out(&worker, &rotated.access_token, "tablet").await;
     assert_eq!(
         refresh(&worker, &rotated).send().await.unwrap().status(),
         401
@@ -187,7 +190,7 @@ async fn racing_refresh_cannot_reopen_a_signed_out_device() {
                 race_session_writes(&worker, refresh(&worker, &auth), logout).await;
             assert_eq!(signout.status(), 204);
             let rotated: AuthResponse = rotated.error_for_status().unwrap().json().await.unwrap();
-            assert_tablet_signed_out(&worker, &rotated.access_token).await;
+            assert_signed_out(&worker, &rotated.access_token, "tablet").await;
             assert_eq!(
                 refresh(&worker, &rotated).send().await.unwrap().status(),
                 401
@@ -198,7 +201,7 @@ async fn racing_refresh_cannot_reopen_a_signed_out_device() {
             assert_eq!(signout.status(), 204);
             assert_eq!(rotated.status(), 401);
         }
-        assert_tablet_signed_out(&worker, &auth.access_token).await;
+        assert_signed_out(&worker, &auth.access_token, "tablet").await;
     }
     worker.worker.shutdown().await;
 }
@@ -269,6 +272,97 @@ async fn racing_profile_switch_cannot_leave_kids_without_a_password() {
     .await;
     assert_eq!(status, 200);
     assert_eq!(restrictions["profile_id"], kid["id"]);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_profile_signs_out_rotations_and_companions_instead_of_granting_admin() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let tablet = login(&worker, "admin", "admin-password", "tablet")
+        .await
+        .unwrap();
+    let kids = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({
+                "name": "Kids", "is_kids": true, "max_content_rating": "PG"
+            }),
+        )
+        .await;
+    let path = format!("/api/v1/me/profiles/{}", kids["id"].as_str().unwrap());
+    let (status, _) = call(
+        &worker,
+        &tablet.access_token,
+        Method::POST,
+        "/api/v1/me/profiles/select",
+        Some(json!({"profile_id": kids["id"]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let rotated: AuthResponse = refresh(&worker, &tablet)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let (status, response) = call(
+        &worker,
+        &rotated.access_token,
+        Method::POST,
+        "/api/v1/auth/companion",
+        Some(json!({"device_id":"car", "device_name":"Car", "platform":"android"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let car: AuthResponse = serde_json::from_value(response).unwrap();
+    for device in [&tablet, &rotated, &car] {
+        assert_eq!(
+            call(
+                &worker,
+                &device.access_token,
+                Method::GET,
+                "/api/v1/admin/users",
+                None
+            )
+            .await
+            .0,
+            403
+        );
+    }
+    let delete = worker
+        .http
+        .delete(format!("{}{path}", worker.base))
+        .bearer_auth(&worker.token);
+    let (last, deleted) = race_session_writes(&worker, refresh(&worker, &rotated), delete).await;
+    assert_eq!(deleted.status(), 204);
+    let last: AuthResponse = last.error_for_status().unwrap().json().await.unwrap();
+    for (device, id) in [
+        (&tablet, "tablet"),
+        (&rotated, "tablet"),
+        (&last, "tablet"),
+        (&car, "car"),
+    ] {
+        assert_eq!(
+            call(
+                &worker,
+                &device.access_token,
+                Method::GET,
+                "/api/v1/admin/users",
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        assert_signed_out(&worker, &device.access_token, id).await;
+    }
+    for device in [&last, &car] {
+        assert_eq!(refresh(&worker, device).send().await.unwrap().status(), 401);
+    }
     worker.worker.shutdown().await;
 }
 

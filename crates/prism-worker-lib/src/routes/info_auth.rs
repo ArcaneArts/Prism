@@ -4,8 +4,7 @@ use axum::http::StatusCode;
 use prism_core::{Platform, PrismError};
 use prism_crypto::{hash_password, sign_access_jwt, verify_password};
 use prism_db::repos::{
-    profiles as profiles_repo, sessions as sessions_repo, users as users_repo,
-    worker as worker_repo,
+    profiles::ProfileScope, sessions as sessions_repo, users as users_repo, worker as worker_repo,
 };
 use prism_protocol::{
     AuthResponse, BootstrapRequest, CompanionSessionRequest, LoginRequest, RefreshRequest,
@@ -104,7 +103,7 @@ pub async fn bootstrap(
 
     let created = sessions_repo::create_session(
         state.db.pool(),
-        user.id,
+        ProfileScope::main(user.id),
         "bootstrap",
         "Bootstrap Client",
         Platform::Web,
@@ -157,7 +156,7 @@ pub async fn login(
 
     let created = sessions_repo::create_session(
         state.db.pool(),
-        user.id,
+        ProfileScope::main(user.id),
         &req.device_id,
         &req.device_name,
         req.platform,
@@ -244,11 +243,9 @@ pub async fn companion(
     if device_name.is_empty() || device_name.len() > 128 {
         return Err(PrismError::BadRequest("device_name must be 1–128 characters".into()).into());
     }
-    let pool = state.db.pool();
-    let profile = auth.active_profile_id(&state).await?;
     let created = sessions_repo::create_session(
-        pool,
-        auth.user.id,
+        state.db.pool(),
+        auth.scope(&state).await?,
         device_id,
         device_name,
         req.platform,
@@ -256,9 +253,6 @@ pub async fn companion(
         REFRESH_TOKEN_TTL_DAYS,
     )
     .await?;
-    if profile.is_some() {
-        profiles_repo::set_session_family_profile(pool, created.session.id, None, profile).await?;
-    }
     let access_token = sign_access_jwt(
         &state.identity,
         auth.user.id,

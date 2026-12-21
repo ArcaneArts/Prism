@@ -167,6 +167,11 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   managing your own.
   - If another request changed the active profile during a switch, the worker returns
     `409`. Reload the profiles and select again with the required PIN or password.
+  - Deleting a profile signs out devices using it, including car companions. It ends
+    their Cast links and stops their open transcodes. Other profiles stay signed in.
+    If you deleted a restricted profile before migration `0017`, sign out its devices
+    from the sessions list. Older workers could leave them on the main profile, and
+    the upgrade cannot tell those sessions apart from ordinary main sign-ins.
 - **Activity.** `GET …/activity`: 30-day stats (plays, watched, listened, pages read, finished)
   and recent history.
 - `DELETE /api/v1/admin/users/{id}` deletes a user.
@@ -393,7 +398,8 @@ TVs and other devices without a keyboard sign in with a code (RFC 8628 style):
 2. Someone signed in opens Settings → General → Link a TV or device (or scans the QR code),
    checks the code with `GET /api/v1/auth/device/lookup` and approves or denies it with
    `POST /api/v1/auth/device/approve`. They can pin the TV to one of their profiles, such as a
-   Kids profile, so the TV session gets that profile's limits.
+   Kids profile, so the TV session gets that profile's limits. Deleting that profile
+   before the TV collects its tokens expires the code. Start again with a new code.
 3. The TV polls `POST /api/v1/auth/device/token` every 2 seconds and gets `pending`,
    `slow_down`, `denied`, `expired` or, once, `approved` with its tokens.
 

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use prism_core::{PrismError, Result};
 use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions};
-use prism_db::repos::{sessions as sessions_repo, users as users_repo};
+use prism_db::repos::users as users_repo;
 use prism_protocol::ServerEvent;
 use sqlx::PgPool;
 use tokio::sync::{broadcast, mpsc};
@@ -278,16 +278,17 @@ impl Viewer {
     /// disabled, so the socket closes.
     pub async fn load(state: &WorkerState, user_id: Uuid, session_id: Uuid) -> Result<Option<Self>> {
         let pool = state.db.pool();
-        if !sessions_repo::is_session_active(pool, session_id).await? {
-            return Ok(None);
-        }
+        let profile_id = match profiles_repo::get_session_profile(pool, session_id).await {
+            Ok(profile) => profile,
+            Err(PrismError::Unauthorized(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         let Some(user) = users_repo::get_user_by_id(pool, user_id).await? else {
             return Ok(None);
         };
         if user.is_disabled {
             return Ok(None);
         }
-        let profile_id = profiles_repo::get_session_profile(pool, session_id).await?;
         let restrictions = profiles_repo::resolve_restrictions(pool, user.id, profile_id).await?;
         let libraries = if user.is_admin || user.is_owner {
             Libraries::All

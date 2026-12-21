@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–17 verified profile changes during Cast and concurrent refresh, sign-out and profile switches. | Test profile deletion and revocation during search, sync, downloads, handoff, TV and car playback. Check stale offline writes, cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. | Test revocation during playback startup, search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -336,6 +336,22 @@ after rotation and a stale switch gets `409`. A separate owner sign-in still wor
 The wider run passed 21 worker tests with MinIO, nine database tests across managed and
 external PostgreSQL, `pnpm --filter @prism/api-client test` (11 tests) and strict all-target
 Clippy for `prism-db` and `prism-worker-lib`.
+
+## Cycle 18: sign out devices when their profile is deleted
+
+On `94f171c`, deleting Kids left a tablet on the owner's main profile. Listing admin
+users returned `200` and an approved TV code still issued tokens. Migration `0017`
+prevents a deletion from clearing a live session's profile and removes the profile's
+TV codes. The worker revokes affected sessions and relay keys in the same transaction.
+TV and companion sign-ins start on their assigned profile, never temporarily on main.
+
+`cargo test --locked -p prism-worker-lib --test users_test --test device_auth_test
+--test launch_and_renew_test deleting_a_profile` now gets `401` for the tablet, both
+rotations including a concurrent refresh, and the car companion. The TV gets `expired`.
+The separate owner sign-in works. Deletion stopped both player and Cast HLS with no
+remaining jobs, dashboard transcodes or scratch directories. `profile_sign_out_migration_test`
+upgraded populated version 16 schemas on managed and external PostgreSQL. All 26 worker
+cases with MinIO, ten database tests and strict all-target Clippy for both crates passed.
 
 ## Encoding baseline
 

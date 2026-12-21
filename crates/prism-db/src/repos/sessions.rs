@@ -7,6 +7,7 @@ use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::db_err;
+use super::profiles::ProfileScope;
 
 #[derive(Debug, Clone, FromRow)]
 pub struct SessionRow {
@@ -41,13 +42,14 @@ pub struct CreatedSession {
 
 pub async fn create_session(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     device_id: &str,
     device_name: &str,
     platform: Platform,
     ip_addr: Option<&str>,
     ttl_days: i64,
 ) -> Result<CreatedSession> {
+    let user_id = scope.user_id;
     let session_id = prism_core::new_id();
     let family_id = prism_core::new_id();
     let refresh_token = generate_opaque_token();
@@ -61,6 +63,18 @@ pub async fn create_session(
         .begin()
         .await
         .map_err(|e| PrismError::Database(format!("begin tx failed: {e}")))?;
+
+    if let Some(profile_id) = scope.profile_id {
+        sqlx::query("SELECT id FROM user_profiles WHERE id = $1 AND user_id = $2 FOR KEY SHARE")
+            .bind(profile_id)
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err("bind sign-in profile"))?
+            .ok_or_else(|| {
+                PrismError::Unauthorized("sign-in profile no longer available".into())
+            })?;
+    }
 
     sqlx::query(
         r#"
@@ -79,8 +93,8 @@ pub async fn create_session(
 
     let session = sqlx::query_as::<_, SessionRow>(
         r#"
-        INSERT INTO sessions (id, family_id, user_id, refresh_token_hash, device_id, device_name, platform, relay_linkage_key_id, ip_addr, expires_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        INSERT INTO sessions (id, family_id, user_id, refresh_token_hash, device_id, device_name, platform, relay_linkage_key_id, ip_addr, expires_at, active_profile_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         RETURNING id, family_id, user_id, device_id, device_name, platform, relay_linkage_key_id, expires_at, rotated_at, revoked_at
         "#,
     )
@@ -94,6 +108,7 @@ pub async fn create_session(
     .bind(rlk_id)
     .bind(ip_addr)
     .bind(expires_at)
+    .bind(scope.profile_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| PrismError::Database(format!("insert session failed: {e}")))?;

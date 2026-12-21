@@ -215,7 +215,7 @@ async fn run_full_db_suite(db: &PrismDb) {
     // 5. Sessions, refresh rotation & replay-attack family revocation + relay linkage key
     let created = sessions::create_session(
         pool,
-        member.id,
+        profiles::ProfileScope::main(member.id),
         "dev-1",
         "MacBook",
         Platform::Desktop,
@@ -746,7 +746,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     // The active profile survives refresh-token rotation.
     let s = sessions::create_session(
         pool,
-        f.member,
+        profiles::ProfileScope::main(f.member),
         "tv-1",
         "Living Room",
         Platform::Web,
@@ -1661,14 +1661,33 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         .unwrap()
         .is_empty());
 
-    // Deleting a profile detaches (not deletes) history and session bindings.
-    profiles::delete_profile(pool, kids.id).await.unwrap();
-    assert_eq!(
-        profiles::get_session_profile(pool, rotated.id)
-            .await
-            .unwrap(),
-        None
-    );
+    profiles::delete_profile(pool, f.member, kids.id)
+        .await
+        .unwrap();
+    for session_id in [s.session.id, rotated.id, Uuid::new_v4()] {
+        assert!(!sessions::is_session_active(pool, session_id).await.unwrap());
+        assert!(matches!(
+            profiles::get_session_profile(pool, session_id).await,
+            Err(PrismError::Unauthorized(_))
+        ));
+    }
+    assert!(matches!(
+        sessions::create_session(
+            pool,
+            profiles::ProfileScope::new(f.member, Some(kids.id)),
+            "tv-2",
+            "Bedroom",
+            Platform::Web,
+            None,
+            30,
+        )
+        .await,
+        Err(PrismError::Unauthorized(_))
+    ));
+    assert!(sessions::list_active_relay_keys(pool)
+        .await
+        .unwrap()
+        .is_empty());
 
     run_smart_playlist_suite(pool, f.admin, f.lib1).await;
 }

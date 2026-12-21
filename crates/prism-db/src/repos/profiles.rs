@@ -200,13 +200,56 @@ pub async fn list_profiles(pool: &PgPool, user_id: Uuid) -> Result<Vec<UserProfi
     .map_err(db_err("list_profiles"))
 }
 
-pub async fn delete_profile(pool: &PgPool, profile_id: Uuid) -> Result<()> {
+pub async fn delete_profile(pool: &PgPool, user_id: Uuid, profile_id: Uuid) -> Result<Vec<Uuid>> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(db_err("begin profile deletion"))?;
+    sqlx::query(
+        "SELECT id FROM sessions WHERE user_id = $1 AND active_profile_id = $2
+         ORDER BY family_id, created_at, id FOR UPDATE",
+    )
+    .bind(user_id)
+    .bind(profile_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(db_err("lock profile sessions"))?;
+    sqlx::query("SELECT id FROM user_profiles WHERE id = $1 AND user_id = $2 FOR UPDATE")
+        .bind(profile_id)
+        .bind(user_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(db_err("lock profile"))?
+        .ok_or_else(|| PrismError::NotFound("profile not found".into()))?;
+    sqlx::query(
+        "WITH revoked AS (
+             UPDATE sessions SET revoked_at = COALESCE(revoked_at, NOW()), active_profile_id = NULL
+             WHERE active_profile_id = $1 RETURNING relay_linkage_key_id
+         )
+         UPDATE relay_linkage_keys SET revoked_at = NOW()
+         WHERE revoked_at IS NULL AND id IN (SELECT relay_linkage_key_id FROM revoked)",
+    )
+    .bind(profile_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(db_err("sign out profile devices"))?;
+    let casts = sqlx::query_scalar(
+        "SELECT id FROM cast_links WHERE profile_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(profile_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(db_err("find profile casts"))?;
     sqlx::query("DELETE FROM user_profiles WHERE id = $1")
         .bind(profile_id)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .map_err(db_err("delete_profile"))?;
-    Ok(())
+    transaction
+        .commit()
+        .await
+        .map_err(db_err("commit profile deletion"))?;
+    Ok(casts)
 }
 
 /// Binds a refresh-token family (all rotated sessions) to a profile.
@@ -257,12 +300,14 @@ pub async fn set_session_family_profile(
 }
 
 pub async fn get_session_profile(pool: &PgPool, session_id: Uuid) -> Result<Option<Uuid>> {
-    sqlx::query_scalar::<_, Option<Uuid>>("SELECT active_profile_id FROM sessions WHERE id = $1")
+    sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT active_profile_id FROM sessions WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()",
+    )
         .bind(session_id)
         .fetch_optional(pool)
         .await
-        .map(|v| v.flatten())
-        .map_err(db_err("get_session_profile"))
+        .map_err(db_err("get_session_profile"))?
+        .ok_or_else(|| PrismError::Unauthorized("session has expired or been revoked".into()))
 }
 
 fn stricter_rating(a: Option<String>, b: Option<String>) -> Option<String> {

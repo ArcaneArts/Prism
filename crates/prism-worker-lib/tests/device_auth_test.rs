@@ -15,6 +15,66 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_profile_expires_an_approved_tv_code() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let kids = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({
+                "name":"Kids", "is_kids":true, "max_content_rating":"TV-G"
+            }),
+        )
+        .await;
+    let started = worker
+        .post(
+            "/api/v1/auth/device/start",
+            json!({
+                "device_id":"kids-tv", "device_name":"Kids TV", "platform":"android_tv"
+            }),
+        )
+        .await;
+    worker
+        .post(
+            "/api/v1/auth/device/approve",
+            json!({
+                "user_code":started["user_code"], "approve":true, "profile_id":kids["id"]
+            }),
+        )
+        .await;
+    let deleted = worker
+        .http
+        .delete(format!(
+            "{}/api/v1/me/profiles/{}",
+            worker.base,
+            kids["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let poll: DeviceCodePollResponse = serde_json::from_value(
+        worker
+            .post(
+                "/api/v1/auth/device/token",
+                json!({"device_code":started["device_code"]}),
+            )
+            .await,
+    )
+    .unwrap();
+    assert_eq!(poll.status, DeviceCodeStatus::Expired);
+    assert!(poll.auth.is_none());
+    let keys: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM relay_linkage_keys WHERE device_id = 'kids-tv'")
+            .fetch_one(worker.worker.state.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(keys, 0);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn device_code_expiry_rate_limits_and_approval_by_right_user() {
     let media = tempfile::tempdir().unwrap();
     let h = Harness::start(media.path(), None).await;
