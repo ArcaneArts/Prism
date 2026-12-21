@@ -226,9 +226,6 @@ impl TranscodeManager {
         filename: &str,
         current_limit: Option<BitrateLimit>,
     ) -> Result<PathBuf> {
-        if !ffmpeg::is_asset(filename) {
-            return Err(PrismError::InvalidPath("invalid HLS asset name".into()));
-        }
         let missing = || PrismError::NotFound("transcode session not found".into());
         let Job { control, plan, .. } = self
             .sessions()
@@ -237,6 +234,7 @@ impl TranscodeManager {
             .cloned()
             .ok_or_else(missing)?;
         plan.check_limit(current_limit)?;
+        let playlist = plan.segment_playlist(filename)?;
         let path = self.base_dir.join(session_id.to_string()).join(filename);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -245,7 +243,10 @@ impl TranscodeManager {
             }
             match fs::metadata(&path).await {
                 Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {
-                    plan.check_segment(&path, filename, metadata.len()).await?;
+                    if let Some(playlist) = playlist {
+                        plan.check_segment(playlist, &path, filename, metadata.len())
+                            .await?;
+                    }
                     let touched = control.send_if_modified(|activity| match activity {
                         Activity::Accessed(last) => {
                             *last = Instant::now();

@@ -1,6 +1,7 @@
 mod budget;
 pub mod decision;
 mod ffmpeg;
+mod hls;
 pub mod hwaccel;
 pub mod session;
 

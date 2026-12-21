@@ -367,10 +367,10 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def main():
+def run_movie_test(make_fixture, exercise):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
-        movie = make_movie(root / "media")
+        movie = make_fixture(root / "media")
         digest = hashlib.sha256(movie.read_bytes()).digest()
         env = {key: value for key, value in os.environ.items()
                if key != "DATABASE_URL" and not key.startswith("PRISM_")}
@@ -384,7 +384,7 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
                 ctx = {"base": base, "api": api, "browser": browser, "page_errors": []}
-                section_audio(ctx, item_id)
+                exercise(ctx, item_id)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]
         finally:
@@ -395,4 +395,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_movie_test(make_movie, section_audio)

@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent segments, seek sync and bitrate enforcement. Cycles 31–33 covered audio selection, rewind and midstream retry. Cycles 36–38 verified VP9/Opus recovery in Chromium without H.264/AAC, including a kids cap. | Test native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50 aligned adaptive encodes and browser quality switches. | Reproduce short timelines during conversion. Seek past generated segments. Test native timelines, language preferences, codec/profile, channels, subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1004,6 +1004,29 @@ embeds the web build so another Vite build can't remove the pages it's serving.
   passed independently on rerun, including both 364-file benchmark modes, all
   11 browser checks and the cleanup audit (5,532 KiB before cleanup). This did
   not rerun Phases 1–5 or resolve the TVOS.4 host mismatch.
+
+## Cycle 50: switch quality during a full video encode
+
+Previously `index.m3u8` had no variants. Eligible full encodes now produce a master
+and two aligned qualities in one FFmpeg job. Both must start and keep advancing.
+Asset names and bitrate checks use the session's actual playlists. On a 13 s
+960×540 dual-track fixture at 2 Mbps, opening at 1250 ms and reading the index
+took 212 → 275 ms H.264 and 334 → 460 ms VP9 (one sample each, not first frame).
+
+- `cargo test --locked -p prism-transcode --test encoding adaptive_video -- --nocapture`
+  decoded both masters, playlists and every fragment after a 6250 ms seek. At
+  24000/1001 fps both qualities had identical track boundaries, gaps below 2 ms
+  and A/V endpoints within 50 ms. Main/low media rates: 1,494,747/617,131 bps
+  H.264/AAC and 1,654,638/640,570 bps VP9/Opus. Both rejected oversized segments.
+- `python3 tests/e2e/run_phase7_adaptive_e2e.py` twice: at 5000 → 850 → 8000 kbps
+  Chromium decoded 960 → 480 → 960 pixels at 0, 10 and 40 s, track 2 at 879 Hz,
+  no post-start waiting, end 60.017 s. A different profile got 403. FFmpeg decoded
+  track 1 (440 Hz) on both Cast variants. Revocation returned 401 for all seven
+  assets. This exercised receiver URLs, not physical Cast hardware.
+- All 19 transcode tests, strict Clippy for transcode and worker-lib and the
+  worker playback, settings, audio selection, MinIO, renewal and Cast tests passed.
+  `run_phase7_audio_e2e.py` showed 18 s instead of 24 s once after retry on a
+  single-quality stream, then passed unchanged. Investigate growing playlists next.
 
 ## Encoding baseline
 

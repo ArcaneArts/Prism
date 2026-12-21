@@ -631,11 +631,20 @@ gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alte
 need FFmpeg with `libvpx-vp9` and `libopus`, respectively. If only the audio needs
 conversion and the bitrate limit permits it, the worker copies the original video.
 
+When the worker needs to encode video, it offers two qualities if it knows both
+codecs, the longer side is at least 854 pixels and the bitrate limit is at least
+1 Mbps or unset. The player can switch at segment boundaries without losing the
+selected soundtrack. The lower quality is at most 480 pixels on its longer side.
+Both qualities use one conversion slot but take more CPU and disk than a single
+encode. Look for **adaptive** in the playback reason. The dashboard shows the
+higher target, not the quality the player is currently fetching. Smaller or
+unprobed files, tighter limits, remuxes and audio conversions use one quality.
+
 The HLS cap covers video, audio and fMP4 media overhead, not network headers, the playlist
 or the initialization file. The worker reserves room for audio before assigning the video
 rate. At low rates it scales down the picture and can use mono audio. The dashboard shows
 encoder targets, not measured network speed. With copied video and converted audio the
-combined target is unknown. The worker checks the bytes against each segment's duration,
+combined target is unknown. For each quality the worker checks bytes against segment duration,
 counting a final fragment under two seconds with its predecessor. If the result exceeds
 the cap, the worker reports a transcode error rather than serving the oversized segment.
 

@@ -3,7 +3,7 @@ use std::path::Path;
 use prism_core::{PrismError, Result};
 use tokio::fs;
 
-use crate::ffmpeg;
+use crate::hls::Playlist;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BitrateLimit(i64);
@@ -52,6 +52,7 @@ pub enum TranscodeMode {
         audio: AudioCodec,
         video_bps: i64,
         peak_bps: i64,
+        low_video_bps: Option<i64>,
         audio_bps: i64,
     },
 }
@@ -105,7 +106,12 @@ impl TranscodePlan {
         })
     }
 
-    pub fn video(limit: Option<BitrateLimit>, video: VideoCodec, audio: AudioCodec) -> Self {
+    pub fn video(
+        limit: Option<BitrateLimit>,
+        video: VideoCodec,
+        audio: AudioCodec,
+        adaptive: bool,
+    ) -> Self {
         let (video_bps, peak_bps, audio_bps) = match limit {
             None => (4_000_000, 4_000_000, 160_000),
             Some(cap) => {
@@ -121,6 +127,7 @@ impl TranscodePlan {
                 audio,
                 video_bps,
                 peak_bps,
+                low_video_bps: adaptive.then_some((video_bps / 3).min(480_000)),
                 audio_bps,
             },
             limit,
@@ -145,11 +152,17 @@ impl TranscodePlan {
         Ok(())
     }
 
-    pub(super) async fn check_segment(self, path: &Path, name: &str, bytes: u64) -> Result<()> {
-        let Some(limit) = self.limit_bps().filter(|_| ffmpeg::is_segment(name)) else {
+    pub(super) async fn check_segment(
+        self,
+        playlist: Playlist,
+        path: &Path,
+        name: &str,
+        bytes: u64,
+    ) -> Result<()> {
+        let Some(limit) = self.limit_bps() else {
             return Ok(());
         };
-        let index = fs::read_to_string(path.with_file_name("index.m3u8"))
+        let index = fs::read_to_string(path.with_file_name(playlist.name))
             .await
             .map_err(|_| PrismError::NotFound("HLS playlist unavailable".into()))?;
         let mut previous = None;
@@ -158,7 +171,7 @@ impl TranscodePlan {
             let Some(value) = line.strip_prefix("#EXTINF:") else {
                 continue;
             };
-            let Some(segment) = lines.next().filter(|entry| ffmpeg::is_segment(entry)) else {
+            let Some(segment) = lines.next().filter(|entry| playlist.is_segment(entry)) else {
                 break;
             };
             let Some(mut seconds) = value

@@ -11,8 +11,10 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, Instant};
 use tracing::info;
 
+use crate::hls::INDEX;
 use crate::{
-    AudioCodec, HwAccelBackend, TranscodeInput, TranscodeMode, TranscodeRequest, VideoCodec,
+    AudioCodec, HwAccelBackend, TranscodeInput, TranscodeMode, TranscodePlan, TranscodeRequest,
+    VideoCodec,
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -86,7 +88,15 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                 .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
         }
     }
-    if let Some(index) = req.plan.audio_stream_index {
+    if req.plan.adaptive() {
+        let track = req
+            .plan
+            .audio_stream_index
+            .map_or_else(|| "0:a:0".into(), |index| format!("0:{index}"));
+        for _ in req.plan.playlists() {
+            cmd.args(["-map", "0:V:0", "-map", &track]);
+        }
+    } else if let Some(index) = req.plan.audio_stream_index {
         cmd.args(["-map", "0:V:0?", "-map"])
             .arg(format!("0:{index}"));
     }
@@ -112,6 +122,7 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
             audio,
             video_bps,
             peak_bps,
+            low_video_bps,
             audio_bps,
         } => {
             match video {
@@ -131,34 +142,30 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                     .args(["-row-mt", "1", "-lag-in-frames", "0"]);
                 }
             }
-            cmd.args(["-pix_fmt", "yuv420p", "-b:v"])
-                .arg(video_bps.to_string())
-                .arg("-force_key_frames:v")
+            cmd.args(["-pix_fmt", "yuv420p", "-force_key_frames:v"])
                 .arg(format!("expr:gte(t,n_forced*{segment_secs})"));
-            if req.plan.limit_bps().is_some() {
-                let peak_bps = match video {
-                    VideoCodec::H264 => peak_bps,
-                    VideoCodec::Vp9 => {
-                        cmd.arg("-minrate:v").arg(video_bps.to_string());
-                        cmd.args(["-max-intra-rate", "300", "-undershoot-pct", "100"]);
-                        video_bps
-                    }
-                };
-                cmd.arg("-maxrate:v")
-                    .arg(peak_bps.to_string())
-                    .arg("-bufsize:v")
-                    .arg((peak_bps / 2).to_string());
-                let edge = match video_bps {
-                    ..50_000 => 256,
-                    50_000..120_000 => 384,
-                    120_000..300_000 => 640,
-                    300_000..750_000 => 854,
-                    750_000..2_000_000 => 1280,
-                    _ => 0,
-                };
-                if edge > 0 {
-                    cmd.arg("-vf").arg(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
-                }
+            let capped = req.plan.limit_bps().is_some();
+            if video == VideoCodec::Vp9 && (capped || low_video_bps.is_some()) {
+                cmd.args(["-max-intra-rate", "300", "-undershoot-pct", "100"]);
+            }
+            let edge = match video_bps {
+                ..50_000 => 256,
+                50_000..120_000 => 384,
+                120_000..300_000 => 640,
+                300_000..750_000 => 854,
+                750_000..2_000_000 => 1280,
+                _ => 0,
+            };
+            video_rate(
+                &mut cmd,
+                video,
+                0,
+                video_bps,
+                capped.then_some(peak_bps),
+                edge,
+            );
+            if let Some(low) = low_video_bps {
+                video_rate(&mut cmd, video, 1, low, Some(low + low / 10), 480);
             }
             encode_audio(&mut cmd, audio, audio_bps);
         }
@@ -172,10 +179,21 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
         .arg(segment_secs.to_string())
         .args(["-hls_list_size", "0"])
         .args(["-hls_playlist_type", "event", "-hls_segment_type", "fmp4"])
-        .args(["-hls_flags", flags, "-hls_fmp4_init_filename", "init.mp4"])
-        .arg("-hls_segment_filename")
-        .arg(output.join("seg_%05d.m4s"))
-        .arg(output.join("index.m3u8"));
+        .args(["-hls_flags", flags]);
+    let (init, segments, playlist) = if req.plan.adaptive() {
+        cmd.args([
+            "-var_stream_map",
+            "v:0,a:0,name:main v:1,a:1,name:low",
+            "-master_pl_name",
+            INDEX,
+        ]);
+        ("init_%v.mp4", "seg_%v_%05d.m4s", "%v.m3u8")
+    } else {
+        ("init.mp4", "seg_%05d.m4s", INDEX)
+    };
+    cmd.args(["-hls_fmp4_init_filename", init, "-hls_segment_filename"])
+        .arg(output.join(segments))
+        .arg(output.join(playlist));
     if seeks_to_keyframe(req) {
         cmd.args(["-map", "0:V:0?", "-c", "copy", "-frames", "1"])
             .args([
@@ -195,6 +213,31 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
     cmd
 }
 
+fn video_rate(
+    cmd: &mut Command,
+    codec: VideoCodec,
+    stream: u8,
+    target: i64,
+    peak: Option<i64>,
+    edge: i32,
+) {
+    cmd.arg(format!("-b:v:{stream}")).arg(target.to_string());
+    if let Some(mut peak) = peak {
+        if codec == VideoCodec::Vp9 {
+            cmd.arg(format!("-minrate:v:{stream}"))
+                .arg(target.to_string());
+            peak = target;
+        }
+        cmd.arg(format!("-maxrate:v:{stream}"))
+            .arg(peak.to_string())
+            .arg(format!("-bufsize:v:{stream}"))
+            .arg((peak / 2).to_string());
+    }
+    if edge > 0 {
+        cmd.arg(format!("-filter:v:{stream}")).arg(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
+    }
+}
+
 fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
     match audio {
         AudioCodec::Aac => cmd.args(["-c:a", "aac"]),
@@ -203,48 +246,6 @@ fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
     cmd.arg("-b:a")
         .arg(audio_bps.to_string())
         .args(["-ac", if audio_bps < 48_000 { "1" } else { "2" }]);
-}
-
-pub(super) fn is_segment(name: &str) -> bool {
-    name.strip_prefix("seg_")
-        .and_then(|rest| rest.strip_suffix(".m4s"))
-        .is_some_and(|index| index.len() >= 5 && index.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-pub(super) fn is_asset(name: &str) -> bool {
-    matches!(name, "index.m3u8" | "init.mp4") || is_segment(name)
-}
-
-async fn playable(output: &Path, finished: bool) -> bool {
-    let Ok(playlist) = fs::read_to_string(output.join("index.m3u8")).await else {
-        return false;
-    };
-    if !playlist.starts_with("#EXTM3U")
-        || !playlist.contains("#EXT-X-MAP:URI=\"init.mp4\"")
-        || (finished && !playlist.trim_end().ends_with("#EXT-X-ENDLIST"))
-    {
-        return false;
-    }
-    let mut lines = playlist.lines();
-    let duration = lines
-        .find_map(|line| line.strip_prefix("#EXTINF:"))
-        .and_then(|value| value.split_once(','))
-        .and_then(|(seconds, _)| seconds.parse::<f64>().ok());
-    let Some(segment) = lines.next().filter(|name| is_segment(name)) else {
-        return false;
-    };
-    if !duration.is_some_and(|seconds| seconds.is_finite() && seconds > 0.0) {
-        return false;
-    }
-    for asset in ["init.mp4", segment] {
-        if !fs::metadata(output.join(asset))
-            .await
-            .is_ok_and(|file| file.is_file() && file.len() > 0)
-        {
-            return false;
-        }
-    }
-    true
 }
 
 async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
@@ -288,9 +289,14 @@ fn publish(ready: &mut Ready) -> Result<()> {
     Ok(())
 }
 
-async fn monitor(child: &mut Child, output: &Path, ready: &mut Ready) -> Result<ExitStatus> {
-    let mut advanced = Instant::now();
-    let mut playlist_bytes = 0;
+async fn monitor(
+    child: &mut Child,
+    output: &Path,
+    plan: TranscodePlan,
+    ready: &mut Ready,
+) -> Result<ExitStatus> {
+    let started = Instant::now();
+    let mut progress = vec![(0, started); plan.playlists().len()];
     loop {
         let interval = if ready.is_some() {
             Duration::from_millis(60)
@@ -303,21 +309,22 @@ async fn monitor(child: &mut Child, output: &Path, ready: &mut Ready) -> Result<
             _ = sleep(interval) => {}
         }
         if ready.is_some() {
-            if playable(output, false).await {
+            if plan.playable(output, false).await {
                 publish(ready)?;
-                advanced = Instant::now();
-            } else if advanced.elapsed() >= START_TIMEOUT {
+            } else if started.elapsed() >= START_TIMEOUT {
                 return Err(PrismError::Transcode(
                     "timed out waiting for the first HLS segment".into(),
                 ));
             }
-        } else {
-            let size = fs::metadata(output.join("index.m3u8"))
+            continue;
+        }
+        for (playlist, (bytes, advanced)) in plan.playlists().iter().zip(&mut progress) {
+            let size = fs::metadata(output.join(playlist.name))
                 .await
                 .map_or(0, |meta| meta.len());
-            if size > playlist_bytes {
-                playlist_bytes = size;
-                advanced = Instant::now();
+            if size > *bytes {
+                *bytes = size;
+                *advanced = Instant::now();
             } else if advanced.elapsed() >= STALL_TIMEOUT {
                 return Err(PrismError::Transcode(
                     "FFmpeg stopped producing HLS segments".into(),
@@ -356,7 +363,7 @@ pub(super) async fn run(
         biased;
         _ = &mut stop => None,
         error = input_failure(req.input) => Some(Err(error)),
-        result = monitor(&mut child, output, ready) => Some(result),
+        result = monitor(&mut child, output, req.plan, ready) => Some(result),
     };
     if !matches!(result, Some(Ok(_))) {
         let _ = child.start_kill();
@@ -371,7 +378,7 @@ pub(super) async fn run(
             "FFmpeg exited with {status}: {hint}"
         )));
     }
-    if !playable(output, true).await {
+    if !req.plan.playable(output, true).await {
         return Err(PrismError::Transcode(
             "FFmpeg produced no complete playable HLS stream".into(),
         ));

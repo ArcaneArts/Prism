@@ -124,6 +124,10 @@ pub(crate) fn stream_profile(
         is_encrypted_s3: file.is_encrypted_s3,
         container: file.container.clone(),
         video_codec: file.video_codec.clone(),
+        video_long_edge: file
+            .width
+            .zip(file.height)
+            .map(|(width, height)| width.max(height)),
         audio: PlaybackAudio::select(
             prism_media::probe::audio_streams(&file.probe_data),
             audio_stream_index,

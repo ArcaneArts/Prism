@@ -21,12 +21,12 @@ fn output(command: &mut Command) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
-fn movie(dir: &Path, rate: &str, audio_rate: u32) -> PathBuf {
+fn movie(dir: &Path, size: &str, rate: &str, audio_rate: u32) -> PathBuf {
     let path = dir.join("input.mp4");
     output(
         Command::new("ffmpeg")
             .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
-            .arg(format!("testsrc2=size=640x360:rate={rate}:duration=24"))
+            .arg(format!("testsrc2=size={size}:rate={rate}:duration=24"))
             .args(["-f", "lavfi", "-i"])
             .arg(format!(
                 "sine=frequency=440:sample_rate={audio_rate}:duration=24"
@@ -46,10 +46,10 @@ fn movie(dir: &Path, rate: &str, audio_rate: u32) -> PathBuf {
     path
 }
 
-async fn finished_playlist(dir: &Path) -> String {
+async fn finished_playlist(dir: &Path, name: &str) -> String {
     timeout(Duration::from_secs(30), async {
         loop {
-            let text = fs::read_to_string(dir.join("index.m3u8")).unwrap();
+            let text = fs::read_to_string(dir.join(name)).unwrap();
             if text.trim_end().ends_with("#EXT-X-ENDLIST") {
                 return text;
             }
@@ -148,6 +148,7 @@ async fn check_boundaries(
         is_encrypted_s3: false,
         container: Some("mp4".into()),
         video_codec: Some("h264".into()),
+        video_long_edge: Some(640),
         audio: PlaybackAudio::Unindexed(Some("aac".into())),
         bitrate_bps: Some(8_000_000),
         filename: "input.mp4".into(),
@@ -166,7 +167,7 @@ async fn check_boundaries(
         .start_session(TranscodeRequest {
             session_id,
             settings: Default::default(),
-            input: TranscodeInput::Local(movie(scratch.path(), rate, audio_rate)),
+            input: TranscodeInput::Local(movie(scratch.path(), "640x360", rate, audio_rate)),
             plan,
             start_position_ms: Some(start_ms),
         })
@@ -174,7 +175,7 @@ async fn check_boundaries(
         .unwrap()
         .publish()
         .unwrap();
-    let playlist = finished_playlist(&dir).await;
+    let playlist = finished_playlist(&dir, "index.m3u8").await;
     let actual = output(
         Command::new("ffprobe")
             .args([
@@ -247,6 +248,130 @@ async fn vp9_opus_clients_get_decodable_segments_within_the_cap() {
 }
 
 #[tokio::test]
+async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
+    let scratch = tempfile::tempdir().unwrap();
+    let input = movie(scratch.path(), "960x540", "24000/1001", 44_100);
+    let manager = TranscodeManager::new(scratch.path().into());
+    let limit = BitrateLimit::new(2_000_000).unwrap();
+    for (video, audio, codec) in [
+        (VideoCodec::H264, AudioCodec::Aac, "avc1"),
+        (VideoCodec::Vp9, AudioCodec::Opus, "vp09"),
+    ] {
+        let session_id = prism_core::new_id();
+        let job = manager
+            .start_session(TranscodeRequest {
+                session_id,
+                settings: Default::default(),
+                input: TranscodeInput::Local(input.clone()),
+                plan: TranscodePlan::video(Some(limit), video, audio, true),
+                start_position_ms: Some(6_250),
+            })
+            .await
+            .unwrap();
+        assert_eq!(job.stream_start_ms, 6_250);
+        let dir = job.publish().unwrap();
+        let get = |name: &'static str| manager.resolve_segment_path(session_id, name, Some(limit));
+        let master = fs::read_to_string(get("index.m3u8").await.unwrap()).unwrap();
+        assert_eq!(master.matches("#EXT-X-STREAM-INF:").count(), 2, "{master}");
+        assert_eq!(master.matches(codec).count(), 2, "{master}");
+        for size in ["960x540", "480x270"] {
+            assert!(master.contains(&format!("RESOLUTION={size}")), "{master}");
+        }
+        for asset in [
+            "main.m3u8",
+            "low.m3u8",
+            "init_main.mp4",
+            "init_low.mp4",
+            "seg_main_00000.m4s",
+            "seg_low_00000.m4s",
+        ] {
+            assert!(get(asset).await.unwrap().is_file());
+        }
+        for invalid in [
+            "init.mp4",
+            "seg_00000.m4s",
+            "seg_other_00000.m4s",
+            "seg_main_../low.m4s",
+            "low.m3u8.tmp",
+        ] {
+            assert!(matches!(
+                get(invalid).await,
+                Err(prism_core::PrismError::InvalidPath(_))
+            ));
+        }
+        let main = finished_playlist(&dir, "main.m3u8").await;
+        let low = finished_playlist(&dir, "low.m3u8").await;
+        let lengths = durations(&main);
+        assert_eq!(lengths, durations(&low));
+        assert_eq!(lengths.len(), 5);
+        assert!((lengths.iter().sum::<f64>() - 17.75).abs() < 0.05);
+        decode(&dir.join("index.m3u8"));
+        let mut boundaries = Vec::new();
+        let mut rates = Vec::new();
+        for (quality, playlist) in [("main", main), ("low", low)] {
+            let path = dir.join(format!("{quality}.m3u8"));
+            decode(&path);
+            assert!(playlist.contains("#EXT-X-INDEPENDENT-SEGMENTS"));
+            let (start, end) = timeline(&path, "v:0");
+            let (audio_start, audio_end) = timeline(&path, "a:0");
+            assert!((start - audio_start).abs() < 0.05 && (end - audio_end).abs() < 0.05);
+            let init = fs::read(dir.join(format!("init_{quality}.mp4"))).unwrap();
+            let part = scratch.path().join("part.mp4");
+            let mut bits = 0;
+            for index in 0..lengths.len() {
+                let name = format!("seg_{quality}_{index:05}.m4s");
+                let path = manager
+                    .resolve_segment_path(session_id, &name, Some(limit))
+                    .await
+                    .unwrap();
+                let bytes = fs::read(path).unwrap();
+                bits += bytes.len() * 8;
+                fs::write(&part, [init.as_slice(), &bytes].concat()).unwrap();
+                decode(&part);
+                let picture = timeline(&part, "v:0");
+                let sound = timeline(&part, "a:0");
+                if quality == "main" {
+                    boundaries.push((picture, sound));
+                } else {
+                    assert_eq!(boundaries[index], (picture, sound));
+                }
+            }
+            let rate = bits as f64 / lengths.iter().sum::<f64>();
+            eprintln!("{codec} {quality} {lengths:?}, {rate:.0} bps");
+            assert!(rate <= 2_000_000.0);
+            rates.push(rate);
+        }
+        for pair in boundaries.windows(2) {
+            let ((_, video_end), (_, audio_end)) = pair[0];
+            let ((video_start, _), (audio_start, _)) = pair[1];
+            for (end, next) in [(video_end, video_start), (audio_end, audio_start)] {
+                assert!((next - end).abs() < 0.002, "{end} -> {next}");
+            }
+        }
+        assert!(rates[1] < rates[0] / 2.0);
+        for name in ["seg_main_00000.m4s", "seg_low_00000.m4s"] {
+            fs::write(dir.join(name), vec![0; 1_100_000]).unwrap();
+            assert!(matches!(
+                get(name).await,
+                Err(prism_core::PrismError::Transcode(_))
+            ));
+        }
+        assert!(matches!(
+            manager
+                .resolve_segment_path(
+                    session_id,
+                    "low.m3u8",
+                    Some(BitrateLimit::new(1_000_000).unwrap())
+                )
+                .await,
+            Err(prism_core::PrismError::Forbidden(_))
+        ));
+        manager.stop_session(session_id).await;
+        assert!(!dir.exists());
+    }
+}
+
+#[tokio::test]
 async fn vp9_starts_within_the_profile_limit_on_noisy_video() {
     let scratch = tempfile::tempdir().unwrap();
     let input = scratch.path().join("noise.webm");
@@ -269,7 +394,7 @@ async fn vp9_starts_within_the_profile_limit_on_noisy_video() {
             session_id,
             settings: Default::default(),
             input: TranscodeInput::Local(input.clone()),
-            plan: TranscodePlan::video(Some(limit), VideoCodec::Vp9, AudioCodec::Opus),
+            plan: TranscodePlan::video(Some(limit), VideoCodec::Vp9, AudioCodec::Opus, false),
             start_position_ms: None,
         };
         request.settings.hls_segment_duration_secs = seconds;
@@ -279,7 +404,7 @@ async fn vp9_starts_within_the_profile_limit_on_noisy_video() {
             .unwrap()
             .publish()
             .unwrap();
-        let playlist = finished_playlist(&dir).await;
+        let playlist = finished_playlist(&dir, "index.m3u8").await;
         let lengths = durations(&playlist);
         assert_eq!(lengths.len(), (12 / seconds) as usize);
         for (index, duration) in lengths.iter().enumerate() {
@@ -335,7 +460,7 @@ async fn check_audio_budget(codec: AudioCodec) {
         .unwrap()
         .publish()
         .unwrap();
-    let playlist = finished_playlist(&dir).await;
+    let playlist = finished_playlist(&dir, "index.m3u8").await;
     let segments = durations(&playlist);
     assert!((segments.iter().sum::<f64>() - 16.0).abs() < 0.05);
     check_budget(&dir, &segments, 64_000);
