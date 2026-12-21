@@ -636,6 +636,7 @@ pub async fn poster(
         .ok_or_else(|| PrismError::NotFound("item has no poster".into()))?;
     let row = catalog_repo::get_content_artifact(state.db.pool(), artifact_id)
         .await?
+        .filter(|artifact| !artifact.is_trickplay())
         .ok_or_else(|| PrismError::NotFound("poster artifact not found".into()))?;
     let bytes = tokio::fs::read(&row.cache_path)
         .await

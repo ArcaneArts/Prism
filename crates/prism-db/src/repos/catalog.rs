@@ -1,4 +1,6 @@
-use crate::repos::profiles::{visibility_predicate, ContentRestrictions, ProfileScope};
+use crate::repos::profiles::{
+    rating_predicate, visibility_predicate, ContentRestrictions, ProfileScope,
+};
 use chrono::{DateTime, Utc};
 use prism_core::{
     ArtifactKind, CipherSuite, ClientTab, DetectedKind, IdentificationState, ItemKind,
@@ -171,6 +173,13 @@ pub struct ContentArtifactRow {
     pub cache_path: String,
     pub size_bytes: i64,
     pub created_at: DateTime<Utc>,
+}
+
+impl ContentArtifactRow {
+    pub fn is_trickplay(&self) -> bool {
+        self.artifact_kind == ArtifactKind::Trickplay.as_str()
+            || self.artifact_kind == ArtifactKind::TrickplayVtt.as_str()
+    }
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -1207,6 +1216,35 @@ pub async fn get_content_artifact(pool: &PgPool, id: Uuid) -> Result<Option<Cont
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("get_content_artifact failed: {e}")))
+}
+
+pub async fn can_read_trickplay(
+    pool: &PgPool,
+    artifact: &ContentArtifactRow,
+    libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> Result<bool> {
+    let (rank, unrated) = restrictions.sql_binds();
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS (
+            SELECT 1 FROM source_objects so
+            JOIN attached_media_files mf ON mf.source_object_id = so.id
+            JOIN media_items mi ON mi.id = mf.item_id
+            WHERE so.content_fingerprint = $1 AND NOT so.is_missing
+              AND mf.role IN ('primary', 'version') AND mi.library_id = ANY($2)
+              AND $3 IN (mi.trickplay_sprite_artifact_id, mi.trickplay_vtt_artifact_id)
+              AND {}
+        )",
+        rating_predicate("mi.id", 4)
+    ))
+    .bind(&artifact.content_fingerprint)
+    .bind(libraries)
+    .bind(artifact.id)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| PrismError::Database(format!("can_read_trickplay failed: {error}")))
 }
 
 pub async fn upload_name_taken(

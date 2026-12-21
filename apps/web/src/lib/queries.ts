@@ -1,5 +1,6 @@
 import {
   queryOptions,
+  skipToken,
   useMutation,
   useQuery,
   useInfiniteQuery,
@@ -40,7 +41,8 @@ export const queryKeys = {
 
   pending: () => ["pending"] as const,
   search: (q: string, tab: string | null) => ["search", q.trim().toLowerCase(), tab] as const,
-  trickplayVtt: (artifactId: string | null | undefined) => ["trickplay-vtt", artifactId] as const,
+  trickplay: (server: string, user: string | undefined, profile: string | null, vtt: string | null, sprite: string | null) =>
+    ["trickplay", server, user, profile, vtt, sprite] as const,
   itemDetail: (id: string | null | undefined) => ["item-detail", id] as const,
   itemChildren: (id: string | null | undefined) => ["item-children", id] as const,
   missingEpisodes: (id: string | null | undefined) => ["missing-episodes", id] as const,
@@ -638,16 +640,17 @@ export function useSearch(q: string, tab: string | null) {
   });
 }
 
-export function useTrickplayVtt(artifactId: string | null | undefined) {
+export function useTrickplay(vttId: string | null, spriteId: string | null) {
+  const serverUrl = useAuthStore((state) => state.serverUrl);
+  const signedInUser = useAuthStore((state) => state.accessToken ? state.user?.id : undefined);
+  const restrictions = useRestrictions();
+  const userId = restrictions.isSuccess ? signedInUser : undefined;
   return useQuery({
-    queryKey: queryKeys.trickplayVtt(artifactId),
-    queryFn: async () => {
-      if (!artifactId) return "";
-      const res = await fetch(prismClient.absoluteUrl(`/api/v1/artifacts/${artifactId}`));
-      if (!res.ok) return "";
-      return res.text();
-    },
-    enabled: Boolean(artifactId),
-    staleTime: Infinity,
+    queryKey: queryKeys.trickplay(serverUrl, userId, restrictions.data?.profile_id ?? null, vttId, spriteId),
+    queryFn: userId && vttId && spriteId
+      ? ({ signal }) => prismClient.getTrickplay(vttId, spriteId, signal)
+      : skipToken,
+    gcTime: 0,
+    retry: false,
   });
 }

@@ -1059,16 +1059,7 @@ async fn deleting_a_profile_stops_its_stream_and_cast() {
     worker.worker.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn hls_access_follows_the_opening_profile_and_current_permissions() {
-    let media = tempfile::tempdir().unwrap();
-    make_clip(&media.path().join("Local Clip (2020).mp4"));
-    let book = media.path().join("Picture Book.pdf");
-    common::write_pdf(&book, &[(16, "The end")], &[("Title", "Picture Book")]);
-    let worker = Harness::start(media.path(), None).await;
-    worker.scan().await;
-    let item = wait_filed(&worker, "Local Clip").await;
-    let (kid, mut profile) = kids_session(&worker, true).await;
+async fn read_only_guest(worker: &Harness) -> (String, String, Value) {
     let member = worker
         .post(
             "/api/v1/admin/users",
@@ -1083,7 +1074,126 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     let read = json!({"permissions": [{"library_id": worker.library.id,
         "access_level": "read", "can_delete": false, "can_download": false}]});
     worker.put(&permissions, read.clone()).await;
-    let guest = login(&worker, "guest", "guest-password-1", "guest-laptop").await;
+    let guest = login(worker, "guest", "guest-password-1", "guest-laptop").await;
+    (guest, permissions, read)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trickplay_requires_a_visible_attached_copy_and_cannot_become_a_poster() {
+    let media = tempfile::tempdir().unwrap();
+    let path = media.path().join("Local Clip (2020).mp4");
+    make_clip(&path);
+    std::fs::copy(&path, media.path().join("Another Film (2021).mp4")).unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = uuid::Uuid::parse_str(&wait_filed(&worker, "Local Clip").await).unwrap();
+    let other = uuid::Uuid::parse_str(&wait_filed(&worker, "Another Film").await).unwrap();
+    let pool = worker.worker.state.db.pool();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let (sprite, vtt) = loop {
+        let rows: Vec<(uuid::Uuid, uuid::Uuid)> = sqlx::query_as(
+            "SELECT trickplay_sprite_artifact_id, trickplay_vtt_artifact_id FROM media_items
+             WHERE trickplay_sprite_artifact_id IS NOT NULL AND trickplay_vtt_artifact_id IS NOT NULL",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        if rows.len() == 2 {
+            assert_eq!(rows[0], rows[1]);
+            break rows[0];
+        }
+        assert!(tokio::time::Instant::now() < deadline, "missing previews");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let (kid, _) = kids_session(&worker, false).await;
+    let (guest, permissions, _) = read_only_guest(&worker).await;
+    let expect_previews = async |token: &str, expected: StatusCode| {
+        for id in [sprite, vtt] {
+            let path = format!("/api/v1/artifacts/{id}");
+            assert_eq!(
+                call(&worker, Method::GET, token, &path, None).await.0,
+                expected
+            );
+        }
+    };
+    expect_previews(&guest, StatusCode::OK).await;
+    worker.put(&permissions, json!({"permissions": []})).await;
+    expect_previews(&guest, StatusCode::NOT_FOUND).await;
+    expect_previews(&kid, StatusCode::NOT_FOUND).await;
+    sqlx::query("UPDATE media_items SET content_rating = 'G' WHERE id = $1")
+        .bind(other)
+        .execute(pool)
+        .await
+        .unwrap();
+    expect_previews(&kid, StatusCode::OK).await;
+    for (path, body) in [
+        (
+            format!("/api/v1/items/{item}/metadata"),
+            json!({"poster_artifact_id":sprite}),
+        ),
+        ("/api/v1/me".to_owned(), json!({"avatar_artifact_id":vtt})),
+    ] {
+        let result = call(&worker, Method::PATCH, &worker.token, &path, Some(body)).await;
+        assert_eq!(result.0, StatusCode::BAD_REQUEST);
+    }
+    sqlx::query("UPDATE media_items SET poster_artifact_id = $1 WHERE id = $2")
+        .bind(sprite)
+        .bind(item)
+        .execute(pool)
+        .await
+        .unwrap();
+    let link = worker
+        .post(
+            "/api/v1/cast/links",
+            json!({"item_id":item,"receiver":"airplay"}),
+        )
+        .await;
+    let poster = worker
+        .http
+        .get(link["poster_url"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(poster.status(), StatusCode::NOT_FOUND);
+    sqlx::query(
+        "UPDATE source_objects SET is_missing = true WHERE id IN
+         (SELECT source_object_id FROM media_files WHERE item_id = $1)",
+    )
+    .bind(other)
+    .execute(pool)
+    .await
+    .unwrap();
+    expect_previews(&kid, StatusCode::NOT_FOUND).await;
+    sqlx::query(
+        "UPDATE source_objects SET is_missing = false, content_fingerprint = 'replaced' WHERE id IN
+         (SELECT source_object_id FROM media_files WHERE item_id = $1)",
+    )
+    .bind(other)
+    .execute(pool)
+    .await
+    .unwrap();
+    expect_previews(&kid, StatusCode::NOT_FOUND).await;
+    expect_previews(&worker.token, StatusCode::OK).await;
+    sqlx::query("DELETE FROM library_sources WHERE library_id = $1")
+        .bind(worker.library.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    expect_previews(&worker.token, StatusCode::NOT_FOUND).await;
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hls_access_follows_the_opening_profile_and_current_permissions() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let book = media.path().join("Picture Book.pdf");
+    common::write_pdf(&book, &[(16, "The end")], &[("Title", "Picture Book")]);
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let (kid, mut profile) = kids_session(&worker, true).await;
+    let (guest, permissions, read) = read_only_guest(&worker).await;
 
     let (status, opened) = open_with_container(&worker, &kid, &item, "mkv").await;
     assert_eq!(status, StatusCode::OK, "{opened}");

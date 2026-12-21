@@ -1,5 +1,5 @@
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Json;
@@ -1136,21 +1136,36 @@ pub async fn stream_file(
 pub async fn get_artifact(
     State(state): State<WorkerState>,
     Path(artifact_id): Path<Uuid>,
+    request: Request,
 ) -> AppResult<Response> {
     let row = catalog_repo::get_content_artifact(state.db.pool(), artifact_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("artifact not found".into()))?;
+    let (cache_control, user_id) = if row.is_trickplay() {
+        let (mut parts, _) = request.into_parts();
+        let auth = AuthUser::from_request_parts(&mut parts, &state).await?;
+        let libraries = state.accessible_library_ids(&auth.user).await?;
+        let restrictions = auth.restrictions(&state).await?;
+        if !catalog_repo::can_read_trickplay(state.db.pool(), &row, &libraries, &restrictions)
+            .await?
+        {
+            return Err(PrismError::NotFound("artifact not found".into()).into());
+        }
+        ("private, no-store", Some(auth.user.id))
+    } else {
+        ("public, max-age=86400", None)
+    };
     let bytes = tokio::fs::read(&row.cache_path)
         .await
         .map_err(|e| PrismError::NotFound(format!("artifact file missing: {e}")))?;
     let mut res = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, row.mime_type)
-        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .header(header::CACHE_CONTROL, cache_control)
         .body(Body::from(bytes))
         .map_err(|e| PrismError::Internal(format!("artifact response build failed: {e}")))?;
     res.extensions_mut().insert(crate::dashboard::TrafficTag {
-        user_id: None,
+        user_id,
         library_id: None,
         kind: "artwork",
     });

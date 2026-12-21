@@ -55,12 +55,22 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
         expect(headers.get("X-Prism-Relay-Token")).toBe("rtok_123");
         return new Response(JSON.stringify({ worker_id: "w1" }), { status: 200 });
       }
+      if (url.startsWith("https://relay.example.com/api/v1/artifacts/")) {
+        const headers = new Headers(init?.headers);
+        expect(headers.get("X-Prism-Relay-Token")).toBe("rtok_123");
+        expect(headers.get("Authorization")).toBe("Bearer viewer");
+        expect(init?.cache).toBe("no-store");
+        return url.endsWith("/vtt")
+          ? new Response("WEBVTT")
+          : new Response(new Uint8Array([255, 216, 255]), { headers: { "Content-Type": "image/jpeg" } });
+      }
       throw new Error(`unexpected URL ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new PrismClient({
       baseUrl: "http://192.168.1.50:8420",
+      getAccessToken: () => "viewer",
       relayUrl: "https://relay.example.com",
       relayLinkageKeyId: "rlk_abc",
       relayLinkageKey: "secret-linkage-key",
@@ -75,6 +85,37 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
       "https://relay.example.com/_relay/auth",
       "https://relay.example.com/api/v1/info",
     ]);
+    const preview = await client.getTrickplay("vtt", "sprite", new AbortController().signal);
+    expect(calls.slice(4).map((call) => call.url)).toEqual([
+      "https://relay.example.com/api/v1/artifacts/vtt",
+      "https://relay.example.com/api/v1/artifacts/sprite",
+    ]);
+    expect(preview.vtt).toBe("WEBVTT");
+    expect(preview.sprite.type).toBe("image/jpeg");
+    expect(new Uint8Array(await preview.sprite.arrayBuffer())).toEqual(new Uint8Array([255, 216, 255]));
+  });
+
+  it("cancels both preview requests without switching to the relay", async () => {
+    const controller = new AbortController();
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      requests.push(url);
+      expect(init.signal).toBe(controller.signal);
+      return new Promise<Response>((_, reject) => {
+        controller.signal.addEventListener("abort", () => reject(controller.signal.reason));
+      });
+    });
+    const client = new PrismClient({
+      baseUrl: "http://worker",
+      relayUrl: "https://relay.example.com",
+      relayLinkageKeyId: "rlk_abc",
+      relayLinkageKey: "secret-linkage-key",
+    });
+    const preview = client.getTrickplay("vtt", "sprite", controller.signal);
+    controller.abort();
+    await expect(preview).rejects.toMatchObject({ name: "AbortError" });
+    expect(requests).toEqual(["http://worker/api/v1/artifacts/vtt", "http://worker/api/v1/artifacts/sprite"]);
+    expect(client.isUsingRelay).toBe(false);
   });
 });
 

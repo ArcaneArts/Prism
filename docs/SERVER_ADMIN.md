@@ -514,6 +514,14 @@ current profile to use the new limits. Another signed-in device on the original 
 can still renew an existing link. These checks cannot recall a presigned URL that a
 client already received.
 
+**Seek previews.** Unlike posters, the JPEG sprite and WebVTT timeline contain or point
+to frames from the video. `GET /api/v1/artifacts/{id}` requires sign-in for both (401).
+The worker returns 404 unless the current account and profile can see a title linked to
+the preview with a matching, present video in an attached source. Identical copies can
+share a preview. These responses use `Cache-Control: private, no-store`. On upgrade,
+purge any reverse proxy cache of old previews: earlier responses allowed public caching
+for 24 hours. The worker can't recall files a client already downloaded.
+
 **Audio tracks.** Each probed file in `GET /api/v1/items/{id}` lists `audio_streams` with
 its default track, codec, channel count and any language and title tags. To select one,
 send that file's `media_file_id` and the track's `index` as `audio_stream_index` to

@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::identifier::{build_tmdb_client, cache_remote_artwork};
+use crate::routes::appearance::check_picture;
 use crate::routes::identify::{
     build_audnexus_client, build_deezer_client, build_itunes_client, build_musicbrainz_client,
     build_openlibrary_client, build_tvmaze_client,
@@ -126,16 +127,6 @@ fn value<T: Copy>(v: &Option<Option<T>>) -> (bool, Option<T>) {
     }
 }
 
-/// A picture to set must be stored already.
-async fn check_artifact(state: &WorkerState, id: Option<Option<Uuid>>) -> Result<()> {
-    if let Some(Some(id)) = id {
-        catalog_repo::get_content_artifact(state.db.pool(), id)
-            .await?
-            .ok_or_else(|| PrismError::BadRequest(format!("picture {id} not found")))?;
-    }
-    Ok(())
-}
-
 fn db(what: &'static str) -> impl Fn(sqlx::Error) -> PrismError {
     move |e| PrismError::Database(format!("{what}: {e}"))
 }
@@ -160,8 +151,8 @@ pub async fn update_metadata(
             return Err(PrismError::BadRequest(format!("{y} isn't a year")).into());
         }
     }
-    check_artifact(&state, req.poster_artifact_id).await?;
-    check_artifact(&state, req.backdrop_artifact_id).await?;
+    check_picture(&state, req.poster_artifact_id).await?;
+    check_picture(&state, req.backdrop_artifact_id).await?;
 
     let edits_something = title.is_some()
         || req.year.is_some()

@@ -71,6 +71,7 @@ pub(crate) async fn check_picture(
     if let Some(Some(id)) = id {
         catalog_repo::get_content_artifact(state.db.pool(), id)
             .await?
+            .filter(|artifact| !artifact.is_trickplay())
             .ok_or_else(|| PrismError::BadRequest(format!("picture {id} not found")))?;
     }
     Ok(())

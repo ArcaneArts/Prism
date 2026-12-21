@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys from the shared client. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -781,6 +781,29 @@ run these scripts under `tests/e2e` with `python3 -Bu`:
 
 `pnpm typecheck` and `pnpm test` passed (243 Vitest and four desktop tests).
 Still test AirPlay disconnection during link creation and handback after failed local decode.
+
+## Cycle 39: keep video previews private
+
+At `2f6b311` a signed-out request and a reader whose library access had been revoked
+both got HTTP 200 for the JPEG. The worker now checks both the JPEG and VTT against
+live access and the attached video, not just the artifact ID. Neither can be assigned
+as artwork or fetched as a Cast poster. Ordinary posters still work signed out.
+
+- With isolated MinIO, `RUST_TEST_THREADS=1 cargo test --locked -p prism-worker-lib
+  --test identify_and_import_test --test appearance_test --test cast_test
+  --test launch_and_renew_test` passed 17 tests. Anonymous requests got 401, revoked
+  and restricted viewers 404. A permitted duplicate returned 200 until its file went
+  missing, changed fingerprint or lost its library attachment.
+- `PRISM_P5_ONLY=mpv_sidecars,search_and_trickplay python3 tests/e2e/run_phase5_web_e2e.py`:
+  Chromium decoded both players' local preview URLs and could no longer fetch them after
+  close. The mpv bridge was simulated. HTML5 used bearer headers, no query secrets and
+  private, non-cacheable responses, sought to 5.0 of 8.0 s, then played without a stale
+  preview on a 404. The sidecar check now waits for the session's tracks before checking
+  both labels. `PRISM_P6_ONLY=scrubbing python3 tests/e2e/run_phase6_web_e2e.py` passed
+  the 21.0 s drag seek. Check long movie coverage next: the generator caps the sheet at 25 tiles.
+- `pnpm typecheck`, `pnpm test` (244 Vitest, four desktop), web and worker builds,
+  `cargo clippy --locked -p prism-db -p prism-worker-lib --all-targets -- -D warnings`
+  and `pnpm generate:api` passed without contract changes.
 
 ## Encoding baseline
 

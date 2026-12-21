@@ -354,38 +354,66 @@ async fn passive_identification_trickplay_and_import_all_flow() {
 
     assert_eq!(watch_home.recent_movies[0].title, "Big Buck Bunny");
     assert_eq!(watch_home.recent_movies[0].year, Some(2008));
-    assert!(watch_home.recent_movies[0].poster_artifact_id.is_some());
-    assert_eq!(watch_home.recent_series[0].title, "Sherlock Holmes");
-
-    // Verify ffprobe + trickplay VTT/sprite artifacts were generated and are servable!
-    let movie_detail: MediaItemDetailDto = http
-        .get(format!(
-            "{base}/api/v1/items/{}",
-            watch_home.recent_movies[0].id
-        ))
-        .bearer_auth(&admin.access_token)
+    let poster_id = watch_home.recent_movies[0].poster_artifact_id.unwrap();
+    let poster = http
+        .get(format!("{base}/api/v1/artifacts/{poster_id}"))
         .send()
         .await
         .unwrap()
-        .json()
-        .await
+        .error_for_status()
         .unwrap();
+    assert_eq!(
+        poster.headers()[header::CACHE_CONTROL],
+        "public, max-age=86400"
+    );
+    assert_eq!(watch_home.recent_series[0].title, "Sherlock Holmes");
+
+    // Verify ffprobe + trickplay VTT/sprite artifacts were generated and are servable!
+    let movie_url = format!("{base}/api/v1/items/{}", watch_home.recent_movies[0].id);
+    let movie_detail = loop {
+        let detail: MediaItemDetailDto = http
+            .get(&movie_url)
+            .bearer_auth(&admin.access_token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if detail.trickplay_vtt_artifact_id.is_some()
+            && detail.trickplay_sprite_artifact_id.is_some()
+        {
+            break detail;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "missing previews");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     assert_eq!(movie_detail.files[0].video_codec.as_deref(), Some("h264"));
     assert_eq!(movie_detail.files[0].width, Some(320));
     let vtt_id = movie_detail
         .trickplay_vtt_artifact_id
         .expect("trickplay vtt generated");
-    let vtt_text = http
-        .get(format!("{base}/api/v1/artifacts/{vtt_id}"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(vtt_text.starts_with("WEBVTT"));
+    let sprite_id = movie_detail.trickplay_sprite_artifact_id.unwrap();
+    for (id, signature) in [(sprite_id, b"\xff\xd8\xff".as_slice()), (vtt_id, b"WEBVTT")] {
+        let url = format!("{base}/api/v1/artifacts/{id}");
+        let anonymous = http.get(&url).send().await.unwrap();
+        assert_eq!(anonymous.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let response = http
+            .get(&url)
+            .bearer_auth(&admin.access_token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert!(response.bytes().await.unwrap().starts_with(signature));
+    }
 
     // Verify `mystery_clip_01.mp4` remained in Pending/Uncategorized and can be manually identified!
     let pending: Vec<PendingObjectDto> = http

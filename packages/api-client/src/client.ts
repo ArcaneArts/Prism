@@ -335,7 +335,7 @@ export class PrismClient {
       try {
         return await fetch(`${this.activeBaseUrl}${path}`, init);
       } catch (err) {
-        if (!canRelay) throw err;
+        if (init.signal?.aborted || !canRelay) throw err;
         // Direct connection failed -> fall back automatically to configured 1:1 relay
         this.usingRelay = true;
       }
@@ -430,17 +430,31 @@ export class PrismClient {
     return this.pendingReauth;
   }
 
-  /** GET returning the raw response text (e.g. Markdown exports), with the same auth/relay handling. */
-  async requestText(path: string, retryOnAuth = true): Promise<string> {
+  private async requestFile(path: string, signal?: AbortSignal, retryOnAuth = true): Promise<Response> {
+    signal?.throwIfAborted();
     const headers: Record<string, string> = {};
     const token = this.config.getAccessToken?.();
     if (token) headers["Authorization"] = `Bearer ${token}`;
-    const res = await this.fetchWithDirectOrRelay(path, { method: "GET", headers });
+    const res = await this.fetchWithDirectOrRelay(path, { method: "GET", headers, signal, cache: "no-store" });
     if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
-      if (await this.reauthenticate()) return this.requestText(path, false);
+      signal?.throwIfAborted();
+      if (await this.reauthenticate()) return this.requestFile(path, signal, false);
     }
     if (!res.ok) throw new PrismApiError(res.status, "http_error", `Request failed with status ${res.status}`);
-    return res.text();
+    return res;
+  }
+
+  async requestText(path: string, retryOnAuth = true): Promise<string> {
+    return (await this.requestFile(path, undefined, retryOnAuth)).text();
+  }
+
+  async getTrickplay(vttId: string, spriteId: string, signal: AbortSignal) {
+    const artifact = (id: string) => this.requestFile(`/api/v1/artifacts/${encodeURIComponent(id)}`, signal);
+    const [vtt, sprite] = await Promise.all([
+      artifact(vttId).then((response) => response.text()),
+      artifact(spriteId).then((response) => response.blob()),
+    ]);
+    return { vtt, sprite };
   }
 
   // Auth & Info

@@ -1,24 +1,28 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { findTrickplayCue, parseTrickplayVtt, type TrickplayCue } from "@prism/player";
 import { Scrubber, clockLabel, type ScrubMark } from "@prism/ui";
-import { useTrickplayVtt } from "../lib/queries";
-import { prismClient } from "../lib/store";
+import { useTrickplay } from "../lib/queries";
+
+const NO_CUES: readonly TrickplayCue[] = [];
 
 export function useTrickplayCues(
   vttArtifactId: string | null | undefined,
   spriteArtifactId: string | null | undefined,
 ): readonly TrickplayCue[] {
-  const vttQuery = useTrickplayVtt(vttArtifactId);
-  return useMemo(() => {
-    const raw = vttQuery.data;
-    if (!raw) return [];
-    const fallbackSprite = spriteArtifactId
-      ? prismClient.absoluteUrl(`/api/v1/artifacts/${spriteArtifactId}`)
-      : "";
-    return parseTrickplayVtt(raw, (u) => prismClient.absoluteUrl(u)).map((cue) =>
-      cue.spriteUrl ? cue : { ...cue, spriteUrl: fallbackSprite },
-    );
-  }, [vttQuery.data, spriteArtifactId]);
+  const query = useTrickplay(vttArtifactId ?? null, spriteArtifactId ?? null);
+  const data = query.isSuccess ? query.data : null;
+  const [preview, setPreview] = useState<{ source: Blob; cues: TrickplayCue[] } | null>(null);
+  useEffect(() => {
+    if (!data) {
+      setPreview(null);
+      return;
+    }
+    const spriteUrl = URL.createObjectURL(data.sprite);
+    const cues = parseTrickplayVtt(data.vtt).map((cue) => ({ ...cue, spriteUrl }));
+    setPreview({ source: data.sprite, cues });
+    return () => URL.revokeObjectURL(spriteUrl);
+  }, [data]);
+  return preview && preview.source === data?.sprite ? preview.cues : NO_CUES;
 }
 
 /** One trickplay frame (a crop of the sprite sheet) with its time under it. */

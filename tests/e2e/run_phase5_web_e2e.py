@@ -621,6 +621,27 @@ def section_airplay(ctx):
 
 # ---- mpv sidecar subtitles --------------------------------------------------------------------
 
+def decoded_preview_url(page):
+    return page.get_by_test_id("trickplay-preview").evaluate("""async node => {
+        const image = new Image();
+        const background = getComputedStyle(node.firstElementChild).backgroundImage;
+        image.src = background.slice(5, -2);
+        if (!image.src.startsWith('blob:')) throw new Error('preview must use a private object URL');
+        await image.decode();
+        const [left, top, width, height] = node.dataset.xywh.split(',').map(Number);
+        if (left + width > image.naturalWidth || top + height > image.naturalHeight) {
+            throw new Error('timeline crop outside decoded sprite');
+        }
+        return image.src;
+    }""", timeout=5_000)
+
+
+def assert_preview_released(page, sprite_url):
+    page.wait_for_function("""async url => {
+        try { await fetch(url); return false; } catch { return true; }
+    }""", arg=sprite_url, timeout=5_000)
+
+
 def section_mpv_sidecars(ctx):
     api, base = ctx["api"], ctx["base"]
     movie = wait_until(lambda: movie_by_title(api, "Comet Trail"), 60, "local movie catalogued")
@@ -629,6 +650,7 @@ def section_mpv_sidecars(ctx):
         return [f for f in api("GET", f"/api/v1/items/{movie['id']}")["files"] if f["role"] == "subtitle"]
 
     wait_until(lambda: len(subtitle_files()) == 2, 30, "the scanner to file both sidecars")
+    wait_until(lambda: api("GET", f"/api/v1/items/{movie['id']}").get("trickplay_vtt_artifact_id"), 60, "Comet Trail previews")
 
     mctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
     mctx.add_init_script(
@@ -655,6 +677,9 @@ def section_mpv_sidecars(ctx):
     # What mpv fetches is WebVTT (the SRT converted), readable with only the URL's token.
     text = page.evaluate("async (u) => (await fetch(u)).text()", subs[0]["url"])
     assert text.startswith("WEBVTT") and "The comet is early." in text, text
+    page.evaluate("() => __MPV_EMIT__({ kind: 'duration', duration_ms: 8000 })")
+    page.get_by_test_id("mpv-seek").hover()
+    sprite_url = decoded_preview_url(page)
 
     # mpv reports a sidecar it couldn't read; the stage says so and keeps playing.
     page.evaluate("() => __MPV_EMIT__({ kind: 'error', message: 'French (Forced) didn\\'t load: mpv_command(sub-add): loading failed (-13)' })")
@@ -663,13 +688,17 @@ def section_mpv_sidecars(ctx):
     shot(ctx, page, "mpv-sidecar-notice", phone=False)
     page.get_by_test_id("close-player-btn").click()
     page.get_by_test_id("video-player-modal").wait_for(state="detached")
+    assert_preview_released(page, sprite_url)
 
     # The HTML5 player gets the same files as <track> elements.
     go(page, "settings", "watch")
     page.get_by_test_id("settings-engine-html5").click()
     open_movie()
-    page.get_by_test_id("prism-video-element").wait_for(timeout=15_000)
-    labels = page.evaluate("() => [...document.querySelectorAll('[data-testid=\"prism-video-element\"] track')].map(t => t.label).sort()")
+    video = page.get_by_test_id("prism-video-element")
+    video.wait_for(timeout=15_000)
+    tracks = video.locator("track")
+    tracks.nth(1).wait_for(state="attached", timeout=15_000)
+    labels = tracks.evaluate_all("tracks => tracks.map(track => track.label).sort()")
     assert labels == ["English", "French (Forced)"], labels
     page.get_by_test_id("close-player-btn").click()
     mctx.close()
@@ -1063,6 +1092,19 @@ def section_search_and_trickplay(ctx):
     print("[ok] Global search: `/` opens dialog, results group across Watch/Read, ArrowDown + Enter opens Comet Trail")
 
     # Play Comet Trail and verify trickplay seek-bar sprite previews + click-to-seek.
+    detail = api("GET", f"/api/v1/items/{movie['id']}")
+    sprite_path = f"/api/v1/artifacts/{detail['trickplay_sprite_artifact_id']}"
+    vtt_path = f"/api/v1/artifacts/{detail['trickplay_vtt_artifact_id']}"
+    previews = []
+
+    def observe_preview(response):
+        url = urlsplit(response.url)
+        if url.path in (sprite_path, vtt_path):
+            authorized = response.request.headers.get("authorization", "").startswith("Bearer ")
+            private = response.headers.get("cache-control") == "private, no-store"
+            previews.append((url.path, response.status, authorized, private, not url.query))
+
+    page.on("response", observe_preview)
     page.get_by_test_id("detail-play-btn").click()
     page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
     scrub = page.get_by_test_id("trickplay-scrub")
@@ -1077,6 +1119,9 @@ def section_search_and_trickplay(ctx):
     page.mouse.move(box["x"] + box["width"] * 0.15, box["y"] + box["height"] / 2)
     preview = page.get_by_test_id("trickplay-preview")
     preview.wait_for(timeout=5000)
+    sprite_url = decoded_preview_url(page)
+    page.remove_listener("response", observe_preview)
+    assert set(previews) == {(path, 200, True, True, True) for path in (sprite_path, vtt_path)}, previews
     xywh_early = preview.get_attribute("data-xywh")
     assert xywh_early and xywh_early.endswith(",160,90"), f"unexpected early trickplay xywh: {xywh_early}"
 
@@ -1096,7 +1141,22 @@ def section_search_and_trickplay(ctx):
     assert cur["t"] > cur["d"] * 0.35, f"expected seek near 60%, got {cur}"
     page.get_by_test_id("close-player-btn").click()
     page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
-    print(f"[ok] Trickplay seek-bar previews: early={xywh_early}, late={xywh_late}, click sought to {cur['t']:.1f}s/{cur['d']:.1f}s")
+    assert_preview_released(page, sprite_url)
+    page.route("**" + sprite_path, lambda route: route.fulfill(status=404), times=1)
+    with page.expect_response(lambda response: urlsplit(response.url).path == sprite_path) as denied:
+        page.get_by_test_id("detail-play-btn").click()
+    assert denied.value.status == 404
+    video = page.get_by_test_id("prism-video-element")
+    video.wait_for(timeout=10_000)
+    start = video.evaluate("node => node.currentTime")
+    page.wait_for_function("""start => {
+        const video = document.querySelector('[data-testid="prism-video-element"]');
+        return video && !video.paused && video.currentTime > start + 0.15;
+    }""", arg=start, timeout=10_000)
+    assert scrub.count() == 0, "reopening after a denial reused the earlier sprite"
+    page.get_by_test_id("close-player-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
+    print(f"[ok] Trickplay seek-bar previews: early={xywh_early}, late={xywh_late}, click sought to {cur['t']:.1f}s/{cur['d']:.1f}s; private JPEG decoded and released, video plays without denied preview")
 
 
 def section_up_next_and_audiobook_prefs(ctx):
