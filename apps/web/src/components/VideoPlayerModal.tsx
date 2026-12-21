@@ -160,6 +160,7 @@ export function VideoPlayerModal({
       if (videoRef.current) videoRef.current.currentTime = posMs / 1000;
     },
   });
+  const { releaseAirPlaySource } = casting;
   const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;
   useVideoMediaSession(mpvEngine ? null : videoEl, {
     title,
@@ -464,6 +465,7 @@ export function VideoPlayerModal({
 
     return () => {
       cancelled = true;
+      releaseAirPlaySource();
       setRenewable(null);
       window.clearInterval(syncInterval);
       window.removeEventListener("pagehide", saveSpot);
@@ -485,7 +487,7 @@ export function VideoPlayerModal({
       playback.abort();
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
-  }, [itemId, accessToken, workerId, selection, wantMpv, error]);
+  }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource]);
 
   // mpv draws under the webview: clear the page behind the player while it plays.
   useEffect(() => {

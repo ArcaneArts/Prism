@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CastLinkResponse } from "@prism/api-client";
 import { AirPlayLink, isLocalOnlyUrl, swapSource, type SwappableMedia } from "./airplay";
 
 describe("isLocalOnlyUrl", () => {
@@ -18,6 +17,7 @@ function fakeMedia(readyState: number, paused: boolean) {
   const el: SwappableMedia & { fire(): void; plays: number } = {
     src: "blob:old",
     currentTime: 0,
+    playbackRate: 1.25,
     readyState,
     paused,
     plays: 0,
@@ -25,6 +25,10 @@ function fakeMedia(readyState: number, paused: boolean) {
       el.plays += 1;
     }),
     addEventListener: (_t, fn) => listeners.push(fn),
+    removeEventListener: (_type, fn) => {
+      const index = listeners.indexOf(fn);
+      if (index >= 0) listeners.splice(index, 1);
+    },
     fire: () => listeners.splice(0).forEach((fn) => fn()),
   };
   return el;
@@ -36,8 +40,10 @@ describe("swapSource", () => {
     swapSource(el, "http://w/api/v1/cast/stream/t", 42.5);
     expect(el.src).toBe("http://w/api/v1/cast/stream/t");
     expect(el.currentTime).toBe(0);
+    el.playbackRate = 1;
     el.fire();
     expect(el.currentTime).toBe(42.5);
+    expect(el.playbackRate).toBe(1.25);
     expect(el.plays).toBe(1);
   });
 
@@ -47,10 +53,28 @@ describe("swapSource", () => {
     expect(el.currentTime).toBe(7);
     expect(el.plays).toBe(0);
   });
+
+  it("doesn't seek or play a replacement track when the previous metadata arrives", () => {
+    const media = fakeMedia(0, false);
+    swapSource(media, "http://w/api/v1/cast/stream/first", 11);
+    media.src = "blob:second";
+    media.fire();
+    expect(media.currentTime).toBe(0);
+    expect(media.plays).toBe(0);
+  });
+
+  it("drops a pending seek even when the same source is opened again", () => {
+    const media = fakeMedia(0, false);
+    const stop = swapSource(media, "blob:local", 8);
+    stop();
+    swapSource(media, "blob:local", 0);
+    media.fire();
+    expect(media.currentTime).toBe(0);
+    expect(media.plays).toBe(1);
+  });
 });
 
-function api() {
-  let n = 0;
+function api(firstReply?: Promise<void>) {
   const revoked: string[] = [];
   const created: unknown[] = [];
   return {
@@ -58,8 +82,12 @@ function api() {
     created,
     createCastLink: vi.fn(async (req: unknown) => {
       created.push(req);
-      n += 1;
-      return { id: `link-${n}`, url: `http://w/api/v1/cast/stream/tok${n}` } as CastLinkResponse;
+      const number = created.length;
+      if (number === 1 && firstReply) await firstReply;
+      return {
+        id: `link-${number}`, url: `http://w/api/v1/cast/stream/tok${number}`,
+        title: "Track", content_type: "audio/mpeg", expires_at: "2030-01-01T00:00:00Z",
+      };
     }),
     revokeCastLink: vi.fn(async (id: string) => {
       revoked.push(id);
@@ -68,6 +96,47 @@ function api() {
 }
 
 describe("AirPlayLink", () => {
+  it("returns local playback on disconnect without waiting for a pending link", async () => {
+    let finish = () => {};
+    const service = api(new Promise<void>((resolve) => { finish = resolve; }));
+    const link = new AirPlayLink(service);
+    const pending = link.sourceFor("track", null, "blob:one");
+    link.revoke();
+    expect(await pending).toBe("blob:one");
+    finish();
+    await vi.waitFor(() => expect(service.revoked).toEqual(["link-1"]));
+    expect(link.active).toBe(false);
+  });
+
+  it("revokes a late response without replacing the new track's link", async () => {
+    let finish = () => {};
+    const service = api(new Promise<void>((resolve) => { finish = resolve; }));
+    const link = new AirPlayLink(service);
+    const first = link.sourceFor("first", null, "blob:one");
+    const second = await link.sourceFor("second", null, "blob:two");
+    finish();
+    expect(await first).toBe("blob:one");
+    await vi.waitFor(() => expect(service.revoked).toEqual(["link-1"]));
+    expect(link.localSourceFor(second)).toBe("blob:two");
+    link.revoke();
+    expect(service.revoked).toEqual(["link-1", "link-2"]);
+  });
+
+  it("ignores an obsolete failure but reports a failed current request", async () => {
+    let fail = () => {};
+    const service = api(new Promise<void>((_, reject) => { fail = () => reject(new Error("old failure")); }));
+    const link = new AirPlayLink(service);
+    const first = link.sourceFor("first", null, "blob:one");
+    const second = await link.sourceFor("second", null, "blob:two");
+    fail();
+    expect(await first).toBe("blob:one");
+    expect(link.localSourceFor(second)).toBe("blob:two");
+    service.createCastLink.mockRejectedValueOnce(new Error("unavailable"));
+    await expect(link.sourceFor("third", null, "blob:three")).rejects.toThrow("unavailable");
+    expect(link.active).toBe(false);
+    expect(service.revoked).toEqual(["link-2"]);
+  });
+
   it("carries the selected file's absolute audio index into a wireless link", async () => {
     const service = api();
     const link = new AirPlayLink(service);

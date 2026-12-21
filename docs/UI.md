@@ -266,7 +266,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   plays on an AirPlay receiver, the button is highlighted and its label is the receiver's name
   (iOS reports it, including a route picked in Control Center).
 - Listen's AirPlay belongs to the player engine, not the sheet: collapsing Now Playing keeps it,
-  and the next track in the queue moves to the receiver too.
+  and the next track in the queue moves to the receiver too. Switching sources preserves speed
+  and position. If you disconnect, change tracks or close the player while the worker is still
+  creating a link, Prism revokes the late link without changing the new playback source.
 - Now Playing details (title, artist, album, artwork, position, and the play, pause, skip and
   seek buttons) go to the browser's Media Session in browsers and the desktop app, and to the
   native Now Playing center in the phone apps. That's what an AirPlay receiver, Control Center

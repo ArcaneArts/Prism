@@ -306,6 +306,7 @@ export function useCasting(opts: {
     airplayActive: airplay.active,
     airplayRouteName: airplay.routeName,
     triggerAirPlay: airplay.trigger,
+    releaseAirPlaySource: airplay.releaseSource,
     castState,
     startChromecast,
     stopChromecast,

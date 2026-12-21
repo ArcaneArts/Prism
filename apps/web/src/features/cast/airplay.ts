@@ -19,10 +19,12 @@ export function isLocalOnlyUrl(src: string): boolean {
 export interface SwappableMedia {
   src: string;
   currentTime: number;
+  playbackRate: number;
   readyState: number;
   paused: boolean;
   play(): Promise<void>;
   addEventListener(type: "loadedmetadata", fn: () => void, opts?: { once?: boolean }): void;
+  removeEventListener(type: "loadedmetadata", fn: () => void): void;
 }
 
 /**
@@ -30,15 +32,20 @@ export interface SwappableMedia {
  * waits for metadata: setting `currentTime` on an element that hasn't loaded is dropped by some
  * engines (WebKit on AirPlay among them).
  */
-export function swapSource(el: SwappableMedia, url: string, resumeSec: number): void {
+export function swapSource(el: SwappableMedia, url: string, resumeSec: number): () => void {
   const wasPlaying = !el.paused;
+  const rate = el.playbackRate;
   el.src = url;
+  const assigned = el.src;
   const resume = () => {
+    if (el.src !== assigned) return;
     if (resumeSec > 0) el.currentTime = resumeSec;
+    el.playbackRate = rate;
     if (wasPlaying) void el.play().catch(() => {});
   };
   if (el.readyState >= 1) resume();
   else el.addEventListener("loadedmetadata", resume, { once: true });
+  return () => el.removeEventListener("loadedmetadata", resume);
 }
 
 export interface CastLinkApi {
@@ -51,31 +58,55 @@ export interface CastLinkApi {
  * queue moved on) or going back to local playback revokes the old one.
  */
 export class AirPlayLink {
-  private linkId: string | null = null;
+  private current:
+    | { kind: "pending"; cancel: () => void }
+    | { kind: "issued"; id: string; url: string; localUrl: string }
+    | null = null;
 
   constructor(private readonly api: CastLinkApi) {}
 
   get active(): boolean {
-    return this.linkId !== null;
+    return this.current?.kind === "issued";
+  }
+
+  localSourceFor(url: string): string | null {
+    return this.current?.kind === "issued" && this.current.url === url ? this.current.localUrl : null;
   }
 
   /** The URL to play: a signed worker URL when `localUrl` can't reach the receiver, else `localUrl`. */
   async sourceFor(itemId: string, mediaFileId: string | null, localUrl: string, audioStreamIndex?: number | null): Promise<string> {
-    if (!isLocalOnlyUrl(localUrl)) {
-      this.revoke();
-      return localUrl;
-    }
-    const link = await this.api.createCastLink({
+    this.revoke();
+    if (!isLocalOnlyUrl(localUrl)) return localUrl;
+    const request = this.api.createCastLink({
       item_id: itemId, media_file_id: mediaFileId, receiver: "airplay", audio_stream_index: audioStreamIndex,
     });
-    this.revoke();
-    this.linkId = link.id;
-    return link.url;
+    return new Promise<string>((resolve, reject) => {
+      const cancel = () => resolve(localUrl);
+      this.current = { kind: "pending", cancel };
+      const pending = this.current;
+      void request.then(({ id, url }) => {
+        if (this.current !== pending) {
+          this.release(id);
+          return;
+        }
+        this.current = { kind: "issued", id, url, localUrl };
+        resolve(url);
+      }, (error) => {
+        if (this.current !== pending) return;
+        this.current = null;
+        reject(error);
+      });
+    });
   }
 
   revoke(): void {
-    const id = this.linkId;
-    this.linkId = null;
-    if (id) void this.api.revokeCastLink(id).catch(() => {});
+    const current = this.current;
+    this.current = null;
+    if (current?.kind === "pending") current.cancel();
+    if (current?.kind === "issued") this.release(current.id);
+  }
+
+  private release(id: string): void {
+    void this.api.revokeCastLink(id).catch(() => {});
   }
 }

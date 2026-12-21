@@ -113,8 +113,7 @@ export function usePlayerEngine() {
   // AirPlay lives with the element, not the Now Playing sheet, so it survives the sheet closing
   // and follows the queue: each new item gets its own signed link while a WebKit target is on.
   const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
-  const airplaySourceRef = useRef(airplay.sourceFor);
-  airplaySourceRef.current = airplay.sourceFor;
+  const { sourceFor, releaseSource } = airplay;
   // An S3-direct link, renewed before it expires (and before playing on after a long pause).
   const [renewable, setRenewable] = useState<RenewableLink | null>(null);
   useLinkRenewal(renewable, audioEl, (message) => setErrorMsg(`Couldn't renew the stream link: ${message}`));
@@ -191,7 +190,7 @@ export function usePlayerEngine() {
           resolvedUrl = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
         }
 
-        resolvedUrl = await airplaySourceRef.current(currentItem.id, sess.media_file_id, resolvedUrl);
+        resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, resolvedUrl);
         if (cancelled) return;
         const audio = audioRef.current;
         if (!audio) return;
@@ -207,11 +206,10 @@ export function usePlayerEngine() {
                 sessionId: sess.session_id,
                 expiresAt: sess.expires_at ?? null,
                 apply: async (renewed) => {
-                  const next = await airplaySourceRef.current(
-                    playing.id,
-                    sess.media_file_id,
-                    await source.renew(renewed),
-                  );
+                  const local = await source.renew(renewed);
+                  if (cancelled) return;
+                  const next = await sourceFor(playing.id, sess.media_file_id, local);
+                  if (cancelled) return;
                   normalizerRef.current?.prepareSource(next);
                   await swapMediaSource(audio, next);
                 },
@@ -245,10 +243,11 @@ export function usePlayerEngine() {
 
     return () => {
       cancelled = true;
+      releaseSource();
       setRenewable(null);
       playback.abort();
     };
-  }, [currentItem?.id, activeChapterFileId, accessToken, workerId]);
+  }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {

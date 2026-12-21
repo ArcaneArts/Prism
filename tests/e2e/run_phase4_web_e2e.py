@@ -892,6 +892,22 @@ def section_casting(ctx):
         assert stopping.value.status == 204
         print(f"[ok] Encrypted movie: manual conversion resumed at 5.250 s, playing at {position:.3f} s, stopped ({reason})")
 
+    def close_before_reply(route):
+        response = route.fetch()
+        assert unauthed_get(response.json()["url"], "bytes=0-15")[0] == 206
+        cpage.get_by_test_id("close-player-btn").click()
+        cpage.get_by_test_id("video-player-modal").wait_for(state="detached")
+        route.fulfill(response=response)
+
+    cpage.get_by_test_id("detail-play-btn").click()
+    cpage.wait_for_function("() => document.querySelector('[data-testid=\"prism-video-element\"]')?.src.startsWith('blob:')", timeout=15_000)
+    cpage.route("**/api/v1/cast/links", close_before_reply, times=1)
+    with cpage.expect_response("**/api/v1/cast/links") as late:
+        cpage.get_by_test_id("prism-video-element").evaluate("video => window.__SET_AIRPLAY_WIRELESS__(video, true)")
+    late_url = late.value.json()["url"]
+    wait_until(lambda: unauthed_get(late_url, "bytes=0-15")[0] == 401, 5, "closing video revoked late AirPlay link")
+    print("[ok] AirPlay close during link creation: late URL went from 206 to 401")
+
     wait_until(lambda: len(api("GET", "/api/v1/listen/items?kind=track")) >= 1, 30, "music track scanned")
     go(cpage, "listen", "music")
     cpage.locator('[data-testid^="track-row-"] button').first.click()

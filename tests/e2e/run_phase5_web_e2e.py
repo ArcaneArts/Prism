@@ -577,10 +577,29 @@ def section_airplay(ctx):
 
     page.get_by_test_id("airplay-btn").click()
     assert page.evaluate("() => window.__AIRPLAY_PICKER_CALLS__") == 1
+
+    def disconnect_before_reply(route):
+        response = route.fetch()
+        assert unauthed_get(response.json()["url"], "bytes=0-15")[0] == 206
+        page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(false)")
+        route.fulfill(response=response)
+
+    original = src()
+    page.route("**/api/v1/cast/links", disconnect_before_reply, times=1)
+    with page.expect_response("**/api/v1/cast/links") as late:
+        page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
+    late_url = late.value.json()["url"]
+    wait_until(lambda: unauthed_get(late_url, "bytes=0-15")[0] == 401, 5, "late AirPlay link revoked after disconnect")
+    assert src() == original and pos() >= 12, "late response replaced or rewound local audio"
+    assert page.get_by_test_id("airplay-btn").get_attribute("data-active") == "false"
+    print("[ok] AirPlay disconnect during link creation: late URL went from 206 to 401 without changing the local track")
+
+    page.get_by_test_id("prism-audio-element").evaluate("audio => audio.playbackRate = 1.25")
     page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
     page.wait_for_function(f"() => document.querySelector('{audio}').src.includes('/api/v1/cast/stream/')", timeout=10_000)
     link1 = src()
     page.wait_for_function(f"() => document.querySelector('{audio}').currentTime >= 11.5", timeout=10_000)
+    assert page.get_by_test_id("prism-audio-element").evaluate("audio => audio.playbackRate") == 1.25
     assert page.get_by_test_id("airplay-btn").get_attribute("data-active") == "true"
     status, chunk = unauthed_get(link1, "bytes=0-15")
     assert status == 206 and len(chunk) == 16, status
@@ -606,10 +625,11 @@ def section_airplay(ctx):
 
     # AirPlay off: back to a local blob: at the same spot, and the link is revoked.
     page.wait_for_function(f"() => document.querySelector('{audio}').currentTime > 2", timeout=20_000)
-    page.evaluate(f"() => {{ document.querySelector('{audio}').currentTime = 9; }}")
+    page.get_by_test_id("prism-audio-element").evaluate("audio => { audio.currentTime = 9; audio.playbackRate = 1.25; }")
     page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(false)")
     page.wait_for_function(f"() => document.querySelector('{audio}').src.startsWith('blob:')", timeout=10_000)
-    page.wait_for_function(f"() => document.querySelector('{audio}').currentTime >= 8.5", timeout=10_000)
+    page.wait_for_function(f"() => document.querySelector('{audio}').currentTime > 9.1", timeout=10_000)
+    assert page.get_by_test_id("prism-audio-element").evaluate("audio => audio.playbackRate") == 1.25
     wait_until(lambda: unauthed_get(link2)[0] == 401, 10, "second AirPlay link revoked")
     meta = page.evaluate("() => navigator.mediaSession.metadata?.title")
     assert meta == titles[1], meta
