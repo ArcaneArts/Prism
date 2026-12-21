@@ -36,7 +36,8 @@ screenshots for review.
     same state from the worker. With "Open where I left off" turned off, a reload opens nothing.
   * link_renewal: Docker MinIO behind a plain S3 source and a worker handing out 20 s links. A film
     played straight from MinIO renews its link before it runs out and keeps playing past it, while
-    the first link is refused by then.
+    the first link is refused by then. The next renewal keeps it paused. Changing songs during
+    a stalled renewal starts the next song at the beginning, at normal speed.
   * scrubbing: the audio bar, Now Playing and the video player's bar scrub by mouse drag, finger
     drag and tap (phone width, touch events) and keys, seeking once on release; the video bar shows
     trickplay frames while dragging and ticks the intro.
@@ -1182,6 +1183,38 @@ def status_of(url):
         return e.code
 
 
+def next_during_renewal(ctx, host, title):
+    wait_until(lambda: listen_item(ctx["api"], "track", title), 60, "the song on MinIO")
+    bctx, page, _ = sign_in(ctx, "renew-audio")
+    held = []
+    try:
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        for name in (title, LONG_ALBUM["title"]):
+            page.get_by_test_id(f"track-row-{name}").get_by_role("button", name="Add to queue").click()
+        play_until(page, "prism-audio-element", 0.5)
+        first = media_state(page, "prism-audio-element")
+        assert host in first["src"], "the first song didn't play straight from MinIO"
+        page.route(f"http://{host}/**", lambda route: held.append(route)
+                   if route.request.url != first["src"] and route.request.resource_type == "media" else route.continue_())
+        player = page.get_by_test_id("prism-audio-element")
+        player.evaluate("audio => { audio.playbackRate = 1.25; }")
+        wait_until(lambda: page.wait_for_timeout(20) or held, LINK_TTL_SECS + 5, "renewed audio request")
+        page.get_by_test_id("mini-player").get_by_role("button", name="Next", exact=True).click()
+        page.wait_for_function("""host => {
+            const audio = document.querySelector('[data-testid="prism-audio-element"]');
+            return audio.readyState >= 2 && !audio.currentSrc.includes(host) && !audio.paused && audio.currentTime > 0.25;
+        }""", arg=host, timeout=10_000)
+        assert page.get_by_test_id("mini-player-title").inner_text() == LONG_ALBUM["title"]
+        position, speed = player.evaluate("audio => [audio.currentTime, audio.playbackRate]")
+        assert position < 2 and speed == 1, f"Next inherited the old song's position or speed: {position:.2f}s at {speed}x"
+        print(f"  Next during a delayed renewal: the local song played from the start ({position:.2f}s at {speed}x)")
+    finally:
+        for route in held:
+            route.abort()
+        bctx.close()
+
+
 def section_link_renewal(ctx):
     api = ctx["api"]
     port = pick_free_port()
@@ -1193,6 +1226,10 @@ def section_link_renewal(ctx):
         webm(film, 40, 420)
         key = f"/{S3_BUCKET}/media/Movies/{RENEW_FILM} (2021)/{film.name}"
         assert sigv4(host, "PUT", key, film.read_bytes()) == 200
+        title = "Incoming Tide"
+        song = ctx["tmp"] / "s3" / f"01 {title}.mp3"
+        audio(song, 55, 510, tags={"title": title, "artist": "Blue Shoal", "album": "Shorelines", "track": "1"})
+        assert sigv4(host, "PUT", f"/{S3_BUCKET}/media/Music/Blue Shoal/Shorelines/{song.name}", song.read_bytes()) == 200
         conn = api("POST", "/api/v1/admin/storage-connections", {
             "name": "MinIO P6", "endpoint_url": f"http://{host}", "presign_public_endpoint_url": None,
             "region": "us-east-1", "bucket": S3_BUCKET, "path_style": True,
@@ -1220,6 +1257,7 @@ def section_link_renewal(ctx):
         page.get_by_test_id("video-player-modal").wait_for(timeout=10_000)
         first = wait_until(lambda: media_state(page, "prism-video-element"), 20, "the film to load")
         assert host in first["src"], "not played straight from MinIO"
+        next_during_renewal(ctx, host, title)
         played = play_until(page, "prism-video-element", LINK_TTL_SECS + 6)
         now = media_state(page, "prism-video-element")
         assert renewals and all(s == 200 for s in renewals), f"renewals: {renewals}"
@@ -1227,6 +1265,18 @@ def section_link_renewal(ctx):
         assert not now["error"] and not now["paused"], (now["error"], now["paused"])
         assert status_of(first["src"]) == 403, "the first link still works past its lifetime"
         print(f"  {len(renewals)} renewal(s); played to {played:.1f}s on {LINK_TTL_SECS}s links, the first link now refused")
+        player = page.get_by_test_id("prism-video-element")
+        paused_at = player.evaluate("video => { video.pause(); video.playbackRate = 1.25; return video.currentTime; }")
+        wait_until(lambda: (state := media_state(page, "prism-video-element")) and state["src"] != now["src"],
+                   LINK_TTL_SECS + 5, "the paused film to load its next link")
+        page.wait_for_timeout(750)
+        after = media_state(page, "prism-video-element")
+        assert not after["error"] and host in after["src"] and renewals[-1] == 200
+        assert after["paused"] and abs(after["t"] - paused_at) < 0.1, f"paused film moved: {paused_at:.2f}s to {after['t']:.2f}s"
+        assert player.evaluate("video => video.playbackRate") == 1.25
+        player.evaluate("video => video.play()")
+        play_until(page, "prism-video-element", paused_at + 0.5)
+        print(f"  the next renewal kept the film paused at {paused_at:.2f}s at 1.25x")
         bctx.close()
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)

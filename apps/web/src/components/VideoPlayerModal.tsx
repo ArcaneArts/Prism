@@ -27,7 +27,7 @@ import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { openMediaPlayback } from "../lib/mediaPlayback";
-import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../lib/linkRenewal";
+import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
   fileId: string | null;
@@ -86,9 +86,6 @@ export function VideoPlayerModal({
   const watchParty = useWatchParty(partyRoom, videoEl);
   const { accessToken, workerId } = useAuthStore();
   const [session, setSession] = useState<PlaybackDetails | null>(null);
-  // An S3-direct link, renewed before it expires so long films and long pauses keep playing.
-  const [renewable, setRenewable] = useState<RenewableLink | null>(null);
-  useLinkRenewal(renewable, videoEl, (message) => setStatusMsg(`Couldn't renew the stream link: ${message}`));
   // The header says Paused rather than Playing while the browser's player is paused.
   const [paused, setPaused] = useState(startPaused);
   const [statusMsg, setStatusMsg] = useState("Negotiating playback session...");
@@ -203,6 +200,7 @@ export function VideoPlayerModal({
     let failed = false;
     let hls: Hls | null = null;
     const playback = new AbortController();
+    const renewalFailed = (message: string) => setStatusMsg(`Couldn't renew the stream link: ${message}`);
     let streamStartMs = 0;
     let knownDurationMs: number | null = null;
     let mpv: PlayerEngine | null = null;
@@ -240,7 +238,6 @@ export function VideoPlayerModal({
       failed = true;
       const retry = { ...resume, retryCaps };
       if (directS3 && !initialPartyRef.current) {
-        setRenewable(null);
         setWorkerRetry(retry);
         setStatusMsg("Unsupported format");
       } else {
@@ -253,7 +250,9 @@ export function VideoPlayerModal({
     const unsupportedStreams = () => element?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
       element.error.message.includes("NO_SUPPORTED_STREAMS");
     const onRenewableError = () => {
-      if (unsupportedStreams()) onMediaError();
+      if (!unsupportedStreams()) return;
+      playback.abort();
+      onMediaError();
     };
     const onMediaError = () => {
       if (!element?.error || element.error.code === MediaError.MEDIA_ERR_ABORTED) return;
@@ -338,21 +337,23 @@ export function VideoPlayerModal({
             engine.subscribe((evt) => {
               if (evt.kind === "paused") paused = evt.paused;
             });
-            setRenewable({
-              sessionId: res.session_id,
-              expiresAt: res.expires_at ?? null,
+            keepLinkFresh({
+              session: res,
+              signal: playback.signal,
+              onFailed: renewalFailed,
               apply: async (renewed) => {
                 const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
                 const next = renewed.decryption && resolve
                   ? await resolve(renewed.stream_url, renewed.decryption, "video/mp4")
                   : renewed.stream_url;
+                playback.signal.throwIfAborted();
                 const wasPaused = paused;
                 await engine.load({
                   url: next,
                   startPositionMs: mpvClockRef.current.positionMs,
                   decryption: renewed.decryption,
                 });
-                if (wasPaused) await engine.pause();
+                if (wasPaused && !playback.signal.aborted) await engine.pause();
               },
             });
           }
@@ -374,26 +375,24 @@ export function VideoPlayerModal({
         if (source.kind !== "session") {
           if (source.kind === "direct") {
             video.addEventListener("error", onRenewableError);
-            setRenewable({
-              sessionId: res.session_id,
-              expiresAt: res.expires_at ?? null,
-              apply: async (renewed) => swapMediaSource(video, await source.renew(renewed)),
+            keepLinkFresh({
+              session: res,
+              signal: playback.signal,
+              media: video,
+              onFailed: renewalFailed,
+              apply: async (renewed) => swapMediaSource(video, await source.renew(renewed), playback.signal),
             });
           } else {
             video.addEventListener("error", onMediaError);
           }
           video.src = source.url;
-          if (effectiveStartMs > 0) {
-            video.currentTime = effectiveStartMs / 1000;
-          }
+          video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
           const url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
           video.addEventListener("error", onMediaError);
           video.src = url;
-          if (effectiveStartMs > 0) {
-            video.currentTime = effectiveStartMs / 1000;
-          }
+          video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_hls") {
           const hlsUrl = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
@@ -426,7 +425,7 @@ export function VideoPlayerModal({
             });
             hls.loadSource(hlsUrl);
             hls.attachMedia(video);
-            if (effectiveStartMs > 0) video.currentTime = effectiveStartMs / 1000;
+            video.currentTime = effectiveStartMs / 1000;
             if (streamStartMs > 0) video.addEventListener("seeking", onSeeking);
           } else {
             video.addEventListener("error", onMediaError);
@@ -475,7 +474,6 @@ export function VideoPlayerModal({
     return () => {
       cancelled = true;
       releaseAirPlaySource();
-      setRenewable(null);
       window.clearInterval(syncInterval);
       window.removeEventListener("pagehide", saveSpot);
       saveSpot();

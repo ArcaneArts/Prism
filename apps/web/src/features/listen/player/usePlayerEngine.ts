@@ -15,7 +15,7 @@ import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { progressOwner, saveProgress } from "../../../lib/progressSync";
 import { openMediaPlayback } from "../../../lib/mediaPlayback";
-import { swapMediaSource, useLinkRenewal, type RenewableLink } from "../../../lib/linkRenewal";
+import { keepLinkFresh, swapMediaSource } from "../../../lib/linkRenewal";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
 
@@ -114,9 +114,6 @@ export function usePlayerEngine() {
   // and follows the queue: each new item gets its own signed link while a WebKit target is on.
   const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
   const { sourceFor, releaseSource } = airplay;
-  // An S3-direct link, renewed before it expires (and before playing on after a long pause).
-  const [renewable, setRenewable] = useState<RenewableLink | null>(null);
-  useLinkRenewal(renewable, audioEl, (message) => setErrorMsg(`Couldn't renew the stream link: ${message}`));
 
   // Load detail + negotiate playback session whenever currentItem or activeChapterFileId changes
   useEffect(() => {
@@ -199,30 +196,28 @@ export function usePlayerEngine() {
         audio.src = resolvedUrl;
         loadedItemRef.current = currentItem.id;
         audio.playbackRate = useAudioStore.getState().playbackRate;
-        const playing = currentItem;
-        setRenewable(
-          source.kind === "direct"
-            ? {
-                sessionId: sess.session_id,
-                expiresAt: sess.expires_at ?? null,
-                apply: async (renewed) => {
-                  const local = await source.renew(renewed);
-                  if (cancelled) return;
-                  const next = await sourceFor(playing.id, sess.media_file_id, local);
-                  if (cancelled) return;
-                  normalizerRef.current?.prepareSource(next);
-                  await swapMediaSource(audio, next);
-                },
-              }
-            : null,
-        );
+        if (source.kind === "direct") {
+          const itemId = currentItem.id;
+          keepLinkFresh({
+            session: sess,
+            signal: playback.signal,
+            media: audio,
+            onFailed: (message) => setErrorMsg(`Couldn't renew the stream link: ${message}`),
+            apply: async (renewed) => {
+              const local = await source.renew(renewed);
+              if (cancelled) return;
+              const next = await sourceFor(itemId, sess.media_file_id, local);
+              if (cancelled) return;
+              normalizerRef.current?.prepareSource(next);
+              swapMediaSource(audio, next, playback.signal);
+            },
+          });
+        }
         const startOffsetMs =
           initialChapter && initialChapter.media_file_id
             ? Math.max(0, startMs - initialChapter.start_ms)
             : startMs;
-        if (startOffsetMs > 0) {
-          audio.currentTime = startOffsetMs / 1000;
-        }
+        audio.currentTime = startOffsetMs / 1000;
         if (detail.summary.duration_ms) {
           setDurationMs(detail.summary.duration_ms);
         }
@@ -244,7 +239,6 @@ export function usePlayerEngine() {
     return () => {
       cancelled = true;
       releaseSource();
-      setRenewable(null);
       playback.abort();
     };
   }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource]);

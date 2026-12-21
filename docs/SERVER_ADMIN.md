@@ -518,6 +518,11 @@ current profile to use the new limits. Another signed-in device on the original 
 can still renew an existing link. These checks cannot recall a presigned URL that a
 client already received.
 
+When a direct S3 link changes, Watch and Listen keep the same position, speed
+and play or pause state. Changing the song, chapter or video cancels the old
+session's renewal. Next starts a new song at zero, even while the previous
+song's replacement link is loading. Restoring the queue on launch is separate.
+
 **Seek previews.** Unlike posters, the JPEG sprite and WebVTT timeline contain or point
 to frames from the video. `GET /api/v1/artifacts/{id}` requires sign-in for both (401).
 The worker returns 404 unless the current account and profile can see a title linked to
