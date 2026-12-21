@@ -318,6 +318,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   when the playlist starts at an earlier keyframe.
 - At the end of a video, mpv holds the last frame. **Play** starts again from
   the beginning. To replay just a scene, seek to it first, then press **Play**.
+- If a copied video segment exceeds the bitrate limit, Watch in browsers using
+  hls.js tries once with video conversion. It keeps the position, soundtrack,
+  captions, speed and pause state. A second refusal offers **Retry playback**.
 - After a stream stops, **Retry playback** opens the same version and soundtrack at
   the last playable position, keeping the speed and pause state. The header still
   shows how the worker delivered the video. Casting and Watch together return when

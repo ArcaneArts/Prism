@@ -43,6 +43,7 @@ interface PlaybackSelection {
   paused: boolean;
   rate: number;
   retryCaps?: ClientCapabilitiesDto;
+  retryCappedVideo?: boolean;
 }
 
 type PlaybackDetails = Pick<PlaybackSessionResponse,
@@ -188,6 +189,8 @@ export function VideoPlayerModal({
       paused: loaded ? video.paused : point.paused,
       rate: loaded ? video.playbackRate : point.rate,
       retryCaps: fileId === selection.fileId ? selection.retryCaps : undefined,
+      retryCappedVideo: fileId === selection.fileId && audioIndex === selection.audioIndex
+        ? selection.retryCappedVideo : undefined,
     });
     setWorkerRetry(null);
     setSession(null);
@@ -238,10 +241,27 @@ export function VideoPlayerModal({
       setSession(null);
       setStatusMsg("Switching to HTML5…");
     };
+    const browserCaps = (missing?: MissingDirectCodec) => {
+      if (typeof window.MediaSource?.isTypeSupported !== "function") return undefined;
+      return compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), HTML5_CAPABILITIES, missing) ?? undefined;
+    };
+    const hlsCaps = selection.retryCaps ?? (selection.retryCappedVideo ? browserCaps() : undefined);
+    const retryCappedVideo = () => {
+      if (cancelled || failed || selection.retryCappedVideo || owner !== progressOwner()) return false;
+      rememberFrame();
+      failed = true;
+      setSession(null);
+      setSelection({
+        ...resume,
+        sidecarId: selectedSidecar(element, resume.sidecarId),
+        retryCappedVideo: true,
+      });
+      setStatusMsg("Converting to fit the bitrate limit…");
+      return true;
+    };
     const retryFormat = (missing?: MissingDirectCodec) => {
-      if (cancelled || failed || selection.retryCaps || owner !== progressOwner()) return false;
-      if (typeof window.MediaSource?.isTypeSupported !== "function") return false;
-      const retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), HTML5_CAPABILITIES, missing);
+      if (cancelled || failed || hlsCaps || owner !== progressOwner()) return false;
+      const retryCaps = browserCaps(missing);
       if (!retryCaps) return false;
       failed = true;
       const retry = { ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), retryCaps };
@@ -289,8 +309,9 @@ export function VideoPlayerModal({
           media_file_id: selection.fileId,
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: selection.audioIndex,
+          retry_capped_video: selection.retryCappedVideo,
           subtitle_stream_index: null,
-          capabilities: useMpv ? MPV_CAPABILITIES : selection.retryCaps ?? HTML5_CAPABILITIES,
+          capabilities: useMpv ? MPV_CAPABILITIES : hlsCaps ?? HTML5_CAPABILITIES,
         }, {
           signal: playback.signal,
           owner,
@@ -416,7 +437,7 @@ export function VideoPlayerModal({
         for (const event of frameEvents) video.addEventListener(event, rememberFrame);
         video.defaultPlaybackRate = selection.rate;
 
-        if (delivery !== "worker_hls" && !selection.retryCaps) {
+        if (delivery !== "worker_hls" && !hlsCaps) {
           let playingAt: number | undefined;
           const startEvents = ["playing", "seeked"];
           const markStart = () => { playingAt = video.currentTime; };
@@ -461,7 +482,7 @@ export function VideoPlayerModal({
           knownDurationMs = res.duration_ms ?? null;
           await attachWorkerHls({
             media: video, session: res, accessToken, positionMs: effectiveStartMs,
-            signal: playback.signal, reopen, retryFormat, fail, onNativeError: onMediaError,
+            signal: playback.signal, reopen, retryFormat, retryCappedVideo, fail, onNativeError: onMediaError,
           });
           if (cancelled) return;
           setStatusMsg("Playing (Worker HLS)");

@@ -1839,6 +1839,9 @@
             ],
             "format": "uuid"
           },
+          "retry_capped_video": {
+            "type": "boolean"
+          },
           "start_position_ms": {
             "type": [
               "integer",

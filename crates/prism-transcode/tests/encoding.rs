@@ -354,6 +354,13 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
                 get(name).await,
                 Err(prism_core::PrismError::Transcode(_))
             ));
+            if name == "seg_main_00000.m4s" {
+                let part = scratch.path().join("still-available.mp4");
+                let init = get("init_low.mp4").await.unwrap();
+                let segment = get("seg_low_00000.m4s").await.unwrap();
+                fs::write(&part, [init, segment].concat()).unwrap();
+                decode(&part);
+            }
         }
         assert!(matches!(
             manager
@@ -447,7 +454,7 @@ async fn check_audio_budget(codec: AudioCodec) {
     );
     let manager = TranscodeManager::new(scratch.path().into());
     let session_id = prism_core::new_id();
-    let dir = manager
+    let pending = manager
         .start_session(TranscodeRequest {
             session_id,
             settings: Default::default(),
@@ -456,9 +463,9 @@ async fn check_audio_budget(codec: AudioCodec) {
             start_position_ms: None,
         })
         .await
-        .unwrap()
-        .publish()
         .unwrap();
+    let status = pending.status.clone();
+    let dir = pending.publish().unwrap();
     let playlist = finished_playlist(&dir, "index.m3u8").await;
     let segments = durations(&playlist);
     assert!((segments.iter().sum::<f64>() - 16.0).abs() < 0.05);
@@ -482,5 +489,11 @@ async fn check_audio_budget(codec: AudioCodec) {
         .await
         .unwrap_err();
     assert!(failure.to_string().contains("64000 bps"), "{failure}");
-    manager.stop_session(session_id).await;
+    assert!(status.failure().unwrap().0.contains("64000 bps"));
+    assert!(!status.retry_capped_video());
+    assert!(!dir.exists() && manager.active_sessions().await.is_empty());
+    assert!(matches!(
+        manager.read_asset(session_id, oversize, None).await,
+        Err(prism_core::PrismError::NotFound(_))
+    ));
 }

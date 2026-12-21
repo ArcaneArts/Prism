@@ -105,6 +105,14 @@ pub fn decide_playback(
     profile: &MediaStreamProfile,
     caps: &ClientCapabilitiesDto,
 ) -> Result<PlaybackDecision> {
+    decide_playback_with_retry(profile, caps, false)
+}
+
+pub fn decide_playback_with_retry(
+    profile: &MediaStreamProfile,
+    caps: &ClientCapabilitiesDto,
+    retry_capped_video: bool,
+) -> Result<PlaybackDecision> {
     let limit = caps.max_bitrate_bps.map(BitrateLimit::new).transpose()?;
     if caps.max_audio_channels == Some(0) {
         return Err(PrismError::BadRequest(
@@ -118,7 +126,7 @@ pub fn decide_playback(
     let channels_ok = channels
         .zip(caps.max_audio_channels)
         .is_none_or(|(count, maximum)| count <= i32::from(maximum));
-    let mut delivery = choose_delivery(profile, caps, limit, channels_ok);
+    let mut delivery = choose_delivery(profile, caps, limit, channels_ok, retry_capped_video);
     if let PlaybackDecision::WorkerHls { plan, reason } = &mut delivery {
         if let PlaybackAudio::Track(track) = &profile.audio {
             plan.audio_stream_index = Some(track.index);
@@ -140,6 +148,7 @@ fn choose_delivery(
     caps: &ClientCapabilitiesDto,
     limit: Option<BitrateLimit>,
     channels_ok: bool,
+    retry_capped_video: bool,
 ) -> PlaybackDecision {
     let container = normalize_container(profile.container.as_deref(), &profile.filename);
     let video_codec = normalize_codec(profile.video_codec.as_deref());
@@ -176,7 +185,11 @@ fn choose_delivery(
             Some(ac) => caps.audio_codecs.is_empty() || list_contains(&caps.audio_codecs, ac),
             None => true,
         };
-    let bitrate_ok = limit.is_none_or(|cap| cap.allows(profile.bitrate_bps));
+    let retry_limit = caps
+        .max_bitrate_bps
+        .filter(|_| retry_capped_video && video_codec.is_some());
+    let bitrate_ok =
+        retry_limit.is_none() && limit.is_none_or(|cap| cap.allows(profile.bitrate_bps));
 
     if !alternate && container_ok && video_ok && audio_ok && bitrate_ok {
         if matches!(profile.driver_kind, DriverKind::S3) {
@@ -257,7 +270,12 @@ fn choose_delivery(
         } else {
             (VideoCodec::H264, "H.264")
         };
-    let reason = if !bitrate_ok || (copy_video && !copy_audio) {
+    let reason = if let Some(bps) = retry_limit {
+        format!(
+            "encoding video to fit the {} kbps cap after a copy failed",
+            bps / 1000
+        )
+    } else if !bitrate_ok || (copy_video && !copy_audio) {
         bitrate_reason(profile, caps)
     } else {
         format!(
@@ -301,6 +319,40 @@ mod tests {
             max_audio_channels: None,
             max_bitrate_bps: None,
         }
+    }
+
+    #[test]
+    fn retry_only_forces_an_encode_for_capped_video() {
+        let mut caps = web_caps();
+        let mut source = MediaStreamProfile {
+            driver_kind: DriverKind::LocalFs,
+            is_encrypted_s3: false,
+            container: Some("mp4".into()),
+            video_codec: Some("h264".into()),
+            video_long_edge: Some(640),
+            audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
+            bitrate_bps: Some(300_000),
+            filename: "clip.mp4".into(),
+        };
+        assert!(matches!(
+            decide_playback_with_retry(&source, &caps, true).unwrap(),
+            PlaybackDecision::WorkerDirectStream { .. }
+        ));
+        caps.max_bitrate_bps = Some(500_000);
+        assert!(matches!(
+            decide_playback(&source, &caps).unwrap(),
+            PlaybackDecision::WorkerDirectStream { .. }
+        ));
+        assert!(matches!(
+            decide_playback_with_retry(&source, &caps, true).unwrap(),
+            PlaybackDecision::WorkerHls { plan, .. }
+                if !plan.copies_video() && plan.limit_bps() == Some(500_000)
+        ));
+        source.video_codec = None;
+        assert!(matches!(
+            decide_playback_with_retry(&source, &caps, true).unwrap(),
+            PlaybackDecision::WorkerDirectStream { .. }
+        ));
     }
 
     #[test]

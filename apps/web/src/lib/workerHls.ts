@@ -10,6 +10,7 @@ interface WorkerHlsOptions {
   signal: AbortSignal;
   reopen: (positionMs: number) => void;
   retryFormat: () => boolean;
+  retryCappedVideo?: () => boolean;
   fail: (message: string) => void;
   onNativeError: () => void;
 }
@@ -22,9 +23,10 @@ function conversionFailure(request: unknown) {
   if (typeof text !== "string" || text.length > 1024) return null;
   try {
     const error: unknown = JSON.parse(text);
-    if (!error || typeof error !== "object" || !("code" in error) || error.code !== "transcode_error") return null;
+    if (!error || typeof error !== "object" || !("code" in error)) return null;
+    if (error.code !== "transcode_error" && error.code !== "transcode_copy_over_limit") return null;
     if ("message" in error && typeof error.message === "string" && error.message.trim()) {
-      return error.message;
+      return { code: error.code, message: error.message };
     }
   } catch {
     return null;
@@ -32,11 +34,11 @@ function conversionFailure(request: unknown) {
   return null;
 }
 
-function streamFailure(status: number | undefined, request: unknown) {
+function streamFailure(status: number | undefined) {
   switch (status) {
     case 401: return "Your sign-in expired. Sign in again.";
     case 403: return "You no longer have access to this stream.";
-    case 404: return conversionFailure(request) ?? "This stream ended.";
+    case 404:
     case 410: return "This stream ended.";
     default: return null;
   }
@@ -48,7 +50,7 @@ export function nativeHlsUrl(session: PlaybackSessionResponse) {
 }
 
 export async function attachWorkerHls({
-  media, session, accessToken, positionMs, signal, reopen, retryFormat, fail, onNativeError,
+  media, session, accessToken, positionMs, signal, reopen, retryFormat, retryCappedVideo, fail, onNativeError,
 }: WorkerHlsOptions) {
   const { default: HlsPlayer } = await import("hls.js");
   signal.throwIfAborted();
@@ -76,13 +78,18 @@ export async function attachWorkerHls({
   });
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
     if (signal.aborted) return;
-    const message = streamFailure(data.response?.code, data.networkDetails);
+    const status = data.response?.code;
+    if (status === 404 || status === 500) {
+      const failure = conversionFailure(data.networkDetails);
+      if (failure?.code === "transcode_copy_over_limit") {
+        if (retryCappedVideo?.()) return;
+        return fail(failure.message);
+      }
+      if (failure && (status === 404 || data.fatal)) return fail(failure.message);
+    }
+    const message = streamFailure(status);
     if (message) return fail(message);
     if (!data.fatal) return;
-    if (data.response?.code === 500) {
-      const reason = conversionFailure(data.networkDetails);
-      if (reason) return fail(reason);
-    }
     if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
         data.details === HlsPlayer.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
         data.details === HlsPlayer.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {

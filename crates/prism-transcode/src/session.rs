@@ -41,19 +41,35 @@ enum Activity {
 type Control = watch::Sender<Activity>;
 const REPLAY_GRACE: Duration = Duration::from_secs(60);
 
+#[derive(Debug)]
+struct Failure {
+    at: Instant,
+    message: String,
+    retry_capped_video: bool,
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct TranscodeStatus(Arc<OnceLock<(Instant, String)>>);
+pub struct TranscodeStatus(Arc<OnceLock<Failure>>);
 
 impl TranscodeStatus {
     fn fail(&self, hint: &'static str) {
+        self.0.get_or_init(|| Failure {
+            at: Instant::now(),
+            message: format!("Conversion stopped: {hint}."),
+            retry_capped_video: false,
+        });
+    }
+
+    pub fn retry_capped_video(&self) -> bool {
         self.0
-            .get_or_init(|| (Instant::now(), format!("Conversion stopped: {hint}.")));
+            .get()
+            .is_some_and(|failure| failure.retry_capped_video)
     }
 
     pub fn failure(&self) -> Option<(&str, Duration)> {
         self.0
             .get()
-            .map(|(at, message)| (message.as_str(), at.elapsed()))
+            .map(|failure| (failure.message.as_str(), failure.at.elapsed()))
     }
 }
 
@@ -106,6 +122,28 @@ struct Job {
     status: TranscodeStatus,
     plan: TranscodePlan,
     replay_bytes: Option<u64>,
+}
+
+impl Job {
+    async fn stop(&self) {
+        self.control.send_replace(Activity::Stopped);
+        self.control.closed().await;
+    }
+
+    async fn reject_segment(&self, limit: i64) -> PrismError {
+        let message = format!(
+            "HLS output exceeds the {limit} bps limit; restart playback at a lower quality"
+        );
+        if !self.plan.adaptive() {
+            self.status.0.get_or_init(|| Failure {
+                at: Instant::now(),
+                message: message.clone(),
+                retry_capped_video: self.plan.copies_video(),
+            });
+            self.stop().await;
+        }
+        PrismError::Transcode(message)
+    }
 }
 
 #[derive(Default)]
@@ -318,17 +356,18 @@ impl TranscodeManager {
         current_limit: Option<BitrateLimit>,
     ) -> Result<Vec<u8>> {
         let missing = || PrismError::NotFound("transcode session not found".into());
-        let Job {
-            control,
-            plan,
-            status,
-            ..
-        } = self
+        let job = self
             .sessions()
             .jobs
             .get(&session_id)
             .cloned()
             .ok_or_else(missing)?;
+        let Job {
+            control,
+            plan,
+            status,
+            ..
+        } = &job;
         plan.check_limit(current_limit)?;
         let asset = plan.asset(filename)?;
         let path = self.base_dir.join(session_id.to_string()).join(filename);
@@ -344,16 +383,19 @@ impl TranscodeManager {
             match fs::metadata(&path).await {
                 Ok(metadata) if metadata.is_file() => {
                     if let Asset::Segment(playlist) = asset {
-                        plan.check_segment(playlist, &path, filename, metadata.len())
-                            .await?;
+                        if let Some(limit) = plan
+                            .exceeded_segment_limit(playlist, &path, filename, metadata.len())
+                            .await?
+                        {
+                            return Err(job.reject_segment(limit).await);
+                        }
                     }
                     let mut bytes = fs::read(&path)
                         .await
                         .map_err(|_| PrismError::NotFound("HLS asset unavailable".into()))?;
                     if let Err(error) = asset.validate(&bytes, metadata.len()) {
                         status.fail(crate::fmp4::STORAGE_HINT);
-                        control.send_replace(Activity::Stopped);
-                        control.closed().await;
+                        job.stop().await;
                         return Err(error);
                     }
                     if matches!(asset, Asset::Playlist) {
@@ -396,14 +438,9 @@ impl TranscodeManager {
     }
 
     pub async fn stop_session(&self, session_id: Uuid) {
-        let control = self
-            .sessions()
-            .jobs
-            .get(&session_id)
-            .map(|job| job.control.clone());
-        if let Some(control) = control {
-            control.send_replace(Activity::Stopped);
-            control.closed().await;
+        let job = self.sessions().jobs.get(&session_id).cloned();
+        if let Some(job) = job {
+            job.stop().await;
         }
     }
 

@@ -19,7 +19,7 @@ use prism_protocol::{
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
     BitrateLimit, MediaStreamProfile, PendingOpen, PlaybackAudio, PlaybackDecision, TranscodeMode,
-    decide_playback, detect_hwaccel_backends,
+    decision::decide_playback_with_retry, detect_hwaccel_backends,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -179,7 +179,7 @@ pub async fn create_playback_session(
     }
 
     let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
-    let decision = decide_playback(&profile, &effective_caps)?;
+    let decision = decide_playback_with_retry(&profile, &effective_caps, req.retry_capped_video)?;
     let session_id = prism_core::new_id();
 
     // Collect external sidecar subtitle tracks attached to this item
@@ -568,11 +568,20 @@ async fn transcode_asset(
     {
         let status = StatusCode::from_u16(error.http_status_code())
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let code = if opened
+            .transcode_status
+            .as_ref()
+            .is_some_and(|status| status.retry_capped_video())
+        {
+            "transcode_copy_over_limit"
+        } else {
+            "transcode_error"
+        };
         return Ok((
             status,
             [(header::CACHE_CONTROL, "no-store")],
             Json(ApiErrorResponse {
-                code: "transcode_error".into(),
+                code: code.into(),
                 message: message.to_owned(),
             }),
         )

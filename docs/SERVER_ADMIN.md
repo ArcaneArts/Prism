@@ -730,7 +730,10 @@ rate. At low rates it scales down the picture and can use mono audio. The dashbo
 encoder targets, not measured network speed. With copied video and converted audio the
 combined target is unknown. For each quality the worker checks bytes against segment duration,
 counting a final fragment under two seconds with its predecessor. If the result exceeds
-the cap, the worker reports a transcode error rather than serving the oversized segment.
+the cap, the worker refuses the oversized segment. With one quality, it releases the
+slot and reports the failure in **Now playing**. If the worker was copying video,
+Watch in browsers using hls.js tries once more with video encoding under the current
+limit. With two qualities the player can still request the other quality.
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job even if a player keeps polling.

@@ -196,6 +196,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             start_position_ms: None,
             audio_stream_index: None,
             subtitle_stream_index: None,
+            retry_capped_video: false,
             capabilities: ClientCapabilitiesDto {
                 video_codecs: vec!["h264".into()],
                 audio_codecs: vec!["aac".into()],
@@ -440,6 +441,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
                 start_position_ms: None,
                 audio_stream_index: None,
                 subtitle_stream_index: None,
+                retry_capped_video: false,
                 capabilities: ClientCapabilitiesDto {
                     video_codecs: vec!["h264".into()],
                     audio_codecs: vec!["aac".into()],

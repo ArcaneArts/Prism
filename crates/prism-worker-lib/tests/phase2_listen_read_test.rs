@@ -328,6 +328,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                 start_position_ms: None,
                 audio_stream_index: None,
                 subtitle_stream_index: None,
+                retry_capped_video: false,
                 capabilities: audio_caps.clone(),
             })
             .send()
@@ -702,6 +703,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                     start_position_ms: None,
                     audio_stream_index: None,
                     subtitle_stream_index: None,
+                    retry_capped_video: false,
                     capabilities: ClientCapabilitiesDto {
                         video_codecs: vec!["h264".into()],
                         audio_codecs: vec![

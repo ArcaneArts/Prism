@@ -157,6 +157,17 @@ impl TranscodePlan {
         self.mode
     }
 
+    pub(super) fn copies_video(self) -> bool {
+        matches!(
+            self.mode,
+            TranscodeMode::Remux
+                | TranscodeMode::AudioOnly {
+                    copy_video: true,
+                    ..
+                }
+        )
+    }
+
     pub fn limit_bps(self) -> Option<i64> {
         self.limit.map(|cap| cap.0)
     }
@@ -170,15 +181,15 @@ impl TranscodePlan {
         Ok(())
     }
 
-    pub(super) async fn check_segment(
+    pub(super) async fn exceeded_segment_limit(
         self,
         playlist: Playlist,
         path: &Path,
         name: &str,
         bytes: u64,
-    ) -> Result<()> {
+    ) -> Result<Option<i64>> {
         let Some(limit) = self.limit_bps() else {
-            return Ok(());
+            return Ok(None);
         };
         let index = fs::read_to_string(path.with_file_name(playlist.name))
             .await
@@ -211,12 +222,7 @@ impl TranscodePlan {
                 seconds += duration;
                 bits += prior_file.len() as f64 * 8.0;
             }
-            if bits > seconds * limit as f64 {
-                return Err(PrismError::Transcode(format!(
-                    "HLS output exceeds the {limit} bps limit; restart playback at a lower quality"
-                )));
-            }
-            return Ok(());
+            return Ok((bits > seconds * limit as f64).then_some(limit));
         }
         Err(PrismError::NotFound("HLS segment not published".into()))
     }

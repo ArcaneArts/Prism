@@ -9,8 +9,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycle 80 recovered missing H.264 picture or AAC sound during direct play. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycle 81 verified post-start failure reporting and Watch retry. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, over-limit segments and native failure messages. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80 and 82 recovered missing picture or sound during direct play and copied video above the cap. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–82 verified post-start failure reporting, single-quality overage cleanup and Watch retry. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, adaptive overages and native failure messages. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1773,6 +1773,31 @@ audio script, 35 transcode tests, 52 worker library tests, `dashboard_test`,
 regeneration, `pnpm typecheck`, `pnpm test` and `pnpm build` passed. A stall
 test caught an early session removal before cleanup. After the fix it passed
 three repeats and the full transcode suite.
+
+## Cycle 82: recover from copied video above the cap
+
+On `59e01a3` a 353,130 bps WebM averaged less than the Kids profile's 500,000 bps
+limit. One copied segment with converted audio reached 1,258,448 bps. The worker
+refused it but kept the job and Admin showed **Playing**. Watch retried the
+remux fragment four times without explaining the failure in 15 seconds.
+
+`python3 -Bu tests/e2e/run_phase7_bitrate_retry_e2e.py` verified local and raw
+MinIO playback with one slot. The worker removed the job before returning HTTP
+500. Admin and both authorized playlist URLs retained the reason. A different
+profile got 403 without it. Watch (hls.js) opened one fresh conversion after
+the remux failed. The worker reapplied the profile limit despite a 900,000 bps
+device allowance in the API test. FFmpeg decoded nine replacement fragments per
+run. Peaks were 427,444 bps for VP9/AAC and 426,860 bps for VP9/Opus. Chromium
+kept the paused red frame at 7,330 ms, French captions and 1.25× speed, then
+played the second soundtrack (879 Hz) through the burst. A repeated refusal
+required manual retry. Switching back restored direct play and S3 capability.
+
+`cargo test --locked -p prism-transcode` passed 36 tests, including audio-only
+cleanup and decoding the lower quality after a high-quality refusal. The worker
+library's 52 unit tests, 16 integration tests with MinIO, strict focused Clippy,
+repeat API generation, workspace typecheck, tests and build passed. The Phase 7
+interrupted, audio, seek, adaptive and partial playback scripts passed. Native
+players' handling of the error and failure of both qualities remain unverified.
 
 ## Encoding baseline
 

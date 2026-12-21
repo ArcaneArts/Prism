@@ -27,15 +27,7 @@ const REMOTE_FORMATS: &str = concat!(
 );
 
 pub(super) fn seeks_to_keyframe(req: &TranscodeRequest) -> bool {
-    req.start_position_ms.is_some_and(|start| start > 0)
-        && matches!(
-            req.plan.mode(),
-            TranscodeMode::Remux
-                | TranscodeMode::AudioOnly {
-                    copy_video: true,
-                    ..
-                }
-        )
+    req.start_position_ms.is_some_and(|start| start > 0) && req.plan.copies_video()
 }
 
 fn first_pts_ms(report: &str) -> Option<i64> {
