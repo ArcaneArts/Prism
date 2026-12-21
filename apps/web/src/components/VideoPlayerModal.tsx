@@ -26,7 +26,7 @@ import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
-import { attachWorkerHls } from "../lib/workerHls";
+import { attachWorkerHls, nativeHlsUrl } from "../lib/workerHls";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
@@ -293,6 +293,8 @@ export function VideoPlayerModal({
             url = await resolve(res.stream_url, res.decryption, "video/mp4");
           } else if (res.delivery === "s3_direct") {
             url = res.stream_url;
+          } else if (res.delivery === "worker_hls") {
+            url = nativeHlsUrl(res);
           } else {
             url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
           }

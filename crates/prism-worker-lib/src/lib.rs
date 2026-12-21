@@ -172,6 +172,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::playback::serve_transcode_asset),
         )
         .route(
+            "/api/v1/transcode/{session_id}/native/{token}/{filename}",
+            get(routes::playback::serve_native_hls_asset),
+        )
+        .route(
             "/api/v1/transcode/{session_id}",
             delete(routes::playback::stop_transcode_session),
         )
@@ -613,7 +617,15 @@ pub fn build_router(state: WorkerState) -> Router {
             dashboard::count_traffic,
         ))
         .layer(cors)
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+                let route = request
+                    .extensions()
+                    .get::<axum::extract::MatchedPath>()
+                    .map_or("unmatched", |path| path.as_str());
+                tracing::debug_span!("request", method = %request.method(), route)
+            }),
+        )
         .with_state(state)
 }
 

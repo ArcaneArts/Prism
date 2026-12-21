@@ -41,9 +41,13 @@ async fn call(
 }
 
 async fn login(h: &Harness, username: &str, password: &str, device: &str) -> String {
-    let auth: AuthResponse = h
+    sign_in(h, username, password, device).await.access_token
+}
+
+async fn sign_in(worker: &Harness, username: &str, password: &str, device: &str) -> AuthResponse {
+    worker
         .http
-        .post(format!("{}/api/v1/auth/login", h.base))
+        .post(format!("{}/api/v1/auth/login", worker.base))
         .json(
             &json!({"username": username, "password": password, "device_id": device,
                       "device_name": device, "platform": "web"}),
@@ -55,8 +59,7 @@ async fn login(h: &Harness, username: &str, password: &str, device: &str) -> Str
         .unwrap()
         .json()
         .await
-        .unwrap();
-    auth.access_token
+        .unwrap()
 }
 
 /// A second sign-in of the admin, on the kids profile `allow_unrated` decides about.
@@ -1183,6 +1186,141 @@ async fn trickplay_requires_a_visible_attached_copy_and_cannot_become_a_poster()
     worker.worker.shutdown().await;
 }
 
+async fn unsigned_get(worker: &Harness, path: &str) -> StatusCode {
+    let response = worker
+        .http
+        .get(format!("{}{path}", worker.base))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .unwrap();
+    if response.status().is_success() {
+        assert_eq!(
+            response.headers()[reqwest::header::CACHE_CONTROL],
+            "no-store"
+        );
+    }
+    response.status()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_hls_links_are_scoped_to_one_conversion_and_sign_in() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let profile = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name": "Kids", "is_kids": true, "max_content_rating": "PG"}),
+        )
+        .await;
+    let tablet = sign_in(&worker, "admin", "admin-password", "shared-tablet").await;
+    let open = async |token: &str| {
+        let (status, body) = open_with_container(&worker, token, &item, "mkv").await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_value::<PlaybackSessionResponse>(body).unwrap()
+    };
+    let first = open(&tablet.access_token).await;
+    let second = open(&worker.token).await;
+    let link = first.native_hls_url.unwrap();
+    let sibling = second.native_hls_url.unwrap();
+    let capability = link.split('/').rev().nth(1).unwrap();
+    let wrong = link.replace(
+        &first.session_id.to_string(),
+        &second.session_id.to_string(),
+    );
+    assert_eq!(
+        unsigned_get(&worker, &wrong).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        unsigned_get(&worker, &first.stream_url).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let stop = format!("/api/v1/transcode/{}", first.session_id);
+    for (method, path) in [
+        (Method::GET, "/api/v1/auth/me"),
+        (Method::DELETE, stop.as_str()),
+    ] {
+        assert_eq!(
+            call(&worker, method, capability, path, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(unsigned_get(&worker, &link).await, StatusCode::OK);
+    let refreshed: AuthResponse = worker
+        .http
+        .post(format!("{}/api/v1/auth/refresh", worker.base))
+        .json(&json!({"refresh_token": tablet.refresh_token}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(unsigned_get(&worker, &link).await, StatusCode::OK);
+    for target in [profile["id"].clone(), Value::Null] {
+        let (status, _) = call(
+            &worker,
+            Method::POST,
+            &refreshed.access_token,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": target, "password": "admin-password"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(unsigned_get(&worker, &link).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(unsigned_get(&worker, &sibling).await, StatusCode::OK);
+    }
+    assert_eq!(
+        call(&worker, Method::GET, &worker.token, &first.stream_url, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let live = &worker.worker.state.live;
+    let mut expired = live.live_session(second.session_id).unwrap();
+    expired.opened_at -= chrono::Duration::hours(13);
+    expired.renewed_at = Some(Utc::now());
+    live.opened(expired);
+    assert_eq!(
+        unsigned_get(&worker, &sibling).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &worker,
+            Method::GET,
+            &worker.token,
+            &second.stream_url,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let active = open(&refreshed.access_token).await.native_hls_url.unwrap();
+    assert_eq!(unsigned_get(&worker, &active).await, StatusCode::OK);
+    let (status, _) = call(
+        &worker,
+        Method::POST,
+        &refreshed.access_token,
+        "/api/v1/auth/logout",
+        None,
+    )
+    .await;
+    assert!(status.is_success());
+    assert_eq!(
+        unsigned_get(&worker, &active).await,
+        StatusCode::UNAUTHORIZED
+    );
+    worker.worker.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     let media = tempfile::tempdir().unwrap();
@@ -1220,6 +1358,17 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
         );
     }
     let segment = format!("{session}/seg_00000.m4s");
+    let native = opened["native_hls_url"]
+        .as_str()
+        .unwrap()
+        .strip_suffix("index.m3u8")
+        .unwrap();
+    for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
+        assert_eq!(
+            unsigned_get(&worker, &format!("{native}{asset}")).await,
+            StatusCode::OK
+        );
+    }
     assert_eq!(
         call(&worker, Method::GET, &kid, &segment, None).await.0,
         StatusCode::OK
@@ -1232,11 +1381,16 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
         let (status, error) = call(&worker, Method::GET, &kid, &path, None).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{asset}");
         assert!(error["message"].as_str().unwrap().contains("bitrate"));
+        assert_eq!(
+            unsigned_get(&worker, &format!("{native}{asset}")).await,
+            StatusCode::FORBIDDEN
+        );
     }
     let book_id = wait_filed(&worker, "Picture Book").await;
     let (status, reading) = open_session(&worker, &kid, &book_id).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reading["delivery"], "worker_stream");
+    assert!(reading.get("native_hls_url").is_none());
     let bytes = worker
         .http
         .get(format!(
@@ -1257,6 +1411,10 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     profile["allow_unrated"] = json!(false);
     worker.put(&profile_path, profile).await;
     assert_eq!(
+        unsigned_get(&worker, &format!("{native}seg_00000.m4s")).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
         call(&worker, Method::GET, &kid, &segment, None).await.0,
         StatusCode::NOT_FOUND
     );
@@ -1269,11 +1427,14 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
     assert_eq!(status, StatusCode::OK, "{opened}");
     assert_eq!(opened["delivery"], "worker_hls");
     let playlist = opened["stream_url"].as_str().unwrap();
+    let native = opened["native_hls_url"].as_str().unwrap();
+    assert_eq!(unsigned_get(&worker, native).await, StatusCode::OK);
     assert_eq!(
         call(&worker, Method::GET, &guest, playlist, None).await.0,
         StatusCode::OK
     );
     worker.put(&permissions, json!({"permissions": []})).await;
+    assert_eq!(unsigned_get(&worker, native).await, StatusCode::FORBIDDEN);
     assert_eq!(
         call(&worker, Method::GET, &guest, playlist, None).await.0,
         StatusCode::FORBIDDEN
@@ -1289,6 +1450,7 @@ async fn hls_access_follows_the_opening_profile_and_current_permissions() {
         call(&worker, Method::GET, &guest, playlist, None).await.0,
         StatusCode::NOT_FOUND
     );
+    assert_eq!(unsigned_get(&worker, native).await, StatusCode::NOT_FOUND);
     worker.worker.shutdown().await;
 }
 

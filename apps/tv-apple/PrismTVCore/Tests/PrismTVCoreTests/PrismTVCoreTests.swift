@@ -5,6 +5,21 @@ import XCTest
 @testable import PrismTVCore
 
 final class PrismTVCoreTests: XCTestCase {
+    func testNativeHlsKeepsTheWorkerPrefixAndDoesNotSendAccountCredentials() async throws {
+        let session = try JSONDecoder().decode(TVPlaybackSession.self, from: Data("""
+        {"session_id":"job","media_file_id":"file","delivery":"worker_hls","markers":[],
+         "stream_url":"/api/v1/transcode/job/index.m3u8",
+         "native_hls_url":"/api/v1/transcode/job/native/link/index.m3u8"}
+        """.utf8))
+        let base = try XCTUnwrap(URL(string: "https://worker.example/prefix/"))
+        let resolved = try await PrismTVPlaybackResolver.resolvePlayableURL(
+            session: session, baseURL: base, accessToken: "account", loopback: LoopbackDecryptServer()
+        )
+        XCTAssertEqual(resolved.absoluteString, "https://worker.example/prefix/api/v1/transcode/job/native/link/index.m3u8")
+        let segment = URL(string: "seg_00000.m4s", relativeTo: resolved)
+        XCTAssertEqual(segment?.absoluteString, "https://worker.example/prefix/api/v1/transcode/job/native/link/seg_00000.m4s")
+    }
+
     func testSkipMarkerSelectionRespectsPriorityAndEndGuard() {
         let markers = [
             TVMarker(markerType: "intro", startMs: 1_000, endMs: 10_000, source: "manual"),
@@ -47,6 +62,7 @@ final class PrismTVCoreTests: XCTestCase {
             mediaFileId: UUID().uuidString,
             delivery: "s3_direct",
             streamUrl: "http://127.0.0.1:\(originPort)/obj.enc",
+            nativeHlsUrl: nil,
             decryption: TVS3Decryption(
                 sourceObjectId: UUID().uuidString,
                 cipherSuite: "aes256_gcm_v1",

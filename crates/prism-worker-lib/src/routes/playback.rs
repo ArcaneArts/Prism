@@ -180,7 +180,7 @@ pub async fn create_playback_session(
     let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
     let decision = decide_playback(&profile, &effective_caps)?;
     let session_id = prism_core::new_id();
-    let opened = playback_record(
+    let mut opened = playback_record(
         &auth,
         restrictions.profile_id,
         session_id,
@@ -241,6 +241,7 @@ pub async fn create_playback_session(
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::S3Direct,
                 stream_url: link.url,
+                native_hls_url: None,
                 stream_start_ms: None,
                 expires_at: Some(link.expires_at),
                 decryption: link.decryption,
@@ -255,6 +256,7 @@ pub async fn create_playback_session(
             media_file_id: primary_file.id,
             delivery: DeliveryMode::WorkerStream,
             stream_url: format!("/api/v1/stream/{}", primary_file.id),
+            native_hls_url: None,
             stream_start_ms: None,
             expires_at: None,
             decryption: None,
@@ -285,12 +287,17 @@ pub async fn create_playback_session(
             .await?;
             let stream_start_ms = Some(job.stream_start_ms);
             pending = Some(job);
+            let token = prism_crypto::generate_opaque_token();
+            opened.native_hls_hash = Some(prism_crypto::hash_token(&token));
 
             PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::WorkerHls,
                 stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
+                native_hls_url: Some(format!(
+                    "/api/v1/transcode/{session_id}/native/{token}/index.m3u8"
+                )),
                 stream_start_ms,
                 expires_at: None,
                 decryption: None,
@@ -355,6 +362,7 @@ fn playback_record(
         user_id: auth.user.id,
         profile_id,
         auth_session_id: auth.session_id,
+        native_hls_hash: None,
         item_id: item.id,
         library_id: item.library_id,
         media_file_id: file.id,
@@ -512,10 +520,38 @@ pub async fn serve_transcode_asset(
     Path((session_id, filename)): Path<(Uuid, String)>,
 ) -> AppResult<Response> {
     let opened = owned_transcode(&state, &auth, session_id).await?;
-    let limit = ensure_session_access(&state, &auth, &opened).await?;
+    transcode_asset(&state, &auth, &opened, &filename).await
+}
+
+pub async fn serve_native_hls_asset(
+    State(state): State<WorkerState>,
+    Path((session_id, token, filename)): Path<(Uuid, String, String)>,
+) -> AppResult<Response> {
+    let opened = state
+        .live
+        .native_hls_session(session_id, &token)
+        .ok_or_else(|| PrismError::Unauthorized("invalid or expired playback link".into()))?;
+    let auth = AuthUser::from_session(
+        &state,
+        opened.user_id,
+        opened.auth_session_id,
+        opened.via_relay,
+    )
+    .await?;
+    transcode_asset(&state, &auth, &opened, &filename).await
+}
+
+async fn transcode_asset(
+    state: &WorkerState,
+    auth: &AuthUser,
+    opened: &OpenedPlayback,
+    filename: &str,
+) -> AppResult<Response> {
+    let session_id = opened.session_id;
+    let limit = ensure_session_access(state, auth, opened).await?;
     let path = state
         .transcoder
-        .resolve_segment_path(session_id, &filename, limit)
+        .resolve_segment_path(session_id, filename, limit)
         .await?;
     let bytes = tokio::fs::read(&path)
         .await

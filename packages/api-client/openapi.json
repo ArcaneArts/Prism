@@ -4900,6 +4900,12 @@
             "type": "string",
             "format": "uuid"
           },
+          "native_hls_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session_id": {
             "type": "string",
             "format": "uuid"

@@ -228,6 +228,7 @@ pub struct OpenedPlayback {
     pub profile_id: Option<Uuid>,
     /// The sign-in that opened it (for the device).
     pub auth_session_id: Uuid,
+    pub(crate) native_hls_hash: Option<Vec<u8>>,
     pub item_id: Uuid,
     pub library_id: Uuid,
     /// The file the session streams, for renewing its link.
@@ -289,6 +290,42 @@ impl LivePlayback {
             false
         });
         transcodes
+    }
+
+    pub(crate) fn revoke_previous_profile_streams(
+        &self,
+        sessions: &[Uuid],
+        profile_id: Option<Uuid>,
+    ) -> Vec<Uuid> {
+        let mut opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        opened
+            .values_mut()
+            .filter_map(|playback| {
+                if playback.profile_id == profile_id
+                    || !sessions.contains(&playback.auth_session_id)
+                {
+                    return None;
+                }
+                playback.native_hls_hash.take().map(|_| playback.session_id)
+            })
+            .collect()
+    }
+
+    pub(crate) fn native_hls_session(
+        &self,
+        session_id: Uuid,
+        token: &str,
+    ) -> Option<OpenedPlayback> {
+        let opened = self.live_session(session_id)?;
+        if opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) <= Utc::now()
+            || opened.native_hls_hash.as_ref()? != &prism_crypto::hash_token(token)
+        {
+            return None;
+        }
+        Some(opened)
     }
 
     /// A session still known (opened or renewed within the last 12 hours).

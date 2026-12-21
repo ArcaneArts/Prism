@@ -8,7 +8,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
-| HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
+| HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. | Exercise native HLS access and timelines, language preferences, codec/profile, channels, subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
@@ -1077,6 +1077,32 @@ duration and leaves FFmpeg a final second to encode.
   web typechecks, 200 unit tests, strict worker-lib Clippy and 16 worker tests
   across `audio_selection_test`, `launch_and_renew_test`, `phase2_listen_read_test`
   and `playback_and_transcode_test` passed. This does not prove native HLS.
+
+## Cycle 53: authorize native HLS playback
+
+On `85b486b` the signed-in master returned 200, but both variant playlists,
+the initialization file and the first segment returned 401. Relative paths
+lost the query token. `worker_hls` now also returns `native_hls_url` for
+WebKit's native player, mpv and Apple TV. Relative assets keep a random
+per-conversion path. The worker retains only its digest and logs route
+templates. The usual bearer route and Cast links remain separate.
+
+- `python3 tests/e2e/run_phase7_native_hls_e2e.py` passed twice on headless
+  WebKit with Media Source disabled. Video rendered at 960 px wide and audio
+  advanced. FFmpeg decoded 880 Hz from the adaptive master and both variants
+  at a 2 Mbps cap, and 440 Hz from converted music at 128 kbps. Both stopped
+  links returned 404. Debug traces contained neither secret. The first video
+  clock sample varied from 0.31 to 18 s. This proves delivery, not timing.
+- `launch_and_renew_test` checked wrong conversion, attempted account and
+  stop access, 12 h expiry despite recent reads, refresh, sign-out, profile
+  switch and switch back, sibling device, rating, bitrate, library removal
+  and detached files. All 19 tests across that suite, `cast_test`, `metrics_test`,
+  `playback_and_transcode_test` and `profiles_collections_test` passed with
+  disposable MinIO. `db_integration` passed on managed and Docker PostgreSQL.
+- Phase 7 Chromium `audio` and `listen`, 117 web and API tests, typechecks,
+  API regeneration, strict Clippy for the three changed crates and three
+  Swift core tests passed. The Swift resolver test checks paths, not playback
+  on a TV. Native timing, mpv and car players still need separate checks.
 
 ## Encoding baseline
 

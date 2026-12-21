@@ -370,7 +370,7 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False):
+def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         media = root / "media"
@@ -404,8 +404,9 @@ os.execv(binary, [binary, *args])
             add_library(api, media)
             items = prepare_items(api)
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
-                ctx = {"base": base, "api": api, "browser": browser, "page_errors": []}
+                engine = playwright.webkit if webkit else playwright.chromium
+                browser = engine.launch(headless=True)
+                ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log"}
                 exercise(ctx, items)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]

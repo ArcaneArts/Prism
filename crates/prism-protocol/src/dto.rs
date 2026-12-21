@@ -824,6 +824,8 @@ pub struct PlaybackSessionResponse {
     pub media_file_id: Uuid,
     pub delivery: DeliveryMode,
     pub stream_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_hls_url: Option<String>,
     pub stream_start_ms: Option<i64>,
     pub expires_at: Option<DateTime<Utc>>,
     pub decryption: Option<S3DecryptionParamsDto>,

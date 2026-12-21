@@ -572,6 +572,14 @@ In browsers using hls.js, Watch and Listen authenticate each request with a
 header. If Listen can't play AAC but can play Opus, it tries Opus once after
 the format error. A bitrate limit can require conversion even for an MP3.
 
+For native HLS players that can't set headers on every request, the worker
+also issues a private link for that conversion. Treat the entire URL as a
+secret. Configure any reverse proxy to omit request paths and query strings
+from access logs. The link cannot control playback or access other files.
+It expires after 12 hours at most. Stopping the conversion, signing out or
+switching profiles on that device ends access sooner. Start playback again
+to get a new link. Update the worker if the player reports a missing link.
+
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264
 or Opus instead of AAC, Watch can request one compatible replacement. It keeps

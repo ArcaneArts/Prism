@@ -291,15 +291,20 @@ pub async fn list_active_relay_keys(pool: &PgPool) -> Result<Vec<RelayLinkageKey
 
 /// Whether a session can still be used, marking its device as seen (at most once a minute, so
 /// the write stays off the hot path).
-pub async fn check_and_touch_session(pool: &PgPool, session_id: Uuid) -> Result<bool> {
+pub async fn check_and_touch_session(
+    pool: &PgPool,
+    session_id: Uuid,
+    user_id: Uuid,
+) -> Result<bool> {
     let active: Option<bool> = sqlx::query_scalar(
         "WITH touched AS (
              UPDATE sessions SET last_seen_at = NOW()
-             WHERE id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+             WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > NOW()
                AND last_seen_at < NOW() - INTERVAL '1 minute')
-         SELECT (revoked_at IS NULL AND expires_at > NOW()) FROM sessions WHERE id = $1",
+         SELECT (revoked_at IS NULL AND expires_at > NOW()) FROM sessions WHERE id = $1 AND user_id = $2",
     )
     .bind(session_id)
+    .bind(user_id)
     .fetch_optional(pool)
     .await
     .map_err(|e| PrismError::Database(format!("check session failed: {e}")))?;

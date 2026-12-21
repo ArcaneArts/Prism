@@ -30,6 +30,13 @@ public enum PrismTVPlaybackResolver {
             return s3URL
         }
 
+        if session.delivery == "worker_hls" {
+            guard let path = session.nativeHlsUrl, !path.isEmpty else {
+                throw PrismTVError.missingStreamURL
+            }
+            return baseURL.appendingPathComponent(path)
+        }
+
         let raw: String
         if session.streamUrl.hasPrefix("http://") || session.streamUrl.hasPrefix("https://") {
             raw = session.streamUrl

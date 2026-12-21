@@ -58,13 +58,29 @@ impl FromRequestParts<WorkerState> for AuthUser {
             ))
         })?;
         let claims = verify_access_jwt(&state.identity, &token)?;
-        let active = sessions_repo::check_and_touch_session(state.db.pool(), claims.sid).await?;
+        let via_relay = parts
+            .extensions
+            .get::<crate::dashboard::ViaRelay>()
+            .is_some();
+        Self::from_session(state, claims.sub, claims.sid, via_relay).await
+    }
+}
+
+impl AuthUser {
+    pub(crate) async fn from_session(
+        state: &WorkerState,
+        user_id: Uuid,
+        session_id: Uuid,
+        via_relay: bool,
+    ) -> crate::error::AppResult<Self> {
+        let active =
+            sessions_repo::check_and_touch_session(state.db.pool(), session_id, user_id).await?;
         if !active {
             return Err(AppError(PrismError::Unauthorized(
                 "session has expired or been revoked".into(),
             )));
         }
-        let user = users_repo::get_user_by_id(state.db.pool(), claims.sub)
+        let user = users_repo::get_user_by_id(state.db.pool(), user_id)
             .await?
             .ok_or_else(|| AppError(PrismError::Unauthorized("user not found".into())))?;
         if user.is_disabled {
@@ -74,11 +90,8 @@ impl FromRequestParts<WorkerState> for AuthUser {
         }
         Ok(AuthUser {
             user,
-            session_id: claims.sid,
-            via_relay: parts
-                .extensions
-                .get::<crate::dashboard::ViaRelay>()
-                .is_some(),
+            session_id,
+            via_relay,
         })
     }
 }

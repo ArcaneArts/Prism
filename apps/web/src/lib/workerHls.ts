@@ -23,6 +23,11 @@ function streamFailure(status?: number) {
   }
 }
 
+export function nativeHlsUrl(session: PlaybackSessionResponse) {
+  if (!session.native_hls_url) throw new Error("Update the worker to play converted media in this player.");
+  return prismClient.absoluteUrl(session.native_hls_url);
+}
+
 export async function attachWorkerHls({
   media, session, accessToken, positionMs, signal, reopen, retryFormat, fail, onNativeError,
 }: WorkerHlsOptions) {
@@ -34,7 +39,7 @@ export async function attachWorkerHls({
   const targetMs = durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs;
   if (!HlsPlayer.isSupported()) {
     media.addEventListener("error", onNativeError, { signal });
-    media.src = `${url}?token=${encodeURIComponent(accessToken ?? "")}`;
+    media.src = nativeHlsUrl(session);
     media.currentTime = (targetMs - startMs) / 1000;
     return;
   }

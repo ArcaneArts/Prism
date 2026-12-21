@@ -278,32 +278,37 @@ pub async fn delete_profile(pool: &PgPool, user_id: Uuid, profile_id: Uuid) -> R
     Ok(casts)
 }
 
+pub struct ProfileSwitch {
+    pub sessions: Vec<Uuid>,
+    pub revoked_casts: Vec<Uuid>,
+}
+
 /// Binds a refresh-token family (all rotated sessions) to a profile.
 pub async fn set_session_family_profile(
     pool: &PgPool,
     session_id: Uuid,
     expected_profile_id: Option<Uuid>,
     profile_id: Option<Uuid>,
-) -> Result<Vec<Uuid>> {
+) -> Result<ProfileSwitch> {
     let family_id = super::sessions::family_of(pool, session_id)
         .await?
         .ok_or_else(|| PrismError::Unauthorized("session not found".into()))?;
     let mut transaction = super::sessions::begin_family_change(pool, family_id).await?;
-    let changed = sqlx::query(
+    let sessions = sqlx::query_scalar(
         "UPDATE sessions SET active_profile_id = $2 WHERE family_id = $1 AND EXISTS (
              SELECT 1 FROM sessions WHERE id = $3 AND family_id = $1
              AND revoked_at IS NULL AND expires_at > clock_timestamp()
              AND active_profile_id IS NOT DISTINCT FROM $4
-         )",
+         ) RETURNING id",
     )
     .bind(family_id)
     .bind(profile_id)
     .bind(session_id)
     .bind(expected_profile_id)
-    .execute(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await
     .map_err(db_err("set_session_family_profile"))?;
-    if changed.rows_affected() == 0 {
+    if sessions.is_empty() {
         return Err(PrismError::Conflict(
             "The active profile or session changed. Reload profiles.".into(),
         ));
@@ -322,7 +327,10 @@ pub async fn set_session_family_profile(
         .commit()
         .await
         .map_err(db_err("commit profile switch"))?;
-    Ok(revoked)
+    Ok(ProfileSwitch {
+        sessions,
+        revoked_casts: revoked,
+    })
 }
 
 pub async fn get_session_profile(pool: &PgPool, session_id: Uuid) -> Result<Option<Uuid>> {

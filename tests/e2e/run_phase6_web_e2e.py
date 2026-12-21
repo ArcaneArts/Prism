@@ -63,6 +63,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -375,6 +376,10 @@ def shot(page, name, reveal=None, phone=True):
     page.wait_for_timeout(300)
 
 
+def browser_message(message):
+    return re.sub(r"(?:wss?|https?)://[^\s'\"]+", "(URL)", str(message))
+
+
 def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=False, touch=False):
     """A fresh browser context signed in through the auth screen; returns (context, page, token).
 
@@ -392,8 +397,8 @@ def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=Fa
             "state": {"v": 1, "mode": "watch", "section": "home", "pages": [], "open": None, "audio": None, "savedAt": now},
         })
     page = bctx.new_page()
-    page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
-    page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
+    page.on("console", lambda m: print(f"[{label}:{m.type}] {browser_message(m.text)}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {browser_message(e)}"))
     page.on("crash", lambda _: print(f"[{label}] THE PAGE CRASHED", flush=True))
     page.on("response", lambda r: print(f"[{label}:http] {r.status} {r.request.method} {r.request.resource_type}") if r.status >= 400 else None)
     page.goto(ctx["base"], wait_until="networkidle")
@@ -1625,8 +1630,8 @@ def section_first_run_setup(ctx):
         def browser(label):
             bctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 900})
             page = bctx.new_page()
-            page.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type == "error" else None)
-            page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {e}"))
+            page.on("console", lambda m: print(f"[{label}:{m.type}] {browser_message(m.text)}") if m.type == "error" else None)
+            page.on("pageerror", lambda e: ctx["page_errors"].append(f"{label}: {browser_message(e)}"))
             page.on("crash", lambda _: print(f"[{label}] THE PAGE CRASHED", flush=True))
             page.goto(base, wait_until="networkidle")
             return bctx, page

@@ -297,14 +297,17 @@ pub async fn select_profile(
             );
         }
     }
-    let revoked = profiles_repo::set_session_family_profile(
+    let switched = profiles_repo::set_session_family_profile(
         pool,
         auth.session_id,
         current.map(|profile| profile.id),
         req.profile_id,
     )
     .await?;
-    for link_id in revoked {
+    let streams = state
+        .live
+        .revoke_previous_profile_streams(&switched.sessions, req.profile_id);
+    for link_id in switched.revoked_casts.into_iter().chain(streams) {
         state.transcoder.stop_session(link_id).await;
     }
     let rows = profiles_repo::list_profiles(pool, auth.user.id).await?;

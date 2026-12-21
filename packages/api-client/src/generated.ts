@@ -1433,6 +1433,7 @@ export interface components {
             markers?: components["schemas"]["MediaMarkerDto"][];
             /** Format: uuid */
             media_file_id: string;
+            native_hls_url?: string | null;
             /** Format: uuid */
             session_id: string;
             /** Format: int64 */
