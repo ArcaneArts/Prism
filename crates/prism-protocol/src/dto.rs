@@ -788,6 +788,8 @@ pub struct TranscodeSettingsDto {
     pub hls_segment_duration_secs: u32,
     #[schema(minimum = 1, maximum = 120)]
     pub idle_timeout_minutes: u32,
+    #[schema(minimum = 1, maximum = 1048576)]
+    pub temp_cache_max_mb: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

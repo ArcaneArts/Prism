@@ -147,8 +147,10 @@ def member_upload(ctx, root):
 
 def transcode_settings(ctx):
     endpoint = "/api/v1/admin/settings/transcode"
-    defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4, "idle_timeout_minutes": 15}
-    changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6, "idle_timeout_minutes": 30}
+    defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4, "idle_timeout_minutes": 15,
+                "temp_cache_max_mb": 4096}
+    changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6, "idle_timeout_minutes": 30,
+               "temp_cache_max_mb": 512}
     browser_ctx, page, token = sign_in(ctx, "encoder", touch=True)
     api = Api(ctx["base"], token)
     assert api("GET", endpoint) == defaults
@@ -163,10 +165,12 @@ def transcode_settings(ctx):
     limit = dialog.get_by_test_id("transcode-limit")
     seconds = dialog.get_by_test_id("transcode-seconds")
     idle = dialog.get_by_role("spinbutton", name="Idle timeout (minutes)")
+    cache = dialog.get_by_role("spinbutton", name="Replay cache (MiB)")
     expect(limit).to_be_focused()
     expect(limit).to_have_value("2")
     expect(seconds).to_have_value("4")
     expect(idle).to_have_value("15")
+    expect(cache).to_have_value("4096")
     capture(page, dialog, "transcode")
     limit.fill("3")
     limit.press("Escape")
@@ -191,12 +195,21 @@ def transcode_settings(ctx):
         expect(dialog).to_be_visible()
         assert not idle.evaluate("input => input.validity.valid"), invalid
     idle.fill("30")
+    idle.press("Tab")
+    expect(cache).to_be_focused()
+    for invalid in ("", "0", "1048577", "1.5"):
+        cache.fill(invalid)
+        cache.press("Enter")
+        expect(dialog).to_be_visible()
+        assert not cache.evaluate("input => input.validity.valid"), invalid
+    cache.fill("512")
     page.route(f"**{endpoint}", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
-    idle.press("Enter")
+    cache.press("Enter")
     expect(dialog.get_by_role("alert")).to_be_visible()
     expect(limit).to_have_value("1")
     expect(seconds).to_have_value("6")
     expect(idle).to_have_value("30")
+    expect(cache).to_have_value("512")
     assert api("GET", endpoint) == defaults
     dialog.get_by_role("button", name="Save").click()
     expect(dialog).to_be_hidden()
@@ -204,7 +217,7 @@ def transcode_settings(ctx):
     expect(row).to_contain_text("1 slot · 6s segments · 30 min idle")
     page.reload(wait_until="networkidle")
     go(page, "admin", "settings")
-    expect(row).to_contain_text("1 slot · 6s segments · 30 min idle")
+    expect(row).to_contain_text("1 slot · 6s segments · 30 min idle · 512 MiB cache")
     capture(page, row, "transcode-row")
     page.set_viewport_size({"width": 390, "height": 844})
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
@@ -212,6 +225,8 @@ def transcode_settings(ctx):
     expect(limit).to_have_value("1")
     expect(seconds).to_have_value("6")
     expect(idle).to_have_value("30")
+    expect(cache).to_have_value("512")
+    cache.fill("1024")
     idle.fill("5")
     limit.fill("9")
     dialog.get_by_role("button", name="Cancel").tap()
@@ -220,10 +235,26 @@ def transcode_settings(ctx):
     edit.tap()
     dialog.get_by_role("button", name="Reset defaults").tap()
     expect(dialog).to_be_hidden()
-    expect(row).to_contain_text("2 slots · 4s segments · 15 min idle")
+    expect(row).to_contain_text("2 slots · 4s segments · 15 min idle · 4096 MiB cache")
     assert api("GET", endpoint) == defaults
+    page.set_viewport_size({"width": 1280, "height": 844})
+    original = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4}
+    for legacy in (original, {**original, "idle_timeout_minutes": 15}):
+        page.route(f"**{endpoint}", lambda route: route.fulfill(json=legacy))
+        page.reload(wait_until="networkidle")
+        go(page, "admin", "settings")
+        expect(row).not_to_contain_text("undefined")
+        edit.click()
+        expect(cache).to_have_count(0)
+        expect(idle).to_have_count(int("idle_timeout_minutes" in legacy))
+        limit.fill("3")
+        with page.expect_request(lambda req: req.url.endswith(endpoint) and req.method == "PUT") as saved:
+            limit.press("Enter")
+        assert saved.value.post_data_json == {**legacy, "max_concurrent_transcodes": 3}
+        expect(dialog).to_be_hidden()
+        page.unroute(f"**{endpoint}")
     browser_ctx.close()
-    print("[ok] Transcoding: load and save retries, keyboard, validation, reload, touch cancel and reset")
+    print("[ok] Transcoding: load and save retries, keyboard, validation, reload, touch cancel, reset and legacy workers")
 
 
 def main():

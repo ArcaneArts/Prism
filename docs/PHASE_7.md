@@ -12,7 +12,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. Cycle 72 stopped a running encode on worker death on macOS. | Check packaged workers, Linux and Windows, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
-| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location, precedence, recovery and per-session idle cleanup. | Prove scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
+| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location and idle cleanup. Cycle 73 verified replay eviction by measured size and last read. | Bound active scratch growth. Prove encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
@@ -1526,6 +1526,32 @@ All 25 transcode, 30 worker (Cycle 71) and two `desktop_smoke` tests passed,
 as did strict all-target Clippy for transcode, worker-lib, worker and desktop.
 Cycle 68's adaptive and seek commands switched 960 → 480 → 960 without stalls
 through 60.017 s, decoded the paused 7.332 s frame in 0.60 s and closed ten jobs.
+
+## Cycle 73: budget completed HLS replays
+
+On `6b31955`, three finished remuxes kept 2,835,996 bytes past a minute of
+inactivity despite a 2 MiB budget. The worker now counts output as it validates
+each finished playlist. It trims by last successful read, never during encoding
+or within a minute of use. A reduced budget applies on the next conversion.
+The smaller `replay_cache` regression fixture went from 2,320,206 bytes to
+1,546,804. A single replay larger than its budget survived three reads 50 s
+apart and expired once reads stopped. This doesn't bound active disk usage.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` passed twice. With a 4 MiB budget
+the oldest of five streams returned 404 and its files disappeared. Four
+1,046,950-byte streams still decoded at 440 Hz. Both cleanup audits passed.
+`python3 -Bu tests/e2e/run_phase7_web_e2e.py` covered keyboard, touch, errors,
+reload, reset and two simulated older worker responses. Reviewed the summary
+and dialog at 390, 820, 1280 and 1920 px in light and dark. Cycle 68's adaptive
+and seek commands switched 960 → 480 → 960 without stalls, decoded the paused
+7.332 s frame in 0.62 s and closed ten jobs.
+
+All 28 `prism-transcode` tests, the 30 Cycle 71 worker tests with isolated
+MinIO and both `db_integration` modes passed. An old zero cache value initially
+blocked settings reads. Both database modes now use 4096 MiB for out-of-range
+stored budgets. Invalid writes still fail. Strict all-target Clippy passed for
+core, protocol, db, transcode, worker-lib and worker. `pnpm typecheck`, `pnpm test`,
+`pnpm build` and repeat `pnpm generate:api` passed.
 
 ## Encoding baseline
 

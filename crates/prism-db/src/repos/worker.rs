@@ -88,7 +88,8 @@ pub async fn update_transcode_settings(
     sqlx::query_scalar::<_, sqlx::types::Json<TranscodeSettings>>(
         "UPDATE worker_config SET transcode_settings =
             CASE WHEN $1::jsonb IS NULL THEN
-                transcode_settings - 'max_concurrent_transcodes' - 'hls_segment_duration_secs' - 'idle_timeout_minutes'
+                transcode_settings - 'max_concurrent_transcodes' - 'hls_segment_duration_secs'
+                    - 'idle_timeout_minutes' - 'temp_cache_max_mb'
             ELSE transcode_settings || $1 END,
             updated_at = NOW() WHERE id = 1 RETURNING transcode_settings",
     )

@@ -653,11 +653,19 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   playlist, initialization file or segment restarts that session's timer. A player
   with enough buffered data can stop requesting files even while playing. Increase
   the timeout for long pauses or large buffers. Shorten it to free disk space sooner.
+- Replay cache: 1 to 1,048,576 MiB, default 4096 (4 GiB). The worker counts completed
+  HLS playlists, initialization files and segments across all qualities. Over budget,
+  it removes the least recently read replays first, but only after a minute without
+  a successful read. This can end a paused or buffered session before its idle timeout.
+  This is not a disk quota: running conversions and recently read files can use more
+  space. The next conversion applies a changed budget to the whole replay cache.
 
 `GET /api/v1/admin/settings/transcode` returns the effective values. `PUT` takes both
-`max_concurrent_transcodes` and `hls_segment_duration_secs` as integers, plus an optional
-`idle_timeout_minutes`. Omitting the timeout or sending `null` keeps its current value.
-Reset defaults (`DELETE`) removes all three overrides from the worker database.
+`max_concurrent_transcodes` and `hls_segment_duration_secs` as integers, plus optional
+`idle_timeout_minutes` and `temp_cache_max_mb` (MiB). Omitting either optional field
+or sending `null` keeps its current value. An out-of-range cache size stored before
+this control existed uses the default. New invalid values are rejected.
+Reset defaults (`DELETE`) removes all four overrides from the worker database.
 There are no environment overrides for these settings. Existing sessions keep the
 timeout they started with, even after a reset.
 
@@ -688,7 +696,7 @@ adding segments for two minutes, the worker ends the job even if a player keeps 
 If FFmpeg reports damaged input or a finished playlist references a missing or empty
 segment, the worker discards the conversion. For an incomplete input, let the copy finish
 or restore the file before retrying. Completed segments stay available for seeking
-until the session stops or reaches its idle timeout (15 minutes by default).
+until the session stops, reaches its idle timeout or leaves the replay cache.
 After expiry, reopen the title to start a fresh session. Stopping a session or shutting
 down the worker releases the process and its temporary files, not the source media.
 

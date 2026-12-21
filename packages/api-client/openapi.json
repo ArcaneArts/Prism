@@ -6730,7 +6730,8 @@
         "required": [
           "max_concurrent_transcodes",
           "hls_segment_duration_secs",
-          "idle_timeout_minutes"
+          "idle_timeout_minutes",
+          "temp_cache_max_mb"
         ],
         "properties": {
           "hls_segment_duration_secs": {
@@ -6749,6 +6750,12 @@
             "type": "integer",
             "format": "int32",
             "maximum": 32,
+            "minimum": 1
+          },
+          "temp_cache_max_mb": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 1048576,
             "minimum": 1
           }
         },
@@ -6780,6 +6787,15 @@
             "type": "integer",
             "format": "int32",
             "maximum": 32,
+            "minimum": 1
+          },
+          "temp_cache_max_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "maximum": 1048576,
             "minimum": 1
           }
         },

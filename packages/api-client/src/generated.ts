@@ -1973,6 +1973,8 @@ export interface components {
             idle_timeout_minutes: number;
             /** Format: int32 */
             max_concurrent_transcodes: number;
+            /** Format: int64 */
+            temp_cache_max_mb: number;
         };
         TranscodeSettingsUpdate: {
             /** Format: int32 */
@@ -1981,6 +1983,8 @@ export interface components {
             idle_timeout_minutes?: number | null;
             /** Format: int32 */
             max_concurrent_transcodes: number;
+            /** Format: int64 */
+            temp_cache_max_mb?: number | null;
         };
         UpdateAnnotationRequest: {
             color?: string | null;

@@ -8,7 +8,10 @@ import { DialogFooter, useSubmit } from "../shared";
 
 function summary(settings: TranscodeSettingsDto) {
   const limit = settings.max_concurrent_transcodes;
-  return `${limit} ${limit === 1 ? "slot" : "slots"} · ${settings.hls_segment_duration_secs}s segments · ${settings.idle_timeout_minutes} min idle`;
+  const parts = [`${limit} ${limit === 1 ? "slot" : "slots"}`, `${settings.hls_segment_duration_secs}s segments`];
+  if (settings.idle_timeout_minutes != null) parts.push(`${settings.idle_timeout_minutes}\u00a0min idle`);
+  if (settings.temp_cache_max_mb != null) parts.push(`${settings.temp_cache_max_mb}\u00a0MiB cache`);
+  return parts.join(" · ");
 }
 
 export function TranscodeSettings() {
@@ -19,7 +22,7 @@ export function TranscodeSettings() {
     <List title="Playback">
       <ListRow
         title="Transcoding"
-        detail={query.isError ? "Couldn’t load playback settings" : settings ? <span className="whitespace-normal">{summary(settings)}</span> : "Loading…"}
+        detail={query.isError ? "Couldn’t load playback settings" : settings ? <span className="block whitespace-normal text-balance">{summary(settings)}</span> : "Loading…"}
         data-testid="transcode-row"
         trailing={query.isError ? (
           <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
@@ -47,14 +50,16 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
   const cache = useQueryClient();
   const [limit, setLimit] = useState(String(initial.max_concurrent_transcodes));
   const [seconds, setSeconds] = useState(initial.hls_segment_duration_secs);
-  const [idleMinutes, setIdleMinutes] = useState(String(initial.idle_timeout_minutes));
+  const [idleMinutes, setIdleMinutes] = useState(initial.idle_timeout_minutes?.toString());
+  const [cacheMiB, setCacheMiB] = useState(initial.temp_cache_max_mb?.toString());
   const { busy, error, submit } = useSubmit(async (action: "save" | "reset") => {
     const saved = action === "reset"
       ? await prismClient.resetTranscodeSettings()
       : await prismClient.updateTranscodeSettings({
           max_concurrent_transcodes: Number(limit),
           hls_segment_duration_secs: seconds,
-          idle_timeout_minutes: Number(idleMinutes),
+          idle_timeout_minutes: idleMinutes == null ? undefined : Number(idleMinutes),
+          temp_cache_max_mb: cacheMiB == null ? undefined : Number(cacheMiB),
         });
     cache.setQueryData(queryKeys.admin.transcode(), saved);
     toast(`New streams: ${summary(saved)}`);
@@ -78,8 +83,8 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
         </>
       }
     >
-      <p className="text-sm text-muted-foreground">Changes apply to new streams and casts. Direct play has no conversion limit.</p>
-      <Field label="Simultaneous conversions" hint="Choose 1 to 32. Each remux or encode uses one slot until it finishes. The default is 2.">
+      <p className="text-sm text-muted-foreground">Changes take effect on the next conversion. Direct play is unaffected.</p>
+      <Field label="Simultaneous conversions" hint="Each conversion uses one slot until it finishes. Choose 1 to 32. Default: 2.">
         <Input
           type="number"
           inputMode="numeric"
@@ -100,7 +105,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           ))}
         </Select>
       </Field>
-      <Field label="Idle timeout (minutes)" hint="After 1 to 120 minutes without a playlist or segment read, Prism removes temporary files, even when paused. The default is 15.">
+      {idleMinutes != null && <Field label="Idle timeout (minutes)" hint="Remove files after 1 to 120 minutes without a read, even when paused. Default: 15.">
         <Input
           type="number"
           inputMode="numeric"
@@ -113,7 +118,21 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           onChange={(event) => setIdleMinutes(event.target.value)}
           data-testid="transcode-idle"
         />
-      </Field>
+      </Field>}
+      {cacheMiB != null && <Field label="Replay cache (MiB)" hint="Over budget, Prism removes the oldest finished streams after a minute without a read. Active streams can use more space. Default: 4096.">
+        <Input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={1048576}
+          step={1}
+          required
+          disabled={busy}
+          value={cacheMiB}
+          onChange={(event) => setCacheMiB(event.target.value)}
+          data-testid="transcode-cache"
+        />
+      </Field>}
     </Dialog>
   );
 }

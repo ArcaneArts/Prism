@@ -36,8 +36,25 @@ async fn run_full_db_suite(db: &PrismDb) {
     let restored = WorkerIdentity::from_secret_bytes(&unwrapped).unwrap();
     assert_eq!(restored.worker_id(), identity.worker_id());
 
+    for legacy_budget in [0, 1_048_577] {
+        sqlx::query("UPDATE worker_config SET transcode_settings = $1 WHERE id = 1")
+            .bind(serde_json::json!({"temp_cache_max_mb": legacy_budget}))
+            .execute(pool)
+            .await
+            .unwrap();
+        let loaded = worker::transcode_settings(pool).await.unwrap();
+        assert_eq!(loaded.temp_cache_max_mb, 4096);
+        let mut update = prism_core::TranscodeSettingsUpdate::from(&loaded);
+        update.temp_cache_max_mb = None;
+        let saved = worker::update_transcode_settings(pool, Some(update))
+            .await
+            .unwrap();
+        assert_eq!(saved.temp_cache_max_mb, 4096);
+    }
     sqlx::query("UPDATE worker_config SET transcode_settings = $1 WHERE id = 1")
-        .bind(serde_json::json!({"hls_segment_duration_secs": 3, "temp_cache_max_mb": 512}))
+        .bind(serde_json::json!({
+            "hls_segment_duration_secs": 3, "temp_cache_max_mb": 512, "hw_accel_preference": "software"
+        }))
         .execute(pool)
         .await
         .unwrap();
@@ -45,6 +62,7 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(settings.max_concurrent_transcodes, 2);
     assert_eq!(settings.hls_segment_duration_secs, 3);
     assert_eq!(settings.idle_timeout_minutes, 15);
+    assert_eq!(settings.temp_cache_max_mb, 512);
     settings.max_concurrent_transcodes = 5;
     settings.idle_timeout_minutes = 30;
     worker::update_transcode_settings(pool, Some((&settings).into()))
@@ -58,7 +76,8 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(reset.max_concurrent_transcodes, 2);
     assert_eq!(reset.hls_segment_duration_secs, 4);
     assert_eq!(reset.idle_timeout_minutes, 15);
-    assert_eq!(reset.temp_cache_max_mb, 512);
+    assert_eq!(reset.temp_cache_max_mb, 4096);
+    assert_eq!(reset.hw_accel_preference, "software");
 
     // 2. Multi-user auth & RBAC
     let admin_hash = hash_password("admin-pass-123").unwrap();

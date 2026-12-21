@@ -74,7 +74,21 @@ pub struct TranscodeSettings {
     pub max_concurrent_transcodes: u32,
     pub hls_segment_duration_secs: u32,
     pub idle_timeout_minutes: u32,
+    #[serde(deserialize_with = "stored_cache_mib")]
     pub temp_cache_max_mb: u64,
+}
+
+const CACHE_MIB: std::ops::RangeInclusive<u64> = 1..=1_048_576;
+
+fn stored_cache_mib<'de, Decoder: serde::Deserializer<'de>>(
+    decoder: Decoder,
+) -> Result<u64, Decoder::Error> {
+    let value = u64::deserialize(decoder)?;
+    Ok(if CACHE_MIB.contains(&value) {
+        value
+    } else {
+        TranscodeSettings::default().temp_cache_max_mb
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -87,6 +101,9 @@ pub struct TranscodeSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 1, maximum = 120)]
     pub idle_timeout_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 1, maximum = 1048576)]
+    pub temp_cache_max_mb: Option<u64>,
 }
 
 impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
@@ -95,6 +112,7 @@ impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
             max_concurrent_transcodes: settings.max_concurrent_transcodes,
             hls_segment_duration_secs: settings.hls_segment_duration_secs,
             idle_timeout_minutes: Some(settings.idle_timeout_minutes),
+            temp_cache_max_mb: Some(settings.temp_cache_max_mb),
         }
     }
 }
@@ -117,6 +135,14 @@ impl TranscodeSettingsUpdate {
         {
             return Err(crate::PrismError::BadRequest(
                 "Choose an idle timeout between 1 and 120 minutes".into(),
+            ));
+        }
+        if self
+            .temp_cache_max_mb
+            .is_some_and(|mib| !CACHE_MIB.contains(&mib))
+        {
+            return Err(crate::PrismError::BadRequest(
+                "Choose a replay cache between 1 and 1048576 MiB".into(),
             ));
         }
         Ok(())

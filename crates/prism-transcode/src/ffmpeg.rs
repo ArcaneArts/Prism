@@ -326,7 +326,7 @@ async fn monitor(
             _ = sleep(interval) => {}
         }
         if ready.is_some() {
-            if plan.playable(output, false).await {
+            if plan.playable_bytes(output, false).await.is_some() {
                 publish(ready)?;
             } else if started.elapsed() >= START_TIMEOUT {
                 return Err(PrismError::Transcode(
@@ -366,7 +366,7 @@ pub(super) async fn run(
     output: &Path,
     ready: &mut Ready,
     stop: impl Future<Output = ()>,
-    finished: impl FnOnce(),
+    finished: impl FnOnce(u64),
 ) -> Result<()> {
     info!(session_id = %req.session_id, plan = ?req.plan, "starting FFmpeg fMP4 HLS session");
     let mut child = crate::supervisor::spawn(command(&req)?, output)
@@ -400,12 +400,12 @@ pub(super) async fn run(
             "FFmpeg exited with {status}: {hint}"
         )));
     }
-    if !req.plan.playable(output, true).await {
+    let Some(bytes) = req.plan.playable_bytes(output, true).await else {
         return Err(PrismError::Transcode(
             "FFmpeg produced no complete playable HLS stream".into(),
         ));
-    }
-    finished();
+    };
+    finished(bytes);
     publish(ready)?;
     stop.await;
     Ok(())

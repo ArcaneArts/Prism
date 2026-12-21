@@ -2,14 +2,14 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use prism_core::{PrismError, Result, TranscodeSettings};
 use tokio::fs;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, sleep_until, Instant};
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::{ffmpeg, scratch};
@@ -38,6 +38,7 @@ enum Activity {
 }
 
 type Control = watch::Sender<Activity>;
+const REPLAY_GRACE: Duration = Duration::from_secs(60);
 
 #[must_use = "dropping an unpublished transcode stops the job and removes its output"]
 #[derive(Debug)]
@@ -81,13 +82,52 @@ impl Drop for PendingOpen {
 struct Job {
     control: Control,
     plan: TranscodePlan,
-    encoding: bool,
+    replay_bytes: Option<u64>,
 }
 
 #[derive(Default)]
 struct Sessions {
     jobs: HashMap<Uuid, Job>,
+    replay_budget: u64,
     shutting_down: bool,
+}
+
+impl Sessions {
+    fn trim_replays(&self) {
+        let mut total = 0u64;
+        let mut idle = Vec::new();
+        for (id, job) in &self.jobs {
+            let Some(bytes) = job.replay_bytes else {
+                continue;
+            };
+            let Activity::Accessed(last) = *job.control.borrow() else {
+                continue;
+            };
+            total = total.saturating_add(bytes);
+            if last.elapsed() >= REPLAY_GRACE {
+                idle.push((last, id, bytes, &job.control));
+            }
+        }
+        if total <= self.replay_budget {
+            return;
+        }
+        idle.sort_unstable_by_key(|entry| entry.0);
+        for (last, id, bytes, control) in idle {
+            if control.send_if_modified(|activity| {
+                if !matches!(*activity, Activity::Accessed(at) if at == last) {
+                    return false;
+                }
+                *activity = Activity::Stopped;
+                true
+            }) {
+                info!(session_id = %id, bytes, "evicting idle HLS replay over cache budget");
+                total -= bytes;
+                if total <= self.replay_budget {
+                    break;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -146,18 +186,27 @@ impl TranscodeManager {
                 ));
             }
             let limit = req.settings.max_concurrent_transcodes as usize;
-            if sessions.jobs.values().filter(|job| job.encoding).count() >= limit {
+            let running = sessions
+                .jobs
+                .values()
+                .filter(|job| job.replay_bytes.is_none());
+            if running.count() >= limit {
                 return Err(PrismError::RateLimited(
                     "All conversion slots are busy. Try again when another conversion finishes."
                         .into(),
                 ));
+            }
+            let budget = req.settings.temp_cache_max_mb.saturating_mul(1024 * 1024);
+            if budget != sessions.replay_budget {
+                sessions.replay_budget = budget;
+                sessions.trim_replays();
             }
             sessions.jobs.insert(
                 session_id,
                 Job {
                     control,
                     plan: req.plan,
-                    encoding: true,
+                    replay_bytes: None,
                 },
             );
         }
@@ -174,13 +223,14 @@ impl TranscodeManager {
                         req,
                         &directory,
                         &mut ready,
-                        until_stopped(&mut activity, idle_timeout),
-                        || {
+                        until_stopped(&mut activity, idle_timeout, &sessions),
+                        |bytes| {
                             if let Some(sessions) = sessions.upgrade() {
                                 let mut sessions =
                                     sessions.lock().unwrap_or_else(|error| error.into_inner());
                                 if let Some(job) = sessions.jobs.get_mut(&session_id) {
-                                    job.encoding = false;
+                                    job.replay_bytes = Some(bytes);
+                                    sessions.trim_replays();
                                 }
                             }
                         },
@@ -326,14 +376,30 @@ impl TranscodeManager {
     }
 }
 
-async fn until_stopped(activity: &mut watch::Receiver<Activity>, idle_timeout: Duration) {
+async fn until_stopped(
+    activity: &mut watch::Receiver<Activity>,
+    idle_timeout: Duration,
+    sessions: &Weak<Mutex<Sessions>>,
+) {
     loop {
         let Activity::Accessed(last) = *activity.borrow_and_update() else {
             return;
         };
+        let idle = async {
+            if idle_timeout > REPLAY_GRACE {
+                sleep_until(last + REPLAY_GRACE).await;
+                if let Some(sessions) = sessions.upgrade() {
+                    sessions
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .trim_replays();
+                }
+            }
+            sleep_until(last + idle_timeout).await;
+        };
         tokio::select! {
             result = activity.changed() => if result.is_err() { return; },
-            _ = sleep_until(last + idle_timeout) => {
+            _ = idle => {
                 if !activity.has_changed().unwrap_or(false) {
                     return;
                 }

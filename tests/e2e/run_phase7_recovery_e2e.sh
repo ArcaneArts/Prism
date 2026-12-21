@@ -212,12 +212,14 @@ override = root / "50%done" / "CLI location"
 worker, log, base = start_worker(env, data, root / "override.log", "--transcode-temp-dir", str(override))
 try:
     api = Api(base, api.token)
+    oldest = play(api, item)
+    oldest_dir = override / oldest["session_id"]
     selected = play(api, item)
     assert (override / selected["session_id"] / "index.m3u8").is_file()
     assert not list(custom.iterdir()) and set(scratch.iterdir()) == {other, link}
     settings = "/api/v1/admin/settings/transcode"
     defaults = api("GET", settings)
-    assert defaults["idle_timeout_minutes"] == 15
+    assert defaults["idle_timeout_minutes"] == 15 and defaults["temp_cache_max_mb"] == 4096
     api("PUT", settings, {**defaults, "idle_timeout_minutes": 1})
     stale = play(api, item)
     last_read = time.monotonic()
@@ -238,6 +240,19 @@ try:
     for retained in (selected, active, restored):
         decode(api.base + retained["native_hls_url"], 440)
     print(f"[ok] idle replay expired in {elapsed:.2f}s; refreshed, original and reset replays decoded 440 Hz")
+    assert oldest_dir.is_dir()
+    replay_bytes = sum(path.stat().st_size for path in oldest_dir.iterdir() if path.suffix in (".m4s", ".mp4", ".m3u8"))
+    mib = 1024 * 1024
+    budget = (4 * replay_bytes + mib - 1) // mib
+    assert 4 * replay_bytes <= budget * mib < 5 * replay_bytes
+    api("PUT", settings, {**defaults, "temp_cache_max_mb": budget})
+    fresh = play(api, item)
+    wait_until(lambda: not oldest_dir.exists(), 3, "oldest idle replay eviction")
+    assert api("GET", oldest["stream_url"], raw=True)[0] == 404
+    for retained in (selected, active, restored, fresh):
+        decode(api.base + retained["native_hls_url"], 440)
+    assert api("DELETE", settings) == defaults
+    print(f"[ok] {budget} MiB cache retired only the oldest replay; four {replay_bytes}-byte streams decoded 440 Hz")
 finally:
     stop_worker(worker, log)
 assert worker.returncode == 0 and not list(override.iterdir())
