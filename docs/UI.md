@@ -295,6 +295,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Changing audio keeps the version, position, speed and pause state. Changing versions
   uses the new file's default audio. Choose tracks before casting or joining a room.
   The mpv player has its own track controls.
+- After a stream stops, **Retry playback** opens the same version and soundtrack at
+  the last playable position, keeping the speed and pause state. The header still
+  shows how the worker delivered the video. Casting and Watch together return when
+  the player opens a new session.
 
 ### Desktop player engine
 

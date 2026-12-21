@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. Cycles 31–32 decoded selected audio from player and Cast links and checked switching and rewind in Chromium. | Test midstream recovery, native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. Cycles 31–33 decoded selected audio from player and Cast links and checked switching, rewind and explicit midstream retry in Chromium. | Test recovery on browsers without H.264/AAC, native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry against MinIO. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -644,6 +644,33 @@ fresh session on the selected track. Closing also stops late arrivals.
   isolated MinIO. All 15 transcode tests passed.
 - Phase 3 and 7 web suites and Phase 6 `offline_replay,resume_on_launch,scrubbing`
   passed. These tests don't establish physical receiver, native HLS or mpv behavior.
+
+## Cycle 33: retry interrupted video at the last frame
+
+At `ec3837e`, stopping a real HLS job after a paused seek caused four `404`s in
+eight seconds with no Retry button. The player still held the opening position.
+`VideoPlayerModal` now remembers the last playable position, version, soundtrack,
+speed and pause state. Hls.js stops on `401`, `403`, `404` or `410` without waiting
+for its transient retry budget. Retry requests a new session. The header keeps the
+last delivery reason, not the stream URL or key. A room creation error no longer
+interrupts local video.
+
+Rebuild the embedded worker as in Cycle 32 and run
+`python3 -Bu tests/e2e/run_phase7_audio_e2e.py`:
+
+- After a real stop and `404`, touch Retry restored the red frame at 7.330 s,
+  not the opening 5.250 s, paused on track 2 at 1.25×.
+- An injected fragment `403` released the real job. Keyboard Retry resumed at
+  8201 ms with 879 Hz audio at 1.25×. This tests a denial response, not revocation.
+- Chromium rejected invalid direct WebM bytes. Retry restored the original track
+  and picture. Reviewed the stopped player at 390, 820, 1280 and 1920 px in both themes.
+- The bundled Chromium refused H.264/AAC after successful HLS reads at a 280 kbps
+  limit. The player explains the incompatible format. Phase 3's kids cap check
+  verifies the decision, not decode. Automatic codec recovery and native playback
+  remain open.
+- `pnpm typecheck`, `pnpm test`, Phase 3 web and Phase 6 web with
+  `PRISM_P6_ONLY=offline_replay,resume_on_launch,link_renewal,scrubbing` passed.
+  The direct S3 film played through 26 s on a 20 s link with one renewal.
 
 ## Encoding baseline
 

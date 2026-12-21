@@ -11,7 +11,7 @@ import {
   startMpvEngine,
   type PlayerEngine,
 } from "@prism/player";
-import { Badge, Button, Sheet, type ScrubMark } from "@prism/ui";
+import { Badge, Button, Sheet, toast, type ScrubMark } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemChildren, useItemDetail } from "../lib/queries";
@@ -35,6 +35,20 @@ interface PlaybackSelection {
   positionMs: number;
   paused: boolean;
   rate: number;
+}
+
+type PlaybackDetails = Pick<PlaybackSessionResponse,
+  "media_file_id" | "delivery" | "decision_reason" | "markers" | "subtitles"
+> & { encrypted: boolean };
+
+function streamFailure(status?: number) {
+  switch (status) {
+    case 401: return "Your sign-in expired. Retry or sign in again.";
+    case 403: return "You no longer have access to this stream.";
+    case 404:
+    case 410: return "This stream ended. Retry to open a new stream from the same spot.";
+    default: return null;
+  }
 }
 
 interface VideoPlayerModalProps {
@@ -70,7 +84,7 @@ export function VideoPlayerModal({
   const [partyBusy, setPartyBusy] = useState(false);
   const watchParty = useWatchParty(partyRoom, videoEl);
   const { accessToken, workerId } = useAuthStore();
-  const [session, setSession] = useState<PlaybackSessionResponse | null>(null);
+  const [session, setSession] = useState<PlaybackDetails | null>(null);
   // An S3-direct link, renewed before it expires so long films and long pauses keep playing.
   const [renewable, setRenewable] = useState<RenewableLink | null>(null);
   useLinkRenewal(renewable, videoEl, (message) => setStatusMsg(`Couldn't renew the stream link: ${message}`));
@@ -130,7 +144,7 @@ export function VideoPlayerModal({
   const currentMs = () =>
     mpvEngineRef.current
       ? mpvClockRef.current.positionMs
-      : Math.floor((videoRef.current?.currentTime ?? 0) * 1000);
+      : videoRef.current ? Math.floor(videoRef.current.currentTime * 1000) : selection.positionMs;
   const casting = useCasting({
     itemId,
     mediaFileId: selection.fileId ?? session?.media_file_id ?? null,
@@ -166,7 +180,9 @@ export function VideoPlayerModal({
   };
 
   useEffect(() => {
+    if (error) return;
     let cancelled = false;
+    let failed = false;
     let hls: Hls | null = null;
     let blobUrlToRevoke: string | null = null;
     let hlsSessionId: string | null = null;
@@ -178,15 +194,40 @@ export function VideoPlayerModal({
     const effectiveStartMs = selection.positionMs;
     const owner = progressOwner();
     let element: HTMLVideoElement | null = null;
+    let resume = selection;
+    const rememberFrame = () => {
+      if (!element || element.error || element.readyState < 2 || element.seeking || failed || cancelled) return;
+      resume = {
+        ...resume,
+        positionMs: Math.round(element.currentTime * 1000),
+        paused: element.paused,
+        rate: element.playbackRate,
+      };
+    };
+    const frameEvents = ["timeupdate", "seeked", "playing", "pause", "ratechange"];
+    const fail = (message: string) => {
+      if (failed || cancelled) return;
+      rememberFrame();
+      failed = true;
+      setSelection(resume);
+      setError(message);
+      setStatusMsg("Playback stopped");
+    };
+    const onMediaError = () => {
+      if (!element?.error || element.error.code === MediaError.MEDIA_ERR_ABORTED) return;
+      fail(element.error.code === MediaError.MEDIA_ERR_NETWORK
+        ? "The connection to the stream was lost."
+        : "The player couldn't decode this video.");
+    };
     const stopHls = () => {
       if (!hlsSessionId) return;
       void prismClient.stopTranscode(hlsSessionId).catch(() => {});
       hlsSessionId = null;
     };
     const onSeeking = () => {
-      if (!element || element.currentTime * 1000 >= streamStartMs - 1 || cancelled) return;
+      if (!element || element.currentTime * 1000 >= streamStartMs - 1 || cancelled || failed) return;
       setSelection({
-        ...selection,
+        ...resume,
         positionMs: Math.round(element.currentTime * 1000),
         paused: element.paused,
         rate: element.playbackRate,
@@ -205,7 +246,9 @@ export function VideoPlayerModal({
         });
         if (res.delivery === "worker_hls") hlsSessionId = res.session_id;
         if (cancelled) return stopHls();
-        setSession(res);
+        resume = { ...selection, fileId: res.media_file_id };
+        const { media_file_id, delivery, decision_reason, markers, subtitles } = res;
+        setSession({ media_file_id, delivery, decision_reason, markers, subtitles, encrypted: Boolean(res.decryption) });
 
         if (useMpv) {
           let url: string;
@@ -283,6 +326,7 @@ export function VideoPlayerModal({
         const video = videoRef.current;
         if (!video) return;
         element = video;
+        for (const event of frameEvents) video.addEventListener(event, rememberFrame);
         video.defaultPlaybackRate = selection.rate;
 
         if (res.delivery === "s3_direct") {
@@ -318,6 +362,7 @@ export function VideoPlayerModal({
                 return;
               }
               blobUrlToRevoke = blobUrl;
+              video.addEventListener("error", onMediaError);
               video.src = blobUrl;
             }
           } else {
@@ -335,6 +380,7 @@ export function VideoPlayerModal({
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
           const url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          video.addEventListener("error", onMediaError);
           video.src = url;
           if (effectiveStartMs > 0) {
             video.currentTime = effectiveStartMs / 1000;
@@ -358,26 +404,28 @@ export function VideoPlayerModal({
               },
             });
             hls.on(HlsPlayer.Events.ERROR, (_, data) => {
-              if (!cancelled && data.fatal) {
-                setError(`Couldn't play the stream (${data.details}).`);
-                stopHls();
+              const message = streamFailure(data.response?.code);
+              if (message) return fail(message);
+              if (!data.fatal) return;
+              if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
+                  data.details === HlsPlayer.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+                return fail("This browser can't play the stream's format. Try another version or browser.");
               }
+              fail(`Couldn't play the stream (${data.details}).`);
             });
             hls.loadSource(hlsUrl);
             hls.attachMedia(video);
             if (effectiveStartMs > 0) video.currentTime = effectiveStartMs / 1000;
             if (streamStartMs > 0) video.addEventListener("seeking", onSeeking);
           } else {
+            video.addEventListener("error", onMediaError);
             video.src = hlsUrl;
             video.currentTime = (effectiveStartMs - (res.stream_start_ms ?? effectiveStartMs)) / 1000;
           }
           setStatusMsg("Playing (Worker HLS)");
         }
       } catch (err) {
-        stopHls();
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Playback failed");
-        }
+        fail(err instanceof Error ? err.message : "Playback failed");
       }
     }
 
@@ -395,7 +443,7 @@ export function VideoPlayerModal({
         pct = Math.min(1, positionMs / durationMs);
       } else {
         const video = element;
-        if (!video || video.readyState < 1 || video.seeking || !Number.isFinite(video.duration) || video.duration <= 0) return;
+        if (!video || video.error || video.readyState < 1 || video.seeking || !Number.isFinite(video.duration) || video.duration <= 0) return;
         posMs = Math.round(video.currentTime * 1000);
         pct = Math.min(1, posMs / (knownDurationMs || video.duration * 1000));
         rate = video.playbackRate;
@@ -419,6 +467,8 @@ export function VideoPlayerModal({
       window.clearInterval(syncInterval);
       window.removeEventListener("pagehide", saveSpot);
       saveSpot();
+      for (const event of frameEvents) element?.removeEventListener(event, rememberFrame);
+      element?.removeEventListener("error", onMediaError);
       element?.removeEventListener("seeking", onSeeking);
       hls?.destroy();
       if (element) {
@@ -434,7 +484,7 @@ export function VideoPlayerModal({
       stopHls();
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
-  }, [itemId, accessToken, workerId, selection, wantMpv]);
+  }, [itemId, accessToken, workerId, selection, wantMpv, error]);
 
   // mpv draws under the webview: clear the page behind the player while it plays.
   useEffect(() => {
@@ -508,7 +558,7 @@ export function VideoPlayerModal({
           <h2 className="font-semibold text-sm truncate">{title}</h2>
           {session && (
             <Badge
-              variant={session.delivery === "s3_direct" ? "success" : "secondary"}
+              variant={!error && session.delivery === "s3_direct" ? "success" : "secondary"}
               data-testid="playback-delivery-badge"
               data-reason={session.decision_reason}
               data-file-id={session.media_file_id}
@@ -517,7 +567,7 @@ export function VideoPlayerModal({
               {session.delivery === "s3_direct" ? (
                 <span className="inline-flex items-center gap-1">
                   <ShieldCheck className="h-3 w-3" />
-                  {session.decryption ? "Direct Encrypted S3" : "Direct S3"}
+                  {session.encrypted ? "Direct Encrypted S3" : "Direct S3"}
                 </span>
               ) : session.delivery === "worker_hls" ? (
                 "Worker HLS"
@@ -539,7 +589,7 @@ export function VideoPlayerModal({
               audioIndex={selection.audioIndex} native={wantMpv} disabled={casting.castState.busy || partyBusy}
               onSelect={selectTrack} />
           )}
-          {!partyRoom && session && !mpvEngine && (
+          {!error && !partyRoom && session && !mpvEngine && (
             <Button
               variant="outline"
               size="sm"
@@ -556,7 +606,7 @@ export function VideoPlayerModal({
                   });
                   setPartyRoom(room);
                 } catch (err) {
-                  setError(err instanceof Error ? err.message : "Could not start a watch party");
+                  toast(err instanceof Error ? err.message : "Could not start a watch party", "error");
                 } finally {
                   setPartyBusy(false);
                 }
@@ -568,7 +618,7 @@ export function VideoPlayerModal({
               <span className="hidden lg:inline">Watch together</span>
             </Button>
           )}
-          {!partyRoom && session && !mpvEngine && <CastButtons casting={casting} />}
+          {!error && !partyRoom && session && !mpvEngine && <CastButtons casting={casting} />}
           <Button
             variant="outline"
             size="sm"

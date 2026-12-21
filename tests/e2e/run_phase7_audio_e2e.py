@@ -140,6 +140,80 @@ def check_layout(page, track):
     page.set_viewport_size(original)
 
 
+def take_request(page, pending):
+    def held_request():
+        page.wait_for_timeout(20)
+        return pending.pop() if pending else None
+
+    return wait_until(held_request, 5, "held playback request", 0.05)
+
+
+def check_recovery(api, page, video, track):
+    endpoint = "**/api/v1/playback/session"
+    retry = page.get_by_role("button", name="Retry playback")
+    video.evaluate("video => { video.currentTime = 5.25; }")
+    check_position(video, 5.25)
+    held = []
+    page.route("**/api/v1/transcode/*/seg_00001.m4s*", lambda route: held.append(route), times=1)
+    with page.expect_response(endpoint) as opened:
+        track.select_option("2")
+    session = opened.value.json()
+    check_position(video, 5.25)
+    fragment = take_request(page, held)
+    video.evaluate("video => { video.currentTime = 7.33; }")
+    check_position(video)
+    api("DELETE", f"/api/v1/transcode/{session['session_id']}")
+    with page.expect_response(lambda response: response.url == fragment.request.url) as missing:
+        fragment.continue_()
+    assert missing.value.status == 404, missing.value.status
+    retry.wait_for(timeout=8000)
+    assert "stream ended" in page.get_by_role("alert").inner_text()
+    badge = page.get_by_test_id("playback-delivery-badge")
+    assert badge.get_attribute("data-reason") == session["decision_reason"]
+    assert page.get_by_test_id("watch-party-btn").count() == 0
+    capture(page, page.get_by_test_id("video-player-modal"), "stopped")
+    page.route("**/api/v1/transcode/*/seg_00001.m4s*", lambda route: held.append(route), times=1)
+    with page.expect_response(endpoint) as replacement:
+        retry.tap()
+    request = replacement.value.request.post_data_json
+    assert request["media_file_id"] == session["media_file_id"] and request["audio_stream_index"] == 2
+    assert abs(request["start_position_ms"] - 7330) < 120, request["start_position_ms"]
+    check_position(video)
+    print("[ok] stopped HLS after seeking from 5.25 to 7.33 s, retry restored track 2 at 7.33 s")
+    fragment = take_request(page, held)
+    video.evaluate("video => video.play()")
+    page.wait_for_function("document.querySelector('video[data-testid=prism-video-element]').currentTime > 8.15")
+    interrupted = video.evaluate("video => video.currentTime")
+    session_id = replacement.value.json()["session_id"]
+    with page.expect_response(lambda response: response.request.method == "DELETE" and
+                              response.url.endswith(f"/api/v1/transcode/{session_id}")) as stopped:
+        fragment.fulfill(status=403, body="forbidden")
+    assert stopped.value.ok
+    retry.wait_for(timeout=8000)
+    assert "no longer have access" in page.get_by_role("alert").inner_text()
+    with page.expect_response(endpoint) as restart:
+        retry.press("Enter")
+    restarted = restart.value.request.post_data_json
+    assert restarted["audio_stream_index"] == 2
+    assert interrupted - 0.05 <= restarted["start_position_ms"] / 1000 < interrupted + 0.5, restarted["start_position_ms"]
+    attach_meter(video)
+    heard = hear(video, 880)
+    assert video.evaluate("video => !video.paused && video.playbackRate === 1.25")
+    print(f"[ok] denied fragment stopped HLS, keyboard retry resumed {heard} Hz at {restarted['start_position_ms']} ms")
+    video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+    check_position(video)
+    page.route("**/api/v1/stream/*", lambda route: route.fulfill(
+        status=200, content_type="video/webm", body=b"not a video"), times=1)
+    track.select_option("1")
+    retry.wait_for(timeout=8000)
+    assert "decode" in page.get_by_role("alert").inner_text()
+    with page.expect_response(endpoint) as direct:
+        retry.tap()
+    assert direct.value.request.post_data_json["audio_stream_index"] == 1
+    check_position(video)
+    print("[ok] corrupt direct response, retry restored the original track and frame")
+
+
 def section_audio(ctx, item_id):
     browser_context, page, _ = sign_in(ctx, "tracks", touch=True)
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
@@ -222,15 +296,12 @@ def section_audio(ctx, item_id):
     track.select_option("1")
     badge.filter(has_text="Worker Direct Play").wait_for()
     check_position(video)
+    check_recovery(ctx["api"], page, video, track)
     delayed = []
     page.route(endpoint, lambda route: delayed.append(route), times=1)
     track.select_option("2")
     page.get_by_test_id("playback-delivery-badge").wait_for(state="detached")
-    def held_request():
-        page.wait_for_timeout(20)
-        return delayed.pop() if delayed else None
-
-    route = wait_until(held_request, 5, "held playback request", 0.05)
+    route = take_request(page, delayed)
     opened = route.fetch()
     assert opened.ok and opened.json()["delivery"] == "worker_hls"
     late_id = opened.json()["session_id"]

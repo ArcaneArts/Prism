@@ -537,6 +537,12 @@ current rating and the file's membership again on each request. A successful rea
 use. Only that profile can stop its session through the player, even after it loses access to
 the title. Administrators can still stop a transcode from the dashboard.
 
+If the web player loses access or the worker stops a stream, it shows the last
+delivery method and the error. **Retry playback** asks the worker to authorize a
+new session at the last playable position. It does not restart a stopped job
+automatically or restore revoked access. If the browser cannot decode the format,
+choose another version or use a browser that supports it.
+
 For HLS playback and Cast, FFmpeg reads remote media through a temporary address on
 the worker's loopback interface. No extra port needs to be exposed. The worker fetches
 up to 512 KiB of plaintext per read, including the necessary whole encrypted chunks
