@@ -614,6 +614,47 @@
           "backdrop"
         ]
       },
+      "AudioStreamDto": {
+        "type": "object",
+        "required": [
+          "index",
+          "is_default"
+        ],
+        "properties": {
+          "channels": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "codec": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AudioTrackMetaDto": {
         "type": "object",
         "properties": {
@@ -1692,6 +1733,13 @@
           "receiver"
         ],
         "properties": {
+          "audio_stream_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
           "custom_receiver": {
             "type": "boolean",
             "description": "The sender is talking to Prism's own Cast receiver (a configured app ID), which can fetch\nthe file from S3 and decrypt it on the device. Ignored for AirPlay."
@@ -3622,6 +3670,12 @@
               "string",
               "null"
             ]
+          },
+          "audio_streams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AudioStreamDto"
+            }
           },
           "bitrate_bps": {
             "type": [

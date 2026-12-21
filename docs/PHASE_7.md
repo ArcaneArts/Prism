@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. | Check chosen tracks, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. Cycle 31 decoded selected audio from player and Cast links. | Switch tracks in clients and verify position, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry against MinIO. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -594,6 +594,32 @@ passed on managed PostgreSQL 17.9 and external PostgreSQL 16.
 playback appeared in listening history and stats. Reading goals counted three pages
 and one book. The profile and admin activity screens passed. All 24 originals kept
 their inode, size and modification time. The run cleaned up its 74.0 MiB working set.
+
+## Cycle 31: hear the requested soundtrack
+
+At `5109451` the worker accepted `audio_stream_index: 2` but the first HLS segment
+decoded to **440 Hz** (track 1) instead of **880 Hz**. Item detail now exposes the
+probed audio streams for each file. Playback and Cast validate the absolute index,
+choose delivery from that track's codec and map it explicitly in FFmpeg. A compatible
+default can still play directly. An alternate needs HLS, not necessarily a re-encode.
+
+Run `RUST_TEST_THREADS=1 cargo test --locked -p prism-worker-lib --test audio_selection_test`
+with the disposable MinIO environment for both cases. The tests decode one second
+of each fetched init file plus segment at 48 kHz and check the tone within 2 Hz.
+
+- Local H.264: the automatic remux gave 440 Hz. The requested FLAC and TrueHD tracks
+  gave 880 Hz as AAC with an unchanged first video packet. A 160 kbps video conversion
+  starting at two seconds also gave 880 Hz. An AAC alternate copied both first packets
+  unchanged. Negative, video and absent indices returned `400`.
+- Encrypted S3: with the second track marked default, automatic playback stayed direct
+  and a forced remux gave 880 Hz. Selecting the first track gave 440 Hz from both the
+  signed-in player and the token-only custom Chromecast link.
+
+The two selection tests, 27 related worker tests, 83 media/protocol unit tests and 15
+transcode tests passed. Clippy passed for those four crates, `pnpm typecheck` passed
+and repeating `pnpm generate:api` produced identical files. These tests check link
+output, not receiver hardware. Client switching, HLS timeline continuity, native
+playback and per-series preferences still need separate checks.
 
 ## Encoding baseline
 

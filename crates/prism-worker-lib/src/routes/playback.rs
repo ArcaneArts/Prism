@@ -18,7 +18,7 @@ use prism_protocol::{
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
-    BitrateLimit, MediaStreamProfile, PendingOpen, PlaybackDecision, TranscodeMode,
+    BitrateLimit, MediaStreamProfile, PendingOpen, PlaybackAudio, PlaybackDecision, TranscodeMode,
     decide_playback, detect_hwaccel_backends,
 };
 use serde::Deserialize;
@@ -114,6 +114,26 @@ pub(crate) async fn sign_s3_link(
     })
 }
 
+pub(crate) fn stream_profile(
+    file: &catalog_repo::MediaFileJoinedRow,
+    driver_kind: DriverKind,
+    audio_stream_index: Option<i32>,
+) -> prism_core::Result<MediaStreamProfile> {
+    Ok(MediaStreamProfile {
+        driver_kind,
+        is_encrypted_s3: file.is_encrypted_s3,
+        container: file.container.clone(),
+        video_codec: file.video_codec.clone(),
+        audio: PlaybackAudio::select(
+            prism_media::probe::audio_streams(&file.probe_data),
+            audio_stream_index,
+            file.audio_codec.clone(),
+        )?,
+        bitrate_bps: file.bitrate_bps,
+        filename: file.filename.clone(),
+    })
+}
+
 pub async fn create_playback_session(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -153,16 +173,7 @@ pub async fn create_playback_session(
         });
     }
 
-    let profile = MediaStreamProfile {
-        driver_kind,
-        is_encrypted_s3: primary_file.is_encrypted_s3,
-        container: primary_file.container.clone(),
-        video_codec: primary_file.video_codec.clone(),
-        audio_codec: primary_file.audio_codec.clone(),
-        bitrate_bps: primary_file.bitrate_bps,
-        filename: primary_file.filename.clone(),
-    };
-
+    let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
     let decision = decide_playback(&profile, &effective_caps)?;
     let session_id = prism_core::new_id();
     let opened = playback_record(

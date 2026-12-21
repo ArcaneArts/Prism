@@ -398,6 +398,16 @@ pub struct UpdateLibrarySourcesRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AudioStreamDto {
+    pub index: i32,
+    pub codec: Option<String>,
+    pub channels: Option<i32>,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct MediaFileDto {
     pub id: Uuid,
     pub source_object_id: Uuid,
@@ -411,6 +421,8 @@ pub struct MediaFileDto {
     pub container: Option<String>,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
+    #[serde(default)]
+    pub audio_streams: Vec<AudioStreamDto>,
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub hdr_format: Option<String>,

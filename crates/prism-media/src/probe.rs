@@ -1,8 +1,52 @@
 use std::path::Path;
 
 use prism_core::{PrismError, Result};
+use prism_protocol::AudioStreamDto;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::process::Command;
+
+fn audio_index(stream: &Value) -> Option<i32> {
+    if stream["codec_type"] != "audio" {
+        return None;
+    }
+    i32::try_from(stream["index"].as_u64()?).ok()
+}
+
+fn default_audio(streams: &[Value]) -> Option<i32> {
+    streams
+        .iter()
+        .filter(|stream| stream["disposition"]["default"] == 1)
+        .find_map(audio_index)
+        .or_else(|| streams.iter().find_map(audio_index))
+}
+
+pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
+    let Some(streams) = probe["streams"].as_array() else {
+        return Vec::new();
+    };
+    let default = default_audio(streams);
+    streams
+        .iter()
+        .filter_map(|stream| {
+            let index = audio_index(stream)?;
+            let tag = |key: &str| {
+                let value = stream["tags"][key].as_str()?.trim();
+                (!value.is_empty()).then(|| value.chars().take(160).collect())
+            };
+            Some(AudioStreamDto {
+                index,
+                codec: stream["codec_name"].as_str().map(str::to_owned),
+                channels: stream["channels"]
+                    .as_u64()
+                    .and_then(|count| i32::try_from(count).ok()),
+                language: tag("language"),
+                title: tag("title"),
+                is_default: Some(index) == default,
+            })
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubtitleStreamInfo {
@@ -77,6 +121,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
     };
 
     if let Some(streams) = raw.get("streams").and_then(|s| s.as_array()) {
+        let selected_audio = default_audio(streams);
         for s in streams {
             let codec_type = s.get("codec_type").and_then(|v| v.as_str()).unwrap_or("");
             let codec_name = s
@@ -84,7 +129,9 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
                 .and_then(|v| v.as_str())
                 .map(ToString::to_string);
             match codec_type {
-                "video" if result.video_codec.is_none() => {
+                "video"
+                    if result.video_codec.is_none() && s["disposition"]["attached_pic"] != 1 =>
+                {
                     result.video_codec = codec_name;
                     result.width = s.get("width").and_then(|v| v.as_i64()).map(|n| n as i32);
                     result.height = s.get("height").and_then(|v| v.as_i64()).map(|n| n as i32);
@@ -95,7 +142,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
                         _ => None,
                     };
                 }
-                "audio" if result.audio_codec.is_none() => {
+                "audio" if audio_index(s) == selected_audio => {
                     result.audio_codec = codec_name;
                     result.channels = s.get("channels").and_then(|v| v.as_i64()).map(|n| n as i32);
                     result.sample_rate = s
@@ -138,4 +185,40 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audio_streams;
+    use serde_json::json;
+
+    #[test]
+    fn audio_indices_are_absolute_and_only_one_stream_is_the_default() {
+        let mut probe = json!({"streams": [
+            {"codec_type":"video", "index":0, "disposition":{"default":1}},
+            {"codec_type":"audio", "index":-1},
+            {"codec_type":"audio", "index":1},
+            {"codec_type":"subtitle", "index":2},
+            {"codec_type":"audio", "index":3},
+            {"codec_type":"audio", "index":4, "tags":{"title":"   "}}
+        ]});
+        let tracks = audio_streams(&probe);
+        assert_eq!(
+            tracks.iter().map(|track| track.index).collect::<Vec<_>>(),
+            [1, 3, 4]
+        );
+        assert!(tracks[0].is_default);
+        assert!(tracks[2].title.is_none());
+        probe["streams"][4]["disposition"] = json!({"default":1});
+        probe["streams"][5]["disposition"] = json!({"default":1});
+        let tracks = audio_streams(&probe);
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|track| track.is_default)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert!(audio_streams(&json!({})).is_empty());
+    }
 }

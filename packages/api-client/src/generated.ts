@@ -205,6 +205,16 @@ export interface components {
          * @enum {string}
          */
         ArtworkSlot: "poster" | "backdrop";
+        AudioStreamDto: {
+            /** Format: int32 */
+            channels?: number | null;
+            codec?: string | null;
+            /** Format: int32 */
+            index: number;
+            is_default: boolean;
+            language?: string | null;
+            title?: string | null;
+        };
         AudioTrackMetaDto: {
             album_artist?: string | null;
             album_name?: string | null;
@@ -518,6 +528,8 @@ export interface components {
             selected_text?: string | null;
         };
         CreateCastLinkRequest: {
+            /** Format: int32 */
+            audio_stream_index?: number | null;
             /**
              * @description The sender is talking to Prism's own Cast receiver (a configured app ID), which can fetch
              *     the file from S3 and decrypt it on the device. Ignored for AirPlay.
@@ -1052,6 +1064,7 @@ export interface components {
         MarkerType: "intro" | "credits" | "recap" | "preview";
         MediaFileDto: {
             audio_codec?: string | null;
+            audio_streams?: components["schemas"]["AudioStreamDto"][];
             /** Format: int64 */
             bitrate_bps?: number | null;
             container?: string | null;

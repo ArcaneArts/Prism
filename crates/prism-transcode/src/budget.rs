@@ -45,6 +45,7 @@ pub enum TranscodeMode {
 pub struct TranscodePlan {
     mode: TranscodeMode,
     limit: Option<BitrateLimit>,
+    pub(super) audio_stream_index: Option<i32>,
 }
 
 impl TranscodePlan {
@@ -52,6 +53,7 @@ impl TranscodePlan {
         Self {
             mode: TranscodeMode::Remux,
             limit,
+            audio_stream_index: None,
         }
     }
 
@@ -63,6 +65,7 @@ impl TranscodePlan {
                 copy_video: false,
             },
             limit,
+            audio_stream_index: None,
         }
     }
 
@@ -77,6 +80,7 @@ impl TranscodePlan {
                 copy_video: true,
             },
             limit,
+            audio_stream_index: None,
         })
     }
 
@@ -97,6 +101,7 @@ impl TranscodePlan {
                 audio_bps,
             },
             limit,
+            audio_stream_index: None,
         }
     }
 

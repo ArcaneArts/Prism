@@ -514,6 +514,19 @@ current profile to use the new limits. Another signed-in device on the original 
 can still renew an existing link. These checks cannot recall a presigned URL that a
 client already received.
 
+**Audio tracks.** Each probed file in `GET /api/v1/items/{id}` lists `audio_streams` with
+its default track, codec, channel count and any language and title tags. To select one,
+send that file's `media_file_id` and the track's `index` as `audio_stream_index` to
+`POST /api/v1/playback/session` or `POST /api/v1/cast/links`. The index counts **all**
+streams in this file, including video. An unavailable or non-audio index returns `400`.
+Omit the index to use the first audio track marked default, otherwise the first audio
+track. Files still waiting for a probe can play automatically without a track list.
+
+The default keeps direct playback when compatible. Choosing another track starts worker
+HLS, even for a custom Cast receiver, so the player gets just the chosen soundtrack.
+The worker copies compatible streams into fMP4 and converts audio to AAC when needed.
+Video conversion and bitrate limits still apply independently.
+
 **Worker HLS.** Each playlist, initialization file and segment requires a valid sign-in for
 the account and profile that started playback. The worker checks library access, the title's
 current rating and the file's membership again on each request. A successful read counts as

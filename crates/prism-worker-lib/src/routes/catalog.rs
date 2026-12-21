@@ -919,6 +919,7 @@ pub async fn get_item_detail(
                 container: f.container,
                 video_codec: f.video_codec,
                 audio_codec: f.audio_codec,
+                audio_streams: prism_media::probe::audio_streams(&f.probe_data),
                 width: f.width,
                 height: f.height,
                 hdr_format: f.hdr_format,

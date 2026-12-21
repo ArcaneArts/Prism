@@ -63,6 +63,7 @@ use crate::watch_party::*;
         ItemKindCountDto,
         LibraryStatsDto,
         UpdateLibrarySourcesRequest,
+        AudioStreamDto,
         MediaFileDto,
         EbookLocatorDto,
         ProgressDto,

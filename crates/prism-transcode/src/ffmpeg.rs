@@ -39,6 +39,10 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                 .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
         }
     }
+    if let Some(index) = req.plan.audio_stream_index {
+        cmd.args(["-map", "0:V:0?", "-map"])
+            .arg(format!("0:{index}"));
+    }
     let segment_secs = req.settings.hls_segment_duration_secs;
     match req.plan.mode() {
         TranscodeMode::Remux => {

@@ -240,6 +240,7 @@ pub struct CreateCastLinkRequest {
     pub item_id: Uuid,
     /// A specific version; the default version otherwise.
     pub media_file_id: Option<Uuid>,
+    pub audio_stream_index: Option<i32>,
     pub receiver: CastReceiver,
     /// The sender is talking to Prism's own Cast receiver (a configured app ID), which can fetch
     /// the file from S3 and decrypt it on the device. Ignored for AirPlay.

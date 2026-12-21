@@ -28,7 +28,7 @@ use prism_protocol::{
     CastConfigResponse, CastDirectResponse, CastLinkResponse, CastReceiver, ClientCapabilitiesDto,
     CreateCastLinkRequest, SubtitleTrackDto, UpdateCastSettingsRequest,
 };
-use prism_transcode::{BitrateLimit, MediaStreamProfile, PlaybackDecision, decide_playback};
+use prism_transcode::{BitrateLimit, PlaybackDecision, decide_playback};
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
@@ -36,6 +36,7 @@ use crate::error::AppResult;
 use crate::routes::catalog::{ensure_item_allowed, guess_mime_from_filename, parse_range_header};
 use crate::routes::playback::{
     check_delivery, check_original_bitrate, pick_playable_file, sign_s3_link, srt_to_vtt,
+    stream_profile,
 };
 use crate::state::{ResolvedDriver, WorkerState};
 
@@ -193,15 +194,7 @@ pub async fn create_link(
     // Prism's receiver decrypts PrismCrypt itself, so encrypted S3 files that play as-is go
     // straight from the bucket to the device.
     caps.supports_s3_direct_decrypt = custom;
-    let profile = MediaStreamProfile {
-        driver_kind,
-        is_encrypted_s3: primary_file.is_encrypted_s3,
-        container: primary_file.container.clone(),
-        video_codec: primary_file.video_codec.clone(),
-        audio_codec: primary_file.audio_codec.clone(),
-        bitrate_bps: primary_file.bitrate_bps,
-        filename: primary_file.filename.clone(),
-    };
+    let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
     let decision = decide_playback(&profile, &caps)?;
     let direct = custom
         && driver_kind == DriverKind::S3
