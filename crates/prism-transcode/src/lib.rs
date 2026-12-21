@@ -2,6 +2,7 @@ mod budget;
 pub mod decision;
 mod ffmpeg;
 mod fmp4;
+mod hdr;
 mod hls;
 pub mod hwaccel;
 mod scratch;

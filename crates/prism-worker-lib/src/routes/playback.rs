@@ -126,6 +126,7 @@ pub(crate) fn stream_profile(
         is_encrypted_s3: file.is_encrypted_s3,
         container: file.container.clone(),
         video_codec: file.video_codec.clone(),
+        hdr: prism_media::probe::hdr_source(&file.probe_data),
         video_long_edge: file
             .width
             .zip(file.height)

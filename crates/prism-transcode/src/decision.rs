@@ -1,4 +1,4 @@
-use prism_core::{DetectedKind, DriverKind, PrismError, Result};
+use prism_core::{DetectedKind, DriverKind, HdrSource, PrismError, Result};
 use prism_protocol::{AudioStreamDto, ClientCapabilitiesDto};
 
 use crate::{AudioCodec, BitrateLimit, TranscodePlan, VideoCodec};
@@ -36,6 +36,7 @@ pub struct MediaStreamProfile {
     pub is_encrypted_s3: bool,
     pub container: Option<String>,
     pub video_codec: Option<String>,
+    pub hdr: Option<HdrSource>,
     pub video_long_edge: Option<i32>,
     pub audio: PlaybackAudio,
     pub bitrate_bps: Option<i64>,
@@ -279,7 +280,7 @@ fn choose_delivery(
         } else {
             (VideoCodec::H264, "H.264")
         };
-    let reason = if retry == Some(VideoRetry::Decode) {
+    let mut reason = if retry == Some(VideoRetry::Decode) {
         "encoding video after a direct playback decode error".into()
     } else if let Some(bps) = retry_limit {
         format!(
@@ -299,8 +300,11 @@ fn choose_delivery(
         && audio_codec.is_some()
         && caps.max_bitrate_bps.is_none_or(|bps| bps >= 1_000_000);
     let quality = if adaptive { "adaptive " } else { "" };
+    if let Some(hdr) = profile.hdr {
+        reason.push_str(&format!("; tone mapping {} to SDR", hdr.format.as_str()));
+    }
     PlaybackDecision::WorkerHls {
-        plan: TranscodePlan::video(limit, video, audio, adaptive),
+        plan: TranscodePlan::video(limit, video, audio, adaptive, profile.hdr),
         reason: format!("{reason} ({quality}{video_label}, {audio_label})"),
     }
 }
@@ -340,6 +344,7 @@ mod tests {
             is_encrypted_s3: false,
             container: Some("mp4".into()),
             video_codec: Some("h264".into()),
+            hdr: None,
             video_long_edge: Some(640),
             audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(300_000),
@@ -374,6 +379,7 @@ mod tests {
             is_encrypted_s3: true,
             container: Some("mp4".into()),
             video_codec: Some("vp9".into()),
+            hdr: None,
             video_long_edge: Some(640),
             audio: PlaybackAudio::Unindexed(Some("opus".into()), Some(2)),
             bitrate_bps: Some(300_000),
@@ -420,6 +426,7 @@ mod tests {
             is_encrypted_s3: false,
             container: Some("flac".into()),
             video_codec: None,
+            hdr: None,
             video_long_edge: None,
             audio: PlaybackAudio::select(vec![], None, Some("flac".into()), Some(6)).unwrap(),
             bitrate_bps: Some(900_000),
@@ -465,6 +472,7 @@ mod tests {
             is_encrypted_s3: true,
             container: Some("mov,mp4,m4a".into()),
             video_codec: Some("h264".into()),
+            hdr: None,
             video_long_edge: Some(1920),
             audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(5_000_000),
@@ -480,6 +488,7 @@ mod tests {
             is_encrypted_s3: false,
             container: Some("matroska,webm".into()),
             video_codec: Some("h264".into()),
+            hdr: None,
             video_long_edge: Some(1920),
             audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(5_000_000),
@@ -496,7 +505,7 @@ mod tests {
         };
         assert!(matches!(
             decide_playback(&hevc, &web_caps()).unwrap(),
-            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, true)
+            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, true, None)
         ));
     }
 
@@ -508,6 +517,7 @@ mod tests {
             is_encrypted_s3: false,
             container: Some("mp4".into()),
             video_codec: Some("hevc".into()),
+            hdr: None,
             video_long_edge: None,
             audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
             bitrate_bps: Some(4_000_000),
@@ -545,13 +555,14 @@ mod tests {
             is_encrypted_s3: false,
             container: Some("mkv".into()),
             video_codec: Some("vp8".into()),
+            hdr: None,
             video_long_edge: None,
             audio: PlaybackAudio::Unindexed(Some("truehd".into()), None),
             bitrate_bps: None,
             filename: "episode.mkv".into(),
         };
         assert!(matches!(decide_playback(&source, &caps).unwrap(),
-            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, false)));
+            PlaybackDecision::WorkerHls { plan, .. } if plan == TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, false, None)));
         source.video_codec = Some("h264".into());
         assert!(matches!(decide_playback(&source, &caps).unwrap(),
             PlaybackDecision::WorkerHls { plan, .. } if matches!(plan.mode(), TranscodeMode::AudioOnly { copy_video: true, .. })));
@@ -572,6 +583,7 @@ mod tests {
             is_encrypted_s3: true,
             container: Some("mp4".into()),
             video_codec: Some("h264".into()),
+            hdr: None,
             video_long_edge: Some(1920),
             audio: PlaybackAudio::Unindexed(Some("dts".into()), None),
             bitrate_bps: Some(200_000),

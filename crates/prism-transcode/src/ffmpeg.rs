@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use prism_core::{PrismError, Result};
+use prism_core::{HdrSource, PrismError, Result};
 use tokio::fs;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
@@ -104,6 +104,8 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
     } else if let Some(index) = req.plan.audio_stream_index {
         cmd.args(["-map", "0:V:0?", "-map"])
             .arg(format!("0:{index}"));
+    } else if matches!(req.plan.mode(), TranscodeMode::FullVideo { .. }) {
+        cmd.args(["-map", "0:V:0", "-map", "0:a:0?"]);
     }
     let segment_secs = req.settings.hls_segment_duration_secs;
     encoder.configure(&mut cmd);
@@ -125,12 +127,25 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
         }
         TranscodeMode::FullVideo {
             video,
+            hdr,
             audio,
             video_bps,
             peak_bps,
             low_video_bps,
             audio_bps,
         } => {
+            if hdr.is_some() {
+                cmd.args([
+                    "-color_primaries:v",
+                    "bt709",
+                    "-color_trc:v",
+                    "bt709",
+                    "-colorspace:v",
+                    "bt709",
+                    "-color_range:v",
+                    "tv",
+                ]);
+            }
             cmd.arg("-force_key_frames:v")
                 .arg(format!("expr:gte(t,n_forced*{segment_secs})"));
             let capped = req.plan.limit_bps().is_some();
@@ -152,9 +167,10 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
                 video_bps,
                 capped.then_some(peak_bps),
                 edge,
+                hdr,
             );
             if let Some(low) = low_video_bps {
-                video_rate(&mut cmd, encoder, 1, low, Some(low + low / 10), 480);
+                video_rate(&mut cmd, encoder, 1, low, Some(low + low / 10), 480, hdr);
             }
             encode_audio(&mut cmd, audio, audio_bps);
         }
@@ -212,6 +228,7 @@ fn video_rate(
     target: i64,
     peak: Option<i64>,
     edge: i32,
+    hdr: Option<HdrSource>,
 ) {
     cmd.arg(format!("-b:v:{stream}")).arg(target.to_string());
     if let Some(mut peak) = peak {
@@ -226,8 +243,15 @@ fn video_rate(
             .arg((peak / 2).to_string());
     }
     let mut filters = Vec::new();
-    if edge > 0 {
-        filters.push(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
+    let resize = if edge > 0 {
+        format!("'min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2")
+    } else {
+        String::new()
+    };
+    if let Some(source) = hdr {
+        filters.push(crate::hdr::filters(source, &resize));
+    } else if !resize.is_empty() {
+        filters.push(format!("scale={resize}"));
     }
     if encoder.needs_upload() {
         filters.push("format=nv12,hwupload".into());
@@ -275,6 +299,10 @@ impl Diagnostic {
             ("No space left on device", STORAGE_HINT),
             ("File too large", STORAGE_HINT),
             ("Disk quota exceeded", STORAGE_HINT),
+            (
+                "No such filter: 'lut3d'",
+                "HDR conversion requires FFmpeg with the lut3d filter",
+            ),
             ("corrupt input packet", "incomplete or damaged media input"),
             ("partial file", "incomplete or damaged media input"),
             ("Invalid data found", "incomplete or damaged media input"),
@@ -472,6 +500,15 @@ pub(super) async fn run(
     finished: impl FnOnce(u64),
 ) -> std::result::Result<(), RunFailure> {
     tokio::pin!(stop);
+    let hdr = match req.plan.mode() {
+        TranscodeMode::FullVideo { hdr, .. } => hdr,
+        _ => None,
+    };
+    if let Some(source) = hdr {
+        crate::hdr::prepare(source, output).await.map_err(|_| {
+            PrismError::Transcode(format!("cannot write HDR color table; {STORAGE_HINT}"))
+        })?;
+    }
     let mut encoder = Encoder::select(req.plan, req.settings.hw_accel_preference);
     loop {
         let (end, diagnosis) = attempt(&mut req, encoder, output, ready, &mut stop).await?;
@@ -512,6 +549,11 @@ pub(super) async fn run(
         }
         encoder = fallback;
     }
+    if hdr.is_some() {
+        if let Err(error) = fs::remove_file(output.join(crate::hdr::TABLE)).await {
+            tracing::warn!(%error, "could not remove HDR color table before session cleanup");
+        }
+    }
     if let TranscodeInput::Local(path) = &req.input {
         let path = path.clone();
         tokio::select! {
@@ -548,6 +590,15 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_tone_mapping_filter_is_not_a_hardware_failure() {
+        let mut reason = Diagnostic::Unknown;
+        reason.observe("[AVFilterGraph] No such filter: 'lut3d'");
+        reason.observe("Unknown encoder");
+        assert!(matches!(reason, Diagnostic::Other(_)));
+        assert!(reason.hint().contains("lut3d"));
+    }
 
     #[test]
     fn device_startup_errors_take_precedence_over_generic_path_messages() {

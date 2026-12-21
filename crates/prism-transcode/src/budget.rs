@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use prism_core::{PrismError, Result};
+use prism_core::{HdrSource, PrismError, Result};
 use tokio::fs;
 
 use crate::hls::{segment_duration, Playlist};
@@ -49,6 +49,7 @@ pub enum TranscodeMode {
     },
     FullVideo {
         video: VideoCodec,
+        hdr: Option<HdrSource>,
         audio: AudioCodec,
         video_bps: i64,
         peak_bps: i64,
@@ -115,6 +116,7 @@ impl TranscodePlan {
         video: VideoCodec,
         audio: AudioCodec,
         adaptive: bool,
+        hdr: Option<HdrSource>,
     ) -> Self {
         let (video_bps, peak_bps, audio_bps) = match limit {
             None => (4_000_000, 4_000_000, 160_000),
@@ -128,6 +130,7 @@ impl TranscodePlan {
         Self {
             mode: TranscodeMode::FullVideo {
                 video,
+                hdr,
                 audio,
                 video_bps,
                 peak_bps,

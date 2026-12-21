@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycle 88 verified HDR10 and HLG conversion on full encodes. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles, SDR client negotiation and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -1923,6 +1923,36 @@ the native playlists. Chromium played Profile 1 directly in one open
 native failure and renewal suites passed, as did 41 transcode and 21
 worker integration tests, workspace Clippy, API checks, typecheck, web
 and player tests, the embedded worker build and fixture cleanup audits.
+
+## Cycle 88: preserve color when converting HDR to 8-bit HLS
+
+On `9f8b755`, 8-bit H.264 kept the source HDR transfer and BT.2020 tags.
+FFmpeg decoded the 100-nit red patch as RGB `[117, 69, 44]` for local HDR10
+and `[148, 50, 23]` for HLG on MinIO. Changing the tags alone did not fix
+the picture. The full-video path now builds one private 33³ color table per
+conversion. It decodes PQ or HLG light levels, converts BT.2020 primaries
+to BT.709, compresses highlights and encodes limited-range BT.709. HLG
+assumes a 1,000-nit display. The curve is fixed, not scene-dependent.
+
+`python3 -Bu tests/e2e/run_phase7_hdr_e2e.py` with the acceptance fixtures
+uses two six-second, lossless 10-bit HEVC charts. After a 1.25 s seek,
+software H.264 decoded red as `[181, 1, 0]` and `[189, 2, 0]`. Both 960
+and 480 px variants passed the seven gray and three primary checks for
+H.264, VP9, signed Cast HLS and Watch with VideoToolbox. WebKit rendered
+the gray patches within two code values of a separate SDR reference video.
+The single 854 px rendition at a 900 kbps cap and the software retry after
+NVENC failed on macOS also passed. The color table was not an HLS asset.
+Changing soundtracks or converting AAC to Opus retained all seven original
+10-bit gray levels. These are decoded samples, not physical display or Cast
+device results. On an HDR display, play each chart on a compatible receiver,
+check its PQ or HLG signal indicator, then change audio tracks. Expect the
+same HDR signal, distinct gray steps and unmixed primaries. A client that
+can decode the original codec may still need SDR even when nothing else
+would require video conversion.
+
+The HDR, encoder, adaptive and decode suites passed eight fixture runs.
+The 144 core, media and transcode tests, 31 worker integration tests,
+workspace Clippy, generated API check and cleanup audits passed.
 
 ## Encoding baseline
 

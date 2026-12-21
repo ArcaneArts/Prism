@@ -1,6 +1,34 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdrFormat {
+    Hdr10,
+    Hlg,
+}
+
+impl HdrFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hdr10 => "HDR10",
+            Self::Hlg => "HLG",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoColorSpace {
+    Bt709,
+    Bt2020,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HdrSource {
+    pub format: HdrFormat,
+    pub primaries: VideoColorSpace,
+    pub matrix: VideoColorSpace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentType {

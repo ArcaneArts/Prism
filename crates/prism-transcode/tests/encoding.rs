@@ -149,6 +149,7 @@ async fn check_boundaries(
         is_encrypted_s3: false,
         container: Some("mp4".into()),
         video_codec: Some("h264".into()),
+        hdr: None,
         video_long_edge: Some(640),
         audio: PlaybackAudio::Unindexed(Some("aac".into()), None),
         bitrate_bps: Some(8_000_000),
@@ -264,7 +265,7 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
                 session_id,
                 settings: Default::default(),
                 input: TranscodeInput::Local(input.clone()),
-                plan: TranscodePlan::video(Some(limit), video, audio, true),
+                plan: TranscodePlan::video(Some(limit), video, audio, true, None),
                 start_position_ms: Some(6_250),
             })
             .await
@@ -420,7 +421,7 @@ async fn vp9_starts_within_the_profile_limit_on_noisy_video() {
             session_id,
             settings: Default::default(),
             input: TranscodeInput::Local(input.clone()),
-            plan: TranscodePlan::video(Some(limit), VideoCodec::Vp9, AudioCodec::Opus, false),
+            plan: TranscodePlan::video(Some(limit), VideoCodec::Vp9, AudioCodec::Opus, false, None),
             start_position_ms: None,
         };
         request.settings.hls_segment_duration_secs = seconds;

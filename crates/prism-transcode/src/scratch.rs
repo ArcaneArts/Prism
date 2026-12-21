@@ -96,10 +96,9 @@ fn recover_session(entry: fs::DirEntry, worker: &str) -> io::Result<()> {
         if name == MARKER {
             continue;
         }
-        if !name
-            .to_str()
-            .is_some_and(|name| name == ffmpeg::FIRST_PACKET || hls::is_output(name))
-        {
+        if !name.to_str().is_some_and(|name| {
+            matches!(name, ffmpeg::FIRST_PACKET | crate::hdr::TABLE) || hls::is_output(name)
+        }) {
             return Ok(());
         }
         assets.push(entry.path());
@@ -150,6 +149,7 @@ mod tests {
             "init_main.mp4",
             "seg_low_00013.m4s.tmp",
             ffmpeg::FIRST_PACKET,
+            crate::hdr::TABLE,
         ] {
             fs::write(active.join(name), b"incomplete").unwrap();
         }

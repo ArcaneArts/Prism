@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use prism_core::{PrismError, Result};
+use prism_core::{HdrFormat, HdrSource, PrismError, Result, VideoColorSpace};
 use prism_protocol::AudioStreamDto;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +24,26 @@ fn default_audio(streams: &[Value]) -> Option<i32> {
 pub fn format_duration_ms(probe: &Value) -> Option<i64> {
     let seconds = probe["format"]["duration"].as_str()?.parse::<f64>().ok()?;
     Some((seconds * 1000.0).round() as i64)
+}
+
+pub fn hdr_source(probe: &Value) -> Option<HdrSource> {
+    let video = probe["streams"].as_array()?.iter().find(|stream| {
+        stream["codec_type"] == "video" && stream["disposition"]["attached_pic"] != 1
+    })?;
+    let format = match video["color_transfer"].as_str()? {
+        "smpte2084" => HdrFormat::Hdr10,
+        "arib-std-b67" => HdrFormat::Hlg,
+        _ => return None,
+    };
+    let color_space = |tag: &str| match video[tag].as_str() {
+        Some("bt709") => VideoColorSpace::Bt709,
+        _ => VideoColorSpace::Bt2020,
+    };
+    Some(HdrSource {
+        format,
+        primaries: color_space("color_primaries"),
+        matrix: color_space("color_space"),
+    })
 }
 
 pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
@@ -117,6 +137,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
         container,
         duration_ms,
         bitrate_bps,
+        hdr_format: hdr_source(&raw).map(|source| source.format.as_str().to_owned()),
         raw_json: raw.clone(),
         ..Default::default()
     };
@@ -136,12 +157,6 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
                     result.video_codec = codec_name;
                     result.width = s.get("width").and_then(|v| v.as_i64()).map(|n| n as i32);
                     result.height = s.get("height").and_then(|v| v.as_i64()).map(|n| n as i32);
-                    let transfer = s.get("color_transfer").and_then(|v| v.as_str());
-                    result.hdr_format = match transfer {
-                        Some("smpte2084") => Some("HDR10".to_string()),
-                        Some("arib-std-b67") => Some("HLG".to_string()),
-                        _ => None,
-                    };
                 }
                 "audio" if audio_index(s) == selected_audio => {
                     result.audio_codec = codec_name;
@@ -190,8 +205,29 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
 
 #[cfg(test)]
 mod tests {
-    use super::audio_streams;
+    use super::{audio_streams, hdr_source, HdrFormat, HdrSource, VideoColorSpace};
     use serde_json::json;
+
+    #[test]
+    fn hdr_follows_the_first_picture_stream_not_the_cover_or_bit_depth() {
+        let mut probe = json!({"streams": [
+            {"codec_type":"video", "disposition":{"attached_pic":1}, "color_transfer":"smpte2084"},
+            {"codec_type":"video", "pix_fmt":"yuv420p10le", "color_primaries":"bt709"},
+            {"codec_type":"video", "color_transfer":"arib-std-b67"}
+        ]});
+        assert_eq!(hdr_source(&probe), None);
+        probe["streams"][1]["color_transfer"] = json!("bt709");
+        assert_eq!(hdr_source(&probe), None);
+        probe["streams"][1]["color_transfer"] = json!("arib-std-b67");
+        assert_eq!(
+            hdr_source(&probe),
+            Some(HdrSource {
+                format: HdrFormat::Hlg,
+                primaries: VideoColorSpace::Bt709,
+                matrix: VideoColorSpace::Bt2020,
+            })
+        );
+    }
 
     #[test]
     fn audio_indices_are_absolute_and_only_one_stream_is_the_default() {

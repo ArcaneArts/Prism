@@ -216,6 +216,7 @@ mod tests {
                         codec,
                         AudioCodec::Aac,
                         adaptive,
+                        None,
                     ))
                 };
                 assert_eq!(video(None, VideoCodec::Vp9), Encoder::Vp9);

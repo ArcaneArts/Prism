@@ -720,6 +720,14 @@ gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alte
 need FFmpeg with `libvpx-vp9` and `libopus`, respectively. If only the audio needs
 conversion and the bitrate limit permits it, the worker copies the original video.
 
+When the worker encodes video tagged HDR10 (PQ) or HLG, it converts the picture to
+standard dynamic range (BT.709) for both HLS qualities. Look for **tone mapping**
+in the playback reason. The color conversion runs on the CPU even when a hardware
+encoder compresses the result. It needs FFmpeg's `lut3d` filter and about 843 KiB
+of extra scratch space during encoding. Direct play, remux and audio-only conversion
+preserve the original HDR picture. A 10-bit file without an HDR transfer tag does
+not trigger tone mapping.
+
 If the hardware encoder fails to start or produces no playable segment in 15 seconds,
 the worker clears partial output and tries `libx264` once in the same slot.
 The retry keeps the seek position and soundtrack. It does not replace an

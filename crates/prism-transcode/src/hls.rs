@@ -251,7 +251,7 @@ mod tests {
     async fn output_meter_counts_both_variants_and_only_counts_renames_once() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path();
-        let plan = TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, true);
+        let plan = TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, true, None);
         let meter = OutputMeter::new(path, plan);
         for name in [
             INDEX,
