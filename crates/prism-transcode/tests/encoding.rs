@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use prism_core::DriverKind;
 use prism_protocol::ClientCapabilitiesDto;
+use prism_transcode::session::FailureKind;
 use prism_transcode::{
     decide_playback, AudioCodec, BitrateLimit, MediaStreamProfile, PlaybackAudio, PlaybackDecision,
     TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest, VideoCodec,
@@ -269,6 +270,7 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
             .await
             .unwrap();
         assert_eq!(job.stream_start_ms, 6_250);
+        let status = job.status.clone();
         let dir = job.publish().unwrap();
         let get = |name: &'static str| manager.read_asset(session_id, name, Some(limit));
         let master = String::from_utf8(get("index.m3u8").await.unwrap()).unwrap();
@@ -348,19 +350,21 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
             }
         }
         assert!(rates[1] < rates[0] / 2.0);
-        for name in ["seg_main_00000.m4s", "seg_low_00000.m4s"] {
-            fs::write(dir.join(name), vec![0; 1_100_000]).unwrap();
+        for (oversize, init_name, alternate) in [
+            ("seg_main_00000.m4s", "init_low.mp4", "seg_low_00000.m4s"),
+            ("seg_low_00001.m4s", "init_main.mp4", "seg_main_00001.m4s"),
+        ] {
+            fs::write(dir.join(oversize), vec![0; 1_100_000]).unwrap();
             assert!(matches!(
-                get(name).await,
-                Err(prism_core::PrismError::Transcode(_))
+                get(oversize).await,
+                Err(prism_core::PrismError::Conflict(message)) if message.contains("2000000 bps")
             ));
-            if name == "seg_main_00000.m4s" {
-                let part = scratch.path().join("still-available.mp4");
-                let init = get("init_low.mp4").await.unwrap();
-                let segment = get("seg_low_00000.m4s").await.unwrap();
-                fs::write(&part, [init, segment].concat()).unwrap();
-                decode(&part);
-            }
+            assert!(status.failure().is_none());
+            let part = scratch.path().join("still-available.mp4");
+            let init = get(init_name).await.unwrap();
+            let segment = get(alternate).await.unwrap();
+            fs::write(&part, [init, segment].concat()).unwrap();
+            decode(&part);
         }
         assert!(matches!(
             manager
@@ -372,8 +376,24 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
                 .await,
             Err(prism_core::PrismError::Forbidden(_))
         ));
-        manager.stop_session(session_id).await;
-        assert!(!dir.exists());
+        fs::write(dir.join("seg_low_00000.m4s"), vec![0; 1_100_000]).unwrap();
+        let low_path = dir.join("low.m3u8");
+        let published = fs::read_to_string(&low_path).unwrap();
+        let (growing, _) = published.split_once("#EXTINF:").unwrap();
+        fs::write(&low_path, growing).unwrap();
+        assert!(matches!(
+            get("seg_main_00000.m4s").await,
+            Err(prism_core::PrismError::Conflict(_))
+        ));
+        assert!(status.failure().is_none());
+        fs::write(low_path, published).unwrap();
+        assert!(matches!(
+            get("seg_low_00000.m4s").await,
+            Err(prism_core::PrismError::Transcode(_))
+        ));
+        assert!(!dir.exists() && manager.active_sessions().await.is_empty());
+        assert!(status.failure().unwrap().0.contains("2000000 bps"));
+        assert_eq!(status.failure_kind(), Some(FailureKind::EncodeOverLimit));
     }
 }
 
@@ -490,7 +510,7 @@ async fn check_audio_budget(codec: AudioCodec) {
         .unwrap_err();
     assert!(failure.to_string().contains("64000 bps"), "{failure}");
     assert!(status.failure().unwrap().0.contains("64000 bps"));
-    assert!(!status.retry_capped_video());
+    assert_eq!(status.failure_kind(), Some(FailureKind::EncodeOverLimit));
     assert!(!dir.exists() && manager.active_sessions().await.is_empty());
     assert!(matches!(
         manager.read_asset(session_id, oversize, None).await,

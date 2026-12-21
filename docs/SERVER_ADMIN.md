@@ -733,7 +733,10 @@ counting a final fragment under two seconds with its predecessor. If the result 
 the cap, the worker refuses the oversized segment. With one quality, it releases the
 slot and reports the failure in **Now playing**. If the worker was copying video,
 Watch in browsers using hls.js tries once more with video encoding under the current
-limit. With two qualities the player can still request the other quality.
+limit. With two qualities the worker returns HTTP 409 for an oversized segment
+so the player can switch to the other quality. If both published segments for
+the same interval exceed the limit, the worker stops the job and reports the
+limit in **Now playing**. Try another version or review the applicable limits.
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job even if a player keeps polling.

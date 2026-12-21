@@ -31,7 +31,7 @@ impl Asset {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Playlist {
     pub name: &'static str,
     init: &'static str,
@@ -62,6 +62,16 @@ pub(super) fn is_output(name: &str) -> bool {
 }
 
 impl Playlist {
+    pub fn alternate_segment(self, name: &str) -> Option<(Self, String)> {
+        let other = match self {
+            MAIN => LOW,
+            LOW => MAIN,
+            _ => return None,
+        };
+        let suffix = name.strip_prefix(self.prefix)?;
+        Some((other, format!("{}{suffix}", other.prefix)))
+    }
+
     pub fn is_segment(self, name: &str) -> bool {
         name.strip_prefix(self.prefix)
             .and_then(|rest| rest.strip_suffix(".m4s"))

@@ -19,7 +19,7 @@ use prism_protocol::{
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
     BitrateLimit, MediaStreamProfile, PendingOpen, PlaybackAudio, PlaybackDecision, TranscodeMode,
-    decision::decide_playback_with_retry, detect_hwaccel_backends,
+    decision::decide_playback_with_retry, detect_hwaccel_backends, session::FailureKind,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -568,14 +568,14 @@ async fn transcode_asset(
     {
         let status = StatusCode::from_u16(error.http_status_code())
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let code = if opened
+        let code = match opened
             .transcode_status
             .as_ref()
-            .is_some_and(|status| status.retry_capped_video())
+            .and_then(|status| status.failure_kind())
         {
-            "transcode_copy_over_limit"
-        } else {
-            "transcode_error"
+            Some(FailureKind::CopyOverLimit) => "transcode_copy_over_limit",
+            Some(FailureKind::EncodeOverLimit) => "transcode_encode_over_limit",
+            Some(FailureKind::Conversion) | None => "transcode_error",
         };
         return Ok((
             status,

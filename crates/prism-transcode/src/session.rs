@@ -12,7 +12,7 @@ use tokio::time::{sleep, sleep_until, Instant};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::hls::Asset;
+use crate::hls::{Asset, Playlist};
 use crate::{ffmpeg, scratch};
 use crate::{BitrateLimit, TranscodePlan};
 
@@ -41,11 +41,18 @@ enum Activity {
 type Control = watch::Sender<Activity>;
 const REPLAY_GRACE: Duration = Duration::from_secs(60);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    Conversion,
+    CopyOverLimit,
+    EncodeOverLimit,
+}
+
 #[derive(Debug)]
 struct Failure {
     at: Instant,
     message: String,
-    retry_capped_video: bool,
+    kind: FailureKind,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -56,14 +63,12 @@ impl TranscodeStatus {
         self.0.get_or_init(|| Failure {
             at: Instant::now(),
             message: format!("Conversion stopped: {hint}."),
-            retry_capped_video: false,
+            kind: FailureKind::Conversion,
         });
     }
 
-    pub fn retry_capped_video(&self) -> bool {
-        self.0
-            .get()
-            .is_some_and(|failure| failure.retry_capped_video)
+    pub fn failure_kind(&self) -> Option<FailureKind> {
+        self.0.get().map(|failure| failure.kind)
     }
 
     pub fn failure(&self) -> Option<(&str, Duration)> {
@@ -130,19 +135,53 @@ impl Job {
         self.control.closed().await;
     }
 
-    async fn reject_segment(&self, limit: i64) -> PrismError {
-        let message = format!(
-            "HLS output exceeds the {limit} bps limit; restart playback at a lower quality"
-        );
-        if !self.plan.adaptive() {
-            self.status.0.get_or_init(|| Failure {
-                at: Instant::now(),
-                message: message.clone(),
-                retry_capped_video: self.plan.copies_video(),
-            });
-            self.stop().await;
+    async fn check_segment(
+        &self,
+        playlist: Playlist,
+        path: &Path,
+        name: &str,
+        bytes: u64,
+    ) -> Result<()> {
+        let Some(limit) = self
+            .plan
+            .exceeded_segment_limit(playlist, path, name, bytes)
+            .await?
+        else {
+            return Ok(());
+        };
+        if let Some((other, alternate)) = playlist.alternate_segment(name) {
+            let path = path.with_file_name(&alternate);
+            let also_over = match fs::metadata(&path).await {
+                Ok(file) if file.is_file() => matches!(
+                    self.plan
+                        .exceeded_segment_limit(other, &path, &alternate, file.len())
+                        .await,
+                    Ok(Some(_))
+                ),
+                _ => false,
+            };
+            if !also_over {
+                return Err(PrismError::Conflict(format!(
+                    "This HLS quality exceeds the {limit} bps limit; try the other quality"
+                )));
+            }
         }
-        PrismError::Transcode(message)
+        let message = if self.plan.adaptive() {
+            format!("Both video qualities exceed the {limit} bps limit. Try another version or ask an admin to check the limit.")
+        } else {
+            format!("HLS output exceeds the {limit} bps limit; restart playback at a lower quality")
+        };
+        self.status.0.get_or_init(|| Failure {
+            at: Instant::now(),
+            message: message.clone(),
+            kind: if self.plan.copies_video() {
+                FailureKind::CopyOverLimit
+            } else {
+                FailureKind::EncodeOverLimit
+            },
+        });
+        self.stop().await;
+        Err(PrismError::Transcode(message))
     }
 }
 
@@ -383,12 +422,8 @@ impl TranscodeManager {
             match fs::metadata(&path).await {
                 Ok(metadata) if metadata.is_file() => {
                     if let Asset::Segment(playlist) = asset {
-                        if let Some(limit) = plan
-                            .exceeded_segment_limit(playlist, &path, filename, metadata.len())
-                            .await?
-                        {
-                            return Err(job.reject_segment(limit).await);
-                        }
+                        job.check_segment(playlist, &path, filename, metadata.len())
+                            .await?;
                     }
                     let mut bytes = fs::read(&path)
                         .await

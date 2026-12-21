@@ -321,6 +321,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - If a copied video segment exceeds the bitrate limit, Watch in browsers using
   hls.js tries once with video conversion. It keeps the position, soundtrack,
   captions, speed and pause state. A second refusal offers **Retry playback**.
+- During adaptive playback, hls.js switches quality if a segment exceeds the
+  bitrate limit. If neither quality fits, Watch shows the limit and offers
+  **Retry playback** instead of repeatedly requesting the same segment.
 - After a stream stops, **Retry playback** opens the same version and soundtrack at
   the last playable position, keeping the speed and pause state. The header still
   shows how the worker delivered the video. Casting and Watch together return when

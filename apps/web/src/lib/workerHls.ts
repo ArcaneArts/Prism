@@ -24,7 +24,8 @@ function conversionFailure(request: unknown) {
   try {
     const error: unknown = JSON.parse(text);
     if (!error || typeof error !== "object" || !("code" in error)) return null;
-    if (error.code !== "transcode_error" && error.code !== "transcode_copy_over_limit") return null;
+    if (error.code !== "transcode_error" && error.code !== "transcode_copy_over_limit" &&
+        error.code !== "transcode_encode_over_limit") return null;
     if ("message" in error && typeof error.message === "string" && error.message.trim()) {
       return { code: error.code, message: error.message };
     }
@@ -85,7 +86,9 @@ export async function attachWorkerHls({
         if (retryCappedVideo?.()) return;
         return fail(failure.message);
       }
-      if (failure && (status === 404 || data.fatal)) return fail(failure.message);
+      if (failure && (failure.code === "transcode_encode_over_limit" || status === 404 || data.fatal)) {
+        return fail(failure.message);
+      }
     }
     const message = streamFailure(status);
     if (message) return fail(message);
