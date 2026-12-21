@@ -131,7 +131,29 @@ SAMPLE_JS = """() => {
     const v = document.querySelector('[data-testid="prism-video-element"]');
     if (!v) return null;
     return { now: Date.now(), pos: v.currentTime * 1000, paused: v.paused, rate: v.playbackRate,
-             ready: v.readyState, src: v.currentSrc || v.src || "" };
+             ready: v.readyState, seeking: v.seeking,
+             room: document.querySelector('[data-testid="watch-party-panel"]')?.dataset.status };
+}"""
+
+HOLD_CLOCK_JS = """(video, delayMs) => {
+    const freeze = () => {
+        const start = Date.now();
+        const position = video.currentTime;
+        const hold = () => { if (video.playbackRate !== 0) video.playbackRate = 0; };
+        const release = () => {
+            video.removeEventListener('ratechange', hold);
+            video.dataset.stallMs = String(Date.now() - start);
+            video.dataset.held = String(!video.paused && video.readyState >= 3 &&
+                Math.abs(video.currentTime - position) < 0.1);
+            video.playbackRate = 1;
+        };
+        video.addEventListener('ratechange', hold);
+        hold();
+        if (delayMs) setTimeout(release, delayMs);
+        else video.addEventListener('pause', release, {once: true});
+    };
+    if (video.paused) video.addEventListener('play', freeze, {once: true});
+    else freeze();
 }"""
 
 
@@ -405,7 +427,7 @@ def main():
     minio_port = pick_free_port()
     worker_port = pick_free_port()
     mock_port = pick_free_port()
-    container_name = "prism-test-minio-p3e2e"
+    container_name = f"prism-test-minio-{tmp_dir.name}"
     mock_srv = start_mock_tmdb(mock_port)
     worker_proc = None
     log_fh = None
@@ -454,10 +476,9 @@ def main():
         print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
 
         # 2. Docker MinIO.
-        subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         subprocess.run([
             "docker", "run", "-d", "--name", container_name,
-            "-p", f"{minio_port}:9000",
+            "-p", f"127.0.0.1:{minio_port}:9000",
             "-e", "MINIO_ROOT_USER=prismminio",
             "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
             "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
@@ -827,6 +848,16 @@ def main():
                 wait_status(pg, "paused")
             print("[ok] Open-control mode: Bob paused the room for everyone")
 
+            carol.get_by_test_id("prism-video-element").evaluate(HOLD_CLOCK_JS, 900)
+            alice.get_by_test_id("wp-play-btn").click()
+            wait_all_playing(trio, 30)
+            time.sleep(1.5)
+            assert carol.get_by_test_id("prism-video-element").get_attribute("data-held") == "true"
+            assert_synced(trio, "after a 900 ms delayed media clock")
+            bob.get_by_test_id("wp-pause-btn").click()
+            for pg in trio:
+                wait_status(pg, "paused")
+
             # Chat + reaction.
             bob.get_by_test_id("wp-chat-input").fill("hello party")
             bob.get_by_test_id("wp-chat-send").click()
@@ -882,6 +913,22 @@ def main():
                 wait_status(pg, "playing")
             time.sleep(1.5)
             assert_synced(duo, "encrypted S3: after live seek to 40 s")
+            alice.get_by_test_id("prism-video-element").evaluate("""video => {
+                video.addEventListener('pause', () => { video.dataset.waited = 'true'; }, {once: true});
+            }""")
+            bob.get_by_test_id("prism-video-element").evaluate(HOLD_CLOCK_JS)
+            bob.wait_for_function(
+                "() => document.querySelector('[data-testid=prism-video-element]')?.dataset.stallMs",
+                timeout=5000,
+            )
+            held_ms = int(bob.get_by_test_id("prism-video-element").get_attribute("data-stall-ms"))
+            assert 1100 <= held_ms < 2000, f"unexpected room stall delay: {held_ms} ms"
+            alice.wait_for_function(
+                "() => document.querySelector('[data-testid=prism-video-element]')?.dataset.waited === 'true'",
+                timeout=5000,
+            )
+            wait_all_playing(duo, 10)
+            assert_synced(duo, f"encrypted S3: after a {held_ms} ms stall and restart")
             for label in ("alice", "bob"):
                 gets = [r for r in traffic[label]["minio"] if r[0] == "GET"]
                 assert gets, f"{label}: expected direct presigned GETs to MinIO"

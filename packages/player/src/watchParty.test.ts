@@ -20,6 +20,7 @@ class FakeMedia implements SyncMedia {
   isPaused = true;
   ready = true;
   stalled = false;
+  clockHeld = false;
   seeks: number[] = [];
   playCalls = 0;
   rejectPlay = false;
@@ -27,7 +28,7 @@ class FakeMedia implements SyncMedia {
   advance() {
     const dt = this.clock.t - this.lastT;
     this.lastT = this.clock.t;
-    if (!this.isPaused && !this.stalled) this.pos += dt * this.rate;
+    if (!this.isPaused && !this.stalled && !this.clockHeld) this.pos += dt * this.rate;
   }
   currentTimeMs() {
     this.advance();
@@ -323,6 +324,104 @@ describe("WatchPartySyncController", () => {
     clock.t += 100;
     ctl.tick();
     expect(media.seeks.length).toBe(seeks);
+  });
+
+  it.each([0, 2_000])("recovers when ready media stops advancing at %i ms", async (freezeAt) => {
+    const { ctl, media, sent, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", anchor_server_time_ms: serverNow(), barrier_epoch: 1 }));
+    await Promise.resolve();
+    clock.t += freezeAt;
+    ctl.tick();
+    media.clockHeld = true;
+    for (let elapsed = 0; elapsed < 900; elapsed += 50) {
+      clock.t += 50;
+      ctl.tick();
+    }
+    expect(media.paused()).toBe(false);
+    expect(media.canPlayThrough()).toBe(true);
+    expect(media.isStalled()).toBe(false);
+    expect(media.currentTimeMs()).toBe(freezeAt);
+    expect(media.seeks).toEqual([]);
+    media.clockHeld = false;
+    clock.t += 50;
+    ctl.tick();
+    expect(media.currentTimeMs()).toBe(ctl.expectedPositionMs());
+    clock.t += 500;
+    ctl.tick();
+    expect(media.seeks).toEqual([freezeAt + 950]);
+    expect(sent.some((message) => message.type === "buffer_state" && !message.ready)).toBe(false);
+  });
+
+  it("does not start another catch-up seek while the previous one settles", () => {
+    const { ctl, media, clock, serverNow, syncClock } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", anchor_server_time_ms: serverNow(), barrier_epoch: 1 }));
+    const seek = media.seek.bind(media);
+    media.seek = (targetMs) => {
+      seek(targetMs);
+      media.stalled = true;
+    };
+    const waitForData = (delayMs: number) => {
+      ctl.tick();
+      clock.t += delayMs;
+      ctl.tick();
+      media.stalled = false;
+      ctl.tick();
+    };
+    media.stalled = true;
+    waitForData(800);
+    expect(media.seeks).toEqual([800]);
+    waitForData(250);
+    clock.t += 50;
+    ctl.tick();
+    expect(media.seeks).toEqual([800]);
+    expect(media.currentTimeMs()).toBe(850);
+    media.stalled = true;
+    waitForData(500);
+    expect(media.seeks).toEqual([800, 1600]);
+  });
+
+  it("requests one barrier when ready media never starts advancing", async () => {
+    const { ctl, media, sent, clock, serverNow, syncClock } = setup();
+    syncClock();
+    media.clockHeld = true;
+    welcome(ctl, state({ status: "playing", anchor_server_time_ms: serverNow(), barrier_epoch: 1 }));
+    await Promise.resolve();
+    clock.t += 1_199;
+    ctl.tick();
+    expect(sent.some((message) => message.type === "buffer_state")).toBe(false);
+    clock.t += 1;
+    ctl.tick();
+    clock.t += 500;
+    ctl.tick();
+    expect(sent.filter((message) => message.type === "buffer_state")).toEqual([
+      { type: "buffer_state", epoch: 1, ready: false, position_ms: 0 },
+    ]);
+    expect(media.seeks).toEqual([]);
+  });
+
+  it("does not let an old play promise block a new barrier or report a stale rejection", async () => {
+    const { ctl, media, clock, serverNow, syncClock } = setup();
+    syncClock();
+    const play = media.play.bind(media);
+    let rejectOld!: (error: Error) => void;
+    media.play = () => new Promise<void>((_, reject) => {
+      media.isPaused = false;
+      rejectOld = reject;
+    });
+    welcome(ctl, state({ status: "playing", anchor_server_time_ms: serverNow(), barrier_epoch: 1 }));
+    media.play = play;
+    const seek = { position_ms: 12_000, barrier_epoch: 2 };
+    ctl.handleServerMessage({ type: "state", server_time_ms: serverNow(), state: state({ ...seek, status: "buffering", version: 2 }) });
+    ctl.handleServerMessage({ type: "state", server_time_ms: serverNow(), state: state({ ...seek, status: "playing", anchor_server_time_ms: serverNow(), version: 3 }) });
+    rejectOld(new DOMException("blocked", "NotAllowedError"));
+    await Promise.resolve();
+    clock.t += 500;
+    ctl.tick();
+    expect(ctl.snapshot().autoplayBlocked).toBe(false);
+    expect(media.paused()).toBe(false);
+    expect(media.currentTimeMs()).toBe(12_500);
   });
 
   it("refreshes the clock offset when clearing a barrier after high-RTT congestion", () => {

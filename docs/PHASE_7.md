@@ -17,7 +17,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. | Test search, sync, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
-| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. | Reproduce intermittent Watch Together drift and check listening stats after access changes. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
+| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. | Trace intermittent starts, test reconnect and check listening stats after access changes. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
@@ -548,6 +548,28 @@ by 929 ms after the barrier. An isolated rerun passed all checks, including
 reorder, sharing, collaborative removal and smart playlist results. Startup
 spread was 87 ms on that run. The 73.9 MiB fixture set was removed. The first
 failure still needs a deterministic reproduction.
+
+## Cycle 29: recover when a viewer's clock stops
+
+A video can report that it is playing and has data while its clock stands still.
+At `df2511b`, holding one of three Chromium clocks for 900 ms reproduced a
+960 ms spread. The controller had already spent its one startup correction on
+the tick that called `play()`. It now detects a stopped clock during startup or
+playback, catches up once when it moves and asks the room to wait after 1.2 s.
+A slow catch-up seek no longer triggers another seek. A late rejection of an
+old play request no longer blocks the next start.
+
+`pnpm --filter @prism/player test` passed 87 tests, including 18 for room sync.
+With a rebuilt web client and worker, `python3 tests/e2e/run_phase3_web_e2e.py`
+measured 53 ms on start, 24 ms paused, 30 and 27 ms after seeks and 39 ms after
+the 900 ms delay. Both encrypted S3 viewers paused for a longer stall and
+restarted within 4 ms of one another after 1,230 ms. The limit stayed at 300 ms
+and the worker received no media requests for that movie.
+
+The controlled delay does not establish the cause of the original 929 ms spread.
+One repeat also caught both S3 viewers paused at 1,258 ms during startup. A
+traced retry passed. Capture room and media events if it recurs. Reconnect and
+native playback still need separate proof.
 
 ## Encoding baseline
 

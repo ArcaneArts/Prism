@@ -66,6 +66,7 @@ export interface WatchPartySnapshot {
 
 const PING_BURST = 6;
 const MAX_CLOCK_SAMPLES = 8;
+const FROZEN_CLOCK_MS = 200;
 
 /**
  * Client side of Watch Together. The server is authoritative; this controller only:
@@ -96,9 +97,7 @@ export class WatchPartySyncController {
   private lastReportAt = -Infinity;
   private ackedEpoch = 0;
   private readySentEpoch = 0;
-  private started = false;
-  /** Set when playback starts; cleared once the position is re-checked with frames moving. */
-  private alignAfterStart = false;
+  private playback: { positionMs: number | null; advancedAt: number; recovering: boolean } | null = null;
   private playbackRate = 1;
   private lastDriftMs: number | null = null;
   private stallSince: number | null = null;
@@ -106,7 +105,6 @@ export class WatchPartySyncController {
   private error: { code: string; message: string } | null = null;
   private closed: string | null = null;
   private autoplayBlocked = false;
-  private pendingPlay: Promise<void> | null = null;
 
   constructor(opts: WatchPartySyncOptions) {
     this.send = opts.send;
@@ -173,7 +171,7 @@ export class WatchPartySyncController {
   /** Call from a user gesture after `autoplayBlocked` to start local playback. */
   resumeAfterGesture(): void {
     this.autoplayBlocked = false;
-    this.started = false;
+    this.playback = null;
     this.tick();
   }
 
@@ -228,6 +226,7 @@ export class WatchPartySyncController {
         this.members = msg.members;
         break;
       case "correction":
+        if (!this.playback || this.stallSince !== null) break;
         this.lastDriftMs = msg.drift_ms;
         if (msg.hard_seek_to_ms !== null && msg.hard_seek_to_ms !== undefined) {
           // Re-derive the live target locally: the instruction is already `latency` old.
@@ -245,6 +244,7 @@ export class WatchPartySyncController {
         break;
       case "closed":
         this.closed = msg.reason;
+        this.playback = null;
         this.media.pause();
         break;
     }
@@ -260,23 +260,22 @@ export class WatchPartySyncController {
     }
   }
 
-  private seekIfFar(targetMs: number, toleranceMs = this.seekToleranceMs): void {
-    if (Math.abs(this.media.currentTimeMs() - targetMs) > toleranceMs) {
-      this.media.seek(targetMs);
-    }
+  private seekIfFar(targetMs: number, toleranceMs = this.seekToleranceMs): boolean {
+    if (Math.abs(this.media.currentTimeMs() - targetMs) <= toleranceMs) return false;
+    this.media.seek(targetMs);
+    return true;
   }
 
   private applyState(state: WatchPartyStateDto): void {
     if (this.state && state.version <= this.state.version) return;
     const previous = this.state;
     this.state = state;
-    if (state.barrier_epoch !== previous?.barrier_epoch) {
-      this.started = false;
+    if (state.status !== "playing" || state.barrier_epoch !== previous?.barrier_epoch) {
+      this.playback = null;
       this.stallSince = null;
     }
     switch (state.status) {
       case "buffering":
-        this.started = false;
         this.setRate(1);
         if (!this.media.paused()) this.media.pause();
         if (state.barrier_epoch > this.ackedEpoch) {
@@ -288,7 +287,6 @@ export class WatchPartySyncController {
         // Start is handled by tick() at the anchor instant.
         break;
       default:
-        this.started = false;
         this.setRate(1);
         if (!this.media.paused()) this.media.pause();
         this.seekIfFar(state.position_ms, 40);
@@ -339,61 +337,61 @@ export class WatchPartySyncController {
     const serverNow = this.serverNow();
     if (serverNow < s.anchor_server_time_ms) {
       // Waiting for the shared start instant: hold the barrier frame.
+      this.playback = null;
+      this.stallSince = null;
       if (!this.media.paused()) this.media.pause();
       this.seekIfFar(s.position_ms, 40);
       return;
     }
 
-    if (!this.started && !this.autoplayBlocked) {
+    if (!this.playback) {
       // Late joiner / media still loading: wait until data is available at the live position.
-      if (!this.media.canPlayThrough()) return;
-      this.started = true;
-      this.alignAfterStart = true;
+      if (this.autoplayBlocked || !this.media.canPlayThrough()) return;
       this.seekIfFar(this.expectedPositionMs());
       this.setRate(1);
-      if (this.media.paused() && !this.pendingPlay) {
-        this.pendingPlay = this.media
-          .play()
-          .catch((err: unknown) => {
-            if (err instanceof Error && err.name === "NotAllowedError") {
-              this.autoplayBlocked = true;
-              this.started = false;
-              this.emit();
-            }
-          })
-          .finally(() => {
-            this.pendingPlay = null;
-          });
+      const attempt = { positionMs: this.media.currentTimeMs(), advancedAt: now, recovering: false };
+      this.playback = attempt;
+      if (this.media.paused()) {
+        void this.media.play().catch((err: unknown) => {
+          if (this.playback !== attempt) return;
+          if (err instanceof Error && err.name === "NotAllowedError") {
+            this.autoplayBlocked = true;
+            this.playback = null;
+            this.stallSince = null;
+            this.emit();
+          }
+        });
       }
     }
 
-    if (!this.started) return;
-
-    // play() can resolve long after it was called (busy device, slow decoder start), so the
-    // position sought before it is stale by then. Re-check once frames are actually moving;
-    // the server's rate nudge alone takes seconds to absorb a few hundred ms.
-    if (this.alignAfterStart && !this.media.paused() && !this.media.isStalled()) {
-      this.alignAfterStart = false;
-      this.seekIfFar(this.expectedPositionMs());
-    }
-
-    // Stall detection → ask the room to wait for us.
-    if (this.media.isStalled()) {
-      this.stallSince ??= now;
+    const position = this.media.currentTimeMs();
+    const waiting = this.media.paused() || this.media.isStalled();
+    const moved = position !== this.playback.positionMs;
+    const frozen = !moved && now - this.playback.advancedAt >= Math.min(FROZEN_CLOCK_MS, this.stallGraceMs);
+    if (waiting || frozen) {
+      this.stallSince ??= frozen ? this.playback.advancedAt : now;
+      if (waiting && !this.playback.recovering) this.playback.positionMs = null;
       if (now - this.stallSince >= this.stallGraceMs && this.stallReportedEpoch !== s.barrier_epoch) {
         this.stallReportedEpoch = s.barrier_epoch;
-        this.send({ type: "buffer_state", epoch: s.barrier_epoch, ready: false, position_ms: Math.round(this.media.currentTimeMs()) });
+        this.send({ type: "buffer_state", epoch: s.barrier_epoch, ready: false, position_ms: Math.round(position) });
       }
-    } else {
+      return;
+    }
+    if (moved) {
       // A stall shorter than the grace never re-barriers the room, but it leaves us behind by
       // its length; jump back to the live position once frames move again.
-      if (this.stallSince !== null && this.stallReportedEpoch !== s.barrier_epoch) {
-        this.seekIfFar(this.expectedPositionMs());
+      if (!this.playback.recovering && this.stallSince !== null && this.stallReportedEpoch !== s.barrier_epoch) {
+        this.setRate(1);
+        this.playback.recovering = this.seekIfFar(this.expectedPositionMs());
+      } else {
+        this.playback.recovering = false;
       }
       this.stallSince = null;
+      this.playback.positionMs = this.media.currentTimeMs();
+      this.playback.advancedAt = now;
     }
 
-    if (!this.media.paused() && now - this.lastReportAt >= this.reportIntervalMs) {
+    if (now - this.lastReportAt >= this.reportIntervalMs) {
       this.lastReportAt = now;
       this.send({
         type: "report",
