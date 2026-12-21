@@ -27,6 +27,7 @@ export async function uploadFile(
           external_id: match.external_id,
           item_kind: match.item_kind,
           title: match.title,
+          person: match.person ?? null,
           year: match.year,
           season_number: match.season_number,
           episode_number: match.episode_number,

@@ -229,6 +229,10 @@ def start_mock_providers(port: int):
                         "key": "/works/OL55W", "title": "Field Notes", "author_name": ["Robin Lake"],
                         "isbn": ["978-0-306-40615-7"], "first_publish_year": 1998, "cover_i": 55,
                     })
+                elif "an island" in q:
+                    docs.append({
+                        "key": "/works/OL60W", "title": "An Island", "author_name": ["Ada Lovelace"],
+                    })
                 elif "codex" in q:
                     docs.append({
                         "key": "/works/OL777W",
@@ -356,6 +360,8 @@ def main():
                 archive.writestr(entry, data)
         numbered = upload_dir / "978-0-306-40615-7.epub"
         shutil.copy2(unnamed, numbered)
+        credited = upload_dir / "An Island by Robin Lake.epub"
+        shutil.copy2(unnamed, credited)
         source_snapshot = snapshot_tree(media_dir)
         assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
@@ -622,8 +628,9 @@ def main():
                 str(upload_dir / "The Encrypted Codex.epub"),
                 str(unnamed),
                 str(numbered),
+                str(credited),
             ])
-            for book in (unnamed, numbered):
+            for book in (unnamed, numbered, credited):
                 page.get_by_test_id(f"import-resolve-{book.name}").wait_for(timeout=10_000)
                 page.get_by_test_id(f"import-row-{book.name}").get_by_label("Upload anyway").check()
             # Wait for auto-match on FLAC and hold/warn on mystery_book.pdf
@@ -639,10 +646,15 @@ def main():
             page.get_by_test_id("start-import-upload-btn").click()
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
-            page.get_by_test_id(f"import-done-{unnamed.name}").wait_for(timeout=15_000)
-            page.get_by_test_id(f"import-done-{numbered.name}").wait_for(timeout=15_000)
+            for book in (unnamed, numbered, credited):
+                page.get_by_test_id(f"import-done-{book.name}").wait_for(timeout=15_000)
             for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
+            books = api("GET", "/api/v1/read/home")["all_books"]
+            for title, author in (("Dune", "Frank Herbert"), ("The Encrypted Codex", "Grace Hopper")):
+                selected, = [book for book in books if book["title"] == title]
+                identified = api("GET", f"/api/v1/items/{selected['id']}")
+                assert identified["ebook_meta"]["author"] == author, f"{title} lost the selected author"
             print("[ok] Unified Import All identified & uploaded encrypted FLAC/MP4/EPUB + manually matched PDF (Dune) to MinIO")
 
             def observe_blob(testid):
@@ -762,6 +774,19 @@ def main():
             assert stored_file_keys(page) == 0
             page.get_by_test_id("close-epub-btn").click()
             print(f"[ok] Untitled EPUB in Pending and readable with cover ({requests} direct GETs, 0 worker media bytes)")
+
+            minio_requests.clear()
+            worker_stream_requests.clear()
+            page.get_by_test_id("book-card-An Island").click(timeout=10_000)
+            page.get_by_test_id("epub-content-viewport").filter(has_text="Prism keeps your books").wait_for(timeout=15_000)
+            island, = [book for book in api("GET", "/api/v1/read/home")["all_books"] if book["title"] == "An Island"]
+            local = api("GET", f"/api/v1/items/{island['id']}")
+            assert local["ebook_meta"]["author"] == "Robin Lake" and "openlibrary" not in local["external_ids"]
+            assert local["summary"]["poster_artifact_id"] == detail["summary"]["poster_artifact_id"]
+            assert local["files"][0]["is_encrypted_s3"] and stored_file_keys(page) == 0
+            requests = expect_direct_minio("credited epub")
+            page.get_by_test_id("close-epub-btn").click()
+            print(f"[ok] Wrong author held, original EPUB credit and cover retained ({requests} direct GETs, 0 worker media bytes)")
 
             # E. PROGRESSIVE RANGED ENCRYPTED-S3 PDF DIRECT READ (ZERO WORKER MEDIA BYTES!)
             minio_requests.clear()

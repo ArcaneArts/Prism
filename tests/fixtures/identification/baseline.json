@@ -7,10 +7,9 @@
       "correct": 7
     },
     "ebook": {
-      "correct": 12,
-      "incomplete": 1,
+      "correct": 20,
       "pending": 1,
-      "wrong": 11
+      "wrong": 4
     },
     "episode": {
       "correct": 78
@@ -51,10 +50,9 @@
       "correct": 7
     },
     "ebook": {
-      "correct": 12,
-      "incomplete": 1,
+      "correct": 20,
       "pending": 1,
-      "wrong": 11
+      "wrong": 4
     },
     "episode": {
       "correct": 78

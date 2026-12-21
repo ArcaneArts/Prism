@@ -16,7 +16,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. | Test interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–94 fixed three comic misses, three generic document errors and one ISBN-only book in the [Phase 6 benchmark](./PHASE_6.md): 25 wrong with TMDB and 27 keyless out of 364. | Improve author and title parsing, music and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–95 fixed comic numbers, generic documents, ISBN-only books and ebook credits in the [Phase 6 benchmark](./PHASE_6.md): 18 wrong with TMDB and 20 keyless out of 364. | Check ambiguous book credits against the catalog, then improve music and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2136,6 +2136,43 @@ Counts are correct / incomplete / Pending / wrong / missing.
 | Subtitle | 3 / 0 / 0 / 0 / 0 | 3 / 0 / 0 / 0 / 0 |
 | Track | 44 / 0 / 2 / 8 / 0 | 44 / 0 / 2 / 8 / 0 |
 | All 364 | 332 / 1 / 6 / 25 / 0 | 326 / 5 / 6 / 27 / 0 |
+
+## Cycle 95: keep ebook titles and authors together
+
+On `e37e439`, the scanner included `by Lee Green` in a title. Import All accepted Ada
+Lovelace for a file crediting Grace Hopper, then omitted the author on upload. The scanner,
+CLI and upload probe now parse the same file name. Import All requires a single exact
+match, keeps the selected credit and respects the music and books setting. The offline CLI
+read *An Island* by Robin Lake with `--names-only` and the embedded *A Tale of Prism* by
+Ada Lovelace without it. The EPUB compared byte for byte.
+
+`python3 -Bu tests/e2e/run_phase2_web_e2e.py` uploaded eight files through Chromium to
+encrypted MinIO. Both the automatic and manual choices kept their authors. **Upload anyway**
+kept the conflicting book's original credit and cover. Reading it took one direct GET and
+zero worker media bytes. No browser file keys remained. The run used 50.2 MiB. All 16
+source files kept their original inode, size and modification time.
+
+Passed: 103 media tests, the CLI scan test, 13 worker tests with MinIO, strict workspace
+Clippy, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm check:api` and cleanup audits.
+The [Cycle 90 command](#cycle-90-keep-scanning-when-a-location-goes-offline) reproduced Cycle 94
+before the fix. Both runs after it agreed, including the tighter baseline. Seven wrong and
+one incomplete book became correct. No other row changed. Counts are correct / incomplete /
+Pending / wrong / missing.
+
+| Expected kind | With TMDB | Keyless |
+|---|---|---|
+| Audiobook | 23 / 0 / 0 / 0 / 0 | 23 / 0 / 0 / 0 / 0 |
+| Comic | 7 / 0 / 0 / 0 / 0 | 7 / 0 / 0 / 0 / 0 |
+| Ebook | 20 / 0 / 1 / 4 / 0 | 20 / 0 / 1 / 4 / 0 |
+| Episode | 78 / 0 / 0 / 0 / 0 | 78 / 0 / 0 / 0 / 0 |
+| Extra | 14 / 0 / 0 / 0 / 0 | 14 / 0 / 0 / 0 / 0 |
+| Ignore | 21 / 0 / 3 / 0 / 0 | 21 / 0 / 3 / 0 / 0 |
+| Movie | 84 / 0 / 0 / 0 / 0 | 78 / 4 / 0 / 2 / 0 |
+| Pending | 30 / 0 / 0 / 6 / 0 | 30 / 0 / 0 / 6 / 0 |
+| Podcast | 16 / 0 / 0 / 0 / 0 | 16 / 0 / 0 / 0 / 0 |
+| Subtitle | 3 / 0 / 0 / 0 / 0 | 3 / 0 / 0 / 0 / 0 |
+| Track | 44 / 0 / 2 / 8 / 0 | 44 / 0 / 2 / 8 / 0 |
+| All 364 | 340 / 0 / 6 / 18 / 0 | 334 / 4 / 6 / 20 / 0 |
 
 ## Encoding baseline
 

@@ -64,7 +64,9 @@ pub fn is_opaque_name(name: &str) -> bool {
 }
 
 fn is_usable_title(t: &str) -> bool {
-    t.chars().filter(|c| c.is_alphabetic()).count() >= 3 && !is_opaque_name(t)
+    t.chars().filter(|c| c.is_alphabetic()).count() >= 3
+        && !is_opaque_name(t)
+        && !t.eq_ignore_ascii_case("unknown")
 }
 
 fn collapse(s: &str) -> String {
@@ -78,6 +80,7 @@ fn clean_app_title(title: &str) -> String {
         Regex::new(r"(?i)^(?:microsoft\s+\w+|pages|keynote|numbers)\s+-\s+").expect("valid regex")
     });
     let t = re.replace(title.trim(), "");
+    let stamped = t.len() != title.trim().len();
     let t = t
         .rsplit_once('.')
         .filter(|(_, ext)| {
@@ -87,6 +90,12 @@ fn clean_app_title(title: &str) -> String {
             )
         })
         .map_or(t.as_ref(), |(head, _)| head);
+    static EXPORT: OnceLock<Regex> = OnceLock::new();
+    let export =
+        EXPORT.get_or_init(|| Regex::new(r"^[A-Z0-9]{2,12}[_-](?i:final|draft|v\d+)$").unwrap());
+    if stamped && export.is_match(t.trim()) {
+        return String::new();
+    }
     t.trim().to_string()
 }
 
@@ -322,6 +331,8 @@ mod tests {
         assert_eq!(clean_app_title("Pages - Trip Notes.pages"), "Trip Notes");
         assert_eq!(clean_app_title("Moby Dick"), "Moby Dick");
         assert_eq!(clean_app_title("v1.2 Release Notes"), "v1.2 Release Notes");
+        assert_eq!(clean_app_title("Microsoft Word - RPT_final.docx"), "");
+        assert_eq!(clean_app_title("RPT_final"), "RPT_final");
     }
 
     #[test]

@@ -90,6 +90,17 @@ async fn books(
 ) -> Json<Value> {
     record(&seen, "/search.json", &q, &headers);
     let search = q.get("q").map(String::as_str).unwrap_or_default();
+    if search == "1984" {
+        return Json(json!({"numFound":2, "docs":[
+            {"key":"/works/OL1W", "title":"1984", "author_name":["A. Writer"]},
+            {"key":"/works/OL2W", "title":"1984", "author_name":["George Orwell"]}
+        ]}));
+    }
+    if search == "Seven Days" {
+        return Json(json!({"numFound":20, "docs":[
+            {"key":"/works/OL3W", "title":"Seven Days", "author_name":["Lee Green"]}
+        ]}));
+    }
     if search.starts_with("isbn:") {
         let work = json!({
             "key": "/works/OL55W", "title": "Field Notes", "author_name": ["Robin Lake"],
@@ -186,6 +197,45 @@ where
         assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+#[tokio::test]
+async fn import_probes_respect_settings_and_require_a_unique_book() {
+    let media = tempfile::tempdir().unwrap();
+    let (mock, seen) = start_mock().await;
+    let worker = Harness::start(media.path(), Some(&mock)).await;
+    let settings = "/api/v1/admin/settings/features";
+    let probe = "/api/v1/identify/probe";
+    worker
+        .put(settings, json!({"online_metadata_enabled": false}))
+        .await;
+    for filename in [
+        "1984 by George Orwell.pdf",
+        "Morning Sun.mp3",
+        "The Hobbit.m4b",
+    ] {
+        let result = worker.post(probe, json!({"filename": filename})).await;
+        assert_eq!(result["candidates"], json!([]));
+        assert!(result["confident_match"].is_null());
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    worker
+        .put(settings, json!({"online_metadata_enabled": true}))
+        .await;
+    for (filename, count) in [("1984.epub", 2), ("Seven Days by Lee Green.pdf", 1)] {
+        let result = worker.post(probe, json!({"filename": filename})).await;
+        assert_eq!(result["candidates"].as_array().unwrap().len(), count);
+        assert!(result["confident_match"].is_null(), "{result}");
+    }
+    let result = worker
+        .post(probe, json!({"filename": "1984 by George Orwell.pdf"}))
+        .await;
+    assert_eq!(result["confident_match"]["external_id"], "OL2W");
+    assert_eq!(result["confident_match"]["person"], "George Orwell");
+    assert!(seen.lock().unwrap().iter().any(|(_, query, _)| {
+        query.contains("author=George Orwell") && query.contains("q=1984")
+    }));
+    worker.worker.shutdown().await;
 }
 
 #[tokio::test]

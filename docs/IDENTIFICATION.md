@@ -66,6 +66,11 @@ When tags leave gaps, the name fills them.
   and stays in Pending unless you identify it or Prism confirms an ISBN.
   For a file named only by ISBN, choose **Upload anyway** to let the worker read the book
   before looking up the number. An embedded title takes priority over the file name.
+  If the book and its Calibre `metadata.opf` leave gaps, Prism reads credits such as
+  `An Island by Robin Lake`, `An Island (Robin Lake)` or `Lake, Robin - An Island`.
+  It accepts either order around ` - ` when only one fits. If the file already gives a
+  different title or author, Prism doesn't mix that credit with the file name. It ignores
+  `Unknown` fields, `Unknown Author` credits and export stamps like `Microsoft Word - RPT_final.docx`.
 - **Comics:** `ComicInfo.xml` takes precedence. Missing series and issue numbers come from the
   original file name, even on encrypted storage. `Starfall Rangers 002 (of 12) (2022).cbr`
   becomes `Starfall Rangers #2`. Prism recognizes `#12.5`, `v02`, `Vol. 2` and trailing release
@@ -88,8 +93,15 @@ from `prism_media::metadata_match`:
 | Suggestion: item goes to Pending | Title >= 0.6 with a shared artist, or >= 0.8 when the artist is unknown; top 3 kept | Same thresholds against the author |
 | No match | Anything else; nothing stored | Anything else |
 
-Without a known artist or author, a title search can only suggest a match. When one recording
+During a background scan, a title search without a known artist or author can only suggest a match. When one recording
 is on several releases, the artist's own single or album beats a compilation that repeats it.
+
+**Import All** checks the name before upload. For EPUB and PDF it requires one exact title
+after normalization and, when the name gives an author, the same author. Conflicting or
+truncated results wait for your choice. The upload keeps the selected author. Choose
+**Upload anyway** to use the file's own metadata instead. Comics take this route so Prism
+can read the archive. Turning off online matching stops automatic pre-upload searches for
+music and books. You can still search manually.
 
 Prism checks the ISBN-10 or ISBN-13 check digit before asking Open Library for the number
 alone. Exactly one work must list that ISBN and have a useful title. Missing, conflicting or

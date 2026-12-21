@@ -82,22 +82,45 @@ pub async fn probe_identify(
     let cls = classify_owned_media(path_str, detected, None, None);
 
     let effective_kind = req.hint_kind.unwrap_or_else(|| cls.item_kind());
-    let clean_query = clean_media_stem(&req.filename);
+    let filename = Path::new(&req.filename);
+    let ebook =
+        (effective_kind == ItemKind::Ebook).then(|| prism_media::ebook::scan_ebook_name(filename));
+    let (clean_query, needs_review) = match &ebook {
+        Some(book) => book.catalog_title(filename),
+        None => (clean_media_stem(&req.filename), false),
+    };
+    let unmatched = IdentifyProbeResponse {
+        confident_match: None,
+        candidates: vec![],
+    };
 
     // Hold ambiguous / generic filenames (e.g. "mystery_clip_01", "track01", "book1") for visual user search!
     let lower_q = clean_query.to_ascii_lowercase();
-    if (effective_kind == ItemKind::Ebook
-        && prism_media::ebook::ebook_filename_title(Path::new(&req.filename)).is_none())
-        || lower_q.is_empty()
+    if needs_review
+        || matches!(cls, OwnedMediaClassification::EbookComic)
         || lower_q.starts_with("mystery")
         || lower_q.starts_with("unknown")
         || lower_q.starts_with("untitled")
         || lower_q.len() < 3
     {
-        return Ok(Json(IdentifyProbeResponse {
-            confident_match: None,
-            candidates: vec![],
-        }));
+        return Ok(Json(unmatched));
+    }
+    if matches!(
+        effective_kind,
+        ItemKind::Ebook | ItemKind::Audiobook | ItemKind::Track | ItemKind::Album
+    ) && !crate::fingerprinting::feature_settings(&state)
+        .await?
+        .online_metadata_enabled
+    {
+        return Ok(Json(unmatched));
+    }
+    if let Some(book) = ebook {
+        return Ok(Json(
+            build_openlibrary_client(&state)
+                .probe_ebook(&clean_query, book.author.as_deref())
+                .await
+                .unwrap_or(unmatched),
+        ));
     }
 
     match effective_kind {
@@ -118,7 +141,7 @@ pub async fn probe_identify(
                 candidates,
             }));
         }
-        ItemKind::Ebook | ItemKind::Audiobook => {
+        ItemKind::Audiobook => {
             let ol = build_openlibrary_client(&state);
             let candidates = ol
                 .search_books(&clean_query, effective_kind)

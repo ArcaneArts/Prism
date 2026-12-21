@@ -486,10 +486,14 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         "musicbrainz"
     );
 
-    for (filename, matched) in [
-        ("Scan 2025-02-18 13.15.09.pdf", false),
-        ("E-book (12).epub", false),
-        ("A Tale of Prism.epub", true),
+    for (filename, matched, count) in [
+        ("Scan 2025-02-18 13.15.09.pdf", false, 0),
+        ("E-book (12).epub", false, 0),
+        ("A Tale of Prism.cbz", false, 0),
+        ("A Tale of Prism.epub", true, 1),
+        ("A Tale of Prism by Ada Lovelace.epub", true, 1),
+        ("A Tale of Prism by Grace Hopper.pdf", false, 1),
+        ("An Unrelated Story.epub", false, 1),
     ] {
         let probe: IdentifyProbeResponse = http
             .post(format!("{base}/api/v1/identify/probe"))
@@ -504,7 +508,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
             .await
             .unwrap();
         assert_eq!(probe.confident_match.is_some(), matched, "{filename}");
-        assert_eq!(probe.candidates.len(), usize::from(matched), "{filename}");
+        assert_eq!(probe.candidates.len(), count, "{filename}");
     }
 
     let search_books: Vec<IdentifyCandidateDto> = http

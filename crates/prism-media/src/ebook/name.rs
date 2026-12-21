@@ -4,8 +4,9 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::{extension, EbookScanResult};
-use crate::is_opaque_name;
+use crate::audiobook_name::looks_like_person;
 use crate::isbn::{looks_like_isbn, normalize_isbn};
+use crate::{is_opaque_name, normalize_title};
 
 fn without_copy_suffix(stem: &str) -> &str {
     static COPY_SUFFIX: OnceLock<Regex> = OnceLock::new();
@@ -15,7 +16,7 @@ fn without_copy_suffix(stem: &str) -> &str {
         .map_or(stem, |suffix| &stem[..suffix.start()])
 }
 
-pub fn ebook_filename_title(filename: &Path) -> Option<String> {
+fn ebook_filename_title(filename: &Path) -> Option<String> {
     static GENERIC: OnceLock<Regex> = OnceLock::new();
     let stem = filename.file_stem()?.to_string_lossy();
     let mut candidate = stem.trim();
@@ -23,7 +24,7 @@ pub fn ebook_filename_title(filename: &Path) -> Option<String> {
         candidate = without_copy_suffix(candidate);
         let generic = GENERIC.get_or_init(|| {
             Regex::new(
-                r"(?ix)^(?: (?:e[-_\s]?)?book
+                r"(?ix)^(?: (?:e[-_\s]?)?book | unknown
                     | scan[\s_-]*\d{4}[-_.]\d{2}[-_.]\d{2}
                       (?:[\s_t-]+\d{2}[.:_-]\d{2}(?:[.:_-]\d{2})?)?
                 )$",
@@ -45,15 +46,115 @@ pub fn ebook_filename_title(filename: &Path) -> Option<String> {
     )
 }
 
+pub(super) fn usable_title(value: &str) -> bool {
+    !value.trim().eq_ignore_ascii_case("unknown")
+}
+
+pub(super) fn non_placeholder_credit(value: &str) -> bool {
+    !matches!(
+        normalize_title(value).as_str(),
+        "" | "unknown" | "unknown author"
+    )
+}
+
+fn plausible_author(name: &str) -> bool {
+    looks_like_person(name)
+        && name.chars().all(|character| {
+            character.is_alphabetic() || matches!(character, ' ' | '.' | '-' | '\'' | '’')
+        })
+        && !name.split_whitespace().any(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "edition"
+                    | "guide"
+                    | "manual"
+                    | "version"
+                    | "title"
+                    | "unknown"
+                    | "retail"
+                    | "draft"
+                    | "pdf"
+                    | "epub"
+            )
+        })
+}
+
+fn filename_credit(name: &str, metadata: &EbookScanResult) -> Option<(String, String)> {
+    static HOST: OnceLock<Regex> = OnceLock::new();
+    static RETAIL: OnceLock<Regex> = OnceLock::new();
+    let host =
+        HOST.get_or_init(|| Regex::new(r"(?i)^(?:[a-z0-9-]+\.)+(?:com|org|net)\s+").unwrap());
+    let retail = RETAIL.get_or_init(|| Regex::new(r"(?i)\s*\[retail\]$").unwrap());
+    let name = host.replace(name, "");
+    let name = retail.replace(&name, "");
+    let consistent = |title: &str, author: &str| {
+        non_placeholder_credit(title)
+            && !is_opaque_name(title)
+            && !looks_like_isbn(title)
+            && plausible_author(author)
+            && metadata
+                .title
+                .as_deref()
+                .is_none_or(|known| normalize_title(known) == normalize_title(title))
+            && metadata
+                .author
+                .as_deref()
+                .is_none_or(|known| normalize_title(known) == normalize_title(author))
+    };
+    let credit = |title: &str, author: &str| {
+        consistent(title, author).then(|| (title.to_owned(), author.to_owned()))
+    };
+    if let Some(index) = name.to_ascii_lowercase().rfind(" by ") {
+        if let Some(parsed) = credit(&name[..index], &name[index + 4..]) {
+            return Some(parsed);
+        }
+    }
+    if let Some((title, author)) = name
+        .strip_suffix(')')
+        .and_then(|stem| stem.rsplit_once(" ("))
+    {
+        if let Some(parsed) = credit(title, author) {
+            return Some(parsed);
+        }
+    }
+    let (left, right) = name.split_once(" - ")?;
+    if right.contains(" - ") {
+        return None;
+    }
+    if let Some((last, first)) = left.split_once(", ") {
+        if let Some(parsed) = credit(right, &format!("{first} {last}")) {
+            return Some(parsed);
+        }
+    }
+    match (credit(right, left), credit(left, right)) {
+        (Some(parsed), None) | (None, Some(parsed)) => Some(parsed),
+        _ => None,
+    }
+}
+
 impl EbookScanResult {
-    pub(super) fn with_filename_isbn(mut self, filename: &Path) -> Self {
-        if matches!(self.format.as_str(), "epub" | "pdf") && self.isbn.is_none() {
+    pub(super) fn with_filename_metadata(mut self, filename: &Path) -> Self {
+        if !matches!(self.format.as_str(), "epub" | "pdf") {
+            return self;
+        }
+        if self.isbn.is_none() {
             self.isbn = self.title.as_deref().and_then(normalize_isbn);
             if self.isbn.is_none() && self.title.as_deref().is_none_or(is_opaque_name) {
                 self.isbn = filename
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .and_then(|stem| normalize_isbn(without_copy_suffix(stem)));
+            }
+        }
+        self.title = self
+            .title
+            .filter(|value| !is_opaque_name(value) && !looks_like_isbn(value));
+        if self.title.is_none() || self.author.is_none() {
+            if let Some((title, author)) =
+                ebook_filename_title(filename).and_then(|name| filename_credit(&name, &self))
+            {
+                self.title.get_or_insert(title);
+                self.author.get_or_insert(author);
             }
         }
         self
@@ -90,6 +191,89 @@ mod tests {
     }
 
     #[test]
+    fn read_credits_from_the_original_ebook_name() {
+        for (filename, expected, author) in [
+            (
+                "A Walk by the River by Lee Green.pdf",
+                "A Walk by the River",
+                "Lee Green",
+            ),
+            (
+                "García Márquez, Gabriel - One Hundred Years.epub",
+                "One Hundred Years",
+                "Gabriel García Márquez",
+            ),
+            (
+                "Notes (Ada Byron Lovelace).epub",
+                "Notes",
+                "Ada Byron Lovelace",
+            ),
+            (
+                "J.R.R. Tolkien - The Hobbit.pdf",
+                "The Hobbit",
+                "J.R.R. Tolkien",
+            ),
+            (
+                "The Dispossessed - Ursula K. Le Guin.epub",
+                "The Dispossessed",
+                "Ursula K. Le Guin",
+            ),
+            (
+                "books.example.org_An_Island_-_Robin_Lake_[Retail].epub",
+                "An Island",
+                "Robin Lake",
+            ),
+        ] {
+            let path = Path::new(filename);
+            let scan = scan_ebook_name(path);
+            assert_eq!(
+                scan.catalog_title(path),
+                (expected.to_owned(), false),
+                "{filename}"
+            );
+            assert_eq!(scan.author.as_deref(), Some(author), "{filename}");
+        }
+    }
+
+    #[test]
+    fn do_not_turn_subtitles_or_ambiguous_words_into_local_authors() {
+        for stem in [
+            "History (Second Edition)",
+            "The Lighthouse (Revised Edition)",
+            "The Road - Study Guide",
+            "Learn by Doing",
+            "Step by Step",
+            "The Mountain (Volume Two)",
+            "Winter Garden - Alice Brown",
+            "The Trial - Part 1",
+            "A Book (2021)",
+            "Unknown Worlds",
+            "An Example - Another Title",
+            "An Island - Unknown Author",
+            "Unknown Author - Winter Garden",
+            "Winter Garden - Unknown Author",
+        ] {
+            let filename = format!("{stem}.epub");
+            let path = Path::new(&filename);
+            let scan = scan_ebook_name(path);
+            assert_eq!(scan.catalog_title(path).0, stem);
+            assert_eq!(scan.author, None, "{stem}");
+        }
+    }
+
+    #[test]
+    fn skip_placeholder_fields_without_losing_later_embedded_values() {
+        let embedded = crate::ebook::parse_epub_opf(
+            "<package><metadata>
+            <dc:title>Unknown</dc:title><dc:creator>Unknown Author</dc:creator>
+            <dc:title>Unknown Worlds</dc:title><dc:creator>Robin Lake</dc:creator>
+        </metadata></package>",
+        );
+        assert_eq!(embedded.title.as_deref(), Some("Unknown Worlds"));
+        assert_eq!(embedded.author.as_deref(), Some("Robin Lake"));
+    }
+
+    #[test]
     fn unrelated_identifiers_do_not_hide_the_real_isbn() {
         let xml = "<package><metadata>
             <dc:identifier>urn:uuid:0306406152</dc:identifier>
@@ -113,7 +297,7 @@ mod tests {
         assert!(ebook_filename_title(invalid).is_none());
         let mut titled = scan_ebook_name(Path::new("book.epub"));
         titled.title = Some("Local Title".into());
-        assert!(titled.with_filename_isbn(filename).isbn.is_none());
+        assert!(titled.with_filename_metadata(filename).isbn.is_none());
         assert!(scan_ebook_name(Path::new("9780306406157.cbz"))
             .isbn
             .is_none());

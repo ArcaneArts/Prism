@@ -9,6 +9,41 @@ use common::{write_mp3, write_pdf, Harness};
 use prism_protocol::{MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto, ReadHomeResponse};
 use serde_json::{json, Value};
 
+#[test]
+fn pdf_credits_fill_only_consistent_gaps_after_headings_and_sidecars() {
+    let media = tempfile::tempdir().unwrap();
+    let path = media.path().join("An Island by Robin Lake.pdf");
+    let info = [
+        ("Title", "Microsoft Word - RPT_final.docx"),
+        ("Author", "Unknown Author"),
+    ];
+    let scan = || prism_media::ebook::scan_ebook_file(&path).unwrap();
+    write_pdf(&path, &[], &info);
+    let book = scan();
+    assert_eq!(book.title.as_deref(), Some("An Island"));
+    assert_eq!(book.author.as_deref(), Some("Robin Lake"));
+    write_pdf(&path, &[(24, "Another Story")], &info);
+    let book = scan();
+    assert_eq!(book.title.as_deref(), Some("Another Story"));
+    assert_eq!(book.author, None);
+    std::fs::write(
+        media.path().join("metadata.opf"),
+        "<metadata><dc:title>Local Notes</dc:title><dc:creator>Grace Hopper</dc:creator></metadata>",
+    ).unwrap();
+    write_pdf(&path, &[], &[("Title", "Unknown"), ("Author", "Unknown")]);
+    let book = scan();
+    assert_eq!(book.title.as_deref(), Some("Local Notes"));
+    assert_eq!(book.author.as_deref(), Some("Grace Hopper"));
+    write_pdf(
+        &path,
+        &[],
+        &[("Title", "Ship Log"), ("Author", "Ada Lovelace")],
+    );
+    let book = scan();
+    assert_eq!(book.title.as_deref(), Some("Ship Log"));
+    assert_eq!(book.author.as_deref(), Some("Ada Lovelace"));
+}
+
 #[tokio::test]
 async fn generic_document_stays_readable_until_a_manual_match_survives_rescan() {
     let media = tempfile::tempdir().unwrap();

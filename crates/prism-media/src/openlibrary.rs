@@ -1,5 +1,5 @@
 use prism_core::{ItemKind, PrismError, Result};
-use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto};
+use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto, IdentifyProbeResponse};
 use serde::Deserialize;
 
 use crate::isbn::normalize_isbn;
@@ -9,6 +9,7 @@ const DEFAULT_OPENLIBRARY_BASE: &str = "https://openlibrary.org";
 const DEFAULT_OPENLIBRARY_COVERS: &str = "https://covers.openlibrary.org";
 /// Pacing key for [`crate::polite::wait_turn`].
 const SERVICE: &str = "openlibrary";
+const SEARCH_LIMIT: usize = 10;
 
 #[derive(Clone)]
 pub struct OpenLibraryClient {
@@ -42,16 +43,58 @@ impl OpenLibraryClient {
         query: &str,
         item_kind: ItemKind,
     ) -> Result<Vec<IdentifyCandidateDto>> {
+        let response = self.search_titles(query, None).await?;
+        Ok(self.candidates(response, item_kind))
+    }
+
+    pub async fn probe_ebook(
+        &self,
+        title: &str,
+        author: Option<&str>,
+    ) -> Result<IdentifyProbeResponse> {
+        let response = self.search_titles(title, author).await?;
+        let complete = response
+            .num_found
+            .map_or(response.docs.len() < SEARCH_LIMIT, |total| {
+                total == response.docs.len()
+            });
+        let candidates = self.candidates(response, ItemKind::Ebook);
+        let title = crate::normalize_title(title);
+        let author = author.map(crate::normalize_title);
+        let mut exact = candidates.iter().filter(|work| {
+            !work.external_id.trim().is_empty()
+                && !title.is_empty()
+                && crate::normalize_title(&work.title) == title
+                && author.as_ref().is_none_or(|expected| {
+                    work.person
+                        .as_deref()
+                        .is_some_and(|name| crate::normalize_title(name) == *expected)
+                })
+        });
+        let confident_match = match (complete, exact.next(), exact.next()) {
+            (true, Some(work), None) => Some(work.clone()),
+            _ => None,
+        };
+        Ok(IdentifyProbeResponse {
+            confident_match,
+            candidates,
+        })
+    }
+
+    async fn search_titles(&self, query: &str, author: Option<&str>) -> Result<OlSearchResponse> {
         let mut url = url::Url::parse(&format!("{}/search.json", self.ol_base))
             .map_err(|e| PrismError::Internal(format!("invalid OpenLibrary URL: {e}")))?;
         url.query_pairs_mut()
             .append_pair("q", query)
-            .append_pair("limit", "10");
+            .append_pair("limit", &SEARCH_LIMIT.to_string());
+        if let Some(author) = author {
+            url.query_pairs_mut().append_pair("author", author);
+        }
+        self.search(url).await
+    }
 
-        let resp = self.search(url).await?;
-
-        Ok(resp
-            .docs
+    fn candidates(&self, resp: OlSearchResponse, item_kind: ItemKind) -> Vec<IdentifyCandidateDto> {
+        resp.docs
             .into_iter()
             .enumerate()
             .map(|(idx, d)| {
@@ -78,7 +121,7 @@ impl OpenLibraryClient {
                     person: author,
                 }
             })
-            .collect())
+            .collect()
     }
 
     /// A work's covers (its editions' covers, as Open Library lists them on the work).
@@ -176,7 +219,7 @@ impl OpenLibraryClient {
                     }
                 }
             }
-            q.append_pair("limit", "10");
+            q.append_pair("limit", &SEARCH_LIMIT.to_string());
         }
         let mut resp = self.search(url).await?;
         if let Some(number) = &isbn {

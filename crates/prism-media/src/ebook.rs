@@ -12,7 +12,6 @@ use zip::ZipArchive;
 use crate::audio::parse_opf_metadata;
 
 mod name;
-pub use name::ebook_filename_title;
 
 #[derive(Debug, Clone, Default)]
 pub struct EbookScanResult {
@@ -58,7 +57,7 @@ pub fn scan_ebook_name(filename: &Path) -> EbookScanResult {
     } else {
         EbookScanResult::default()
     };
-    EbookScanResult { format, ..metadata }.with_filename_isbn(filename)
+    EbookScanResult { format, ..metadata }.with_filename_metadata(filename)
 }
 
 pub fn scan_ebook_file_as(path: &Path, filename: &Path) -> Result<EbookScanResult> {
@@ -72,7 +71,7 @@ pub fn scan_ebook_file_as(path: &Path, filename: &Path) -> Result<EbookScanResul
             "unsupported ebook extension: {other}"
         ))),
     }?;
-    Ok(book.with_filename_isbn(filename))
+    Ok(book.with_filename_metadata(filename))
 }
 
 /// Pure-Rust EPUB 2/3 scanner using `zip` + `quick-xml`.
@@ -171,7 +170,8 @@ pub fn scan_pdf_file(path: &Path) -> Result<EbookScanResult> {
             _ => None,
         };
         if let Some(dict) = info_dict {
-            author = extract_pdf_text(dict, b"Author");
+            author = extract_pdf_text(dict, b"Author")
+                .filter(|value| name::non_placeholder_credit(value));
             description = extract_pdf_text(dict, b"Subject");
         }
     }
@@ -207,27 +207,26 @@ fn merge_calibre_opf_sidecar(ebook_path: &Path, result: &mut EbookScanResult) {
         return;
     };
     let candidate = dir.join("metadata.opf");
-    if candidate.is_file() {
-        if let Ok(xml) = std::fs::read_to_string(&candidate) {
-            if let Some(meta) = parse_opf_metadata(&xml) {
-                if result.title.is_none() {
-                    result.title = meta.title;
-                }
-                if result.author.is_none() {
-                    result.author = meta.author;
-                }
-                if result.publisher.is_none() {
-                    result.publisher = meta.publisher;
-                }
-                if result.isbn.is_none() {
-                    result.isbn = meta.isbn;
-                }
-                if result.description.is_none() {
-                    result.description = meta.description;
-                }
-            }
-        }
+    if !candidate.is_file() {
+        return;
     }
+    let Ok(xml) = std::fs::read_to_string(candidate) else {
+        return;
+    };
+    let Some(meta) = parse_opf_metadata(&xml) else {
+        return;
+    };
+    if result.title.is_none() {
+        result.title = meta.title.filter(|value| name::usable_title(value));
+    }
+    if result.author.is_none() {
+        result.author = meta
+            .author
+            .filter(|value| name::non_placeholder_credit(value));
+    }
+    result.publisher = result.publisher.take().or(meta.publisher);
+    result.isbn = result.isbn.take().or(meta.isbn);
+    result.description = result.description.take().or(meta.description);
 }
 
 fn extract_pdf_text(dict: &lopdf::Dictionary, key: &[u8]) -> Option<String> {
@@ -447,8 +446,12 @@ fn parse_epub_opf(xml: &str) -> ParsedOpf {
                     continue;
                 }
                 match current_tag.as_str() {
-                    "title" if out.title.is_none() => out.title = Some(text),
-                    "creator" if out.author.is_none() => out.author = Some(text),
+                    "title" if out.title.is_none() && name::usable_title(&text) => {
+                        out.title = Some(text)
+                    }
+                    "creator" if out.author.is_none() && name::non_placeholder_credit(&text) => {
+                        out.author = Some(text)
+                    }
                     "publisher" if out.publisher.is_none() => out.publisher = Some(text),
                     "language" if out.language.is_none() => out.language = Some(text),
                     "description" if out.description.is_none() => out.description = Some(text),
