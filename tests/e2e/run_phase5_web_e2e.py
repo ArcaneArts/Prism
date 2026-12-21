@@ -9,8 +9,8 @@ screenshots for review.
   * cast_receiver: an admin sets a Cast receiver app ID in Settings. A sender (Google's sender SDK
     replaced by a mock) casts an encrypted S3 movie; it launches that app ID and asks for a direct
     link. The worker's own `/cast-receiver/` page runs in a second browser (the "TV") on a fake
-    CAF framework shim: it plays the file straight from MinIO, decrypting PrismCrypt in its service
-    worker, while the dashboard's traffic counter for the library doesn't move (0 worker media
+    CAF framework shim: it plays the file straight from MinIO, decrypting PrismCrypt in the
+    receiver tab, while the dashboard's traffic counter for the library doesn't move (0 worker media
     bytes). Its status reaches the sender's cast bar. A forced playback error falls back to the
     worker stream (and the counter moves, which shows it counts). Stopping revokes the link.
     Clearing the app ID goes back to the Default Media Receiver with no direct delivery.
@@ -63,10 +63,6 @@ from urllib.parse import urlsplit
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-# Service-worker requests (the receiver's ranged MinIO reads) only reach Playwright's
-# context-level request events with this set.
-os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
@@ -294,7 +290,7 @@ CAF_SHIM_SCRIPT = r"""
 (() => {
   const sent = [];
   let loadInterceptor = null;
-  const errorHandlers = [];
+  const handlers = {};
   window.__RX_SENT__ = sent;
   const video = () => {
     let v = document.getElementById('rx-video');
@@ -310,13 +306,16 @@ CAF_SHIM_SCRIPT = r"""
   };
   const player = {
     setMessageInterceptor(type, fn) { if (type === 'LOAD') loadInterceptor = fn; },
-    addEventListener(type, fn) { if (type === 'ERROR') errorHandlers.push(fn); },
+    addEventListener(type, fn) { (handlers[type] ??= []).push(fn); },
+    getCurrentTimeSec: () => video().currentTime,
+    getPlayerState: () => video().paused ? 'PAUSED' : 'PLAYING',
     async load(req) {
       const out = loadInterceptor ? await loadInterceptor(req) : req;
       if (!out) return;
       const v = video();
       v.src = out.media.contentUrl || out.media.contentId;
-      await v.play().catch((e) => console.warn('rx play', String(e)));
+      if (out.currentTime) v.currentTime = out.currentTime;
+      if (out.autoplay !== false) await v.play();
     },
   };
   const ctx = {
@@ -325,12 +324,15 @@ CAF_SHIM_SCRIPT = r"""
     sendCustomMessage(ns, senderId, msg) { sent.push({ ns, msg }); },
   };
   window.__RX_LOAD__ = (req) => player.load(req);
-  window.__RX_FAIL__ = (code) => errorHandlers.forEach((fn) => fn({ detailedErrorCode: code }));
+  window.__RX_EVENT__ = (type, event = {}) => handlers[type].forEach(fn => fn(event));
   window.cast = {
     framework: {
       CastReceiverContext: { getInstance: () => ctx },
-      messages: { MessageType: { LOAD: 'LOAD' } },
-      events: { EventType: { ERROR: 'ERROR', PLAYING: 'PLAYING' } },
+      messages: { MessageType: { LOAD: 'LOAD' }, PlayerState: { PAUSED: 'PAUSED', PLAYING: 'PLAYING' } },
+      events: {
+        EventType: { ERROR: 'ERROR', REQUEST_STOP: 'REQUEST_STOP', MEDIA_FINISHED: 'MEDIA_FINISHED' },
+        EndedReason: { END_OF_STREAM: 'END_OF_STREAM', STOPPED: 'STOPPED' },
+      },
       system: { MessageType: { JSON: 'JSON' } },
     },
   };
@@ -460,6 +462,52 @@ def exercise_cast_startup(page, base):
     print("[ok] Receiver disconnect during LOAD: late success did not restore Cast controls or listeners")
 
 
+def cast_without_service_workers(ctx, movie, *, small):
+    api = ctx["api"]
+    receiver = ctx["browser"].new_context(service_workers="block")
+    receiver.route(CAF_RECEIVER_URL, lambda route: route.fulfill(status=200, content_type="text/javascript", body=CAF_SHIM_SCRIPT))
+    page = receiver.new_page()
+    page.set_default_timeout(15_000)
+    storage, streams = [], []
+
+    def observe(response):
+        url = urlsplit(response.url)
+        if url.port == ctx["minio_port"] and response.request.method == "GET":
+            storage.append((response.status, int(response.headers["content-length"])))
+        if url.path.startswith("/api/v1/cast/stream/"):
+            streams.append(response.status)
+
+    page.on("response", observe)
+    link = api("POST", "/api/v1/cast/links", {
+        "receiver": "chromecast", "item_id": movie["id"], "custom_receiver": True,
+    })
+    try:
+        assert link["direct"]
+        page.goto(f"{ctx['base']}/cast-receiver/", wait_until="networkidle")
+        page.evaluate("req => window.__RX_LOAD__(req)", {
+            "media": {"contentId": link["url"], "contentType": link["content_type"]},
+        })
+        page.wait_for_function("""() => {
+            const video = document.getElementById('rx-video');
+            return !video.paused && video.readyState >= 2 && video.videoWidth > 0 && video.currentTime > 0;
+        }""")
+        mode = page.locator("#prism-receiver-status").get_attribute("data-mode")
+        source = page.locator("#rx-video").evaluate("media => media.src")
+        if small:
+            assert mode == "direct-encrypted" and source.startswith("blob:") and not streams
+            assert len(storage) == 1 and storage[0][0] == 200 and 0 < storage[0][1] <= 2 * 1024 * 1024, storage
+            page.evaluate("() => window.__RX_EVENT__('REQUEST_STOP')")
+            assert not page.evaluate("url => fetch(url).then(() => true, () => false)", source)
+            print(f"[ok] Cast without service workers: played a {storage[0][1]}-byte blob, revoked it on stop")
+        else:
+            assert mode == "worker" and source == link["url"]
+            assert not storage and streams and all(status == 206 for status in streams), (storage, streams)
+            print("[ok] Cast without service workers: large movie played from worker ranges without a direct download")
+    finally:
+        receiver.close()
+        api("DELETE", f"/api/v1/cast/links/{link['id']}")
+
+
 def section_cast_receiver(ctx):
     api, page, base = ctx["api"], ctx["admin_page"], ctx["base"]
     assert api("GET", "/api/v1/cast/config")["receiver_app_id"] is None
@@ -483,7 +531,8 @@ def section_cast_receiver(ctx):
     assert cfg == {"receiver_app_id": APP_ID, "source": "setting", "receiver_path": "/cast-receiver/"}, cfg
     print("[ok] Admin: app ID validated, saved and shown with the receiver URL")
 
-    ensure_encrypted_movie(ctx)
+    encrypted = ensure_encrypted_movie(ctx)
+    cast_without_service_workers(ctx, encrypted, small=True)
 
     # The sender: a signed-in browser with the mocked sender SDK.
     sctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900})
@@ -506,11 +555,11 @@ def section_cast_receiver(ctx):
     assert mock["options"][-1]["receiverApplicationId"] == APP_ID, mock["options"]
     load = mock["loaded"][-1]
     cast_url = load["media"]["contentId"]
-    assert "/api/v1/cast/stream/" in cast_url, cast_url
+    assert "/api/v1/cast/stream/" in cast_url
     token = cast_url.rsplit("/", 1)[1]
     status, body = unauthed_get(f"{base}/api/v1/cast/direct/{token}")
     direct = json.loads(body)
-    assert status == 200 and direct["decryption"] and f"127.0.0.1:{ctx['minio_port']}" in direct["url"], (status, body[:200])
+    assert status == 200 and direct["decryption"] and f"127.0.0.1:{ctx['minio_port']}" in direct["url"], status
     print("[ok] Sender: launched app " + APP_ID + " and got a direct link for the encrypted S3 file")
 
     # The TV: the worker's receiver page on the fake CAF framework.
@@ -521,32 +570,44 @@ def section_cast_receiver(ctx):
         if f"127.0.0.1:{ctx['minio_port']}" in req.url:
             rec["minio"].append((req.method, req.headers.get("range", "")))
         if any(f"{base}{p}" in req.url for p in ("/api/v1/cast/stream/", "/api/v1/cast/hls/", "/api/v1/stream/")):
-            rec["worker_media"].append(req.url)
+            rec["worker_media"].append(req.method)
 
     rctx.on("request", on_request)
     rctx.route(CAF_RECEIVER_URL, lambda route: route.fulfill(status=200, content_type="text/javascript", body=CAF_SHIM_SCRIPT))
     rpage = rctx.new_page()
-    rpage.on("console", lambda m: print(f"[tv:{m.type}] {m.text}") if m.type in ("error", "warning") else None)
-    rpage.on("pageerror", lambda e: print(f"[tv:pageerror] {e}"))
+    receiver_errors = []
+    rpage.on("pageerror", lambda error: receiver_errors.append(error.name))
+    rpage.goto(base, wait_until="networkidle")
+    rpage.evaluate("async () => { await navigator.serviceWorker.register('/prism-media-sw.js'); await navigator.serviceWorker.ready; }")
     rpage.goto(f"{base}/cast-receiver/", wait_until="networkidle")
     rpage.wait_for_function("() => document.getElementById('prism-receiver-status')?.textContent === 'Ready to cast'", timeout=10_000)
     started = rpage.evaluate("() => window.__RX_STARTED__")
     assert started == {"customNamespaces": {"urn:x-cast:art.arcane.prism": "JSON"}}, started
 
     before = library_bytes(api, ctx["library"]["id"])
-    rpage.evaluate("(req) => window.__RX_LOAD__(req)", {"media": {"contentId": cast_url, "contentType": load["media"]["contentType"]}})
+    request = {"media": {"contentId": cast_url, "contentType": load["media"]["contentType"]}}
+    def load_receiver():
+        rpage.evaluate("req => window.__RX_LOAD__(req)", request)
+        return rpage.evaluate("() => document.getElementById('rx-video').src")
+
+    def range_status(url):
+        return rpage.evaluate("async url => (await fetch(url, {headers: {Range: 'bytes=0-15'}})).status", url)
+
+    src = load_receiver()
     rpage.wait_for_function(
         "() => document.getElementById('prism-receiver-status')?.dataset.mode === 'direct-encrypted'", timeout=20_000
     )
     rpage.wait_for_function("() => (document.getElementById('rx-video')?.currentTime ?? 0) > 1.5", timeout=30_000)
-    src = rpage.evaluate("() => document.getElementById('rx-video').src")
-    assert "/cast-receiver/media/" in src, f"expected the service-worker stream, got {src[:120]}"
+    assert src.startswith(f"{base}/cast-receiver/media/"), "expected the service-worker stream"
+    assert not urlsplit(src).query and direct["decryption"]["source_object_id"] not in src
+    assert len(urlsplit(src).path.split("/")[-1]) == 36 and stored_file_keys(rpage) == 0
+    assert range_status(src) == 206 and range_status(src + "?d=retired") == 410
     ranged = [r for m, r in rec["minio"] if m == "GET" and r.startswith("bytes=")]
     assert ranged, f"the receiver made no ranged MinIO reads: {rec['minio'][:5]}"
     assert rec["worker_media"] == [], rec["worker_media"]
     after = library_bytes(api, ctx["library"]["id"])
     assert after == before, f"worker served {after - before} media bytes during the direct cast"
-    print(f"[ok] TV: played straight from MinIO ({len(ranged)} ranged reads), decrypted in the service worker; "
+    print(f"[ok] TV: played straight from MinIO ({len(ranged)} ranged reads), decrypted in the receiver tab; "
           f"library traffic {before} -> {after} bytes")
     rpage.screenshot(path=str(ctx["tmp"] / "tv.png"))
     if os.environ.get("PRISM_P5_SHOTS"):
@@ -566,13 +627,42 @@ def section_cast_receiver(ctx):
 
     # A playback error on the direct copy falls back once to the worker stream, and the counter
     # now moves: it does count worker bytes.
-    rpage.evaluate("() => window.__RX_FAIL__(104)")
+    replacement = load_receiver()
+    assert src != replacement and range_status(src) == 410 and range_status(replacement) == 206
+    rpage.evaluate("() => window.__RX_EVENT__('REQUEST_STOP')")
+    assert range_status(replacement) == 410
+    finished = load_receiver()
+    rpage.evaluate("() => window.__RX_EVENT__('MEDIA_FINISHED', {endedReason: 'END_OF_STREAM'})")
+    assert range_status(finished) == 410
+
+    def shorten_expiry(route):
+        response = route.fetch()
+        assert response.headers["cache-control"] == "no-store"
+        data = response.json()
+        data["expires_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 2))
+        route.fulfill(response=response, json=data)
+
+    rpage.route("**/api/v1/cast/direct/*", shorten_expiry, times=1)
+    expiring = load_receiver()
+    assert range_status(expiring) == 206
+    wait_until(lambda: range_status(expiring) == 410, 5, "receiver expired cached data")
+    assert not rec["worker_media"] and library_bytes(api, ctx["library"]["id"]) == after
+    print("[ok] Opaque Cast URL retired after replacement, stop, finish and a shortened credential deadline")
+
+    src = load_receiver()
+    rpage.evaluate("() => { document.getElementById('rx-video').currentTime = 8.25; }")
+    rpage.wait_for_function("() => !document.getElementById('rx-video').seeking")
+    rpage.evaluate("() => window.__RX_EVENT__('ERROR', {detailedErrorCode: 104})")
     rpage.wait_for_function("() => document.getElementById('rx-video')?.src?.includes('/api/v1/cast/stream/')", timeout=10_000)
-    rpage.wait_for_function("() => (document.getElementById('rx-video')?.currentTime ?? 0) > 1", timeout=30_000)
+    rpage.wait_for_function("""() => {
+        const video = document.getElementById('rx-video');
+        return !video.paused && !video.seeking && video.readyState >= 2 && video.currentTime > 8.5;
+    }""", timeout=5_000)
     relay()
     wait_until(lambda: status_el.get_attribute("data-mode") == "worker", 5, "sender to show the fallback")
     assert "failed to play (CAF 104)" in status_el.inner_text(), status_el.inner_text()
     wait_until(lambda: library_bytes(api, ctx["library"]["id"]) > after, 10, "worker bytes after the fallback")
+    assert range_status(src) == 410 and not receiver_errors, receiver_errors
     print("[ok] Fallback: CAF error switched the TV to the worker stream; the sender says why; the counter moved")
 
     # Stopping the cast revokes the link: the direct endpoint stops answering.
@@ -1600,7 +1690,7 @@ def section_s3_ranges(ctx):
         "-metadata", "album=Sunlit Range", str(track),
     ], check=True)
     import_files(ctx["admin_page"], [movie, track])
-    wait_until(lambda: movie_by_title(api, title), 60, "encrypted range movie")
+    encrypted = wait_until(lambda: movie_by_title(api, title), 60, "encrypted range movie")
     browser = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
     auth_script = "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
     browser.add_init_script(auth_script)
@@ -1702,6 +1792,7 @@ def section_s3_ranges(ctx):
     assert not streams and library_bytes(api, ctx["library"]["id"]) == before
     print(f"[ok] Audio started after {first_audio} bytes, sought to 280.5s. Zero worker media bytes for Watch and Listen")
     browser.close()
+    cast_without_service_workers(ctx, encrypted, small=False)
 
     def failure(mode):
         browser = ctx["browser"].new_context(viewport={"width": 1280, "height": 800},

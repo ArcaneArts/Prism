@@ -62,10 +62,13 @@ async function serve({ clientId, request }, path) {
   return new Response(body, info);
 }
 
+const mediaPath = new URL(self.registration.scope).pathname === "/cast-receiver/"
+  ? "/cast-receiver/media/" : "/prism-media/";
+
 self.addEventListener("fetch", event => {
   const { request } = event;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || !url.pathname.startsWith("/prism-media/")) return;
+  if (url.origin !== self.location.origin || !url.pathname.startsWith(mediaPath)) return;
   const allowed = ["GET", "HEAD"].includes(request.method) && ["", "video", "audio"].includes(request.destination);
   event.respondWith(allowed && !url.search ? serve(event, url.pathname) : gone());
 });

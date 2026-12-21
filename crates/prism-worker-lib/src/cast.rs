@@ -16,7 +16,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use chrono::{Duration as ChronoDuration, Utc};
 use prism_core::{DriverKind, PrismError};
 use prism_db::repos::{
@@ -316,7 +316,7 @@ pub async fn create_link(
 pub async fn direct(
     State(state): State<WorkerState>,
     Path(token): Path<String>,
-) -> AppResult<Json<CastDirectResponse>> {
+) -> AppResult<impl IntoResponse> {
     let access = resolve_valid_link(&state, &token).await?;
     if !access.link.direct {
         return Err(PrismError::NotFound(
@@ -350,12 +350,15 @@ pub async fn direct(
         other => cast_error(other),
     })?;
     cast_repo::lock_direct_cast(&mut grant, link.id, signed.expires_at).await?;
-    Ok(Json(CastDirectResponse {
-        url: signed.url,
-        content_type: guess_mime_from_filename(&file.filename).to_string(),
-        decryption: signed.decryption,
-        expires_at: signed.expires_at,
-    }))
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(CastDirectResponse {
+            url: signed.url,
+            content_type: guess_mime_from_filename(&file.filename).to_string(),
+            decryption: signed.decryption,
+            expires_at: signed.expires_at,
+        }),
+    ))
 }
 
 // ---- Receiver configuration --------------------------------------------------------------------

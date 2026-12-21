@@ -387,12 +387,16 @@ the file's key. The URL expires within two hours and no later than the link or s
 session. The worker rounds the expiry down to a whole second and returns `401` if less
 than a second of authorization remains. If a cast ends or a shorter deadline would make
 the signed URL outlive the cast, the worker returns `401` without the URL or key.
-The receiver reads the bucket
-itself and decrypts PrismCrypt in a service worker, range by range, so the worker sends no media
-bytes. If that fails, it downloads and decrypts the whole file instead. If it still can't play the
-file, it switches to the worker stream once. The sender's cast controls show which of these it's
-doing and why it fell back. Local files and transcodes always use the worker stream. The bucket's
-CORS rules need to allow the worker's origin, as they already do for direct play in the browser.
+The receiver reads the bucket directly and decrypts PrismCrypt ranges in the receiver tab.
+The local media URL contains neither the signed link nor the key. The tab stops serving it on
+replacement, stop, end of playback, fallback or credential expiry. This doesn't remove bytes
+already buffered by the player.
+
+If local streaming can't start, only encrypted objects up to 2 MiB can use a whole-file blob.
+Larger objects go straight to the worker stream. If direct playback fails, the receiver retries
+once through the worker at the current position, preserving pause. The sender shows the delivery
+method and the reason for fallback. Local files and transcodes always use the worker stream.
+As with direct browser playback, bucket CORS rules must allow the worker's origin.
 
 **Setting the app ID.** Admin → Server → Integrations → Chromecast receiver takes the 8-character
 app ID (`PUT /api/v1/admin/settings/cast`). `PRISM_CAST_APP_ID` sets it from the environment; the

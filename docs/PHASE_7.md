@@ -11,7 +11,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent segments, seek sync and bitrate enforcement. Cycles 31–33 covered audio selection, rewind and midstream retry. Cycles 36–38 verified VP9/Opus recovery in Chromium without H.264/AAC, including a kids cap. | Test native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
-| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. | Check Cast receiver keys and large-file fallback. Test raw S3 and native recovery. Measure peak memory and relay traffic independently. |
+| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. | Test raw S3 and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
@@ -909,6 +909,27 @@ scripts in `tests/e2e` against disposable MinIO and managed Postgres:
 - Phase 2 web and Phase 4 `casting` passed. `pnpm typecheck` and `pnpm test`
   passed (256 Vitest, four desktop tests). This does not establish native, relay
   or physical receiver performance.
+
+## Cycle 45: retire the Cast receiver's local stream with its load
+
+The old receiver put the signed URL and file key in a query parameter. Its URL
+still returned `206` after fallback. The receiver now uses the tab-owned range
+reader from Cycle 44. The credential endpoint sets `Cache-Control: no-store`.
+Each new load cancels the last one, including unfinished credential lookups.
+The receiver discards stale retries and reports failures without echoing URLs.
+
+With the builds and Phase 5 command from Cycle 44, Chromium played the encrypted
+clip in two MinIO ranges with zero worker media bytes. The random URL returned
+`410` after replacement, stop, end, a shortened credential deadline and fallback.
+A simulated CAF 104 at 8.25 s resumed on the worker past 8.5 s within five seconds.
+With service workers blocked, a 517,577-byte encrypted clip played via a blob
+revoked on stop. A 14 MB movie used worker `206` responses with no browser GET to
+MinIO. These are real browser decodes with a simulated Cast SDK, not a TV test.
+
+Both worker suites (`cast_receiver_test`, `cast_test`) passed all eight tests
+against disposable MinIO. Focused strict Clippy, `pnpm typecheck` and `pnpm test`
+passed (265 Vitest, four desktop tests). Receiver tests include a paused retry,
+rejected retry, late lookup, blob expiry and missing service worker API.
 
 ## Encoding baseline
 

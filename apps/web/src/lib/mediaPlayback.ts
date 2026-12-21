@@ -1,6 +1,6 @@
 import type { CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto } from "@prism/api-client";
 import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism/player";
-import { openBrowserMedia } from "./browserMedia";
+import { MAX_MEDIA_BLOB_BYTES, openBrowserMedia } from "./browserMedia";
 import { readerFetch } from "./linkRenewal";
 import { progressOwner } from "./progressSync";
 import { prismClient } from "./store";
@@ -60,9 +60,9 @@ export async function openMediaPlayback(
   }
 
   try {
-    if (decryption.ciphertext_size_bytes > 2 * 1024 * 1024) {
+    if (decryption.ciphertext_size_bytes > MAX_MEDIA_BLOB_BYTES) {
       const local = await openBrowserMedia({
-        url, decryption, contentType: mime, fetch: readerFetch(session), signal, checkOwner,
+        target: "player", url, decryption, contentType: mime, fetch: readerFetch(session), signal, checkOwner,
       });
       return { kind: "local", session, url: local };
     }

@@ -2,6 +2,7 @@ import type { S3DecryptionParamsDto } from "@prism/api-client";
 import { describeMediaRange, DirectS3TransportError, EncryptedS3RangeReader } from "@prism/player";
 
 export const MEDIA_PATH = "/prism-media/";
+export const MAX_MEDIA_BLOB_BYTES = 2 * 1024 * 1024;
 const READ_BYTES = 512 * 1024;
 const CACHE_BYTES = 2 * 1024 * 1024;
 const streams = new Map<string, (range: string | null, port: MessagePort) => void>();
@@ -19,16 +20,17 @@ function onMediaRequest(event: MessageEvent<unknown>) {
   }
 }
 
-export async function controlMediaPage(scriptPath: string, scope: string, signal?: AbortSignal) {
+async function controlMediaPage(scriptPath: string, scope: string, signal: AbortSignal) {
   const script = new URL(scriptPath, location.origin).href;
   try {
     const workers = navigator.serviceWorker;
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
+    const registration = workers.register(script, { scope });
     await new Promise<void>((resolve, reject) => {
       const stop = () => {
         window.clearTimeout(timer);
         workers.removeEventListener("controllerchange", changed);
-        signal?.removeEventListener("abort", fail);
+        signal.removeEventListener("abort", fail);
       };
       const fail = () => { stop(); reject(new Error("Media worker did not start.")); };
       const changed = () => {
@@ -38,16 +40,17 @@ export async function controlMediaPage(scriptPath: string, scope: string, signal
       };
       const timer = window.setTimeout(fail, 5000);
       workers.addEventListener("controllerchange", changed);
-      signal?.addEventListener("abort", fail, { once: true });
-      workers.register(script, { scope }).then(changed, fail);
+      signal.addEventListener("abort", fail, { once: true });
+      registration.then(changed, fail);
     });
   } catch {
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     throw new DirectS3TransportError("This browser couldn't start the local media stream.");
   }
 }
 
 export async function openBrowserMedia(options: {
+  target: "player" | "cast";
   url: string;
   decryption: S3DecryptionParamsDto;
   contentType: string;
@@ -56,7 +59,9 @@ export async function openBrowserMedia(options: {
   checkOwner: () => void;
 }): Promise<string> {
   const { url, decryption, contentType, signal, checkOwner } = options;
-  await controlMediaPage("/prism-media-sw.js", "/", signal);
+  const cast = options.target === "cast";
+  if (cast) await controlMediaPage("/cast-receiver/sw.js?v=2", "/cast-receiver/", signal);
+  else await controlMediaPage("/prism-media-sw.js", "/", signal);
   navigator.serviceWorker.addEventListener("message", onMediaRequest);
   checkOwner();
   const reader = new EncryptedS3RangeReader(url, decryption, options.fetch, {
@@ -72,9 +77,16 @@ export async function openBrowserMedia(options: {
     : signature.startsWith("WAVE", 8) ? "audio/wav"
     : contentType;
   checkOwner();
-  const path = MEDIA_PATH + crypto.randomUUID();
+  const path = (cast ? "/cast-receiver/media/" : MEDIA_PATH) + crypto.randomUUID();
   let previous = Promise.resolve();
   streams.set(path, (range, port) => {
+    try {
+      checkOwner();
+    } catch {
+      port.postMessage(null);
+      port.close();
+      return;
+    }
     const info = describeMediaRange(reader.plaintextLength, range, mime);
     let offset = info.start;
     const request = new AbortController();

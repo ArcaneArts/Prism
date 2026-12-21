@@ -104,6 +104,7 @@ async fn credentials(worker: &Harness, cast: &CastLinkResponse) -> CastDirectRes
         .map_err(reqwest::Error::without_url)
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
     response
         .json()
         .await
@@ -197,16 +198,16 @@ async fn receiver_app_id_setting() {
         html.contains("prism-receiver-status"),
         "got the app, not the receiver: {html}"
     );
-    let sw = reqwest::get(format!("{}/cast-receiver/sw.js", h.base))
-        .await
-        .unwrap();
-    assert_eq!(sw.status(), StatusCode::OK);
-    assert!(
-        sw.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .contains("javascript")
-    );
+    for script in ["/cast-receiver/sw.js?v=2", "/prism-media-sw.js"] {
+        let sw = reqwest::get(format!("{}{script}", h.base)).await.unwrap();
+        assert_eq!(sw.status(), StatusCode::OK);
+        assert!(
+            sw.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .contains("javascript")
+        );
+    }
     h.worker.shutdown().await;
 }
 
