@@ -6729,6 +6729,35 @@
         "type": "object",
         "required": [
           "max_concurrent_transcodes",
+          "hls_segment_duration_secs",
+          "idle_timeout_minutes"
+        ],
+        "properties": {
+          "hls_segment_duration_secs": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 8,
+            "minimum": 2
+          },
+          "idle_timeout_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 120,
+            "minimum": 1
+          },
+          "max_concurrent_transcodes": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 32,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "TranscodeSettingsUpdate": {
+        "type": "object",
+        "required": [
+          "max_concurrent_transcodes",
           "hls_segment_duration_secs"
         ],
         "properties": {
@@ -6737,6 +6766,15 @@
             "format": "int32",
             "maximum": 8,
             "minimum": 2
+          },
+          "idle_timeout_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "maximum": 120,
+            "minimum": 1
           },
           "max_concurrent_transcodes": {
             "type": "integer",

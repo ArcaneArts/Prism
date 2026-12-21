@@ -1970,6 +1970,16 @@ export interface components {
             /** Format: int32 */
             hls_segment_duration_secs: number;
             /** Format: int32 */
+            idle_timeout_minutes: number;
+            /** Format: int32 */
+            max_concurrent_transcodes: number;
+        };
+        TranscodeSettingsUpdate: {
+            /** Format: int32 */
+            hls_segment_duration_secs: number;
+            /** Format: int32 */
+            idle_timeout_minutes?: number | null;
+            /** Format: int32 */
             max_concurrent_transcodes: number;
         };
         UpdateAnnotationRequest: {

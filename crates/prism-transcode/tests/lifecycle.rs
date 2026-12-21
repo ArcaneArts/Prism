@@ -556,20 +556,33 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
 #[tokio::test]
 async fn reads_extend_idle_deadline_then_release_scratch() {
     let dir = tempfile::tempdir().unwrap();
-    let manager =
-        TranscodeManager::new(dir.path().into()).with_idle_timeout(Duration::from_secs(2));
+    let manager = TranscodeManager::new(dir.path().into());
     let source = clip(dir.path());
-    let job = request(TranscodeInput::Local(source.clone()));
+    let mut job = request(TranscodeInput::Local(source.clone()));
+    job.settings.idle_timeout_minutes = 1;
     let session_id = job.session_id;
     let output = manager.start_session(job).await.unwrap().publish().unwrap();
     for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
-        sleep(Duration::from_millis(800)).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(40)).await;
+        tokio::time::resume();
         assert!(manager
             .resolve_segment_path(session_id, asset, None)
             .await
             .unwrap()
             .is_file());
     }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(40)).await;
+    tokio::time::resume();
+    assert!(manager
+        .resolve_segment_path(session_id, ".prism-hls", None)
+        .await
+        .is_err());
+    assert!(output.is_dir());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
     timeout(Duration::from_secs(4), async {
         while !manager.active_sessions().await.is_empty() {
             sleep(Duration::from_millis(20)).await;

@@ -786,6 +786,8 @@ pub struct TranscodeSettingsDto {
     pub max_concurrent_transcodes: u32,
     #[schema(minimum = 2, maximum = 8)]
     pub hls_segment_duration_secs: u32,
+    #[schema(minimum = 1, maximum = 120)]
+    pub idle_timeout_minutes: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

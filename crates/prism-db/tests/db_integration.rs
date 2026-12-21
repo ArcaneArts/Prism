@@ -44,20 +44,20 @@ async fn run_full_db_suite(db: &PrismDb) {
     let mut settings = worker::transcode_settings(pool).await.unwrap();
     assert_eq!(settings.max_concurrent_transcodes, 2);
     assert_eq!(settings.hls_segment_duration_secs, 3);
+    assert_eq!(settings.idle_timeout_minutes, 15);
     settings.max_concurrent_transcodes = 5;
-    worker::update_transcode_settings(pool, Some(settings))
+    settings.idle_timeout_minutes = 30;
+    worker::update_transcode_settings(pool, Some((&settings).into()))
         .await
         .unwrap();
-    assert_eq!(
-        worker::transcode_settings(pool)
-            .await
-            .unwrap()
-            .max_concurrent_transcodes,
-        5
-    );
+    let saved = worker::transcode_settings(pool).await.unwrap();
+    assert_eq!(saved.max_concurrent_transcodes, 5);
+    assert_eq!(saved.idle_timeout_minutes, 30);
+    assert_eq!(saved.temp_cache_max_mb, 512);
     let reset = worker::update_transcode_settings(pool, None).await.unwrap();
     assert_eq!(reset.max_concurrent_transcodes, 2);
     assert_eq!(reset.hls_segment_duration_secs, 4);
+    assert_eq!(reset.idle_timeout_minutes, 15);
     assert_eq!(reset.temp_cache_max_mb, 512);
 
     // 2. Multi-user auth & RBAC

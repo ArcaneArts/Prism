@@ -23,8 +23,8 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   has no page.
   Content comes in through sources and libraries; there's no separate Import mode.
 - Admin: Dashboard, Server, Libraries and Users. Server → Playback shows the current
-  conversion limit and HLS segment length. Configure opens `TranscodeSettings`' dialog
-  to change them or reset both to the worker defaults. Libraries is a grid of wide cards, one per
+  conversion slots, HLS segment length and idle timeout. Configure opens the `TranscodeSettings`
+  dialog to change them or reset all three to the worker defaults. Libraries is a grid of wide cards, one per
   library: its picture over a blur of itself in the library's color, its size, item count and
   pending count, what it holds by kind, and its storage with each location's size. A card opens
   the library's page, where its storage is added (a folder, or an S3 bucket with its credentials

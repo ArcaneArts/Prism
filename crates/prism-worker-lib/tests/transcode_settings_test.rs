@@ -16,7 +16,7 @@ use uuid::Uuid;
 const SETTINGS: &str = "/api/v1/admin/settings/transcode";
 
 fn settings(jobs: u32, seconds: u32) -> Value {
-    json!({"max_concurrent_transcodes":jobs, "hls_segment_duration_secs":seconds})
+    json!({"max_concurrent_transcodes":jobs, "hls_segment_duration_secs":seconds, "idle_timeout_minutes":15})
 }
 
 async fn restart(mut worker: Harness) -> Harness {
@@ -222,6 +222,23 @@ async fn saved_settings_apply_to_player_and_cast_after_restart() {
 }
 
 #[tokio::test]
+async fn older_admin_clients_preserve_the_idle_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = with_saved_settings(dir.path()).await;
+    let mut changed = settings(1, 2);
+    changed["idle_timeout_minutes"] = json!(1);
+    assert_eq!(worker.put(SETTINGS, changed.clone()).await, changed);
+    let worker = restart(worker).await;
+    assert_eq!(worker.get::<Value>(SETTINGS).await, changed);
+    let legacy = json!({"max_concurrent_transcodes":2, "hls_segment_duration_secs":6});
+    changed["max_concurrent_transcodes"] = json!(2);
+    changed["hls_segment_duration_secs"] = json!(6);
+    assert_eq!(worker.put(SETTINGS, legacy).await, changed);
+    assert_eq!(worker.get::<Value>(SETTINGS).await, changed);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test]
 async fn settings_reject_bad_values_members_and_secondary_profiles() {
     let dir = tempfile::tempdir().unwrap();
     let worker = Harness::start(dir.path(), None).await;
@@ -232,6 +249,9 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
         settings(33, 4),
         settings(1, 1),
         settings(1, 9),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "idle_timeout_minutes":0}),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "idle_timeout_minutes":121}),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "idle_timeout_minutes":1.5}),
         json!({"max_concurrent_transcodes":1}),
         json!({"max_concurrent_transcodes":1.5, "hls_segment_duration_secs":4}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "encoder":"auto"}),
@@ -251,7 +271,9 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
         ));
     }
     assert_eq!(worker.get::<Value>(SETTINGS).await, settings(2, 4));
-    assert_eq!(worker.put(SETTINGS, settings(32, 8)).await, settings(32, 8));
+    let mut maximum = settings(32, 8);
+    maximum["idle_timeout_minutes"] = json!(120);
+    assert_eq!(worker.put(SETTINGS, maximum.clone()).await, maximum);
     worker
         .post(
             "/api/v1/admin/users",
@@ -297,9 +319,10 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
     assert_eq!(
         (
             saved.max_concurrent_transcodes,
-            saved.hls_segment_duration_secs
+            saved.hls_segment_duration_secs,
+            saved.idle_timeout_minutes
         ),
-        (32, 8)
+        (32, 8, 120)
     );
     worker.worker.shutdown().await;
 }

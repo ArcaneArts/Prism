@@ -8,7 +8,7 @@ import { DialogFooter, useSubmit } from "../shared";
 
 function summary(settings: TranscodeSettingsDto) {
   const limit = settings.max_concurrent_transcodes;
-  return `${limit} ${limit === 1 ? "conversion" : "conversions"} at once · ${settings.hls_segment_duration_secs}s segments`;
+  return `${limit} ${limit === 1 ? "slot" : "slots"} · ${settings.hls_segment_duration_secs}s segments · ${settings.idle_timeout_minutes} min idle`;
 }
 
 export function TranscodeSettings() {
@@ -19,7 +19,7 @@ export function TranscodeSettings() {
     <List title="Playback">
       <ListRow
         title="Transcoding"
-        detail={query.isError ? "Couldn’t load playback settings" : settings ? summary(settings) : "Loading…"}
+        detail={query.isError ? "Couldn’t load playback settings" : settings ? <span className="whitespace-normal">{summary(settings)}</span> : "Loading…"}
         data-testid="transcode-row"
         trailing={query.isError ? (
           <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
@@ -47,12 +47,14 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
   const cache = useQueryClient();
   const [limit, setLimit] = useState(String(initial.max_concurrent_transcodes));
   const [seconds, setSeconds] = useState(initial.hls_segment_duration_secs);
+  const [idleMinutes, setIdleMinutes] = useState(String(initial.idle_timeout_minutes));
   const { busy, error, submit } = useSubmit(async (action: "save" | "reset") => {
     const saved = action === "reset"
       ? await prismClient.resetTranscodeSettings()
       : await prismClient.updateTranscodeSettings({
           max_concurrent_transcodes: Number(limit),
           hls_segment_duration_secs: seconds,
+          idle_timeout_minutes: Number(idleMinutes),
         });
     cache.setQueryData(queryKeys.admin.transcode(), saved);
     toast(`New streams: ${summary(saved)}`);
@@ -97,6 +99,20 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
             <option key={duration} value={duration}>{duration} seconds{duration === 4 ? " (default)" : ""}</option>
           ))}
         </Select>
+      </Field>
+      <Field label="Idle timeout (minutes)" hint="After 1 to 120 minutes without a playlist or segment read, Prism removes temporary files, even when paused. The default is 15.">
+        <Input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={120}
+          step={1}
+          required
+          disabled={busy}
+          value={idleMinutes}
+          onChange={(event) => setIdleMinutes(event.target.value)}
+          data-testid="transcode-idle"
+        />
       </Field>
     </Dialog>
   );

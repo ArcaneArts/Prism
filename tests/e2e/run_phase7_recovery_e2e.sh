@@ -11,6 +11,7 @@ import json
 import os
 import signal
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -129,6 +130,29 @@ try:
     selected = play(api, item)
     assert (override / selected["session_id"] / "index.m3u8").is_file()
     assert not list(custom.iterdir()) and set(scratch.iterdir()) == {other, link}
+    settings = "/api/v1/admin/settings/transcode"
+    defaults = api("GET", settings)
+    assert defaults["idle_timeout_minutes"] == 15
+    api("PUT", settings, {**defaults, "idle_timeout_minutes": 1})
+    stale = play(api, item)
+    last_read = time.monotonic()
+    stale_dir = override / stale["session_id"]
+    active = play(api, item)
+    assert api("DELETE", settings) == defaults
+    restored = play(api, item)
+    time.sleep(30)
+    assert stale_dir.is_dir()
+    assert api("GET", stale["stream_url"].rsplit("/", 1)[0] + "/.prism-hls", raw=True)[0] == 400
+    segment = active["stream_url"].rsplit("/", 1)[0] + "/seg_00000.m4s"
+    status, _, payload = api("GET", segment, raw=True)
+    assert status == 200 and payload == (override / active["session_id"] / "seg_00000.m4s").read_bytes()
+    wait_until(lambda: not stale_dir.exists(), 40, "one-minute idle cleanup")
+    elapsed = time.monotonic() - last_read
+    assert 59 <= elapsed < 70, elapsed
+    assert api("GET", stale["stream_url"], raw=True)[0] == 404
+    for retained in (selected, active, restored):
+        decode(api.base + retained["native_hls_url"], 440)
+    print(f"[ok] idle replay expired in {elapsed:.2f}s; refreshed, original and reset replays decoded 440 Hz")
 finally:
     stop_worker(worker, log)
 assert worker.returncode == 0 and not list(override.iterdir())

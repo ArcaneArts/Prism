@@ -12,7 +12,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. | Check crashes during encoding, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
-| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycle 70 verified scratch location, precedence and recovery. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
+| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location, precedence, recovery and per-session idle cleanup. | Prove scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
@@ -1482,6 +1482,27 @@ seek scripts from Cycle 68 reached 60.017 s with no stalls, decoded the paused
 7.332 s frame in 0.69 s and released ten jobs. `bash tests/e2e/test_acceptance_fixtures.sh`
 found FFmpeg by its working directory even without a fixture path in the arguments.
 All cleanup checks passed, including 407 UI loads during a rebuild.
+
+## Cycle 71: set the HLS idle timeout
+
+On `c930e52` the worker rejected `idle_timeout_minutes` with HTTP 422 and
+kept every replay for 15 minutes. Admin → Server → Playback now accepts 1–120
+minutes for new sessions. Existing installs still default to 15. Older clients
+can change the other two settings without overwriting a saved timeout.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` removed a one-minute replay in
+60.01 s and returned 404 for its playlist. A rejected request at 30 s didn't
+extend it. A second replay with a successful segment read at 30 s and both
+15-minute sessions (before the change and after reset) still decoded 440 Hz.
+The source hash matched and shutdown cleared the remaining output.
+
+`python3 -Bu tests/e2e/run_phase7_web_e2e.py` passed keyboard validation,
+503 retries, reload, touch cancel and reset. Reviewed the summary and dialog
+at 390, 820, 1280 and 1920 px in both themes with reduced motion. All 25
+transcode tests, 30 worker tests (Cycle 70 suites plus the new legacy PUT case)
+and both `db_integration` modes passed with isolated fixtures. Strict Clippy
+passed for core, protocol, db, transcode and worker-lib. `pnpm typecheck`,
+`pnpm test`, `pnpm build` and repeat `pnpm generate:api` passed.
 
 ## Encoding baseline
 

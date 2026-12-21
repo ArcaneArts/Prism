@@ -649,11 +649,17 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   wait for the first picture at the cost of more requests. When encoding video, the worker
   forces a keyframe near each boundary. Remuxing and audio conversion preserve the original
   video keyframes, so their segments can be longer.
+- Idle timeout: 1 to 120 whole minutes, default 15. Each successful read of an HLS
+  playlist, initialization file or segment restarts that session's timer. A player
+  with enough buffered data can stop requesting files even while playing. Increase
+  the timeout for long pauses or large buffers. Shorten it to free disk space sooner.
 
 `GET /api/v1/admin/settings/transcode` returns the effective values. `PUT` takes both
-`max_concurrent_transcodes` and `hls_segment_duration_secs` as integers. Reset defaults
-(`DELETE`) removes both overrides from the worker database. There are no environment
-overrides for these two settings.
+`max_concurrent_transcodes` and `hls_segment_duration_secs` as integers, plus an optional
+`idle_timeout_minutes`. Omitting the timeout or sending `null` keeps its current value.
+Reset defaults (`DELETE`) removes all three overrides from the worker database.
+There are no environment overrides for these settings. Existing sessions keep the
+timeout they started with, even after a reset.
 
 For conversions the worker prefers H.264 and AAC. A client that lists VP9 but not H.264
 gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alternatives
@@ -682,7 +688,7 @@ adding segments for two minutes, the worker ends the job even if a player keeps 
 If FFmpeg reports damaged input or a finished playlist references a missing or empty
 segment, the worker discards the conversion. For an incomplete input, let the copy finish
 or restore the file before retrying. Completed segments stay available for seeking
-until the session stops or goes 15 minutes without a successful asset read.
+until the session stops or reaches its idle timeout (15 minutes by default).
 After expiry, reopen the title to start a fresh session. Stopping a session or shutting
 down the worker releases the process and its temporary files, not the source media.
 

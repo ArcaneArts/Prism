@@ -107,6 +107,7 @@ use crate::watch_party::*;
         CompleteUploadRequest,
         ProviderSettingsDto,
         TranscodeSettingsDto,
+        prism_core::TranscodeSettingsUpdate,
         RelaySettingsDto,
         JobDto,
         ActivityState,

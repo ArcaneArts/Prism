@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::Json;
-use prism_core::TranscodeSettings;
+use prism_core::{TranscodeSettings, TranscodeSettingsUpdate};
 use prism_db::repos::worker;
 use prism_protocol::TranscodeSettingsDto;
 
@@ -12,6 +12,7 @@ fn response(settings: TranscodeSettings) -> Json<TranscodeSettingsDto> {
     Json(TranscodeSettingsDto {
         max_concurrent_transcodes: settings.max_concurrent_transcodes,
         hls_segment_duration_secs: settings.hls_segment_duration_secs,
+        idle_timeout_minutes: settings.idle_timeout_minutes,
     })
 }
 
@@ -25,15 +26,10 @@ pub async fn get(
 pub async fn update(
     State(state): State<WorkerState>,
     _admin: AdminUser,
-    Json(request): Json<TranscodeSettingsDto>,
+    Json(request): Json<TranscodeSettingsUpdate>,
 ) -> AppResult<Json<TranscodeSettingsDto>> {
-    let settings = TranscodeSettings {
-        max_concurrent_transcodes: request.max_concurrent_transcodes,
-        hls_segment_duration_secs: request.hls_segment_duration_secs,
-        ..Default::default()
-    };
     Ok(response(
-        worker::update_transcode_settings(state.db.pool(), Some(settings)).await?,
+        worker::update_transcode_settings(state.db.pool(), Some(request)).await?,
     ))
 }
 

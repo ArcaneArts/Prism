@@ -147,8 +147,8 @@ def member_upload(ctx, root):
 
 def transcode_settings(ctx):
     endpoint = "/api/v1/admin/settings/transcode"
-    defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4}
-    changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6}
+    defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4, "idle_timeout_minutes": 15}
+    changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6, "idle_timeout_minutes": 30}
     browser_ctx, page, token = sign_in(ctx, "encoder", touch=True)
     api = Api(ctx["base"], token)
     assert api("GET", endpoint) == defaults
@@ -156,15 +156,17 @@ def transcode_settings(ctx):
     go(page, "admin", "settings")
     row = page.get_by_test_id("transcode-row")
     row.get_by_role("button", name="Try again").click(timeout=5000)
-    expect(row).to_contain_text("2 conversions at once · 4s segments")
+    expect(row).to_contain_text("2 slots · 4s segments · 15 min idle")
     edit = page.get_by_test_id("admin-edit-transcode")
     edit.press("Enter")
     dialog = page.get_by_test_id("transcode-dialog")
     limit = dialog.get_by_test_id("transcode-limit")
     seconds = dialog.get_by_test_id("transcode-seconds")
+    idle = dialog.get_by_role("spinbutton", name="Idle timeout (minutes)")
     expect(limit).to_be_focused()
     expect(limit).to_have_value("2")
     expect(seconds).to_have_value("4")
+    expect(idle).to_have_value("15")
     capture(page, dialog, "transcode")
     limit.fill("3")
     limit.press("Escape")
@@ -181,24 +183,36 @@ def transcode_settings(ctx):
     limit.press("Tab")
     expect(seconds).to_be_focused()
     seconds.select_option("6")
+    seconds.press("Tab")
+    expect(idle).to_be_focused()
+    for invalid in ("", "0", "121", "1.5"):
+        idle.fill(invalid)
+        idle.press("Enter")
+        expect(dialog).to_be_visible()
+        assert not idle.evaluate("input => input.validity.valid"), invalid
+    idle.fill("30")
     page.route(f"**{endpoint}", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
-    limit.press("Enter")
+    idle.press("Enter")
     expect(dialog.get_by_role("alert")).to_be_visible()
     expect(limit).to_have_value("1")
     expect(seconds).to_have_value("6")
+    expect(idle).to_have_value("30")
     assert api("GET", endpoint) == defaults
     dialog.get_by_role("button", name="Save").click()
     expect(dialog).to_be_hidden()
     assert api("GET", endpoint) == changed
-    expect(row).to_contain_text("1 conversion at once · 6s segments")
+    expect(row).to_contain_text("1 slot · 6s segments · 30 min idle")
     page.reload(wait_until="networkidle")
     go(page, "admin", "settings")
-    expect(row).to_contain_text("1 conversion at once · 6s segments")
+    expect(row).to_contain_text("1 slot · 6s segments · 30 min idle")
+    capture(page, row, "transcode-row")
     page.set_viewport_size({"width": 390, "height": 844})
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
     edit.tap()
     expect(limit).to_have_value("1")
     expect(seconds).to_have_value("6")
+    expect(idle).to_have_value("30")
+    idle.fill("5")
     limit.fill("9")
     dialog.get_by_role("button", name="Cancel").tap()
     expect(dialog).to_be_hidden()
@@ -206,7 +220,7 @@ def transcode_settings(ctx):
     edit.tap()
     dialog.get_by_role("button", name="Reset defaults").tap()
     expect(dialog).to_be_hidden()
-    expect(row).to_contain_text("2 conversions at once · 4s segments")
+    expect(row).to_contain_text("2 slots · 4s segments · 15 min idle")
     assert api("GET", endpoint) == defaults
     browser_ctx.close()
     print("[ok] Transcoding: load and save retries, keyboard, validation, reload, touch cancel and reset")

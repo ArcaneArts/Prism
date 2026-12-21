@@ -73,10 +73,33 @@ pub struct TranscodeSettings {
     pub hw_accel_preference: String,
     pub max_concurrent_transcodes: u32,
     pub hls_segment_duration_secs: u32,
+    pub idle_timeout_minutes: u32,
     pub temp_cache_max_mb: u64,
 }
 
-impl TranscodeSettings {
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranscodeSettingsUpdate {
+    #[schema(minimum = 1, maximum = 32)]
+    pub max_concurrent_transcodes: u32,
+    #[schema(minimum = 2, maximum = 8)]
+    pub hls_segment_duration_secs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 1, maximum = 120)]
+    pub idle_timeout_minutes: Option<u32>,
+}
+
+impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
+    fn from(settings: &TranscodeSettings) -> Self {
+        Self {
+            max_concurrent_transcodes: settings.max_concurrent_transcodes,
+            hls_segment_duration_secs: settings.hls_segment_duration_secs,
+            idle_timeout_minutes: Some(settings.idle_timeout_minutes),
+        }
+    }
+}
+
+impl TranscodeSettingsUpdate {
     pub fn validate(&self) -> crate::Result<()> {
         if !(1..=32).contains(&self.max_concurrent_transcodes) {
             return Err(crate::PrismError::BadRequest(
@@ -86,6 +109,14 @@ impl TranscodeSettings {
         if !(2..=8).contains(&self.hls_segment_duration_secs) {
             return Err(crate::PrismError::BadRequest(
                 "Choose a segment length between 2 and 8 seconds".into(),
+            ));
+        }
+        if self
+            .idle_timeout_minutes
+            .is_some_and(|minutes| !(1..=120).contains(&minutes))
+        {
+            return Err(crate::PrismError::BadRequest(
+                "Choose an idle timeout between 1 and 120 minutes".into(),
             ));
         }
         Ok(())
@@ -98,6 +129,7 @@ impl Default for TranscodeSettings {
             hw_accel_preference: "auto".to_string(),
             max_concurrent_transcodes: 2,
             hls_segment_duration_secs: 4,
+            idle_timeout_minutes: 15,
             temp_cache_max_mb: 4096,
         }
     }

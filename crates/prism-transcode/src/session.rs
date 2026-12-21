@@ -95,7 +95,6 @@ pub struct TranscodeManager {
     base_dir: PathBuf,
     worker_id: Option<Arc<str>>,
     sessions: Arc<Mutex<Sessions>>,
-    idle_timeout: Duration,
 }
 
 impl TranscodeManager {
@@ -104,7 +103,6 @@ impl TranscodeManager {
             base_dir,
             worker_id: None,
             sessions: Arc::default(),
-            idle_timeout: Duration::from_secs(15 * 60),
         }
     }
 
@@ -117,11 +115,6 @@ impl TranscodeManager {
             worker_id: Some(owner),
             ..Self::new(base_dir)
         }
-    }
-
-    pub fn with_idle_timeout(mut self, timeout: Duration) -> Self {
-        self.idle_timeout = timeout;
-        self
     }
 
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
@@ -170,7 +163,7 @@ impl TranscodeManager {
         }
 
         let sessions = Arc::downgrade(&self.sessions);
-        let idle_timeout = self.idle_timeout;
+        let idle_timeout = Duration::from_secs(u64::from(req.settings.idle_timeout_minutes) * 60);
         let worker_id = self.worker_id.clone();
         let directory = output_dir;
         tokio::spawn(async move {
