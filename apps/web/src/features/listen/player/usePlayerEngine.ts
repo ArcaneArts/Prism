@@ -4,7 +4,10 @@ import {
   SilenceSkipper,
   compatibleHlsRetry,
   findActiveChapter,
+  mediaDurationMs,
+  mediaPositionMs,
   normalizationGainDb,
+  seekMediaMs,
   type NormalizationMode,
 } from "@prism/player";
 import type { AudioQueueItem } from "@prism/player";
@@ -192,7 +195,7 @@ export function usePlayerEngine() {
           if (!audio.readyState || (target?.media_file_id && target.media_file_id !== mediaFileId)) {
             void loadAudio();
           } else {
-            audio.currentTime = Math.max(0, targetMs - baseMs) / 1000;
+            seekMediaMs(audio, targetMs - baseMs);
           }
         };
 
@@ -379,7 +382,7 @@ export function usePlayerEngine() {
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
     onTimeUpdate: (e) => {
       if (loadedItemRef.current !== currentItem?.id || !e.currentTarget.readyState || e.currentTarget.seeking) return;
-      const fileMs = Math.floor(e.currentTarget.currentTime * 1000);
+      const fileMs = Math.floor(mediaPositionMs(e.currentTarget));
       const playingFileId = sessionFileIdRef.current;
       const ch = playingFileId ? chapters.find((c) => c.media_file_id === playingFileId) : null;
       const absMs = ch ? ch.start_ms + fileMs : fileMs;
@@ -390,10 +393,8 @@ export function usePlayerEngine() {
       }
     },
     onLoadedMetadata: (e) => {
-      const el = e.currentTarget;
-      if (Number.isFinite(el.duration) && el.duration > 0 && durationMs === 0) {
-        setDurationMs(Math.floor(el.duration * 1000));
-      }
+      const fileDuration = mediaDurationMs(e.currentTarget);
+      if (fileDuration && durationMs === 0) setDurationMs(Math.floor(fileDuration));
     },
     onEnded: () => {
       // A multi-file audiobook moves on to the next chapter's file.

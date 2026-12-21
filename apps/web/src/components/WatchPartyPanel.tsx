@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Crown, Pause, Play, Send, Users, Wifi, WifiOff } from "lucide-react";
 import type { WatchPartyRoomDto } from "@prism/api-client";
-import type { WatchPartySnapshot, WatchPartySyncController } from "@prism/player";
+import { mediaPositionMs, type WatchPartySnapshot, type WatchPartySyncController } from "@prism/player";
 import { Badge, Button, Input, Switch } from "@prism/ui";
 
 const REACTIONS = ["👍", "😂", "😮", "❤️"];
@@ -40,7 +40,7 @@ export function WatchPartyPanel({
   const [positionMs, setPositionMs] = useState(0);
 
   useEffect(() => {
-    const t = window.setInterval(() => setPositionMs((video?.currentTime ?? 0) * 1000), 250);
+    const t = window.setInterval(() => setPositionMs(video ? mediaPositionMs(video) : 0), 250);
     return () => window.clearInterval(t);
   }, [video]);
 

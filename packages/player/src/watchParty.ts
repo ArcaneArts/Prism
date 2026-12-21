@@ -1,4 +1,5 @@
 import type { ApiComponents } from "@prism/api-client";
+import { mediaDurationMs, mediaPositionMs, seekMediaMs } from "./mediaTimeline";
 
 type Schemas = ApiComponents["schemas"];
 export type WatchPartyStateDto = Schemas["WatchPartyStateDto"];
@@ -412,19 +413,17 @@ export class WatchPartySyncController {
 /** Adapts an `HTMLMediaElement` to {@link SyncMedia}. */
 export function htmlMediaAdapter(el: HTMLMediaElement): SyncMedia {
   return {
-    currentTimeMs: () => el.currentTime * 1000,
+    currentTimeMs: () => mediaPositionMs(el),
     paused: () => el.paused,
     play: () => el.play(),
     pause: () => el.pause(),
-    seek: (ms) => {
-      el.currentTime = Math.max(0, ms / 1000);
-    },
+    seek: (ms) => seekMediaMs(el, ms),
     setRate: (rate) => {
       el.playbackRate = rate;
     },
     // HAVE_FUTURE_DATA (3) or better, and not mid-seek.
     canPlayThrough: () => el.readyState >= 3 && !el.seeking,
     isStalled: () => !el.paused && !el.ended && (el.readyState < 3 || el.seeking),
-    durationMs: () => (Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : null),
+    durationMs: () => mediaDurationMs(el),
   };
 }

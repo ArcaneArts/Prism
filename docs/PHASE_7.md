@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. | Exercise native HLS access and timelines, language preferences, codec/profile, channels, subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycle 54 verified native WebKit file time and progress. | Test mpv and Apple TV timelines, language preferences, codec/profile, channels, subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1103,6 +1103,31 @@ templates. The usual bearer route and Cast links remain separate.
   API regeneration, strict Clippy for the three changed crates and three
   Swift core tests passed. The Swift resolver test checks paths, not playback
   on a TV. Native timing, mpv and car players still need separate checks.
+
+## Cycle 54: keep native HLS on the file timeline
+
+On `d595b14`, opening a growing playlist with six segments already available
+started WebKit at 6 s instead of zero. It reported infinite duration. End did
+nothing and seeking to 55 s landed at 2 s. Watch and Listen now apply the
+initial position once at `canplay`. They add `stream_start_ms` to the native
+clock, use the file runtime and reopen the conversion for seeks outside the
+available ranges. Direct sources and hls.js keep their own clocks.
+
+- `python3 tests/e2e/run_phase7_native_hls_e2e.py` with Media Source disabled
+  and FFmpeg paced at 1.5×: first sample 0.266 s. Rewinding within the playlist
+  reused the job. End, rewind and Home reached 60, 55 and 0 s paused at 1.25×.
+  A playing jump reached 30.260 s. Switching soundtracks used a remux starting
+  at 20,834 ms. WebKit sought another 9.494 s and saved 30,328 ms with track 1,
+  the right percentage and 1.25× speed. The scrubber worked without previews.
+  Music reached 24.023 and 19.023 s paused, resumed and returned to the start.
+  All ten timing-test jobs closed with one slot.
+- Player and web typechecks, 203 unit tests, the web and embedded worker builds,
+  and Phase 7 Chromium `seek`, `listen`, `audio` and `adaptive` passed. Adaptive
+  width changed 960 → 480 → 960 without stalls. Phase 5 `airplay`,
+  `search_and_trickplay`, `up_next_and_audiobook_prefs` and Phase 6
+  `listen_metadata`, `resume_on_launch`, `link_renewal`, `scrubbing` passed.
+  Simulated AirPlay does not prove receiver handoff. Check subtitle timing,
+  multi-client drift and native devices separately.
 
 ## Encoding baseline
 

@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { mediaDurationMs, mediaPositionMs, seekMediaMs } from "@prism/player";
 import { audioRemoteCommandTarget } from "../../lib/mobileBridge";
 import { installMediaSessionHandlers, publishMediaSession } from "../../lib/mediaSession";
 
@@ -21,12 +22,12 @@ export function useVideoMediaSession(
         album: null,
         artworkUrl,
         playing: !el.paused,
-        durationMs: Number.isFinite(el.duration) ? el.duration * 1000 : null,
-        positionMs: el.currentTime * 1000,
+        durationMs: mediaDurationMs(el),
+        positionMs: mediaPositionMs(el),
         playbackRate: el.playbackRate,
       });
     const seekTo = (ms: number) => {
-      el.currentTime = Math.max(0, Math.min(ms / 1000, Number.isFinite(el.duration) ? el.duration : ms / 1000));
+      seekMediaMs(el, Math.min(ms, mediaDurationMs(el) ?? ms));
     };
     installMediaSessionHandlers({
       play: () => void el.play().catch(() => {}),
@@ -34,7 +35,7 @@ export function useVideoMediaSession(
       toggle: () => (el.paused ? void el.play().catch(() => {}) : el.pause()),
       next: () => {},
       previous: () => {},
-      seekBy: (delta) => seekTo(el.currentTime * 1000 + delta),
+      seekBy: (delta) => seekTo(mediaPositionMs(el) + delta),
       seekTo,
       stop: () => el.pause(),
     });

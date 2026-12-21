@@ -1,4 +1,5 @@
 import type { PlaybackSessionResponse } from "@prism/api-client";
+import { bindNativeHlsTimeline } from "@prism/player";
 import { prismClient } from "./store";
 
 interface WorkerHlsOptions {
@@ -40,7 +41,7 @@ export async function attachWorkerHls({
   if (!HlsPlayer.isSupported()) {
     media.addEventListener("error", onNativeError, { signal });
     media.src = nativeHlsUrl(session);
-    media.currentTime = (targetMs - startMs) / 1000;
+    bindNativeHlsTimeline(media, { startMs, durationMs, targetMs, reopen, signal });
     return;
   }
 

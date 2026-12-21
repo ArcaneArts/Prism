@@ -5,6 +5,7 @@ export * from "./audioQueue";
 export * from "./comicArchive";
 export * from "./linkRenewal";
 export * from "./loudness";
+export * from "./mediaTimeline";
 export * from "./offlineSync";
 export * from "./playerEngine";
 export * from "./prismcrypt";

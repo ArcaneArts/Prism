@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { findTrickplayCue, parseTrickplayVtt, type TrickplayCue } from "@prism/player";
+import { findTrickplayCue, mediaDurationMs, mediaPositionMs, parseTrickplayVtt, seekMediaMs, type TrickplayCue } from "@prism/player";
 import { Scrubber, clockLabel, type ScrubMark } from "@prism/ui";
 import { useTrickplay } from "../lib/queries";
 
@@ -69,12 +69,14 @@ export function trickplayPreview(cues: readonly TrickplayCue[]): ((timeMs: numbe
 export function TrickplayScrubBar({
   video,
   cues,
+  converted,
   marks = [],
   startPositionMs,
   onSeekWhileLoading,
 }: {
   video: HTMLVideoElement | null;
   cues: readonly TrickplayCue[];
+  converted: boolean;
   marks?: readonly ScrubMark[];
   startPositionMs: number;
   onSeekWhileLoading: (positionMs: number) => void;
@@ -86,10 +88,9 @@ export function TrickplayScrubBar({
   useEffect(() => {
     if (!video) return;
     const sync = () => {
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        setDurationMs(Math.round(video.duration * 1000));
-      }
-      setPositionMs(video.readyState ? Math.round(video.currentTime * 1000) : null);
+      const duration = mediaDurationMs(video);
+      if (duration) setDurationMs(Math.round(duration));
+      setPositionMs(video.readyState ? Math.round(mediaPositionMs(video)) : null);
     };
     sync();
     video.addEventListener("loadedmetadata", sync);
@@ -106,7 +107,7 @@ export function TrickplayScrubBar({
     };
   }, [video]);
 
-  if (!video || cues.length === 0) return null;
+  if (!video || (!converted && cues.length === 0)) return null;
   const effectiveDurationMs = durationMs > 0 ? durationMs : (cues[cues.length - 1]?.endMs ?? 0);
   if (effectiveDurationMs <= 0) return null;
 
@@ -120,7 +121,7 @@ export function TrickplayScrubBar({
         marks={marks}
         renderPreview={preview}
         onSeek={(ms) => {
-          if (video.readyState) video.currentTime = ms / 1000;
+          if (video.readyState) seekMediaMs(video, ms);
           else onSeekWhileLoading(ms);
           setPositionMs(ms);
         }}

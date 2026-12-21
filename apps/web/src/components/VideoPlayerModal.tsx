@@ -6,6 +6,9 @@ import {
   MPV_CAPABILITIES,
   compatibleHlsRetry,
   findNextEpisode,
+  mediaDurationMs,
+  mediaPositionMs,
+  seekMediaMs,
   startMpvEngine,
   type PlayerEngine,
 } from "@prism/player";
@@ -134,7 +137,7 @@ export function VideoPlayerModal({
   const currentMs = () => {
     if (mpvEngineRef.current) return mpvClockRef.current.positionMs;
     const video = videoRef.current;
-    if (video && video.readyState >= 1) return Math.floor(video.currentTime * 1000);
+    if (video && video.readyState >= 1) return Math.floor(mediaPositionMs(video));
     return workerRetry?.positionMs ?? selection.positionMs;
   };
   const castSource = {
@@ -154,7 +157,7 @@ export function VideoPlayerModal({
     getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
       setWorkerRetry((retry) => retry && { ...retry, positionMs: posMs });
-      if (videoRef.current) videoRef.current.currentTime = posMs / 1000;
+      if (videoRef.current) seekMediaMs(videoRef.current, posMs);
     },
   });
   const { releaseAirPlaySource } = casting;
@@ -203,7 +206,7 @@ export function VideoPlayerModal({
       if (!element || element.error || element.readyState < 2 || element.seeking || failed || cancelled) return;
       resume = {
         ...resume,
-        positionMs: Math.round(element.currentTime * 1000),
+        positionMs: Math.round(mediaPositionMs(element)),
         paused: element.paused,
         rate: element.playbackRate,
       };
@@ -416,9 +419,11 @@ export function VideoPlayerModal({
         pct = Math.min(1, positionMs / durationMs);
       } else {
         const video = element;
-        if (!video || video.error || video.readyState < 1 || video.seeking || !Number.isFinite(video.duration) || video.duration <= 0) return;
-        posMs = Math.round(video.currentTime * 1000);
-        pct = Math.min(1, posMs / (knownDurationMs || video.duration * 1000));
+        if (!video || video.error || video.readyState < 1 || video.seeking) return;
+        const durationMs = knownDurationMs || mediaDurationMs(video);
+        if (!durationMs) return;
+        posMs = Math.round(mediaPositionMs(video));
+        pct = Math.min(1, posMs / durationMs);
         rate = video.playbackRate;
       }
       saveProgress(itemId, {
@@ -497,7 +502,7 @@ export function VideoPlayerModal({
     if (!videoEl) return;
     const onEnded = () => setUpNextActive(true);
     const onTime = () => {
-      if (creditsStartMs !== null && videoEl.currentTime * 1000 >= creditsStartMs) {
+      if (creditsStartMs !== null && mediaPositionMs(videoEl) >= creditsStartMs) {
         setUpNextActive(true);
       }
     };
@@ -668,6 +673,7 @@ export function VideoPlayerModal({
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
         {!error && !workerRetry && !casting.castState.active && !mpvEngine && !partyRoom && (
           <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks}
+            converted={session?.delivery === "worker_hls"}
             startPositionMs={selection.positionMs}
             onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))} />
         )}

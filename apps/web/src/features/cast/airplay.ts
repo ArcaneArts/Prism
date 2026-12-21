@@ -4,6 +4,7 @@
  * local-only source while wireless playback is on.
  */
 import type { CastLinkResponse, CreateCastLinkRequest } from "@prism/api-client";
+import { mediaPositionMs, seekMediaMs } from "@prism/player";
 import { MEDIA_PATH } from "../../lib/browserMedia";
 
 export function isLocalOnlyUrl(src: string): boolean {
@@ -40,7 +41,7 @@ export function playbackPoint(el: SwappableMedia, fallback?: PlaybackPoint): Pla
     const { positionMs, rate, paused } = fallback;
     return { positionMs, rate, paused };
   }
-  return { positionMs: Math.round(el.currentTime * 1000), rate: el.playbackRate, paused: el.paused };
+  return { positionMs: Math.round(mediaPositionMs(el)), rate: el.playbackRate, paused: el.paused };
 }
 
 export function swapSource(el: SwappableMedia, url: string, point: PlaybackPoint): () => PlaybackPoint {
@@ -50,7 +51,7 @@ export function swapSource(el: SwappableMedia, url: string, point: PlaybackPoint
   const resume = () => {
     if (el.src !== assigned) return;
     pending = false;
-    if (point.positionMs > 0) el.currentTime = point.positionMs / 1000;
+    if (point.positionMs > 0 || mediaPositionMs(el) > 0) seekMediaMs(el, point.positionMs);
     el.playbackRate = point.rate;
     if (point.paused) el.pause();
     else void el.play().catch(() => {});

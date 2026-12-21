@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { SkipForward } from "lucide-react";
 import type { MediaMarkerDto, PlaybackPreferencesDto } from "@prism/api-client";
+import { mediaPositionMs, seekMediaMs } from "@prism/player";
 import { Button, Checkbox } from "@prism/ui";
 import { queryKeys, usePlaybackPreferences as usePlaybackPreferencesQuery } from "../lib/queries";
 import { prismClient } from "../lib/store";
@@ -70,13 +71,13 @@ export function SkipMarkerOverlay({ video, markers, disabled, autoSkipIntro, aut
       return;
     }
     const onTime = () => {
-      const pos = video.currentTime * 1000;
+      const pos = mediaPositionMs(video);
       const m = activeMarker(markers, pos);
       const auto =
         m && ((m.marker_type === "intro" && autoSkipIntro) || (m.marker_type === "credits" && autoSkipCredits));
       if (m && auto && !autoSkipped.current.has(m.marker_type)) {
         autoSkipped.current.add(m.marker_type);
-        video.currentTime = m.end_ms / 1000;
+        seekMediaMs(video, m.end_ms);
         video.dataset.autoSkipped = [...autoSkipped.current].join(",");
         setNotice(m.marker_type === "intro" ? "Skipped intro" : "Skipped credits");
         setCurrent(null);
@@ -125,7 +126,7 @@ export function SkipMarkerOverlay({ video, markers, disabled, autoSkipIntro, aut
           data-source={current.source}
           onClick={() => {
             if (!video) return;
-            video.currentTime = current.end_ms / 1000;
+            seekMediaMs(video, current.end_ms);
             setCurrent(null);
           }}
         >
