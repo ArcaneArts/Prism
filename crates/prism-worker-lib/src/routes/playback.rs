@@ -222,6 +222,12 @@ pub async fn create_playback_session(
         .collect();
 
     let driver = state.resolve_source_driver(&source).await?;
+    let video_duration_ms = primary_file
+        .video_codec
+        .as_ref()
+        .and_then(|_| prism_media::probe::format_duration_ms(&primary_file.probe_data))
+        .filter(|duration| *duration > 0 && *duration < i64::MAX);
+    let duration_ms = video_duration_ms.or(item.duration_ms);
 
     let mut pending = None;
     let response = match decision {
@@ -241,7 +247,7 @@ pub async fn create_playback_session(
                 expires_at: Some(link.expires_at),
                 decryption: link.decryption,
                 subtitles,
-                duration_ms: item.duration_ms,
+                duration_ms,
                 decision_reason: reason,
                 markers,
             }
@@ -255,18 +261,22 @@ pub async fn create_playback_session(
             expires_at: None,
             decryption: None,
             subtitles,
-            duration_ms: item.duration_ms,
+            duration_ms,
             decision_reason: reason,
             markers,
         },
         PlaybackDecision::WorkerHls { plan, reason } => {
+            let start_position_ms = match (req.start_position_ms, video_duration_ms) {
+                (Some(start), Some(duration)) => Some(start.min((duration - 1000).max(0))),
+                (start, _) => start,
+            };
             let job = crate::transcode_input::start(
                 &state,
                 primary_file,
                 driver,
                 session_id,
                 plan,
-                req.start_position_ms,
+                start_position_ms,
             )
             .await?;
             let stream_start_ms = Some(job.stream_start_ms);
@@ -281,7 +291,7 @@ pub async fn create_playback_session(
                 expires_at: None,
                 decryption: None,
                 subtitles,
-                duration_ms: item.duration_ms,
+                duration_ms,
                 decision_reason: reason,
                 markers,
             }

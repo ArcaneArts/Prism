@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -367,13 +368,26 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def run_movie_test(make_fixture, exercise):
+def run_movie_test(make_fixture, exercise, *, pace_hls=False):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         movie = make_fixture(root / "media")
         digest = hashlib.sha256(movie.read_bytes()).digest()
         env = {key: value for key, value in os.environ.items()
                if key != "DATABASE_URL" and not key.startswith("PRISM_")}
+        if pace_hls:
+            wrapper = root / "ffmpeg"
+            wrapper.write_text(f"""#!{sys.executable}
+import os, sys
+binary = {shutil.which('ffmpeg')!r}
+args = sys.argv[1:]
+if ('-f', 'hls') in zip(args, args[1:]):
+    input_index = args.index('-i')
+    args[input_index:input_index] = ['-readrate', '1.5']
+os.execv(binary, [binary, *args])
+""")
+            wrapper.chmod(0o700)
+            env["PATH"] = f"{root}{os.pathsep}{env['PATH']}"
         for service in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE",
                         "LRCLIB", "DEEZER", "ITUNES", "TVMAZE"):
             env[f"PRISM_{service}_API_BASE_URL"] = "http://127.0.0.1:9"

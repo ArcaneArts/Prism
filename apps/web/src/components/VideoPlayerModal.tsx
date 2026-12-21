@@ -26,7 +26,7 @@ import { UpNextOverlay } from "./UpNextOverlay";
 import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
-import { openMediaPlayback } from "../lib/mediaPlayback";
+import { createMediaPlayback } from "../lib/mediaPlayback";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
@@ -73,6 +73,7 @@ export function VideoPlayerModal({
   onPlayNext,
   onClose,
 }: VideoPlayerModalProps) {
+  const [openMediaPlayback] = useState(createMediaPlayback);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const setVideoNode = useCallback((node: HTMLVideoElement | null) => {
@@ -201,6 +202,7 @@ export function VideoPlayerModal({
     let hls: Hls | null = null;
     const playback = new AbortController();
     let streamStartMs = 0;
+    let generatedEndMs = Infinity;
     let knownDurationMs: number | null = null;
     let mpv: PlayerEngine | null = null;
     const useMpv = wantMpv && mpvBridge !== undefined;
@@ -262,10 +264,12 @@ export function VideoPlayerModal({
         : "The player couldn't decode this video.");
     };
     const onSeeking = () => {
-      if (!element || element.currentTime * 1000 >= streamStartMs - 1 || cancelled || failed) return;
+      if (!element || cancelled || failed || !element.readyState) return;
+      const positionMs = Math.round(element.currentTime * 1000);
+      if (positionMs >= streamStartMs - 1 && positionMs < generatedEndMs) return;
       setSelection({
         ...resume,
-        positionMs: Math.round(element.currentTime * 1000),
+        positionMs,
         paused: element.paused,
         rate: element.playbackRate,
       });
@@ -405,14 +409,20 @@ export function VideoPlayerModal({
           if (HlsPlayer.isSupported()) {
             streamStartMs = res.stream_start_ms ?? effectiveStartMs;
             knownDurationMs = res.duration_ms ?? null;
+            const targetMs = knownDurationMs && knownDurationMs > 0
+              ? Math.min(effectiveStartMs, knownDurationMs)
+              : effectiveStartMs;
             hls = new HlsPlayer({
-              startPosition: (effectiveStartMs - streamStartMs) / 1000,
+              startPosition: (targetMs - streamStartMs) / 1000,
               timelineOffset: streamStartMs / 1000,
               xhrSetup: (xhr) => {
                 if (accessToken) {
                   xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
                 }
               },
+            });
+            hls.on(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
+              generatedEndMs = details.live ? Math.round(details.edge * 1000) : Infinity;
             });
             hls.on(HlsPlayer.Events.ERROR, (_, data) => {
               const message = streamFailure(data.response?.code);
@@ -427,9 +437,11 @@ export function VideoPlayerModal({
               fail(`Couldn't play the stream (${data.details}).`);
             });
             hls.loadSource(hlsUrl);
-            hls.attachMedia(video);
-            video.currentTime = effectiveStartMs / 1000;
-            if (streamStartMs > 0) video.addEventListener("seeking", onSeeking);
+            video.addEventListener("seeking", onSeeking);
+            hls.attachMedia(knownDurationMs && knownDurationMs > 0
+              ? { media: video, overrides: { duration: knownDurationMs / 1000 } }
+              : video);
+            video.currentTime = targetMs / 1000;
           } else {
             video.addEventListener("error", onMediaError);
             video.src = hlsUrl;
@@ -497,7 +509,7 @@ export function VideoPlayerModal({
       playback.abort();
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
-  }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource]);
+  }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource, openMediaPlayback]);
 
   // mpv draws under the webview: clear the page behind the player while it plays.
   useEffect(() => {
@@ -709,7 +721,9 @@ export function VideoPlayerModal({
         )}
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
         {!error && !workerRetry && !casting.castState.active && !mpvEngine && !partyRoom && (
-          <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks} />
+          <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks}
+            startPositionMs={selection.positionMs}
+            onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))} />
         )}
         {!error && !workerRetry && !casting.castState.active && !mpvEngine && (
           <SkipMarkerOverlay

@@ -18,30 +18,41 @@ interface PlaybackOptions {
   onFileSelected?: (fileId: string) => void;
 }
 
-export async function openMediaPlayback(
-  request: CreatePlaybackSessionRequest,
-  { signal, owner, player, onFileSelected }: PlaybackOptions,
-): Promise<MediaPlayback> {
-  const checkOwner = () => {
-    signal.throwIfAborted();
-    if (!owner || owner !== progressOwner()) throw new Error("The active playback profile changed.");
+export function createMediaPlayback() {
+  let released = Promise.resolve();
+  return (request: CreatePlaybackSessionRequest, options: PlaybackOptions) => {
+    const { signal, owner } = options;
+    const negotiate = async (body: CreatePlaybackSessionRequest) => {
+      const opening = released.then(() => {
+        checkOwner(options);
+        return prismClient.createPlaybackSession(body);
+      });
+      released = opening.then(async (session) => {
+        if (session.delivery !== "worker_hls") return;
+        if (!signal.aborted && owner === progressOwner()) {
+          await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        }
+        await prismClient.stopTranscode(session.session_id);
+      }).catch(() => {});
+      const session = await opening;
+      checkOwner(options);
+      return session;
+    };
+    return openMediaPlayback(request, options, negotiate);
   };
-  const releaseOnClose = (release: () => void) => {
-    if (signal.aborted || owner !== progressOwner()) release();
-    else signal.addEventListener("abort", release, { once: true });
-    checkOwner();
-  };
-  const negotiate = async (options: CreatePlaybackSessionRequest) => {
-    checkOwner();
-    const session = await prismClient.createPlaybackSession(options);
-    if (session.delivery === "worker_hls") {
-      releaseOnClose(() => void prismClient.stopTranscode(session.session_id).catch(() => {}));
-    } else {
-      checkOwner();
-    }
-    return session;
-  };
+}
 
+function checkOwner({ signal, owner }: PlaybackOptions) {
+  signal.throwIfAborted();
+  if (!owner || owner !== progressOwner()) throw new Error("The active playback profile changed.");
+}
+
+async function openMediaPlayback(
+  request: CreatePlaybackSessionRequest,
+  options: PlaybackOptions,
+  negotiate: (body: CreatePlaybackSessionRequest) => Promise<PlaybackSessionResponse>,
+): Promise<MediaPlayback> {
+  const { signal, owner, player, onFileSelected } = options;
   const session = await negotiate(request);
   onFileSelected?.(session.media_file_id);
   if (player === "mpv" || session.delivery !== "s3_direct") return { kind: "session", session };
@@ -52,7 +63,7 @@ export async function openMediaPlayback(
   const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
   if (resolve) {
     const local = await resolve(url, decryption, mime);
-    checkOwner();
+    checkOwner(options);
     return {
       kind: "direct", session, url: local,
       renew: (link) => resolve(link.stream_url, link.decryption ?? decryption, mime),
@@ -62,12 +73,15 @@ export async function openMediaPlayback(
   try {
     if (decryption.ciphertext_size_bytes > MAX_MEDIA_BLOB_BYTES) {
       const local = await openBrowserMedia({
-        target: "player", url, decryption, contentType: mime, fetch: readerFetch(session), signal, checkOwner,
+        target: "player", url, decryption, contentType: mime, fetch: readerFetch(session), signal,
+        checkOwner: () => checkOwner(options),
       });
       return { kind: "local", session, url: local };
     }
     const blob = await fetchAndDecryptDirectS3ToBlobUrl(url, decryption, mime, signal);
-    releaseOnClose(() => URL.revokeObjectURL(blob));
+    if (signal.aborted || owner !== progressOwner()) URL.revokeObjectURL(blob);
+    else signal.addEventListener("abort", () => URL.revokeObjectURL(blob), { once: true });
+    checkOwner(options);
     return { kind: "local", session, url: blob };
   } catch (error) {
     if (!(error instanceof DirectS3TransportError)) throw error;

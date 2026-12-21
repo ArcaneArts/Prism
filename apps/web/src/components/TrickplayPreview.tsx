@@ -70,13 +70,17 @@ export function TrickplayScrubBar({
   video,
   cues,
   marks = [],
+  startPositionMs,
+  onSeekWhileLoading,
 }: {
   video: HTMLVideoElement | null;
   cues: readonly TrickplayCue[];
   marks?: readonly ScrubMark[];
+  startPositionMs: number;
+  onSeekWhileLoading: (positionMs: number) => void;
 }) {
   const [durationMs, setDurationMs] = useState(0);
-  const [positionMs, setPositionMs] = useState(0);
+  const [positionMs, setPositionMs] = useState<number | null>(null);
   const preview = useMemo(() => trickplayPreview(cues), [cues]);
 
   useEffect(() => {
@@ -85,15 +89,17 @@ export function TrickplayScrubBar({
       if (Number.isFinite(video.duration) && video.duration > 0) {
         setDurationMs(Math.round(video.duration * 1000));
       }
-      setPositionMs(Math.round(video.currentTime * 1000));
+      setPositionMs(video.readyState ? Math.round(video.currentTime * 1000) : null);
     };
     sync();
     video.addEventListener("loadedmetadata", sync);
+    video.addEventListener("emptied", sync);
     video.addEventListener("durationchange", sync);
     video.addEventListener("timeupdate", sync);
     video.addEventListener("seeked", sync);
     return () => {
       video.removeEventListener("loadedmetadata", sync);
+      video.removeEventListener("emptied", sync);
       video.removeEventListener("durationchange", sync);
       video.removeEventListener("timeupdate", sync);
       video.removeEventListener("seeked", sync);
@@ -109,12 +115,13 @@ export function TrickplayScrubBar({
       <Scrubber
         variant="overlay"
         label="Preview timeline"
-        positionMs={positionMs}
+        positionMs={positionMs ?? startPositionMs}
         durationMs={effectiveDurationMs}
         marks={marks}
         renderPreview={preview}
         onSeek={(ms) => {
-          video.currentTime = ms / 1000;
+          if (video.readyState) video.currentTime = ms / 1000;
+          else onSeekWhileLoading(ms);
           setPositionMs(ms);
         }}
         data-testid="trickplay-scrub"

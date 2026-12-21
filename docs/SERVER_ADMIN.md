@@ -605,8 +605,12 @@ the player does not trigger this fallback.
 The HLS session response reports `stream_start_ms` on the original file's timeline.
 When copying video, FFmpeg can start at the keyframe **before** the requested position.
 The same FFmpeg process writes the first packet's timing to `first-video.framecrc` in
-session scratch. It isn't a playable asset. The web player skips the difference and
-opens a new session if you rewind before that keyframe.
+session scratch. It isn't a playable asset. For a seek in the last second of a
+probed video, the worker starts at least a second before the end (or at zero for
+a shorter clip), so FFmpeg has frames to encode. The web player skips the difference.
+With hls.js it shows the selected file's full duration while conversion runs. A
+seek before the first keyframe or past the generated segments stops that session
+before starting a new one. You don't need a second conversion slot to seek.
 
 **Transcoding settings.** From an administrator's main profile, open Admin → Server →
 Playback → Transcoding. Changes apply to new streams and casts on this worker without

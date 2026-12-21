@@ -21,6 +21,11 @@ fn default_audio(streams: &[Value]) -> Option<i32> {
         .or_else(|| streams.iter().find_map(audio_index))
 }
 
+pub fn format_duration_ms(probe: &Value) -> Option<i64> {
+    let seconds = probe["format"]["duration"].as_str()?.parse::<f64>().ok()?;
+    Some((seconds * 1000.0).round() as i64)
+}
+
 pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
     let Some(streams) = probe["streams"].as_array() else {
         return Vec::new();
@@ -102,11 +107,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
         .and_then(|f| f.get("format_name"))
         .and_then(|v| v.as_str())
         .map(|s| s.split(',').next().unwrap_or(s).to_string());
-    let duration_ms = format
-        .and_then(|f| f.get("duration"))
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<f64>().ok())
-        .map(|secs| (secs * 1000.0).round() as i64);
+    let duration_ms = format_duration_ms(&raw);
     let bitrate_bps = format
         .and_then(|f| f.get("bit_rate"))
         .and_then(|v| v.as_str())

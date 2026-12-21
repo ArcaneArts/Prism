@@ -14,7 +14,7 @@ import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { progressOwner, saveProgress } from "../../../lib/progressSync";
-import { openMediaPlayback } from "../../../lib/mediaPlayback";
+import { createMediaPlayback } from "../../../lib/mediaPlayback";
 import { keepLinkFresh, swapMediaSource } from "../../../lib/linkRenewal";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
@@ -63,6 +63,7 @@ function publishNowPlaying(item: AudioQueueItem, playing: boolean, fallbackDurat
  * and progress sync. Returns the element's ref and handlers plus what the UI shows about it.
  */
 export function usePlayerEngine() {
+  const [openMediaPlayback] = useState(createMediaPlayback);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // The element as state too, so hooks that attach listeners to it run once it exists.
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
@@ -257,7 +258,7 @@ export function usePlayerEngine() {
       releaseSource();
       playback.abort();
     };
-  }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource, loadAttempt, setPlaying]);
+  }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource, loadAttempt, setPlaying, openMediaPlayback]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {

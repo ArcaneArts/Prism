@@ -326,6 +326,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   across the full runtime. Both timelines use the shared `Scrubber`. The player
   fetches both artifacts with the viewer's credentials, uses a temporary object URL for the
   image and releases it on close or profile change. A missing preview doesn't stop playback.
+- During conversion, hls.js uses the full video runtime for the browser controls and preview
+  bar. Seeking outside the available segments opens a new stream at the requested time,
+  keeping the version, soundtrack, speed and pause state. Further scrubber input while it
+  loads replaces the pending target.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`
   floats a 10-second countdown card for the next episode in the season (or episode 1 of the next
   season) with `Play now` and `Cancel`.

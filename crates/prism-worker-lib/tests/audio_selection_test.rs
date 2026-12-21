@@ -117,6 +117,7 @@ async fn first_segment(
 ) -> String {
     let session = worker.post("/api/v1/playback/session", body).await;
     assert_eq!(session["delivery"], "worker_hls");
+    assert!(session["duration_ms"].as_i64().unwrap().abs_diff(6000) < 50);
     let start_ms = session["stream_start_ms"].as_i64().unwrap();
     assert!(
         start_ms.abs_diff(expected_start_ms) <= 25,
@@ -301,10 +302,16 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
     );
 
     let (item, file) = probed(&worker, compatible).await;
+    sqlx::query("UPDATE media_items SET duration_ms = 42000 WHERE id = $1::text::uuid")
+        .bind(item.as_str().unwrap())
+        .execute(worker.worker.state.db.pool())
+        .await
+        .unwrap();
     let direct = worker
         .post("/api/v1/playback/session", request(&item, &file, None))
         .await;
     assert_eq!(direct["delivery"], "worker_stream");
+    assert_eq!(direct["duration_ms"], 6000);
     let reason = first_segment(&worker, request(&item, &file, Some(2)), &output, 0).await;
     assert!(reason.contains("remux"), "{reason}");
     check_audio(&output, 880);
