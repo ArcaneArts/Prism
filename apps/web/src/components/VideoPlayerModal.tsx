@@ -8,8 +8,10 @@ import {
   findNextEpisode,
   mediaDurationMs,
   mediaPositionMs,
+  missingDirectCodec,
   seekMediaMs,
   startMpvEngine,
+  type MissingDirectCodec,
   type PlayerEngine,
 } from "@prism/player";
 import { Badge, Button, Sheet, toast, type ScrubMark } from "@prism/ui";
@@ -97,6 +99,8 @@ export function VideoPlayerModal({
     rate: 1,
   });
   const detailQuery = useItemDetail(itemId);
+  const filesRef = useRef(detailQuery.data?.files);
+  filesRef.current = detailQuery.data?.files;
   const trickplayCues = useTrickplayCues(
     detailQuery.data?.trickplay_vtt_artifact_id,
     detailQuery.data?.trickplay_sprite_artifact_id,
@@ -164,7 +168,7 @@ export function VideoPlayerModal({
   });
   const { releaseAirPlaySource } = casting;
   const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;
-  useVideoMediaSession(mpvEngine ? null : videoEl, {
+  useVideoMediaSession(mpvEngine || (workerRetry && !casting.airplayActive) ? null : videoEl, {
     title,
     subtitle: detailQuery.data?.summary.subtitle ?? null,
     artworkUrl: posterId ? prismClient.absoluteUrl(`/api/v1/artifacts/${posterId}`) : null,
@@ -234,14 +238,16 @@ export function VideoPlayerModal({
       setSession(null);
       setStatusMsg("Switching to HTML5…");
     };
-    const retryFormat = () => {
+    const retryFormat = (missing?: MissingDirectCodec) => {
       if (cancelled || failed || selection.retryCaps || owner !== progressOwner()) return false;
       if (typeof window.MediaSource?.isTypeSupported !== "function") return false;
-      const retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type));
+      const retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), HTML5_CAPABILITIES, missing);
       if (!retryCaps) return false;
       failed = true;
       const retry = { ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), retryCaps };
       if (directS3 && !initialPartyRef.current) {
+        element?.pause();
+        playback.abort();
         setWorkerRetry(retry);
         setStatusMsg("Unsupported format");
       } else {
@@ -409,6 +415,25 @@ export function VideoPlayerModal({
         element = video;
         for (const event of frameEvents) video.addEventListener(event, rememberFrame);
         video.defaultPlaybackRate = selection.rate;
+
+        if (delivery !== "worker_hls" && !selection.retryCaps) {
+          let playingAt: number | undefined;
+          const startEvents = ["playing", "seeked"];
+          const markStart = () => { playingAt = video.currentTime; };
+          const checkTracks = () => {
+            if (playingAt === undefined || video.currentTime - playingAt < 0.25) return;
+            if (video.paused || video.seeking || video.ended || video.error || video.readyState < video.HAVE_CURRENT_DATA) return;
+            if (castingActiveRef.current || ("webkitCurrentPlaybackTargetIsWireless" in video && video.webkitCurrentPlaybackTargetIsWireless)) return;
+            const file = filesRef.current?.find((entry) => entry.id === media_file_id);
+            if (!file) return;
+            for (const event of startEvents) video.removeEventListener(event, markStart);
+            video.removeEventListener("timeupdate", checkTracks);
+            const missing = missingDirectCodec(video, file, resume.audioIndex);
+            if (missing) retryFormat(missing);
+          };
+          for (const event of startEvents) video.addEventListener(event, markStart, { signal: playback.signal });
+          video.addEventListener("timeupdate", checkTracks, { signal: playback.signal });
+        }
 
         if (source.kind !== "session") {
           if (source.kind === "direct") {

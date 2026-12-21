@@ -1,4 +1,4 @@
-import type { ClientCapabilitiesDto, S3DecryptionParamsDto } from "@prism/api-client";
+import type { ClientCapabilitiesDto, MediaFileDto, S3DecryptionParamsDto } from "@prism/api-client";
 
 export type PlayerEngineKind = "html5" | "mpv";
 
@@ -274,15 +274,35 @@ export const HTML5_CAPABILITIES: ClientCapabilitiesDto = {
   max_bitrate_bps: null,
 };
 
+const AAC_MP4 = 'audio/mp4; codecs="mp4a.40.2"';
+export type MissingDirectCodec = "h264" | "aac";
+
+export function missingDirectCodec(
+  video: Pick<HTMLVideoElement, "videoWidth" | "canPlayType"> & { webkitAudioDecodedByteCount?: number },
+  file: Pick<MediaFileDto, "video_codec" | "audio_codec" | "audio_streams">,
+  audioIndex: number | null,
+): MissingDirectCodec | null {
+  if (!video.videoWidth) {
+    return /^(h264|h\.264|avc|avc1)$/i.test(file.video_codec ?? "") ? "h264" : null;
+  }
+  if (video.webkitAudioDecodedByteCount !== 0) return null;
+  const track = file.audio_streams?.find((stream) => audioIndex === null ? stream.is_default : stream.index === audioIndex);
+  const codec = !track && audioIndex === null ? file.audio_codec : track?.codec;
+  return /^(aac|mp4a)$/i.test(codec ?? "") && !video.canPlayType(AAC_MP4) ? "aac" : null;
+}
+
 export function compatibleHlsRetry(
   supports: (type: string) => boolean,
   original: ClientCapabilitiesDto = HTML5_CAPABILITIES,
+  missing?: MissingDirectCodec,
 ): ClientCapabilitiesDto | null {
   const useVp9 = original.video_codecs.includes("h264") && original.video_codecs.includes("vp9") &&
     !supports('video/mp4; codecs="avc1.42E01E"') && supports('video/mp4; codecs="vp09.00.10.08"');
   const useOpus = original.audio_codecs.includes("aac") && original.audio_codecs.includes("opus") &&
-    !supports('audio/mp4; codecs="mp4a.40.2"') && supports('audio/mp4; codecs="opus"');
+    !supports(AAC_MP4) && supports('audio/mp4; codecs="opus"');
   if (!useVp9 && !useOpus) return null;
+  if (missing === "h264" && !useVp9) return null;
+  if (missing === "aac" && !useOpus) return null;
   return {
     ...original,
     supports_s3_direct_decrypt: false,

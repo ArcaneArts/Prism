@@ -2,12 +2,40 @@ import { describe, expect, it, vi } from "vitest";
 import {
   compatibleHlsRetry,
   HTML5_CAPABILITIES,
+  missingDirectCodec,
   createMpvPlayerEngine,
   startMpvEngine,
   type NativeMpvBridge,
   type NativeMpvEventPayload,
   type PlayerEngineEvent,
 } from "./playerEngine";
+
+describe("missingDirectCodec", () => {
+  const picture = { videoWidth: 320, canPlayType: () => "" } satisfies Pick<HTMLVideoElement, "videoWidth" | "canPlayType">;
+  const silent = { ...picture, webkitAudioDecodedByteCount: 0 };
+  const file = { video_codec: "h264", audio_codec: "aac" };
+
+  it("needs a known picture track or a measured lack of decoded AAC", () => {
+    const audioOnly = { ...picture, videoWidth: 0, webkitAudioDecodedByteCount: 6000 };
+    expect(missingDirectCodec(audioOnly, file, null)).toBe("h264");
+    expect(missingDirectCodec(audioOnly, { audio_codec: "opus" }, null)).toBeNull();
+    expect(missingDirectCodec(silent, { video_codec: "vp9" }, null)).toBeNull();
+    expect(missingDirectCodec(silent, file, null)).toBe("aac");
+    expect(missingDirectCodec(picture, file, null)).toBeNull();
+    expect(missingDirectCodec({ ...silent, canPlayType: () => "probably" }, file, null)).toBeNull();
+    expect(missingDirectCodec({ ...picture, webkitAudioDecodedByteCount: 1 }, file, null)).toBeNull();
+  });
+
+  it("uses the selected or default track, not another track's codec", () => {
+    const mixed = { ...file, audio_streams: [
+      { index: 1, codec: "aac", is_default: false },
+      { index: 3, codec: "opus", is_default: true },
+    ] };
+    expect(missingDirectCodec(silent, mixed, null)).toBeNull();
+    expect(missingDirectCodec(silent, mixed, 1)).toBe("aac");
+    expect(missingDirectCodec(silent, mixed, 2)).toBeNull();
+  });
+});
 
 describe("compatibleHlsRetry", () => {
   it("drops only the rejected formats with a supported replacement", () => {
@@ -25,6 +53,15 @@ describe("compatibleHlsRetry", () => {
   it("does not repeat an unchanged request", () => {
     expect(compatibleHlsRetry(() => false)).toBeNull();
     expect(compatibleHlsRetry(() => true)).toBeNull();
+  });
+
+  it("does not replace only the working track after partial playback", () => {
+    const onlyOpus = (type: string) => type.includes("opus");
+    const onlyVp9 = (type: string) => type.includes("vp09");
+    expect(compatibleHlsRetry(onlyOpus, HTML5_CAPABILITIES, "h264")).toBeNull();
+    expect(compatibleHlsRetry(onlyVp9, HTML5_CAPABILITIES, "aac")).toBeNull();
+    expect(compatibleHlsRetry(onlyOpus, HTML5_CAPABILITIES, "aac")?.audio_codecs).toEqual(["opus", "mp3"]);
+    expect(compatibleHlsRetry(onlyVp9, HTML5_CAPABILITIES, "h264")?.video_codecs).toEqual(["vp9", "av1"]);
   });
 
   it("keeps the audio player's formats and ignores video-only alternatives for songs", () => {

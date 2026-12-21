@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycle 80 recovered missing H.264 picture or AAC sound during direct play. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR and failure reporting after startup. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -1718,6 +1718,35 @@ including shutdown, crash cleanup, short writes and idle expiry at 60.24 s.
 and switched 960 → 480 → 960 in Chromium without stalls through 60.017 s.
 `python3 -Bu tests/e2e/run_phase7_seek_e2e.py` reached 7.332 s in 0.60 s and
 closed all ten single and adaptive jobs.
+
+## Cycle 80: recover when a browser plays only one track
+
+On `30714aa`, Chromium 134 played H.264 High 10 with Opus for 2.010 s
+with zero video width and 21,952 decoded audio bytes. VP9 with AAC reached
+2.013 s with a 320 px picture and zero decoded audio bytes. Neither reported
+a media error. WebKit 18.4 played High 10 with AAC, so rejecting every such
+file before playback would have forced a needless conversion.
+
+Watch checks the chosen file after direct playback advances at least 250 ms.
+It retries once if the browser drops the picture or soundtrack and supports
+a replacement for that codec. Detecting missing AAC requires a decoded byte
+counter and a browser that rejects AAC. This does not detect every unsupported
+profile. Direct S3 pauses for consent outside Watch Together.
+
+`python3 -Bu tests/e2e/run_phase7_partial_playback_e2e.py` passed six cases.
+The local replacements started at file positions 418 ms and 263 ms. Only
+the missing picture required a video encode. After a 7.33 s seek at 1.25x
+on raw MinIO, the two retries waited for Enter and resumed at 7.853 s and
+7.659 s at the same speed. All four decoded red frames and 439 Hz sound,
+then closed with HTTP 204. Chromium VP9/Opus and WebKit High 10/AAC each
+played both tracks on the first session.
+
+The Phase 7 seek, renewal and audio scripts passed. One earlier audio run
+timed out waiting for cleanup after HTTP 403. Two traced runs and two
+unchanged repeats passed. `PRISM_P5_ONLY=airplay,s3_fallback,s3_ranges
+python3 -Bu tests/e2e/run_phase5_web_e2e.py` measured zero worker media
+bytes for direct encrypted Watch and Listen. `pnpm typecheck`, `pnpm test`
+and `pnpm build` passed.
 
 ## Encoding baseline
 
