@@ -192,7 +192,8 @@ def markers(ctx, item_id):
         browser.close()
 
     marker(api, item_id, "intro", 0, 5500)
-    browser, page, _ = sign_in(ctx, "browser-skip")
+    wait_until(lambda: api("GET", f"/api/v1/items/{item_id}").get("trickplay_vtt_artifact_id"), 30, "trickplay")
+    browser, page, _ = sign_in(ctx, "browser-skip", touch=True)
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
     page.get_by_test_id("detail-play-btn").click()
     video = page.get_by_test_id(VIDEO)
@@ -201,6 +202,20 @@ def markers(ctx, item_id):
     check_position(video, 3.5)
     edit_intro(page, api, item_id)
     print(f"[ok] Chromium decoded the edited intro end at {check_position(video):.3f} s")
+    timeline = page.get_by_test_id("trickplay-scrub")
+    button = page.get_by_test_id("skip-intro-btn")
+    for width in (390, 820, 1280, 1920):
+        page.set_viewport_size({"width": width, "height": 844})
+        bar = timeline.bounding_box()
+        timeline.tap(position={"x": bar["width"] * 3.5 / 24, "y": bar["height"] / 2})
+        check_position(video, 3.5)
+        button.wait_for(timeout=3000)
+        if width == 390:
+            capture(page, page.get_by_test_id("video-player-modal"), "browser-skip")
+        box = button.bounding_box()
+        assert box["y"] + box["height"] <= bar["y"], (width, box, bar)
+        button.tap(timeout=3000)
+        print(f"[ok] {width}px touch: timeline to 3.5 s, Skip Intro to {check_position(video):.3f} s")
     page.get_by_test_id("close-player-btn").click()
     browser.close()
 

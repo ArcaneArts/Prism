@@ -112,7 +112,7 @@ export function TrickplayScrubBar({
   if (effectiveDurationMs <= 0) return null;
 
   return (
-    <div className="absolute inset-x-6 bottom-14 z-10 mx-auto max-w-3xl" data-testid="trickplay-scrub-container">
+    <div className="pointer-events-auto z-10 mx-auto w-full max-w-3xl" data-testid="trickplay-scrub-container">
       <Scrubber
         variant="overlay"
         label="Preview timeline"

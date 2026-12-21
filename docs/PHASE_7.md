@@ -20,7 +20,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
-| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycle 65 verified mpv menu contrast and layout in both themes at 390/820/1280/1920 px. | Check touch, focus and reduced motion across screens. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
+| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. | Check touch, focus and reduced motion across screens. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
@@ -1375,6 +1375,22 @@ Using the theme's field text color gave 19.2:1 in light and 19.1:1 in dark.
   tests, both typechecks and the web and worker builds passed. Separately,
   tapping Skip Intro at 390 px reached 20.379 s instead of 7.330 s in HTML5.
   Next: separate the seek bar and the skip button.
+
+## Cycle 66: keep Skip Intro clear of the timeline
+
+At 390 px the browser timeline covered 24 of the button's 32 pixels.
+Tapping its center sought to 20.379 s instead of 7.330 s. At 820 px the
+timeline still intercepted the center. The timeline now sits in the same
+stack as Skip and Up Next, below both, above the browser controls.
+
+- Repeat Cycle 55's `python3 -Bu tests/e2e/run_phase7_mpv_e2e.py`. Chromium
+  touch input sought to 3.5 s and Skip Intro decoded the red frame at 7.330 s
+  while paused at 1.25× at all four widths. Screenshots in both themes
+  showed separate targets. This used emulated touch, not a phone.
+- Phase 7 `seek` and `native_hls`, Phase 5 `search_and_trickplay` and
+  `up_next_and_audiobook_prefs`, 212 web/player tests, both typechecks and
+  the web and worker builds passed. The two-hour preview at 98% matched the
+  decoded blue frame and Play now opened the next episode.
 
 ## Encoding baseline
 

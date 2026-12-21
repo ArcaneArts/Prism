@@ -708,15 +708,9 @@ export function VideoPlayerModal({
           <MpvFallbackNotice error={mpvError} onDismiss={() => setMpvNoticeOpen(false)} />
         )}
         {!error && casting.castState.active && <CastActiveBar casting={casting} title={title} />}
-        {!error && !workerRetry && !casting.castState.active && !mpvEngine && !partyRoom && (
-          <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks}
-            converted={session?.delivery === "worker_hls"}
-            startPositionMs={selection.positionMs}
-            onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))} />
-        )}
         {!error && (
           <div className="pointer-events-none absolute inset-0 flex flex-col justify-end">
-            <div className={`flex flex-col items-end gap-3 px-6 ${mpvEngine ? "" : "pb-16"}`}>
+            <div className={`flex flex-col items-end gap-3 px-6 ${mpvEngine ? "" : "pb-14"}`}>
               {showUpNext && nextEpisode && (
                 <UpNextOverlay
                   nextEpisode={nextEpisode}
@@ -730,6 +724,12 @@ export function VideoPlayerModal({
                 autoSkipIntro={prefs?.auto_skip_intro ?? false}
                 autoSkipCredits={prefs?.auto_skip_credits ?? false}
               />
+              {!workerRetry && !casting.castState.active && !mpvEngine && !partyRoom && (
+                <TrickplayScrubBar video={videoEl} cues={trickplayCues} marks={scrubMarks}
+                  converted={session?.delivery === "worker_hls"}
+                  startPositionMs={selection.positionMs}
+                  onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))} />
+              )}
             </div>
             {mpvEngine && (
               <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} trickplayCues={trickplayCues} marks={scrubMarks} />
