@@ -486,6 +486,27 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         "musicbrainz"
     );
 
+    for (filename, matched) in [
+        ("Scan 2025-02-18 13.15.09.pdf", false),
+        ("E-book (12).epub", false),
+        ("A Tale of Prism.epub", true),
+    ] {
+        let probe: IdentifyProbeResponse = http
+            .post(format!("{base}/api/v1/identify/probe"))
+            .bearer_auth(&admin.access_token)
+            .json(&serde_json::json!({ "filename": filename }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(probe.confident_match.is_some(), matched, "{filename}");
+        assert_eq!(probe.candidates.len(), usize::from(matched), "{filename}");
+    }
+
     let search_books: Vec<IdentifyCandidateDto> = http
         .get(format!("{base}/api/v1/identify/search?kind=ebook&q=Prism"))
         .bearer_auth(&admin.access_token)

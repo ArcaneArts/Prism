@@ -58,9 +58,12 @@ When tags leave gaps, the name fills them.
   songs by different artists, is not: each track is its own single by its artist, as streaming
   services show singles, until online matching finds the release it came from. Tracks with no
   title and artist tags, or no artist at all, stay eligible for AcoustID.
-- **Ebooks:** machine names (ULIDs, UUIDs, hex digests, timestamps, `-export`, `scan_0001`) are
-  never used as titles. With nothing better, the book is "Untitled PDF" or "Untitled EPUB" and
-  waits in Pending.
+- **Ebooks:** Prism ignores machine names (ULIDs, UUIDs, hex digests, timestamps, `-export`,
+  `scan_0001`), scanner dates like `Scan 2025-02-18 13.15.09.pdf` and generic file names like
+  `book.epub` or `ebook (2).epub`. **Import All** lets you identify these yourself or choose
+  **Upload anyway**. The scanner still reads the file: an embedded title like *Book* or a PDF
+  heading wins. Without a title, the book opens in Read as *Untitled PDF* or *Untitled EPUB*
+  and stays in Pending until you identify it.
 - **Comics:** `ComicInfo.xml` takes precedence. Missing series and issue numbers come from the
   original file name, even on encrypted storage. `Starfall Rangers 002 (of 12) (2022).cbr`
   becomes `Starfall Rangers #2`. Prism recognizes `#12.5`, `v02`, `Vol. 2` and trailing release

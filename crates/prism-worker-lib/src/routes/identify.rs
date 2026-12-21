@@ -86,7 +86,9 @@ pub async fn probe_identify(
 
     // Hold ambiguous / generic filenames (e.g. "mystery_clip_01", "track01", "book1") for visual user search!
     let lower_q = clean_query.to_ascii_lowercase();
-    if lower_q.is_empty()
+    if (effective_kind == ItemKind::Ebook
+        && prism_media::ebook::ebook_filename_title(Path::new(&req.filename)).is_none())
+        || lower_q.is_empty()
         || lower_q.starts_with("mystery")
         || lower_q.starts_with("unknown")
         || lower_q.starts_with("untitled")

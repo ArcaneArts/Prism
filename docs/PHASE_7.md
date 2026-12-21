@@ -16,7 +16,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. | Test interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycle 92 fixed all three comic misses in the [Phase 6 benchmark](./PHASE_6.md): 28 wrong with TMDB and 30 keyless out of 364. | Improve music, documents and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–93 fixed three comic misses and three generic document errors in the [Phase 6 benchmark](./PHASE_6.md): 25 wrong with TMDB and 27 keyless out of 364. | Improve author and title parsing, ISBN matching, music and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2073,6 +2073,32 @@ following results (correct / incomplete / Pending / wrong / missing):
 | Subtitle | 3 / 0 / 0 / 0 / 0 | 3 / 0 / 0 / 0 / 0 |
 | Track | 44 / 0 / 2 / 8 / 0 | 44 / 0 / 2 / 8 / 0 |
 | All 364 | 328 / 1 / 7 / 28 / 0 | 322 / 5 / 7 / 30 / 0 |
+
+## Cycle 93: keep unnamed documents readable without false matches
+
+On `cd5580d`, a scanner timestamp became a matched PDF title. Import All accepted the mock
+catalog's unrelated first result for `ebook (2).epub`. The worker, Import All and offline CLI
+now use the same filename rules. These names alone don't trigger a catalog search. A title
+from the document still wins, including a literal *Book* in PDF metadata.
+
+`cargo test --locked -p prism-worker-lib --test identification_test` verified the untitled
+PDF's bytes, a page heading and a manual title, author and stable file ID after **Rescan all**.
+With the acceptance worker built, `python3 -Bu tests/e2e/run_phase2_web_e2e.py` uploaded the
+unnamed EPUB alongside five other files. Chromium opened its first chapter from one encrypted
+MinIO GET with zero worker media requests. The book kept its cover and Pending entry. No file
+keys remained in browser storage. The run used 50.2 MiB. `prism scan --offline` recovered both
+fixture titles and authors where `--names-only` reported two untitled documents.
+
+All 97 `prism-media` tests, the CLI scan test, strict workspace Clippy, cleanup audits and six
+worker tests with MinIO passed (`phase2_listen_read_test`, `online_match_test`, `comics_test`,
+`reidentify_test`, `review_tools_test`). Both full benchmark modes reproduced the [Cycle 92
+table](#cycle-92-identify-comic-issues-by-their-original-names) before the fix. Only the row for
+files expected to need review changed (correct / incomplete / Pending / wrong / missing):
+
+| Expected kind | With TMDB | Keyless |
+|---|---|---|
+| Pending | 30 / 0 / 0 / 6 / 0 | 30 / 0 / 0 / 6 / 0 |
+| All 364 | 331 / 1 / 7 / 25 / 0 | 325 / 5 / 7 / 27 / 0 |
 
 ## Encoding baseline
 

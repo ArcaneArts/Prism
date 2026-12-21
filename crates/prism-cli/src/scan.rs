@@ -106,12 +106,12 @@ pub fn scan(o: Options<'_>) -> Result<Vec<Guess>> {
                 } else {
                     scan_ebook_name(e.path())
                 };
-                g.title = book.title;
+                let (title, needs_review) = book.catalog_title(e.path());
+                g.title = Some(title);
                 g.detail = book.author;
-                if g.title.is_none() {
-                    g.title = Path::new(&name)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string());
+                if needs_review {
+                    g.note
+                        .get_or_insert_with(|| "untitled, would stay in Pending".into());
                 }
             }
             _ => {}
@@ -133,5 +133,36 @@ fn kind_label(c: OwnedMediaClassification) -> &'static str {
         OwnedMediaClassification::EbookPdf => "pdf",
         OwnedMediaClassification::EbookComic => "comic",
         OwnedMediaClassification::Unknown => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_only_distinguishes_pending_documents_from_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "Book_Club.epub",
+            "Scan 2025-06-11 12.34.56.pdf",
+            "ebook (2).epub",
+        ] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        let guesses = scan(Options {
+            dir: dir.path(),
+            content_type: None,
+            read_files: false,
+        })
+        .unwrap();
+        assert_eq!(guesses.len(), 3);
+        assert_eq!(guesses[0].title.as_deref(), Some("Book Club"));
+        assert!(guesses[0].note.is_none());
+        assert_eq!(guesses[1].title.as_deref(), Some("Untitled PDF"));
+        assert_eq!(guesses[2].title.as_deref(), Some("Untitled EPUB"));
+        for guess in &guesses[1..] {
+            assert!(guess.note.as_deref().unwrap().contains("Pending"));
+        }
     }
 }

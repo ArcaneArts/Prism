@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -340,6 +341,14 @@ def main():
         shutil.copy2(media_dir / "Music/Public Domain/02 - Moonlight Sonata.flac", upload_dir / "03 - Encrypted Nocturne.flac")
         shutil.copy2(media_dir / "Movies/Big Buck Bunny (2008)/Big.Buck.Bunny.2008.1080p.mp4", upload_dir / "Elephants Dream (2006).mp4")
         shutil.copy2(media_dir / "Books/A Tale of Prism.epub", upload_dir / "The Encrypted Codex.epub")
+        unnamed = upload_dir / "ebook (2).epub"
+        with zipfile.ZipFile(media_dir / "Books/A Tale of Prism.epub") as original, zipfile.ZipFile(unnamed, "w") as archive:
+            for entry in original.infolist():
+                data = original.read(entry)
+                if entry.filename == "OEBPS/content.opf":
+                    data = re.sub(rb"<dc:(title|creator)\b[^>]*>[^<]*</dc:\1>", b"", data)
+                    data = data.replace(b"urn:isbn:9780000000001", b"urn:uuid:36ebcd8b-1bd1-42c0-b36a-73ea63c38816")
+                archive.writestr(entry, data)
         source_snapshot = snapshot_tree(media_dir)
         assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
@@ -604,7 +613,10 @@ def main():
                 str(upload_dir / "03 - Encrypted Nocturne.flac"),
                 str(upload_dir / "Elephants Dream (2006).mp4"),
                 str(upload_dir / "The Encrypted Codex.epub"),
+                str(unnamed),
             ])
+            page.get_by_test_id(f"import-resolve-{unnamed.name}").wait_for(timeout=10_000)
+            page.get_by_test_id(f"import-row-{unnamed.name}").get_by_label("Upload anyway").check()
             # Wait for auto-match on FLAC and hold/warn on mystery_book.pdf
             page.get_by_test_id("import-resolve-mystery_book.pdf").wait_for(timeout=10_000)
             page.get_by_test_id("import-resolve-mystery_book.pdf").click()
@@ -618,6 +630,7 @@ def main():
             page.get_by_test_id("start-import-upload-btn").click()
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
+            page.get_by_test_id(f"import-done-{unnamed.name}").wait_for(timeout=15_000)
             for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
             print("[ok] Unified Import All identified & uploaded encrypted FLAC/MP4/EPUB + manually matched PDF (Dune) to MinIO")
@@ -709,6 +722,20 @@ def main():
             key_counts = {"epub": stored_file_keys(page)}
             page.get_by_test_id("close-epub-btn").click()
             print(f"[ok] Encrypted S3 EPUB decrypted in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
+
+            minio_requests.clear()
+            worker_stream_requests.clear()
+            page.get_by_test_id("book-card-Untitled EPUB").click(timeout=10_000)
+            page.get_by_test_id("epub-content-viewport").filter(has_text="Prism keeps your books").wait_for(timeout=15_000)
+            pending = [entry for entry in api("GET", "/api/v1/pending") if entry["filename"] == unnamed.name]
+            assert len(pending) == 1, pending
+            detail = api("GET", f"/api/v1/items/{pending[0]['item_id']}")
+            assert detail["summary"]["title"] == "Untitled EPUB" and detail["files"][0]["is_encrypted_s3"]
+            assert detail["summary"]["poster_artifact_id"] and "openlibrary" not in detail["external_ids"]
+            requests = expect_direct_minio("untitled epub")
+            assert stored_file_keys(page) == 0
+            page.get_by_test_id("close-epub-btn").click()
+            print(f"[ok] Untitled EPUB in Pending and readable with cover ({requests} direct GETs, 0 worker media bytes)")
 
             # E. PROGRESSIVE RANGED ENCRYPTED-S3 PDF DIRECT READ (ZERO WORKER MEDIA BYTES!)
             minio_requests.clear()

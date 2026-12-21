@@ -7,6 +7,107 @@ use std::time::Duration;
 
 use common::{write_mp3, write_pdf, Harness};
 use prism_protocol::{MediaItemDetailDto, MediaItemSummaryDto, PendingObjectDto, ReadHomeResponse};
+use serde_json::{json, Value};
+
+#[tokio::test]
+async fn generic_document_stays_readable_until_a_manual_match_survives_rescan() {
+    let media = tempfile::tempdir().unwrap();
+    let filename = "Scan 2025-02-18 13.15.09.pdf";
+    let path = media.path().join(filename);
+    write_pdf(&path, &[(10, "42")], &[]);
+    write_pdf(
+        &media.path().join("Scan 2025-02-18 13.16.10.pdf"),
+        &[(22, "Annual Audit Report"), (10, "47")],
+        &[],
+    );
+    write_pdf(
+        &media.path().join("book (5).pdf"),
+        &[],
+        &[("Title", "Book"), ("Author", "Robin Lake")],
+    );
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let books = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let read: ReadHomeResponse = worker.get("/api/v1/read/home").await;
+            if read.all_books.len() == 3 {
+                break read.all_books;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("all three documents in Read");
+    let mut titles: Vec<_> = books.iter().map(|book| book.title.as_str()).collect();
+    titles.sort();
+    assert_eq!(titles, ["Annual Audit Report", "Book", "Untitled PDF"]);
+    let untitled = books
+        .iter()
+        .find(|book| book.title == "Untitled PDF")
+        .unwrap();
+    let pending: Vec<PendingObjectDto> = worker.get("/api/v1/pending").await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].filename, filename);
+    assert_eq!(pending[0].item_id, Some(untitled.id));
+    let item_path = format!("/api/v1/items/{}", untitled.id);
+    let detail: MediaItemDetailDto = worker.get(&item_path).await;
+    let file_id = detail.files[0].id;
+    let bytes = worker
+        .http
+        .get(format!("{}/api/v1/stream/{file_id}", worker.base))
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), std::fs::read(&path).unwrap());
+    worker
+        .post(
+            &format!("{item_path}/identify"),
+            json!({
+                "provider": "openlibrary", "external_id": "OL123W", "item_kind": "ebook",
+                "title": "Field Notes", "person": "Taylor Reed"
+            }),
+        )
+        .await;
+    let job = worker
+        .post(
+            &format!("/api/v1/admin/libraries/{}/reidentify", worker.library.id),
+            json!({}),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let jobs: Vec<Value> = worker.get("/api/v1/admin/jobs").await;
+            if jobs
+                .iter()
+                .any(|entry| entry["id"] == job["job_id"] && entry["state"] == "succeeded")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("Rescan all finished");
+    let updated: MediaItemDetailDto = worker.get(&item_path).await;
+    assert_eq!(updated.files[0].id, file_id);
+    assert_eq!(updated.summary.title, "Field Notes");
+    assert_eq!(
+        updated.ebook_meta.unwrap().author.as_deref(),
+        Some("Taylor Reed")
+    );
+    assert_eq!(updated.external_ids["openlibrary"], "OL123W");
+    assert!(worker
+        .get::<Vec<PendingObjectDto>>("/api/v1/pending")
+        .await
+        .is_empty());
+    worker.worker.shutdown().await;
+}
 
 #[tokio::test]
 async fn untagged_music_and_id_named_pdfs_get_real_titles() {
