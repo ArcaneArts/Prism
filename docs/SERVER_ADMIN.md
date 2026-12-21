@@ -563,10 +563,14 @@ current rating and the file's membership again on each request. A successful rea
 use. Only that profile can stop its session through the player, even after it loses access to
 the title. Administrators can still stop a transcode from the dashboard.
 
-If the web player loses access or the worker stops a stream, it shows the last
-delivery method and the error. **Retry playback** asks the worker to authorize a
-new session at the last playable position. It does not restart a stopped job
-automatically or restore revoked access.
+If the web player loses access or the worker stops a stream, playback stops
+and the player explains why. Choose **Retry playback** in Watch or press
+**Play** in Listen to request a new session at the same position. Neither
+player restarts a stopped job automatically or restores revoked access.
+
+In browsers using hls.js, Watch and Listen authenticate each request with a
+header. If Listen can't play AAC but can play Opus, it tries Opus once after
+the format error. A bitrate limit can require conversion even for an MP3.
 
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264
@@ -606,8 +610,10 @@ The HLS session response reports `stream_start_ms` on the original file's timeli
 When copying video, FFmpeg can start at the keyframe **before** the requested position.
 The same FFmpeg process writes the first packet's timing to `first-video.framecrc` in
 session scratch. It isn't a playable asset. For a seek in the last second of a
-probed video, the worker starts at least a second before the end (or at zero for
-a shorter clip), so FFmpeg has frames to encode. The web player skips the difference.
+video or audio file with a known duration, the worker starts at least a second
+before the end (or at zero for a shorter clip), so FFmpeg has frames to encode.
+The web player skips the difference. For a multi-file book, each part has its
+own start and duration while the player shows progress through the whole book.
 With hls.js it shows the selected file's full duration while conversion runs. A
 seek before the first keyframe or past the generated segments stops that session
 before starting a new one. You don't need a second conversion slot to seek.

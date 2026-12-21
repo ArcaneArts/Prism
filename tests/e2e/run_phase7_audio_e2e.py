@@ -38,7 +38,7 @@ def make_movie(media):
     return path
 
 
-def prepare(api, media):
+def add_library(api, media):
     auth = api("POST", "/api/v1/auth/bootstrap", {
         "setup_token": None, "username": "admin", "display_name": "Admin",
         "password": ADMIN_PASSWORD, "worker_display_name": "Phase 7 E2E",
@@ -56,6 +56,8 @@ def prepare(api, media):
                      "exclude_globs": [], "allow_uploads": False}],
     })
 
+
+def prepare(api):
     def ready():
         for movie in api("GET", "/api/v1/watch/home")["recent_movies"]:
             if movie["title"] == FILM:
@@ -368,11 +370,16 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def run_movie_test(make_fixture, exercise, *, pace_hls=False):
+def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
-        movie = make_fixture(root / "media")
-        digest = hashlib.sha256(movie.read_bytes()).digest()
+        media = root / "media"
+        make_fixture(media)
+
+        def digests():
+            return {path: hashlib.sha256(path.read_bytes()).digest() for path in media.rglob("*") if path.is_file()}
+
+        originals = digests()
         env = {key: value for key, value in os.environ.items()
                if key != "DATABASE_URL" and not key.startswith("PRISM_")}
         if pace_hls:
@@ -394,18 +401,23 @@ os.execv(binary, [binary, *args])
         worker, log, base = start_worker(env, root / "worker", root / "worker.log")
         try:
             api = Api(base)
-            item_id = prepare(api, root / "media")
+            add_library(api, media)
+            items = prepare_items(api)
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
                 ctx = {"base": base, "api": api, "browser": browser, "page_errors": []}
-                exercise(ctx, item_id)
+                exercise(ctx, items)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]
         finally:
             stop_worker(worker, log)
         assert worker.returncode == 0, worker.returncode
-        assert hashlib.sha256(movie.read_bytes()).digest() == digest
+        assert originals and digests() == originals
     print("PHASE 7 PLAYWRIGHT E2E PASSED")
+
+
+def run_movie_test(make_fixture, exercise, *, pace_hls=False):
+    run_media_test(make_fixture, prepare, exercise, pace_hls=pace_hls)
 
 
 if __name__ == "__main__":

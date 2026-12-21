@@ -185,15 +185,20 @@ export const HTML5_CAPABILITIES: ClientCapabilitiesDto = {
   max_bitrate_bps: null,
 };
 
-export function compatibleHlsRetry(supports: (type: string) => boolean): ClientCapabilitiesDto | null {
-  const useVp9 = !supports('video/mp4; codecs="avc1.42E01E"') && supports('video/mp4; codecs="vp09.00.10.08"');
-  const useOpus = !supports('audio/mp4; codecs="mp4a.40.2"') && supports('audio/mp4; codecs="opus"');
+export function compatibleHlsRetry(
+  supports: (type: string) => boolean,
+  original: ClientCapabilitiesDto = HTML5_CAPABILITIES,
+): ClientCapabilitiesDto | null {
+  const useVp9 = original.video_codecs.includes("h264") && original.video_codecs.includes("vp9") &&
+    !supports('video/mp4; codecs="avc1.42E01E"') && supports('video/mp4; codecs="vp09.00.10.08"');
+  const useOpus = original.audio_codecs.includes("aac") && original.audio_codecs.includes("opus") &&
+    !supports('audio/mp4; codecs="mp4a.40.2"') && supports('audio/mp4; codecs="opus"');
   if (!useVp9 && !useOpus) return null;
   return {
-    ...HTML5_CAPABILITIES,
+    ...original,
     supports_s3_direct_decrypt: false,
-    video_codecs: HTML5_CAPABILITIES.video_codecs.filter((codec) => !useVp9 || codec !== "h264"),
-    audio_codecs: HTML5_CAPABILITIES.audio_codecs.filter((codec) => !useOpus || codec !== "aac"),
+    video_codecs: original.video_codecs.filter((codec) => !useVp9 || codec !== "h264"),
+    audio_codecs: original.audio_codecs.filter((codec) => !useOpus || codec !== "aac"),
   };
 }
 

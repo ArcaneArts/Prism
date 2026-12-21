@@ -26,6 +26,15 @@ describe("compatibleHlsRetry", () => {
     expect(compatibleHlsRetry(() => false)).toBeNull();
     expect(compatibleHlsRetry(() => true)).toBeNull();
   });
+
+  it("keeps the audio player's formats and ignores video-only alternatives for songs", () => {
+    const caps = { ...HTML5_CAPABILITIES, video_codecs: ["h264"], audio_codecs: ["aac", "flac", "opus"], containers: ["flac"] };
+    expect(compatibleHlsRetry((type) => !type.includes("avc1"), caps)).toBeNull();
+    const retry = compatibleHlsRetry((type) => type.includes("opus"), caps);
+    expect(retry?.audio_codecs).toEqual(["flac", "opus"]);
+    expect(retry?.containers).toEqual(["flac"]);
+    expect(caps.audio_codecs).toContain("aac");
+  });
 });
 
 describe("createMpvPlayerEngine", () => {

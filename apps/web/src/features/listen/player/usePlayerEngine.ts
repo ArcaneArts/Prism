@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
-import type { LoudnessDto } from "@prism/api-client";
+import type { ClientCapabilitiesDto, LoudnessDto, MediaItemDetailDto } from "@prism/api-client";
 import {
   SilenceSkipper,
+  compatibleHlsRetry,
   findActiveChapter,
   normalizationGainDb,
   type NormalizationMode,
 } from "@prism/player";
 import type { AudioQueueItem } from "@prism/player";
-import { startOf, useAudioStore } from "../../../lib/audioStore";
+import { useAudioStore } from "../../../lib/audioStore";
 import { publishMediaSession } from "../../../lib/mediaSession";
 import { useAirPlay } from "../../cast/useAirPlay";
 import { AudioNormalizer } from "../../../lib/normalizer";
@@ -15,9 +16,17 @@ import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { progressOwner, saveProgress } from "../../../lib/progressSync";
 import { createMediaPlayback } from "../../../lib/mediaPlayback";
+import { attachWorkerHls } from "../../../lib/workerHls";
 import { keepLinkFresh, swapMediaSource } from "../../../lib/linkRenewal";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
+const LISTEN_CAPABILITIES: ClientCapabilitiesDto = {
+  video_codecs: ["h264"],
+  audio_codecs: ["mp3", "aac", "flac", "opus", "vorbis", "pcm"],
+  containers: ["mp3", "flac", "mp4", "m4a", "m4b", "opus", "ogg", "wav", "webm"],
+  supports_s3_direct_decrypt: true,
+  max_bitrate_bps: null,
+};
 
 /** Absolute cover URL for a queue entry (the artifact route needs no token). */
 export function queueCoverUrl(item: Pick<AudioQueueItem, "posterArtifactId">): string | null {
@@ -82,7 +91,6 @@ export function usePlayerEngine() {
     skipSilence,
     sleepEndOfChapter,
     chapters,
-    activeChapterFileId,
     seekRequestMs,
     setPlaying,
     next,
@@ -91,7 +99,6 @@ export function usePlayerEngine() {
     clearSeekRequest,
     setSleepEndOfChapter,
     setItemMetadata,
-    setActiveChapterFileId,
   } = useAudioStore();
 
   const currentItem = currentIndex >= 0 ? queue[currentIndex] ?? null : null;
@@ -99,8 +106,8 @@ export function usePlayerEngine() {
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
   const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [loadAttempt, setLoadAttempt] = useState(0);
-  const needsRetry = useRef(false);
+  const retry = useRef<(() => void) | null>(null);
+  const seek = useRef<((positionMs: number) => void) | null>(null);
   const [skippingSilence, setSkippingSilence] = useState(false);
   const normalizerRef = useRef<AudioNormalizer | null>(null);
   const skipperRef = useRef<SilenceSkipper>(new SilenceSkipper());
@@ -118,134 +125,145 @@ export function usePlayerEngine() {
   const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
   const { sourceFor, releaseSource } = airplay;
 
-  // Load detail + negotiate playback session whenever currentItem or activeChapterFileId changes
   useEffect(() => {
-    if (!currentItem) loadedItemRef.current = null;
-    if (!currentItem || !accessToken) return;
-    if (loadedItemRef.current !== currentItem.id) {
-      // A new entry: the last one's source (maybe ended, which play() would restart) stays quiet
-      // while this one's session is set up.
-      audioRef.current?.pause();
-      loadedItemRef.current = null;
-    }
-    let cancelled = false;
-    const playback = new AbortController();
+    const audio = audioRef.current;
+    if (!currentItem || !accessToken || !audio) return;
     const owner = progressOwner();
-    needsRetry.current = false;
-    const fail = (message: string) => {
-      if (cancelled) return;
-      playback.abort();
-      releaseSource();
+    let playback: AbortController | undefined;
+    let detail: MediaItemDetailDto | undefined;
+    let retryCaps: ClientCapabilitiesDto | null = null;
+    setLoudness(null);
+    setSessionFileId(null);
+
+    const stopSource = () => {
       loadedItemRef.current = null;
-      needsRetry.current = true;
-      const audio = audioRef.current;
-      if (audio) {
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
-      }
-      setPlaying(false);
-      setErrorMsg(message);
+      seek.current = null;
+      retry.current = null;
+      playback?.abort();
+      releaseSource();
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
     };
 
-    async function loadAudio() {
-      if (!currentItem) return;
+    const loadAudio = async () => {
+      if (playback) stopSource();
+      playback = new AbortController();
+      const { signal } = playback;
+      const fail = (message: string) => {
+        if (signal.aborted) return;
+        stopSource();
+        retry.current = loadAudio;
+        setPlaying(false);
+        setErrorMsg(message);
+      };
       setErrorMsg(null);
       setDeliveryLabel("");
       try {
-        setLoudness(null);
-        const spoken = SPOKEN_WORD_KINDS.has(currentItem.itemKind);
-        const [detail, itemLoudness, itemPrefs] = await Promise.all([
-          prismClient.getItemDetail(currentItem.id),
-          prismClient.getItemLoudness(currentItem.id).catch(() => null),
-          spoken ? prismClient.getItemPrefs(currentItem.id).catch(() => null) : Promise.resolve(null),
-        ]);
-        if (cancelled) return;
-        setLoudness(itemLoudness);
-        if (spoken && itemPrefs) {
-          useAudioStore.getState().setPlaybackRate(itemPrefs.playback_rate ?? 1.0);
-          useAudioStore.getState().setSkipSilence(itemPrefs.skip_silence);
+        if (!detail) {
+          const [item, itemLoudness, itemPrefs] = await Promise.all([
+            prismClient.getItemDetail(currentItem.id),
+            prismClient.getItemLoudness(currentItem.id).catch(() => null),
+            isSpokenWord ? prismClient.getItemPrefs(currentItem.id).catch(() => null) : Promise.resolve(null),
+          ]);
+          if (signal.aborted) return;
+          detail = item;
+          setLoudness(itemLoudness);
+          if (itemPrefs) {
+            useAudioStore.getState().setPlaybackRate(itemPrefs.playback_rate ?? 1.0);
+            useAudioStore.getState().setSkipSilence(itemPrefs.skip_silence);
+          }
+          setItemMetadata(item.chapters ?? [], item.track_meta?.lyrics_lrc ?? null, item.track_meta?.lyrics_source ?? null);
+          if (item.summary.duration_ms) setDurationMs(item.summary.duration_ms);
         }
         const chs = detail.chapters ?? [];
-        const lrc = detail.track_meta?.lyrics_lrc ?? null;
-        setItemMetadata(chs, lrc, detail.track_meta?.lyrics_source ?? null);
-
-        // Where this entry starts: the spot saved before a relaunch, else its own start.
-        const resumeAt = useAudioStore.getState().resumeAtMs;
-        if (resumeAt !== null) useAudioStore.setState({ resumeAtMs: null });
-        const startMs = resumeAt ?? startOf(currentItem);
-        // Multi-file folder audiobooks play one file per chapter.
-        const initialChapter = findActiveChapter(chs, startMs);
-        const mediaFileId = activeChapterFileId ?? initialChapter?.media_file_id ?? detail.files[0]?.id ?? null;
+        const startMs = useAudioStore.getState().positionMs;
+        const chapter = findActiveChapter(chs, startMs);
+        const mediaFileId = chapter?.media_file_id ?? detail.files[0]?.id ?? null;
+        const baseMs = chapter?.media_file_id ? chapter.start_ms : 0;
+        const offsetMs = Math.max(0, startMs - baseMs);
+        const reopen = (fileMs: number) => {
+          if (signal.aborted) return;
+          setPositionMs(baseMs + fileMs);
+          void loadAudio();
+        };
+        seek.current = (targetMs) => {
+          const target = findActiveChapter(chs, targetMs);
+          if (!audio.readyState || (target?.media_file_id && target.media_file_id !== mediaFileId)) {
+            void loadAudio();
+          } else {
+            audio.currentTime = Math.max(0, targetMs - baseMs) / 1000;
+          }
+        };
 
         const source = await openMediaPlayback({
           item_id: currentItem.id,
           media_file_id: mediaFileId,
-          start_position_ms: startMs || null,
+          start_position_ms: offsetMs || null,
           audio_stream_index: null,
           subtitle_stream_index: null,
-          capabilities: {
-            video_codecs: ["h264"],
-            audio_codecs: ["mp3", "aac", "flac", "opus", "vorbis", "pcm"],
-            containers: ["mp3", "flac", "mp4", "m4a", "m4b", "opus", "ogg", "wav", "webm"],
-            supports_s3_direct_decrypt: true,
-            max_bitrate_bps: null,
-          },
-        }, { signal: playback.signal, owner, player: "audio" });
-        if (cancelled) return;
+          capabilities: retryCaps ?? LISTEN_CAPABILITIES,
+        }, { signal, owner, player: "audio" });
+        if (signal.aborted) return;
         const sess = source.session;
         sessionFileIdRef.current = sess.media_file_id;
         setSessionFileId(sess.media_file_id);
-
-        let resolvedUrl: string;
-        if (source.kind !== "session") {
-          setDeliveryLabel(sess.decryption ? "Direct Encrypted S3" : "Direct S3");
-          resolvedUrl = source.url;
-        } else {
-          setDeliveryLabel("Worker Stream");
-          resolvedUrl = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
-        }
-
-        resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, resolvedUrl);
-        if (cancelled) return;
-        const audio = audioRef.current;
-        if (!audio) return;
         normalizerRef.current = AudioNormalizer.for(audio, normalizerRef.current);
-        normalizerRef.current.prepareSource(resolvedUrl);
-        audio.src = resolvedUrl;
+        audio.defaultPlaybackRate = useAudioStore.getState().playbackRate;
+        if (sess.delivery === "worker_hls") {
+          setDeliveryLabel("Worker HLS");
+          const hasVideo = detail.files.some((file) => file.id === sess.media_file_id && file.video_codec);
+          await attachWorkerHls({
+            media: audio, session: sess, accessToken, positionMs: offsetMs, signal, reopen,
+            retryFormat: () => {
+              if (retryCaps || owner !== progressOwner() || typeof window.MediaSource?.isTypeSupported !== "function") return false;
+              const caps = hasVideo ? { ...LISTEN_CAPABILITIES, video_codecs: ["h264", "vp9"] } : LISTEN_CAPABILITIES;
+              retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), caps);
+              if (!retryCaps) return false;
+              reopen(offsetMs);
+              return true;
+            },
+            fail: (message) => fail(`${message} Press Play to retry.`),
+            onNativeError: () => fail("Couldn't play this audio stream. Press Play to retry."),
+          });
+          if (signal.aborted) return;
+        } else {
+          const local = source.kind === "session"
+            ? `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken)}`
+            : source.url;
+          setDeliveryLabel(source.kind === "session" ? "Worker Stream" : sess.decryption ? "Direct Encrypted S3" : "Direct S3");
+          const resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, local);
+          if (signal.aborted) return;
+          normalizerRef.current.prepareSource(resolvedUrl);
+          audio.src = resolvedUrl;
+          audio.currentTime = offsetMs / 1000;
+        }
         loadedItemRef.current = currentItem.id;
         audio.playbackRate = useAudioStore.getState().playbackRate;
         if (source.kind === "direct") {
           const itemId = currentItem.id;
           keepLinkFresh({
             session: sess,
-            signal: playback.signal,
+            signal,
             media: audio,
             onFailed: (message) => fail(`Couldn't renew the stream link: ${message}`),
             apply: async (renewed) => {
               const local = await source.renew(renewed);
-              if (cancelled) return;
+              if (signal.aborted) return;
               const next = await sourceFor(itemId, sess.media_file_id, local);
-              if (cancelled) return;
+              if (signal.aborted) return;
               normalizerRef.current?.prepareSource(next);
-              swapMediaSource(audio, next, playback.signal);
+              swapMediaSource(audio, next, signal);
             },
           });
         }
-        const startOffsetMs =
-          initialChapter && initialChapter.media_file_id
-            ? Math.max(0, startMs - initialChapter.start_ms)
-            : startMs;
-        audio.currentTime = startOffsetMs / 1000;
-        if (detail.summary.duration_ms) {
-          setDurationMs(detail.summary.duration_ms);
-        }
-        if (useAudioStore.getState().isPlaying) {
+        const playing = useAudioStore.getState().isPlaying;
+        if (playing) {
           audio.play().catch(() => {
             // Autoplay may be blocked in headless environments until interaction
           });
         }
-        publishNowPlaying(currentItem, true, detail.summary.duration_ms ?? currentItem.durationMs);
+        publishNowPlaying(currentItem, playing, detail.summary.duration_ms ?? currentItem.durationMs);
       } catch (err) {
         fail(err instanceof Error && err.message ? err.message : "Audio playback failed");
       }
@@ -253,12 +271,9 @@ export function usePlayerEngine() {
 
     void loadAudio();
 
-    return () => {
-      cancelled = true;
-      releaseSource();
-      playback.abort();
-    };
-  }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource, loadAttempt, setPlaying, openMediaPlayback]);
+    return stopSource;
+  }, [currentItem, currentIndex, isSpokenWord, accessToken, workerId, sourceFor, releaseSource, setPlaying,
+    openMediaPlayback, setPositionMs, setDurationMs, setItemMetadata]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {
@@ -275,9 +290,8 @@ export function usePlayerEngine() {
     if (isPlaying) {
       // Resumed here, in the tap that started it; the load plays the element once its source is in.
       normalizerRef.current?.resume();
-      if (needsRetry.current) {
-        useAudioStore.setState({ resumeAtMs: useAudioStore.getState().positionMs });
-        setLoadAttempt((attempt) => attempt + 1);
+      if (retry.current) {
+        retry.current();
         return;
       }
       if (loadedItemRef.current !== currentItem.id) return;
@@ -333,19 +347,9 @@ export function usePlayerEngine() {
   // Apply explicit seek requests, including jumps across multi-file audiobook chapters
   useEffect(() => {
     if (seekRequestMs === null) return;
-    const audio = audioRef.current;
-    const ch = findActiveChapter(chapters, seekRequestMs);
-    if (ch && ch.media_file_id && ch.media_file_id !== activeChapterFileId) {
-      setActiveChapterFileId(ch.media_file_id);
-      if (audio) {
-        audio.currentTime = Math.max(0, seekRequestMs - ch.start_ms) / 1000;
-      }
-    } else if (audio) {
-      const baseMs = ch && ch.media_file_id ? ch.start_ms : 0;
-      audio.currentTime = Math.max(0, seekRequestMs - baseMs) / 1000;
-    }
+    seek.current?.(seekRequestMs);
     clearSeekRequest();
-  }, [seekRequestMs, chapters, activeChapterFileId, setActiveChapterFileId, clearSeekRequest]);
+  }, [seekRequestMs, clearSeekRequest]);
 
   // Sleep timer + periodic progress sync to Worker
   useEffect(() => {
@@ -374,9 +378,9 @@ export function usePlayerEngine() {
 
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
     onTimeUpdate: (e) => {
-      if (loadedItemRef.current !== currentItem?.id) return;
+      if (loadedItemRef.current !== currentItem?.id || !e.currentTarget.readyState || e.currentTarget.seeking) return;
       const fileMs = Math.floor(e.currentTarget.currentTime * 1000);
-      const playingFileId = activeChapterFileId ?? sessionFileIdRef.current;
+      const playingFileId = sessionFileIdRef.current;
       const ch = playingFileId ? chapters.find((c) => c.media_file_id === playingFileId) : null;
       const absMs = ch ? ch.start_ms + fileMs : fileMs;
       setPositionMs(absMs);
@@ -393,7 +397,8 @@ export function usePlayerEngine() {
     },
     onEnded: () => {
       // A multi-file audiobook moves on to the next chapter's file.
-      const playingFileId = activeChapterFileId ?? sessionFileIdRef.current;
+      if (loadedItemRef.current !== currentItem?.id) return;
+      const playingFileId = sessionFileIdRef.current;
       if (playingFileId && chapters.length > 1) {
         const idx = chapters.findIndex((c) => c.media_file_id === playingFileId);
         const nextCh = idx >= 0 ? chapters[idx + 1] : null;
@@ -403,7 +408,7 @@ export function usePlayerEngine() {
             setSleepEndOfChapter(false);
             return;
           }
-          setActiveChapterFileId(nextCh.media_file_id);
+          useAudioStore.getState().requestSeekMs(nextCh.start_ms);
           return;
         }
       }

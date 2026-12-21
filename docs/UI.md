@@ -210,6 +210,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
   and episodes resume from their saved position, and remember their own playback speed and
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
+- When the worker converts audio, the web player keeps the full track or book timeline. Seeking
+  into another part of a book preserves speed and pause state. If the stream stops or access
+  changes, the mini-player shows the error. Press **Play** to retry at the same position or
+  **Next** to move on.
 - The app opens where it was left, per profile and device (`lib/launchState.ts`, see
   [SERVER_ADMIN.md §13](./SERVER_ADMIN.md#13-playback-links-and-resume-on-launch)): the mode,
   section and open pages, the audio bar's queue, spot, speed, shuffle and repeat, and the video or

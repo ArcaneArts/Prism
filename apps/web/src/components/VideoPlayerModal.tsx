@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type Hls from "hls.js";
 import { Headphones, ShieldCheck, Users, X } from "lucide-react";
 import type { ClientCapabilitiesDto, PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-client";
 import {
@@ -27,6 +26,7 @@ import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
+import { attachWorkerHls } from "../lib/workerHls";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
@@ -41,16 +41,6 @@ interface PlaybackSelection {
 type PlaybackDetails = Pick<PlaybackSessionResponse,
   "media_file_id" | "delivery" | "decision_reason" | "markers" | "subtitles"
 > & { encrypted: boolean };
-
-function streamFailure(status?: number) {
-  switch (status) {
-    case 401: return "Your sign-in expired. Retry or sign in again.";
-    case 403: return "You no longer have access to this stream.";
-    case 404:
-    case 410: return "This stream ended. Retry to open a new stream from the same spot.";
-    default: return null;
-  }
-}
 
 interface VideoPlayerModalProps {
   itemId: string;
@@ -199,10 +189,7 @@ export function VideoPlayerModal({
     setWorkerRetry(null);
     let cancelled = false;
     let failed = false;
-    let hls: Hls | null = null;
     const playback = new AbortController();
-    let streamStartMs = 0;
-    let generatedEndMs = Infinity;
     let knownDurationMs: number | null = null;
     let mpv: PlayerEngine | null = null;
     const useMpv = wantMpv && mpvBridge !== undefined;
@@ -263,10 +250,8 @@ export function VideoPlayerModal({
         ? "The connection to the stream was lost."
         : "The player couldn't decode this video.");
     };
-    const onSeeking = () => {
-      if (!element || cancelled || failed || !element.readyState) return;
-      const positionMs = Math.round(element.currentTime * 1000);
-      if (positionMs >= streamStartMs - 1 && positionMs < generatedEndMs) return;
+    const reopen = (positionMs: number) => {
+      if (!element || cancelled || failed) return;
       setSelection({
         ...resume,
         positionMs,
@@ -402,51 +387,12 @@ export function VideoPlayerModal({
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_hls") {
-          const hlsUrl = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
-          // hls.js loads only for a transcode; direct play never needs it.
-          const { default: HlsPlayer } = await import("hls.js");
+          knownDurationMs = res.duration_ms ?? null;
+          await attachWorkerHls({
+            media: video, session: res, accessToken, positionMs: effectiveStartMs,
+            signal: playback.signal, reopen, retryFormat, fail, onNativeError: onMediaError,
+          });
           if (cancelled) return;
-          if (HlsPlayer.isSupported()) {
-            streamStartMs = res.stream_start_ms ?? effectiveStartMs;
-            knownDurationMs = res.duration_ms ?? null;
-            const targetMs = knownDurationMs && knownDurationMs > 0
-              ? Math.min(effectiveStartMs, knownDurationMs)
-              : effectiveStartMs;
-            hls = new HlsPlayer({
-              startPosition: (targetMs - streamStartMs) / 1000,
-              timelineOffset: streamStartMs / 1000,
-              xhrSetup: (xhr) => {
-                if (accessToken) {
-                  xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
-                }
-              },
-            });
-            hls.on(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
-              generatedEndMs = details.live ? Math.round(details.edge * 1000) : Infinity;
-            });
-            hls.on(HlsPlayer.Events.ERROR, (_, data) => {
-              const message = streamFailure(data.response?.code);
-              if (message) return fail(message);
-              if (!data.fatal) return;
-              if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
-                  data.details === HlsPlayer.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
-                  data.details === HlsPlayer.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
-                if (retryFormat()) return;
-                return fail("This browser can't play the stream's format. Try another version or browser.");
-              }
-              fail(`Couldn't play the stream (${data.details}).`);
-            });
-            hls.loadSource(hlsUrl);
-            video.addEventListener("seeking", onSeeking);
-            hls.attachMedia(knownDurationMs && knownDurationMs > 0
-              ? { media: video, overrides: { duration: knownDurationMs / 1000 } }
-              : video);
-            video.currentTime = targetMs / 1000;
-          } else {
-            video.addEventListener("error", onMediaError);
-            video.src = hlsUrl;
-            video.currentTime = (effectiveStartMs - (res.stream_start_ms ?? effectiveStartMs)) / 1000;
-          }
           setStatusMsg("Playing (Worker HLS)");
         }
       } catch (err) {
@@ -495,8 +441,7 @@ export function VideoPlayerModal({
       for (const event of frameEvents) element?.removeEventListener(event, rememberFrame);
       element?.removeEventListener("error", onMediaError);
       element?.removeEventListener("error", onRenewableError);
-      element?.removeEventListener("seeking", onSeeking);
-      hls?.destroy();
+      playback.abort();
       if (element) {
         element.pause();
         element.removeAttribute("src");
@@ -506,7 +451,6 @@ export function VideoPlayerModal({
         void mpv.destroy();
         setMpvEngine(null);
       }
-      playback.abort();
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
   }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource, openMediaPlayback]);

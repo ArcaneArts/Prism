@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–51 adaptive switches and seeks beyond generated video. | Exercise Listen conversions, native timelines, language preferences, codec/profile, channels, subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. | Exercise native HLS access and timelines, language preferences, codec/profile, channels, subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1053,6 +1053,30 @@ to close, including late replies, and discards superseded requests.
   and UI tests and strict Clippy for media and worker-lib passed. The Phase 6
   `resume_on_launch,link_renewal,scrubbing` browser checks passed. Native HLS
   remains unverified.
+
+## Cycle 52: play converted songs and audiobook parts
+
+On `60dec4c` a 128 kbps kids profile playing a 256 kbps MP3 in Chromium got
+media error 4. Listen handed the playlist to the audio element, which never
+requested a segment. Watch and Listen now share hls.js loading, authenticated
+asset requests, timeline handling and error reporting. Listen negotiates seeks
+relative to the selected file, including after a chapter change. End used to
+return 500 on audio with no video probe. The worker now reads the audio scan's
+duration and leaves FFmpeg a final second to encode.
+
+- `python3 tests/e2e/run_phase7_listen_e2e.py` passed twice with one slot and
+  paced conversion. The 24.033 s song decoded at 439 Hz after one AAC → Opus
+  retry. End and rewind stayed paused. Stopping the job returned 404 and Play
+  resumed at 14 s. An injected 403 stopped playback without retry. Next started
+  the direct 64 kbps song at zero (879 Hz measured at 0.11 and 0.13 s).
+  A paused seek to 10 s requested 4,008 ms into part two. After seeking back,
+  the book advanced naturally at 1.5× (662 Hz). All 12 jobs closed on each run
+  and all four source digests matched.
+- Phase 7 `audio`, `seek` and `adaptive` browser suites and Phase 6
+  `listen_metadata,scrubbing,resume_on_launch,link_renewal` passed. Player and
+  web typechecks, 200 unit tests, strict worker-lib Clippy and 16 worker tests
+  across `audio_selection_test`, `launch_and_renew_test`, `phase2_listen_read_test`
+  and `playback_and_transcode_test` passed. This does not prove native HLS.
 
 ## Encoding baseline
 

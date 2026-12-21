@@ -26,10 +26,7 @@ interface AudioPlayerState {
   lyricsLrc: string | null;
   /** Where the lyrics came from: `file` (embedded or a `.lrc` beside the track) or `lrclib`. */
   lyricsSource: string | null;
-  activeChapterFileId: string | null;
   seekRequestMs: number | null;
-  /** One-shot start of the current entry after a relaunch (see `restoreResume`). */
-  resumeAtMs: number | null;
 
   playQueue: (items: AudioQueueItem[], startIndex?: number) => void;
   enqueue: (item: AudioQueueItem) => void;
@@ -51,7 +48,6 @@ interface AudioPlayerState {
   setSleepEndOfChapter: (enabled: boolean) => void;
   setExpanded: (expanded: boolean) => void;
   setItemMetadata: (chapters: ChapterDto[], lyricsLrc: string | null, lyricsSource?: string | null) => void;
-  setActiveChapterFileId: (fileId: string | null) => void;
   stop: () => void;
 }
 
@@ -83,9 +79,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
   chapters: [],
   lyricsLrc: null,
   lyricsSource: null,
-  activeChapterFileId: null,
   seekRequestMs: null,
-  resumeAtMs: null,
 
   playQueue(items, startIndex = 0) {
     if (items.length === 0) return;
@@ -103,9 +97,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       chapters: [],
       lyricsLrc: null,
       lyricsSource: null,
-      activeChapterFileId: null,
-      resumeAtMs: null,
-      seekRequestMs: startOf(item) || null,
+      seekRequestMs: null,
     });
   },
 
@@ -164,8 +156,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       chapters: [],
       lyricsLrc: null,
       lyricsSource: null,
-      activeChapterFileId: null,
-      resumeAtMs: null,
+      seekRequestMs: null,
     });
   },
 
@@ -193,8 +184,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       chapters: [],
       lyricsLrc: null,
       lyricsSource: null,
-      activeChapterFileId: null,
-      resumeAtMs: null,
+      seekRequestMs: null,
     });
   },
 
@@ -212,8 +202,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       chapters: [],
       lyricsLrc: null,
       lyricsSource: null,
-      activeChapterFileId: null,
-      resumeAtMs: null,
+      seekRequestMs: null,
     });
   },
 
@@ -271,10 +260,6 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
     set({ chapters, lyricsLrc, lyricsSource });
   },
 
-  setActiveChapterFileId(activeChapterFileId) {
-    set({ activeChapterFileId });
-  },
-
   stop() {
     forgetAudioResume();
     set({
@@ -287,8 +272,7 @@ export const useAudioStore = create<AudioPlayerState>((set, get) => ({
       chapters: [],
       lyricsLrc: null,
       lyricsSource: null,
-      activeChapterFileId: null,
-      resumeAtMs: null,
+      seekRequestMs: null,
       sleepTimerEndAt: null,
       sleepEndOfChapter: false,
       skipSilence: false,
@@ -341,7 +325,6 @@ export function restoreAudio(snapshot: AudioSnapshot | null, backMs = 0) {
   const at = Math.max(0, Math.floor(snapshot.positionMs) - backMs);
   useAudioStore.setState({
     queue: snapshot.queue,
-    resumeAtMs: at,
     currentIndex: snapshot.currentIndex,
     isPlaying: false,
     positionMs: at,
@@ -352,7 +335,6 @@ export function restoreAudio(snapshot: AudioSnapshot | null, backMs = 0) {
     chapters: [],
     lyricsLrc: null,
     lyricsSource: null,
-    activeChapterFileId: null,
     seekRequestMs: null,
   });
 }

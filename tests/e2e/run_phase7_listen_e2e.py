@@ -1,0 +1,195 @@
+"""Play converted songs and audiobook parts, recover failures and switch to direct play."""
+
+import sys
+from urllib.parse import urlsplit
+
+sys.dont_write_bytecode = True
+
+from run_phase6_web_e2e import audio, go, listen_item, sign_in, wait_until
+from run_phase7_audio_e2e import hear, run_media_test, take_request
+
+
+SONGS = [("Night Tide", 440, "256k"), ("Harbor Lights", 880, "64k")]
+BOOK = "Through the Narrows"
+PLAYER = "document.querySelector('[data-testid=prism-audio-element]')"
+SESSION = "**/api/v1/playback/session"
+
+
+def library(media):
+    folder = media / "Music" / "Blue Shoal" / "Shorelines"
+    for number, (title, frequency, rate) in enumerate(SONGS, 1):
+        audio(folder / f"{number:02} {title}.mp3", 24, frequency,
+              codec=("-c:a", "libmp3lame", "-b:a", rate),
+              tags={"artist": "Blue Shoal", "album": "Shorelines", "title": title, "track": str(number)})
+    for number, (seconds, frequency) in enumerate(((6, 330), (12, 660)), 1):
+        audio(media / "Audiobooks" / BOOK / f"{number:02} - Chapter {number}.mp3", seconds, frequency,
+              codec=("-c:a", "libmp3lame", "-b:a", "256k"),
+              tags={"artist": "Casey Glass", "album": BOOK, "title": f"Chapter {number}",
+                    "genre": "Audiobook", "track": str(number)})
+
+
+def tracks(api):
+    songs = [wait_until(lambda: listen_item(api, "track", title), 35, title)["id"] for title, _, _ in SONGS]
+    book = wait_until(lambda: listen_item(api, "audiobook", BOOK), 35, BOOK)
+    def both_parts():
+        chapters = api("GET", f"/api/v1/items/{book['id']}")["chapters"]
+        return chapters if len(chapters) >= 2 else None
+
+    chapters = wait_until(both_parts, 35, "book chapters")
+    assert len(chapters) == 2 and abs(chapters[1]["start_ms"] - 6000) < 100, chapters
+    return songs, chapters
+
+
+def listen(ctx, prepared):
+    items, chapters = prepared
+    api = ctx["api"]
+    api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
+    kids = api("POST", "/api/v1/me/profiles", {
+        "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+        "max_bitrate_bps": 128_000, "pin": None,
+    })
+    browser, page, token = sign_in(ctx, "listen-hls")
+    api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"], "pin": None}, token=token)
+    page.reload(wait_until="networkidle")
+    page.evaluate("""() => {
+        const create = AudioContext.prototype.createMediaElementSource;
+        AudioContext.prototype.createMediaElementSource = function(element) {
+            const source = create.call(this, element);
+            const meter = this.createAnalyser();
+            meter.fftSize = 8192;
+            meter.smoothingTimeConstant = 0;
+            source.connect(meter);
+            const bins = new Float32Array(meter.frequencyBinCount);
+            element.tone = () => {
+                meter.getFloatFrequencyData(bins);
+                return Math.round(bins.indexOf(Math.max(...bins)) * this.sampleRate / meter.fftSize);
+            };
+            return source;
+        };
+    }""")
+    assets = []
+    sessions = []
+    stopped = []
+
+    def record(response):
+        path = urlsplit(response.url).path
+        if path.endswith("/playback/session"):
+            sessions.append(response)
+        if "/transcode/" in path:
+            if response.request.method == "DELETE":
+                stopped.append((path.rsplit("/", 1)[1], response.status))
+            else:
+                signed = "authorization" in response.request.headers and not urlsplit(response.url).query
+                assets.append((path.rsplit("/", 1)[1], response.status, signed))
+
+    page.on("response", record)
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-songs").click()
+    with page.expect_response(SESSION) as opening:
+        for title, _, _ in SONGS:
+            page.get_by_test_id(f"track-row-{title}").get_by_role("button", name="Add to queue").click()
+    session = opening.value.json()
+    assert opening.value.request.post_data_json["item_id"] == items[0]
+    assert session["delivery"] == "worker_hls" and "128 kbps" in session["decision_reason"]
+    element = page.get_by_test_id("prism-audio-element")
+    page.wait_for_function(f"{PLAYER}.error || {PLAYER}.currentTime > 0.4", timeout=12_000)
+    state = element.evaluate("audio => [audio.error?.code, audio.readyState, audio.duration, audio.currentTime]")
+    print(f"[listen] {[response.json()['decision_reason'] for response in sessions]}, state {state}")
+    assert not state[0] and state[1] >= 2 and abs(state[2] - 24) < 0.15, state
+    assert len(sessions) <= 2
+    if len(sessions) == 2:
+        assert "Opus" in sessions[1].json()["decision_reason"]
+        assert sessions[1].json()["media_file_id"] == session["media_file_id"]
+    frequency = hear(element, 440)
+    assert all(any(name.endswith(ext) for name, _, _ in assets) for ext in (".m3u8", ".mp4", ".m4s"))
+    assert all(status == 200 and signed for _, status, signed in assets), assets
+    print(f"[ok] {frequency} Hz after authenticated playlist, init and audio segments")
+    toggle = page.get_by_test_id("mini-player-toggle")
+    toggle.click()
+    page.wait_for_function(f"{PLAYER}.paused")
+    timeline = page.get_by_test_id("mini-player-scrub")
+    with page.expect_response(SESSION) as seek:
+        timeline.press("End")
+    assert seek.value.ok, (seek.value.request.post_data_json['start_position_ms'], seek.value.status, seek.value.json().get('message'))
+    assert abs(seek.value.json()["stream_start_ms"] - 23000) < 100
+    page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && {PLAYER}.currentTime > 23.8", timeout=10_000)
+    assert element.evaluate("audio => audio.paused")
+    with page.expect_response(SESSION) as back:
+        timeline.press("ArrowLeft")
+    assert back.value.ok
+    page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 19) < 0.15")
+    assert element.evaluate("audio => audio.paused")
+    print("[ok] paused song reached End and rewound five seconds")
+    held = []
+    page.route("**/transcode/*/seg_*.m4s*", lambda route: held.append(route), times=1)
+    with page.expect_response(SESSION) as start:
+        timeline.press("ArrowLeft")
+    request = take_request(page, held)
+    api("DELETE", f"/api/v1/transcode/{start.value.json()['session_id']}", token=token)
+    with page.expect_response(lambda response: response.url == request.request.url) as missing:
+        request.continue_()
+    assert missing.value.status == 404
+    page.get_by_test_id("mini-player-subtitle").filter(has_text="stream ended").wait_for(timeout=7000)
+    before = len(sessions)
+    with page.expect_response(SESSION) as retry:
+        toggle.click()
+    assert retry.value.ok and retry.value.request.post_data_json["item_id"] == items[0]
+    assert abs(retry.value.request.post_data_json["start_position_ms"] - 14000) < 150
+    page.wait_for_function(f"{PLAYER}.readyState >= 2 && {PLAYER}.currentTime > 14.2 && !{PLAYER}.paused")
+    hear(element, 440)
+    page.route("**/transcode/*/seg_*.m4s*", lambda route: held.append(route), times=1)
+    with page.expect_response(SESSION) as denied:
+        timeline.press("Home")
+    assert denied.value.ok
+    take_request(page, held).fulfill(status=403, body="forbidden")
+    page.get_by_test_id("mini-player-subtitle").filter(has_text="no longer have access").wait_for(timeout=7000)
+    assert element.evaluate("audio => audio.paused && !audio.hasAttribute('src')")
+    with page.expect_response(SESSION) as direct:
+        page.get_by_test_id("mini-player").get_by_role("button", name="Next", exact=True).click()
+    assert direct.value.json()["delivery"] == "worker_stream" and direct.value.request.post_data_json["item_id"] == items[1]
+    assert not direct.value.request.post_data_json["start_position_ms"]
+    frequency = hear(element, 880)
+    position = element.evaluate("audio => audio.currentTime")
+    assert position < 2 and len(sessions) == before + 3, (position, len(sessions))
+    assert [response.json()["session_id"] for response in sessions[:-1]] == [job for job, _ in stopped]
+    assert all(status == 204 for _, status in stopped), stopped
+    print(f"[ok] stopped stream, manual retry at 14 s, denial, Next direct at {position:.2f} s ({frequency} Hz), {len(stopped)} jobs closed")
+    page.get_by_test_id("browse-tile-audiobooks").click()
+    page.get_by_test_id(f"audio-card-{BOOK}").click(position={"x": 12, "y": 12})
+    page.get_by_test_id("play-audiobook-btn").click()
+    hear(element, 330)
+    toggle.click()
+    page.wait_for_function(f"{PLAYER}.paused")
+    page.get_by_test_id("mini-player-expand").click()
+    page.get_by_test_id("audio-speed-select").select_option("1.5")
+    page.get_by_test_id("mini-player-expand").click()
+    assert timeline.get_attribute("aria-valuemax") == "18"
+    box = timeline.bounding_box()
+    with page.expect_response(SESSION) as part:
+        timeline.click(position={"x": box["width"] * 10 / 18, "y": box["height"] / 2})
+    assert part.value.ok and part.value.json()["media_file_id"] == chapters[1]["media_file_id"]
+    offset = part.value.request.post_data_json["start_position_ms"]
+    assert abs(offset - 4000) < 150 and abs(part.value.json()["duration_ms"] - 12000) < 150, offset
+    page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 4) < 0.15")
+    assert element.evaluate("audio => audio.paused && audio.playbackRate === 1.5")
+    assert timeline.get_attribute("aria-valuenow") == "10"
+    with page.expect_response(SESSION) as earlier:
+        timeline.press("ArrowLeft")
+    assert earlier.value.ok and earlier.value.json()["media_file_id"] == chapters[0]["media_file_id"]
+    page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 5) < 0.15")
+    with page.expect_response(SESSION, timeout=10_000) as continued:
+        toggle.click()
+    assert continued.value.ok and continued.value.json()["media_file_id"] == chapters[1]["media_file_id"]
+    assert not continued.value.request.post_data_json["start_position_ms"]
+    frequency = hear(element, 660)
+    assert element.evaluate("audio => !audio.paused && audio.playbackRate === 1.5 && audio.currentTime < 2")
+    with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
+        page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+    jobs = [resp.json()["session_id"] for resp in sessions if resp.json()["delivery"] == "worker_hls"]
+    assert [(job, 204) for job in jobs] == stopped, stopped
+    print(f"[ok] 10 s in book = {offset} ms in part 2; back to part 1, automatic advance at 1.5× ({frequency} Hz); {len(jobs)} jobs closed")
+    browser.close()
+
+
+if __name__ == "__main__":
+    run_media_test(library, tracks, listen, pace_hls=True)
