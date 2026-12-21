@@ -85,7 +85,7 @@ mod macos {
         window: &WebviewWindow,
         clip: &str,
         subtitle: &str,
-        stream_start_ms: u64,
+        stream_start_ms: Option<u64>,
         stop: bool,
     ) {
         assert!(capture(window).is_none());
@@ -103,7 +103,7 @@ mod macos {
                 stream_start_ms,
                 vec![MpvSidecar {
                     id: Some("overlay".into()),
-                    selected: stream_start_ms > 0,
+                    selected: stream_start_ms.is_some(),
                     url: subtitle.into(),
                     title: Some("Overlay".into()),
                     lang: Some("en".into()),
@@ -113,8 +113,16 @@ mod macos {
         let mut paused = false;
         let mut position = 0;
         let mut ended = false;
-        let stages: &[&str] = if stream_start_ms > 0 {
-            &["play", "before cue", "during cue", "after cue"]
+        let stages: &[&str] = if stream_start_ms.is_some() {
+            &[
+                "play",
+                "before cue",
+                "during cue",
+                "after cue",
+                "seek into cue",
+                "nudge past cue",
+                "rewind",
+            ]
         } else {
             &["play", "seek", "subtitle", "resize", "end", "replay"]
         };
@@ -152,6 +160,9 @@ mod macos {
                     "before cue" => (2050..2300).contains(&position) && frame.blue > 0.8,
                     "during cue" => (2300..2700).contains(&position) && frame.green > 0.8,
                     "after cue" => (2750..3500).contains(&position) && frame.blue > 0.8,
+                    "seek into cue" => paused && position.abs_diff(2500) < 50 && frame.green > 0.8,
+                    "nudge past cue" => paused && position.abs_diff(2667) < 50 && frame.blue > 0.8,
+                    "rewind" => paused && position.abs_diff(500) < 50 && frame.red > 0.8,
                     "end" => ended && paused && position > 3700 && frame.blue > 0.8,
                     "replay" => !paused && (200..1500).contains(&position) && frame.red > 0.8,
                     _ => paused && frame.width == 390. && frame.height == 700. && frame.blue > 0.8,
@@ -165,9 +176,13 @@ mod macos {
                     "{stage}: {position} ms, paused={paused}, {frame:?}"
                 );
             }
-            if stage == "play" && stream_start_ms == 0 {
+            if (stage == "play" && stream_start_ms.is_none()) || stage == "after cue" {
                 engine.pause().unwrap();
                 engine.seek(2500).unwrap();
+            } else if stage == "seek into cue" {
+                engine.seek(2667).unwrap();
+            } else if stage == "nudge past cue" {
+                engine.seek(500).unwrap();
             } else if stage == "seek" || stage == "play" {
                 let sidecar = engine
                     .tracks()
@@ -175,7 +190,7 @@ mod macos {
                     .find(|track| track.sidecar_id.as_deref() == Some("overlay"))
                     .unwrap();
                 assert_eq!(sidecar.title.as_deref(), Some("Overlay"));
-                if stream_start_ms > 0 {
+                if stream_start_ms.is_some() {
                     assert!(sidecar.selected);
                 } else {
                     engine.set_subtitle_track(Some(sidecar.id)).unwrap();
@@ -307,7 +322,7 @@ Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 
                                 &window,
                                 clip.to_str().unwrap(),
                                 subtitle.to_str().unwrap(),
-                                0,
+                                None,
                                 index == 0,
                             );
                         }
@@ -316,7 +331,7 @@ Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 
                             &window,
                             playlist.to_str().unwrap(),
                             delayed.to_str().unwrap(),
-                            20834,
+                            Some(20834),
                             true,
                         );
                     }));

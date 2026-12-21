@@ -215,7 +215,7 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     Vec::new()
                 };
                 engine
-                    .load_with_subtitles(path.to_str().unwrap(), Some(500), 0, subtitles)
+                    .load_with_subtitles(path.to_str().unwrap(), Some(500), None, subtitles)
                     .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
 
                 let dur = wait_for_event(
@@ -738,7 +738,7 @@ mpv_event *mpv_wait_event(void *p, double timeout) {
             .load_with_subtitles(
                 &loopback_url,
                 Some(500),
-                0,
+                None,
                 vec![
                     MpvSidecar {
                         id: Some("abc".into()),

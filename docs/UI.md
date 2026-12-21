@@ -330,7 +330,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   that view. A library without the required render API falls back to HTML5.
 - When the worker converts a video, the time and scrubber refer to the whole file.
   Seeking outside the available part opens a new conversion at the chosen position
-  without changing speed or starting a paused video.
+  without changing speed or starting a paused video. If the conversion starts
+  at an earlier keyframe, mpv reads ahead to the requested frame, even when
+  changing soundtracks near the end of a short video.
 - Sidecar `.srt` / `.vtt` / `.ass` files reach mpv as subtitle tracks (`mpv_load`'s `subtitles`),
   named like the HTML5 `<track>` labels ("English", "French (Forced)"). The `<video>` element gets
   only SRT and WebVTT. In mpv, changing the soundtrack or seeking into a new

@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–60 verified subtitle timing, selection and fallback. | Test short mpv seeks, Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 verified subtitle timing, selection, fallback and short mpv seeks. | Test uncached seeks on long mpv streams, Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1270,6 +1270,29 @@ the browser clock starts at the playlist's first frame, not the file's.
   first play. French survived a stopped job, corrupt direct input and two
   incompatible formats on retry. Phase 4 `engine`, Phase 5 `mpv_sidecars`,
   both typechecks and 209 player/web tests passed. Next: short fMP4 seeks.
+
+## Cycle 61: seek inside short mpv conversions
+
+On `b002a8f`, seeking to 2,500 ms in a four-second fMP4 playlist ended the
+movie. Changing audio at the same point in an eight-second movie opened a
+worker remux at 2,000 ms but advanced another 2,016 ms instead of 500 ms.
+Seeking before mpv cached the opening frames could leave FFmpeg with a
+partial packet. mpv now caches HLS even at offset zero. On a nonzero local
+start, it buffers up to one second and decodes from the opening keyframe,
+then restores normal buffering and seeking. Paused seeks send even small
+position changes without waiting for the next playback update.
+
+- Repeat the hidden macOS `mpv_window` example from Cycle 57. Paused seeks
+  showed the green ASS overlay at 2,500 ms, blue at 2,667 ms and red at
+  500 ms. In a separate 20-case local/HTTP test with and without audio,
+  B frames and subtitles, all ten local seeks ended early before the fix.
+  All 20 landed within 23 ms afterward.
+- Repeat Cycle 55's `run_phase7_mpv_e2e.py`. Switching tracks while paused
+  reached 2,001 + 516 ms and 7,000 + 835 ms for targets of 2,500 and
+  7,790 ms. Neither reported EOF. The minute-long stream still replayed,
+  and every conversion closed. Both `mpv_headless` modes, desktop Clippy,
+  209 player/web tests, both typechecks, web and worker builds, Phase 4
+  `engine` and Phase 5 `mpv_sidecars` passed. Next: direct S3 link renewal.
 
 ## Encoding baseline
 

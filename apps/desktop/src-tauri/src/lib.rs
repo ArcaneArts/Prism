@@ -304,7 +304,7 @@ async fn mpv_load(
     let result = guard.loaded()?.load_with_subtitles(
         &url,
         start_position_ms,
-        stream_start_ms.unwrap_or_default(),
+        stream_start_ms,
         subtitles.unwrap_or_default(),
     );
     if result.is_err() {

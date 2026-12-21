@@ -30,6 +30,7 @@ const MPV_EVENT_NONE: c_int = 0;
 const MPV_EVENT_SHUTDOWN: c_int = 1;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
+const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
 const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
 const MPV_END_FILE_REASON_EOF: c_int = 0;
@@ -122,6 +123,17 @@ impl Drop for MpvHandle {
 }
 
 impl MpvHandle {
+    fn finish_preroll(&self) -> Result<(), String> {
+        if self.get_prop_str("demuxer-cache-wait").as_deref() == Some("yes") {
+            self.set_prop_str("demuxer-cache-wait", "no")?;
+            self.set_prop_str("hr-seek-demuxer-offset", "0")?;
+            if let Some(seconds) = self.get_prop_str("option-info/cache-secs/default-value") {
+                self.set_prop_str("cache-secs", &seconds)?;
+            }
+        }
+        Ok(())
+    }
+
     fn err_msg(&self, code: c_int, context: &str) -> String {
         let detail = unsafe {
             let ptr = (self.syms.error_string)(code);
@@ -389,24 +401,34 @@ impl MpvEngine {
     }
 
     pub fn load(&self, url: &str, start_position_ms: Option<u64>) -> Result<(), String> {
-        self.load_with_subtitles(url, start_position_ms, 0, Vec::new())
+        self.load_with_subtitles(url, start_position_ms, None, Vec::new())
     }
 
     pub fn load_with_subtitles(
         &self,
         url: &str,
         start_position_ms: Option<u64>,
-        stream_start_ms: u64,
+        stream_start_ms: Option<u64>,
         subtitles: Vec<MpvSidecar>,
     ) -> Result<(), String> {
-        self.handle.set_sidecars(stream_start_ms, subtitles);
+        self.handle
+            .set_sidecars(stream_start_ms.unwrap_or_default(), subtitles);
+        self.handle.finish_preroll()?;
+        let hls = stream_start_ms.is_some();
+        self.handle
+            .set_prop_str("cache", if hls { "yes" } else { "auto" })?;
         if let Some(ms) = start_position_ms
             && ms > 0
         {
             let secs = format!("{:.3}", (ms as f64) / 1000.0);
-            let _ = self.handle.set_prop_str("start", &secs);
+            if hls {
+                self.handle.set_prop_str("demuxer-cache-wait", "yes")?;
+                self.handle.set_prop_str("cache-secs", "1")?;
+                self.handle.set_prop_str("hr-seek-demuxer-offset", &secs)?;
+            }
+            self.handle.set_prop_str("start", &secs)?;
         } else {
-            let _ = self.handle.set_prop_str("start", "none");
+            self.handle.set_prop_str("start", "none")?;
         }
         self.handle.run_cmd(&["loadfile", url, "replace"])?;
         let _ = self.handle.set_prop_str("pause", "no");
@@ -484,6 +506,7 @@ fn event_loop(
     let mut last_pos_emit: Option<Instant> = None;
     let mut last_pos_ms: u64 = u64::MAX;
     let mut ended = false;
+    let mut paused = false;
 
     while !stopping.load(Ordering::SeqCst) {
         let ev_ptr = unsafe { (handle.syms.wait_event)(handle.ctx, 0.25) };
@@ -507,6 +530,11 @@ fn event_loop(
                 callback(MpvEvent::Tracks {
                     tracks: handle.read_tracks(),
                 });
+            }
+            MPV_EVENT_PLAYBACK_RESTART => {
+                if let Err(message) = handle.finish_preroll() {
+                    callback(MpvEvent::Error { message });
+                }
             }
             MPV_EVENT_END_FILE => {
                 if !ev.data.is_null() {
@@ -542,8 +570,9 @@ fn event_loop(
                         let secs = unsafe { *(prop.data.cast::<c_double>()) };
                         if secs.is_finite() && secs >= 0.0 {
                             let ms = (secs * 1000.0).round() as u64;
-                            let due = last_pos_emit
-                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(80))
+                            let due = paused
+                                || last_pos_emit
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(80))
                                 || ms.abs_diff(last_pos_ms) >= 250;
                             if due {
                                 last_pos_emit = Some(Instant::now());
@@ -567,8 +596,8 @@ fn event_loop(
                         callback(MpvEvent::Buffering { buffering: flag });
                     }
                     "pause" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
-                        let flag = unsafe { *(prop.data.cast::<c_int>()) } != 0;
-                        callback(MpvEvent::Paused { paused: flag });
+                        paused = unsafe { *(prop.data.cast::<c_int>()) } != 0;
+                        callback(MpvEvent::Paused { paused });
                     }
                     "track-list/count" => {
                         callback(MpvEvent::Tracks {

@@ -396,6 +396,60 @@ def conversion(ctx, item_id):
         browser.close()
 
 
+def short_conversion(ctx, item_id):
+    api = ctx["api"]
+    offsets = []
+    positions = []
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            offsets.append(command["streamStartMs"])
+            positions.clear()
+        result = send(command)
+        positions.extend(event["position_ms"] for event in result["events"] if event["kind"] == "position")
+        return result
+
+    with native_engine(api.base) as send:
+        browser, page, token, kids = desktop(ctx, invoke, capped=True)
+        sessions, stopped = observe_jobs(page)
+        stage = page.get_by_test_id("mpv-stage")
+        toggle = page.get_by_test_id("mpv-play-toggle")
+        timeline = page.get_by_test_id("mpv-seek")
+        track = page.get_by_role("combobox", name="Audio track", exact=True)
+
+        def position():
+            return int(stage.get_attribute("data-position-ms", timeout=1000))
+
+        for target in (2500, 7790):
+            before = len(sessions)
+            page.get_by_test_id("detail-play-btn").click()
+            wait_until(lambda: position() > 250 and len(offsets) == before + 1 and positions, 10, "short conversion")
+            toggle.click()
+            wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
+            box = timeline.bounding_box()
+            timeline.click(position={"x": box["width"] * target / 8000, "y": box["height"] / 2})
+            wait_until(lambda: abs(position() - target) < 100 and positions and len(offsets) == len(sessions) and
+                       abs(positions[-1] + offsets[-1] - target) < 100,
+                       8, "short paused seek")
+            after_seek = len(sessions)
+            assert after_seek - before in (1, 2), offsets
+            api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
+            with page.expect_response(SESSION) as alternate:
+                track.select_option("1")
+            session = alternate.value.json()
+            start = session["stream_start_ms"]
+            assert "remux" in session["decision_reason"] and 0 < start < target - 300
+            wait_until(lambda: track.input_value() == "1" and toggle.get_attribute("aria-label") == "Play" and
+                       len(offsets) == after_seek + 1 and offsets[-1] == start and positions, 5, "paused remux")
+            page.wait_for_timeout(400)
+            assert page.evaluate("window.nativeEnds") == 0, (target, start, positions)
+            assert abs(position() - target) < 100 and abs(start + positions[-1] - target) < 100, (target, start, positions)
+            print(f"[ok] short paused remux at {start} + {positions[-1]} ms, no early EOF")
+            close_player(page, sessions, stopped, after_seek + 1)
+            api("PUT", f"/api/v1/me/profiles/{kids['id']}", kids)
+        browser.close()
+
+
 def replay_conversion(ctx, item_id):
     with native_engine(ctx["base"]) as send:
         browser, page, token, _ = desktop(ctx, send, capped=True)
@@ -425,6 +479,7 @@ def replay_conversion(ctx, item_id):
 
 
 if __name__ == "__main__":
+    run_movie_test(lambda media: movie(media, duration=8, gop=24), short_conversion)
     run_movie_test(make_subtitled_movie, recovery)
     run_movie_test(subtitled_movie, conversion, pace_hls=True)
     run_movie_test(movie, replay_conversion, pace_hls=True)

@@ -177,7 +177,7 @@ function createTauriMpvBridge(tauri: TauriInternals): NativeMpvBridge {
       tauri.invoke<void>("mpv_load", {
         url,
         startPositionMs: startPositionMs ?? null,
-        streamStartMs: streamStartMs ?? 0,
+        streamStartMs: streamStartMs ?? null,
         subtitles: subtitles ?? null,
       }),
     play: () => tauri.invoke<void>("mpv_play"),
