@@ -25,6 +25,8 @@ pub struct ServerInfoResponse {
     pub tmdb_configured: bool,
     #[serde(default)]
     pub supports_audio_channel_limit: bool,
+    #[serde(default)]
+    pub supports_hdr_tone_mapping: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -801,6 +803,8 @@ pub struct TranscodeSettingsDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ClientCapabilitiesDto {
     pub video_codecs: Vec<String>,
+    #[serde(default)]
+    pub requires_sdr: bool,
     pub audio_codecs: Vec<String>,
     pub containers: Vec<String>,
     pub supports_s3_direct_decrypt: bool,

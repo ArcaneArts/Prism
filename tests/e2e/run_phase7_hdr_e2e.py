@@ -25,10 +25,10 @@ CHARTS = {
 }
 
 
-def movie(media, hdr):
+def movie(media, hdr, *, webm=False):
     folder = media / "Movies" / f"{FILM} (2024)"
     folder.mkdir(parents=True)
-    path = folder / f"{folder.name}.mp4"
+    path = folder / (folder.name + (".webm" if webm else ".mp4"))
     transfer, gray, primaries, _ = CHARTS[hdr]
     bars = [(level, 512, 512) for level in gray] + primaries
     frame = array("H")
@@ -40,6 +40,11 @@ def movie(media, hdr):
     options = f"lossless=1:log-level=error:keyint=24:colorprim=bt2020:transfer={transfer}:colormatrix=bt2020nc"
     if hdr == "HDR10":
         options += ":max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"
+    codecs = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", options, "-tag:v", "hvc1",
+              "-c:a", "aac", "-movflags", "+faststart"]
+    if webm:
+        codecs = ["-c:v", "libvpx-vp9", "-profile:v", "2", "-lossless", "1", "-deadline", "realtime",
+                  "-cpu-used", "8", "-row-mt", "1", "-g", "24", "-c:a", "libopus"]
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "yuv420p10le",
         "-video_size", "960x240", "-framerate", "24", "-color_range", "tv", "-color_primaries", "bt2020",
@@ -47,8 +52,7 @@ def movie(media, hdr):
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000", "-t", "6",
         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-vf", "loop=loop=-1:size=1:start=0",
-        "-c:v", "libx265", "-preset", "ultrafast", "-x265-params", options, "-tag:v", "hvc1",
-        "-c:a", "aac", "-movflags", "+faststart", str(path),
+        *codecs, str(path),
     ], input=frame.tobytes(), check=True, timeout=25)
     return path
 
@@ -91,19 +95,22 @@ def check_fragment(fragment, hdr, codec, width):
     check_pixels(hdr, pixels, CHARTS[hdr][3])
 
 
-def sdr_reference(hdr):
+def sdr_reference(hdr, webm):
     row = b"".join(bytes([level] * 3) * 32 for level in CHARTS[hdr][3])
+    codec = ["-c:v", "libvpx-vp9", "-lossless", "1", "-f", "webm"] if webm else [
+        "-c:v", "libx264", "-crf", "5", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4",
+    ]
     video = subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
         "-video_size", "224x64", "-framerate", "2", "-i", "pipe:0",
         "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
-        "-c:v", "libx264", "-crf", "5", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "-",
+        *codec, "-",
     ], input=row * 128, capture_output=True, check=True, timeout=10).stdout
-    return "data:video/mp4;base64," + base64.b64encode(video).decode("ascii")
+    return f"data:video/{codec[-1]};base64," + base64.b64encode(video).decode("ascii")
 
 
-def check_watch(video, hdr):
+def check_watch(video, hdr, *, webm=False):
     pixels, expected = video.evaluate("""async (video, source) => {
         video.pause();
         const draw = document.createElement('canvas').getContext('2d');
@@ -118,7 +125,7 @@ def check_watch(video, hdr):
         await reference.play();
         reference.pause();
         return [sample(video, 10), sample(reference, 7).map(rgb => rgb[0])];
-    }""", sdr_reference(hdr))
+    }""", sdr_reference(hdr, webm))
     print(f"[watch] {hdr} vs SDR {expected}: {pixels}")
     assert expected[0] < 3 and expected[-1] > 240 and expected == sorted(set(expected))
     check_pixels(hdr, pixels, expected)

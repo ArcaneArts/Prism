@@ -156,6 +156,7 @@ async fn check_boundaries(
         filename: "input.mp4".into(),
     };
     let caps = ClientCapabilitiesDto {
+        requires_sdr: false,
         video_codecs: vec![codecs.0.into()],
         audio_codecs: vec![codecs.1.into()],
         containers: vec!["mp4".into()],

@@ -1,9 +1,9 @@
 import type { CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto } from "@prism/api-client";
 import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism/player";
 import { MAX_MEDIA_BLOB_BYTES, openBrowserMedia } from "./browserMedia";
+import { getDevicePlaybackPref } from "./devicePlaybackPrefs";
 import { readerFetch } from "./linkRenewal";
 import { progressOwner } from "./progressSync";
-import { getStereoPref } from "./stereoPref";
 import { prismClient } from "./store";
 
 type MediaPlayback = { session: PlaybackSessionResponse } & (
@@ -39,12 +39,14 @@ export function createMediaPlayback() {
       checkOwner(options);
       return session;
     };
-    const { capabilities } = request;
-    const playback = getStereoPref() ? {
-      ...request,
-      capabilities: { ...capabilities, max_audio_channels: Math.min(capabilities.max_audio_channels ?? 2, 2) },
-    } : request;
-    return openMediaPlayback(playback, options, negotiate);
+    const capabilities = { ...request.capabilities };
+    if (getDevicePlaybackPref("stereo")) {
+      capabilities.max_audio_channels = Math.min(capabilities.max_audio_channels ?? 2, 2);
+    }
+    if (options.player !== "audio" && getDevicePlaybackPref("sdr")) {
+      capabilities.requires_sdr = true;
+    }
+    return openMediaPlayback({ ...request, capabilities }, options, negotiate);
   };
 }
 

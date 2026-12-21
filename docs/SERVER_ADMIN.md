@@ -664,6 +664,16 @@ as a ceiling. Omit the field or send `null` for no channel limit. The worker che
 the selected track, or the file's channel count for audio without a track list.
 An unknown count alone doesn't force conversion. Encoded audio is stereo or mono.
 
+**HDR playback.** If HDR looks washed out, try **Settings → Watch → Playback →
+Convert HDR to SDR**. This asks the worker to convert HDR10 and HLG for new Watch
+sessions on this device, including mpv. It uses one conversion slot and streams
+through the worker, even for S3. It doesn't change SDR video, Listen or Cast.
+Turn it off to allow direct HDR playback again. It's off by default.
+
+The switch appears when `GET /api/v1/info` returns `supports_hdr_tone_mapping: true`.
+It sends `capabilities.requires_sdr: true` even if the device accepts the video codec.
+Omitting the field or sending `false` allows the worker to copy compatible HDR video.
+
 **Transcoding settings.** From an administrator's main profile, open Admin → Server →
 Playback → Transcoding. Changes apply to new streams and casts on this worker without
 a restart. Lowering a limit doesn't interrupt conversions already running.

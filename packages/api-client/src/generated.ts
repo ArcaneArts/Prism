@@ -407,6 +407,7 @@ export interface components {
             max_audio_channels?: number | null;
             /** Format: int64 */
             max_bitrate_bps?: number | null;
+            requires_sdr?: boolean;
             supports_s3_direct_decrypt: boolean;
             video_codecs: string[];
         };
@@ -1801,6 +1802,7 @@ export interface components {
             relay_enabled: boolean;
             relay_url?: string | null;
             supports_audio_channel_limit?: boolean;
+            supports_hdr_tone_mapping?: boolean;
             tmdb_configured: boolean;
             version: string;
             worker_id: string;

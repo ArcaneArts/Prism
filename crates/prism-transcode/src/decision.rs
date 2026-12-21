@@ -185,11 +185,13 @@ fn choose_delivery(
     }
 
     let container_ok = caps.containers.is_empty() || list_contains(&caps.containers, &container);
-    let video_ok = match video_codec.as_deref() {
-        Some(_) if retry == Some(VideoRetry::Decode) => false,
-        Some(vc) => caps.video_codecs.is_empty() || list_contains(&caps.video_codecs, vc),
-        None => true,
-    };
+    let needs_sdr = caps.requires_sdr && profile.hdr.is_some();
+    let video_ok = !needs_sdr
+        && match video_codec.as_deref() {
+            Some(_) if retry == Some(VideoRetry::Decode) => false,
+            Some(vc) => caps.video_codecs.is_empty() || list_contains(&caps.video_codecs, vc),
+            None => true,
+        };
     let audio_ok = channels_ok
         && match audio_codec.as_deref() {
             Some(ac) => caps.audio_codecs.is_empty() || list_contains(&caps.audio_codecs, ac),
@@ -229,6 +231,7 @@ fn choose_delivery(
             (AudioCodec::Aac, "AAC")
         };
     if video_codec.is_none()
+        && profile.hdr.is_none()
         && (audio_codec.is_some()
             || matches!(
                 container.as_str(),
@@ -302,6 +305,9 @@ fn choose_delivery(
     let quality = if adaptive { "adaptive " } else { "" };
     if let Some(hdr) = profile.hdr {
         reason.push_str(&format!("; tone mapping {} to SDR", hdr.format.as_str()));
+        if needs_sdr {
+            reason.push_str(" at the device's request");
+        }
     }
     PlaybackDecision::WorkerHls {
         plan: TranscodePlan::video(limit, video, audio, adaptive, profile.hdr),
@@ -327,12 +333,70 @@ mod tests {
 
     fn web_caps() -> ClientCapabilitiesDto {
         ClientCapabilitiesDto {
+            requires_sdr: false,
             video_codecs: vec!["h264".into(), "vp9".into()],
             audio_codecs: vec!["aac".into(), "opus".into(), "mp3".into()],
             containers: vec!["mp4".into(), "webm".into()],
             supports_s3_direct_decrypt: true,
             max_audio_channels: None,
             max_bitrate_bps: None,
+        }
+    }
+
+    #[test]
+    fn requesting_sdr_only_replaces_hdr_video_and_keeps_other_limits() {
+        use prism_core::{HdrFormat, VideoColorSpace};
+
+        let mut caps = web_caps();
+        let mut source = MediaStreamProfile {
+            driver_kind: DriverKind::S3,
+            is_encrypted_s3: true,
+            container: Some("webm".into()),
+            video_codec: Some("vp9".into()),
+            hdr: Some(HdrSource {
+                format: HdrFormat::Hlg,
+                primaries: VideoColorSpace::Bt2020,
+                matrix: VideoColorSpace::Bt2020,
+            }),
+            video_long_edge: Some(960),
+            audio: PlaybackAudio::Unindexed(Some("opus".into()), Some(2)),
+            bitrate_bps: Some(300_000),
+            filename: "clip.webm".into(),
+        };
+        assert!(matches!(
+            decide_playback(&source, &caps).unwrap(),
+            PlaybackDecision::DirectS3 { .. }
+        ));
+        caps.requires_sdr = true;
+        caps.max_bitrate_bps = Some(900_000);
+        caps.max_audio_channels = Some(1);
+        for codec in [Some("vp9"), None] {
+            source.video_codec = codec.map(str::to_owned);
+            let PlaybackDecision::WorkerHls { plan, reason } =
+                decide_playback(&source, &caps).unwrap()
+            else {
+                panic!("the device requested SDR");
+            };
+            assert!(matches!(
+                plan.mode(),
+                TranscodeMode::FullVideo {
+                    hdr: Some(_),
+                    low_video_bps: None,
+                    ..
+                }
+            ));
+            assert_eq!(plan.encoded_audio_channels(), Some(1));
+            assert_eq!(plan.limit_bps(), Some(900_000));
+            assert!(reason.contains("HLG to SDR at the device's request"));
+        }
+        source.hdr = None;
+        caps.max_audio_channels = Some(2);
+        for codec in [Some("vp9"), None] {
+            source.video_codec = codec.map(str::to_owned);
+            assert!(matches!(
+                decide_playback(&source, &caps).unwrap(),
+                PlaybackDecision::DirectS3 { .. }
+            ));
         }
     }
 

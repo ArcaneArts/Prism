@@ -164,6 +164,7 @@ async fn dashboard_counts_traffic_and_shows_what_is_playing() {
             retry_capped_video: false,
             retry_video_decode: false,
             capabilities: ClientCapabilitiesDto {
+                requires_sdr: false,
                 video_codecs: vec!["h264".into()],
                 audio_codecs: vec!["aac".into()],
                 containers: vec!["mp4".into()],

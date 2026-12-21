@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycle 88 verified HDR10 and HLG conversion on full encodes. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles, SDR client negotiation and physical HDR output. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -1953,6 +1953,30 @@ would require video conversion.
 The HDR, encoder, adaptive and decode suites passed eight fixture runs.
 The 144 core, media and transcode tests, 31 worker integration tests,
 workspace Clippy, generated API check and cleanup audits passed.
+
+## Cycle 89: request SDR on one device
+
+On `48f1f2b`, a player advertising HEVC got the same HDR10 file with or
+without `requires_sdr: true`. Chromium reported standard dynamic range but
+rendered all seven gray steps from VP9 Profile 2 directly. The worker now
+converts compatible HDR only on explicit request or when it already needs
+to encode video. **Settings → Watch → Convert HDR to SDR** starts off.
+
+With the embedded worker and `mpv_bridge` built as in Cycle 55, run
+`python3 -Bu tests/e2e/run_phase7_sdr_e2e.py` in the acceptance fixtures.
+Chromium kept the setting after reload. HDR10 on disk and HLG on MinIO
+rendered within two gray levels of the SDR reference before and after a
+soundtrack change. FFmpeg decoded 440 Hz before the switch and 880 Hz after
+it on both sources. The other device and a touch reset both played directly.
+Headless libmpv played converted HEVC through native HLS. FFmpeg verified
+BT.709 at 960 and 480 px. Screenshots at 390, 820, 1280 and 1920 px in both
+themes showed the full setting and explanation. Actual HDR display output
+still needs the receiver check in Cycle 88.
+
+Seven end-to-end runs passed across the SDR, HDR and channel suites. The
+44 transcode tests, 18 worker integration tests, 290 Vitest tests and four
+desktop tests passed, as did strict workspace Clippy, `pnpm check:api`,
+`pnpm typecheck`, `pnpm build` and both fixture cleanup audits.
 
 ## Encoding baseline
 

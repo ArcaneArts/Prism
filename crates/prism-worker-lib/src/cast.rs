@@ -55,6 +55,7 @@ fn receiver_str(r: CastReceiver) -> &'static str {
 fn receiver_capabilities(r: CastReceiver, max_bitrate_bps: Option<i64>) -> ClientCapabilitiesDto {
     match r {
         CastReceiver::Chromecast => ClientCapabilitiesDto {
+            requires_sdr: false,
             video_codecs: vec!["h264".into(), "vp9".into(), "av1".into()],
             audio_codecs: vec![
                 "aac".into(),
@@ -77,6 +78,7 @@ fn receiver_capabilities(r: CastReceiver, max_bitrate_bps: Option<i64>) -> Clien
             max_bitrate_bps,
         },
         CastReceiver::Airplay => ClientCapabilitiesDto {
+            requires_sdr: false,
             video_codecs: vec!["h264".into(), "hevc".into()],
             audio_codecs: vec!["aac".into(), "mp3".into(), "flac".into(), "alac".into()],
             containers: vec![

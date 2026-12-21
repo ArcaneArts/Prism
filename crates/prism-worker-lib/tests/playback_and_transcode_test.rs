@@ -199,6 +199,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             retry_capped_video: false,
             retry_video_decode: false,
             capabilities: ClientCapabilitiesDto {
+                requires_sdr: false,
                 video_codecs: vec!["h264".into()],
                 audio_codecs: vec!["aac".into()],
                 containers: vec!["mp4".into()],
@@ -445,6 +446,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
                 retry_capped_video: false,
                 retry_video_decode: false,
                 capabilities: ClientCapabilitiesDto {
+                    requires_sdr: false,
                     video_codecs: vec!["h264".into()],
                     audio_codecs: vec!["aac".into()],
                     containers: vec!["mp4".into()],

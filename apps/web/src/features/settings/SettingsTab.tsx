@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AudioLines, Film, History, Pencil, SkipForward, SunMoon, Tv, Users } from "lucide-react";
+import { AudioLines, Contrast, Film, History, Pencil, SkipForward, SunMoon, Tv, Users } from "lucide-react";
 import type { UserDto } from "@prism/api-client";
 import { Button, List, ListRow, Segmented, Switch, errorText, toast } from "@prism/ui";
 import { ActivitySection, PendingSection, UploadSection } from "../import";
@@ -10,8 +10,8 @@ import { AppearanceDialog } from "../../components/AppearanceDialog";
 import { usePlaybackPreferences } from "../../components/SkipMarkerOverlay";
 import { artUrl } from "../detail/parts";
 import { openMyProfile } from "../../lib/detailStore";
+import { getDevicePlaybackPref, setDevicePlaybackPref, type DevicePlaybackPref } from "../../lib/devicePlaybackPrefs";
 import { useProfiles, useServerInfo } from "../../lib/queries";
-import { getStereoPref, setStereoPref } from "../../lib/stereoPref";
 import { setThemePref, useThemePref, type ThemePref } from "../../lib/theme";
 import { setResumeOnLaunch, useResumeOnLaunchPref } from "../../lib/resumeOnLaunch";
 import {
@@ -57,8 +57,39 @@ function useSavePref() {
   return { prefs, save };
 }
 
-/** Skipping intros and credits (for the account), and the player engine on the desktop app. */
+function DevicePlaybackRow({ pref, icon, title, detail }: {
+  pref: DevicePlaybackPref;
+  icon: typeof Film;
+  title: string;
+  detail: string;
+}) {
+  const [enabled, setEnabled] = useState(() => getDevicePlaybackPref(pref));
+  const id = `settings-${pref}`;
+  return (
+    <ListRow
+      leading={<SettingIcon icon={icon} />}
+      title={title}
+      detail={<span id={`${id}-detail`} className="whitespace-normal">{detail}</span>}
+      trailing={
+        <Switch
+          checked={enabled}
+          onChange={(event) => {
+            const next = event.currentTarget.checked;
+            setEnabled(next);
+            if (!setDevicePlaybackPref(pref, next)) toast("Couldn't save. This change lasts until you reload.", "error");
+          }}
+          aria-label={title}
+          aria-describedby={`${id}-detail`}
+          data-testid={id}
+        />
+      }
+    />
+  );
+}
+
 function WatchSettings() {
+  const serverUrl = useAuthStore((state) => state.serverUrl);
+  const info = useServerInfo(serverUrl);
   const engine = usePlayerEnginePref();
   const { prefs, save } = useSavePref();
   return (
@@ -92,6 +123,14 @@ function WatchSettings() {
             />
           }
         />
+        {info.data?.supports_hdr_tone_mapping && (
+          <DevicePlaybackRow
+            pref="sdr"
+            icon={Contrast}
+            title="Convert HDR to SDR"
+            detail="Use if HDR looks washed out on this device. HDR video streams through the worker."
+          />
+        )}
         {isDesktopRuntime() && (
           <ListRow
             leading={<SettingIcon icon={Film} />}
@@ -145,7 +184,6 @@ function GeneralSettings({ user }: { user: UserDto }) {
   const data = useProfiles().data;
   const serverUrl = useAuthStore((state) => state.serverUrl);
   const info = useServerInfo(serverUrl);
-  const [stereo, setStereo] = useState(getStereoPref);
   const [manage, setManage] = useState(false);
   const [editing, setEditing] = useState(false);
   const [linking, setLinking] = useState(false);
@@ -227,22 +265,11 @@ function GeneralSettings({ user }: { user: UserDto }) {
 
       {info.data?.supports_audio_channel_limit && (
         <List title="Playback">
-          <ListRow
-            leading={<SettingIcon icon={AudioLines} />}
+          <DevicePlaybackRow
+            pref="stereo"
+            icon={AudioLines}
             title="Mix surround to stereo"
             detail="Watch and Listen on this device"
-            trailing={
-              <Switch
-                checked={stereo}
-                onChange={(event) => {
-                  const enabled = event.currentTarget.checked;
-                  setStereo(enabled);
-                  if (!setStereoPref(enabled)) toast("Couldn't save. This change lasts until you reload.", "error");
-                }}
-                aria-label="Mix surround to stereo"
-                data-testid="settings-stereo"
-              />
-            }
           />
         </List>
       )}

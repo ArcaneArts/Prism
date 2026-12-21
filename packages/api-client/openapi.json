@@ -1358,6 +1358,9 @@
             ],
             "format": "int64"
           },
+          "requires_sdr": {
+            "type": "boolean"
+          },
           "supports_s3_direct_decrypt": {
             "type": "boolean"
           },
@@ -6179,6 +6182,9 @@
             ]
           },
           "supports_audio_channel_limit": {
+            "type": "boolean"
+          },
+          "supports_hdr_tone_mapping": {
             "type": "boolean"
           },
           "tmdb_configured": {
