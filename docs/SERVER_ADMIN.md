@@ -674,6 +674,18 @@ gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alte
 need FFmpeg with `libvpx-vp9` and `libopus`, respectively. If only the audio needs
 conversion and the bitrate limit permits it, the worker copies the original video.
 
+For uncapped H.264 video conversions on macOS, the worker tries the Mac's
+VideoToolbox encoder. If it fails or produces no playable segment in 15 seconds,
+the worker clears partial output and tries `libx264` once in the same slot.
+The retry keeps the seek position and soundtrack. It does not replace an
+already playing stream or retry a known storage or input failure. Capped H.264
+and other platforms use `libx264`. VP9 uses `libvpx-vp9`.
+
+In Admin → Dashboard → Now playing, look below the device for the playback
+reason. For video conversions this includes the encoder that produced the stream
+and says **software fallback** if VideoToolbox couldn't start. An encoder listed
+in server information describes the FFmpeg build, not a successful conversion.
+
 When the worker needs to encode video, it offers two qualities if it knows both
 codecs, the longer side is at least 854 pixels and the bitrate limit is at least
 1 Mbps or unset. The player can switch at segment boundaries without losing the

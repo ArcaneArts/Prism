@@ -971,6 +971,7 @@ pub struct NowPlayingDto {
     /// `direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or
     /// `unknown` when the client didn't open a playback session.
     pub delivery: String,
+    pub decision_reason: Option<String>,
     /// For a transcode: `remux`, `audio` or `video`.
     pub transcode_mode: Option<String>,
     /// The transcode's target, else the file's own bitrate.

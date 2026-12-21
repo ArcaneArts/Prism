@@ -207,6 +207,7 @@ pub async fn now_playing(
                 "playing".into()
             },
             delivery: o.map_or("unknown", |o| o.delivery).to_string(),
+            decision_reason: o.map(|opened| opened.decision_reason.clone()),
             transcode_mode: o.and_then(|o| o.transcode_mode).map(str::to_string),
             bitrate_bps: o.and_then(|o| o.bitrate_bps),
             via_relay: beat

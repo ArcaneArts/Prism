@@ -45,6 +45,16 @@ pub(super) async fn create(
     .await?
 }
 
+pub(super) async fn clear_attempt(directory: &Path) -> io::Result<()> {
+    let mut files = tokio::fs::read_dir(directory).await?;
+    while let Some(file) = files.next_entry().await? {
+        if file.file_name().to_str().is_some_and(hls::is_output) {
+            tokio::fs::remove_file(file.path()).await?;
+        }
+    }
+    Ok(())
+}
+
 fn recover_session(entry: fs::DirEntry, worker: &str) -> io::Result<()> {
     let name = entry.file_name();
     let Ok(session) = Uuid::parse_str(&name.to_string_lossy()) else {

@@ -234,6 +234,7 @@ pub struct OpenedPlayback {
     /// The file the session streams, for renewing its link.
     pub media_file_id: Uuid,
     pub delivery: &'static str,
+    pub decision_reason: String,
     pub transcode_mode: Option<&'static str>,
     pub bitrate_bps: Option<i64>,
     pub via_relay: bool,

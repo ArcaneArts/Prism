@@ -48,6 +48,7 @@ pub struct PendingOpen {
     output_dir: Option<PathBuf>,
     plan: TranscodePlan,
     pub stream_start_ms: i64,
+    pub video_encoder: Option<&'static str>,
 }
 
 impl PendingOpen {
@@ -175,6 +176,7 @@ impl TranscodeManager {
             output_dir: Some(output_dir.clone()),
             plan: req.plan,
             stream_start_ms: req.start_position_ms.unwrap_or_default().max(0),
+            video_encoder: None,
         };
         {
             let mut sessions = self.sessions();
@@ -265,9 +267,10 @@ impl TranscodeManager {
                 warn!(%session_id, %error, "transcode ended early");
             }
         });
-        started
+        pending.video_encoder = started
             .await
-            .map_err(|_| PrismError::Transcode("transcode task exited during startup".into()))??;
+            .map_err(|_| PrismError::Transcode("transcode task exited during startup".into()))??
+            .describe();
         if keyframe_seek {
             pending.stream_start_ms = ffmpeg::keyframe_start_ms(
                 pending.output_dir.as_deref().expect("unpublished output"),

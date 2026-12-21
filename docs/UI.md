@@ -420,6 +420,9 @@ How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
   - Now playing first (refetched every 5 s), then the range picker (24h, 7d, 30d, remembered
     per viewer), stat tiles, the two charts, usage by library and person, top titles, recent
     plays and health.
+  - A Now playing row shows delivery and bitrate below the device. When a session is
+    available, its playback reason wraps below that, including the video encoder and
+    any startup fallback. A heartbeat alone doesn't identify the encoder.
   - Charts are inline SVG (`ColumnChart`): one axis, stacked columns at most 24 px wide with 4 px
     rounded tops and a 2 px gap between stacked parts, hairline gridlines, a tooltip on hover or
     keyboard focus, a legend when there are two series, and a screen-reader table. Colors come

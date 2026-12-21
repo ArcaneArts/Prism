@@ -4204,6 +4204,12 @@
             "format": "int64",
             "description": "The transcode's target, else the file's own bitrate."
           },
+          "decision_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "delivery": {
             "type": "string",
             "description": "`direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or\n`unknown` when the client didn't open a playback session."

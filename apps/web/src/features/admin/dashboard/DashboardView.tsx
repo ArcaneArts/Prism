@@ -224,8 +224,12 @@ function NowPlaying() {
                     <span className="flex min-w-0 items-center gap-1.5">
                       <ProfileAvatar name={s.user.display_name} src={artUrl(s.user.avatar_artifact_id)} color={s.user.color} size="sm" />
                       <span className="truncate">
-                        {[`${s.user.display_name}${s.profile_name ? ` as ${s.profile_name}` : ""}`, s.device_name, how].filter(Boolean).join(" · ")}
+                        {[`${s.user.display_name}${s.profile_name ? ` as ${s.profile_name}` : ""}`, s.device_name].filter(Boolean).join(" · ")}
                       </span>
+                    </span>
+                    <span className="block whitespace-normal [overflow-wrap:anywhere]">
+                      {how}
+                      {s.decision_reason && <span className="block">{s.decision_reason}</span>}
                     </span>
                     <span className="flex items-center gap-2">
                       <ProgressBar value={s.percent_complete} className="h-1 flex-1" />

@@ -13,9 +13,9 @@ use tracing::info;
 
 use crate::fmp4::STORAGE_HINT;
 use crate::hls::INDEX;
+use crate::hwaccel::Encoder;
 use crate::{
-    AudioCodec, HwAccelBackend, TranscodeInput, TranscodeMode, TranscodePlan, TranscodeRequest,
-    VideoCodec,
+    AudioCodec, TranscodeInput, TranscodeMode, TranscodePlan, TranscodeRequest, VideoCodec,
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -67,7 +67,7 @@ pub(super) async fn keyframe_start_ms(output: &Path, requested_ms: i64) -> i64 {
     }
 }
 
-fn command(req: &TranscodeRequest) -> Result<Command> {
+fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-y",
@@ -113,6 +113,7 @@ fn command(req: &TranscodeRequest) -> Result<Command> {
             .arg(format!("0:{index}"));
     }
     let segment_secs = req.settings.hls_segment_duration_secs;
+    encoder.configure(&mut cmd);
     match req.plan.mode() {
         TranscodeMode::Remux => {
             cmd.args(["-c:v", "copy", "-c:a", "copy"]);
@@ -137,23 +138,6 @@ fn command(req: &TranscodeRequest) -> Result<Command> {
             low_video_bps,
             audio_bps,
         } => {
-            match video {
-                VideoCodec::H264 => {
-                    cmd.args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
-                        .args(["-preset", "veryfast", "-flags:v", "+cgop"]);
-                }
-                VideoCodec::Vp9 => {
-                    cmd.args([
-                        "-c:v",
-                        "libvpx-vp9",
-                        "-deadline",
-                        "realtime",
-                        "-cpu-used",
-                        "5",
-                    ])
-                    .args(["-row-mt", "1", "-lag-in-frames", "0"]);
-                }
-            }
             cmd.args(["-pix_fmt", "yuv420p", "-force_key_frames:v"])
                 .arg(format!("expr:gte(t,n_forced*{segment_secs})"));
             let capped = req.plan.limit_bps().is_some();
@@ -260,14 +244,26 @@ fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
         .args(["-ac", if audio_bps < 48_000 { "1" } else { "2" }]);
 }
 
-async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
-    let mut buffer = [0; 8192];
-    let mut reason = "check the input format and encoder settings";
-    while let Ok(count) = stderr.read(&mut buffer).await {
-        if count == 0 {
-            break;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Diagnostic {
+    Encoder,
+    Other(&'static str),
+    Unknown,
+}
+
+impl Diagnostic {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Encoder => "requested encoder unavailable",
+            Self::Other(message) => message,
+            Self::Unknown => "check the input format and encoder settings",
         }
-        let text = String::from_utf8_lossy(&buffer[..count]);
+    }
+
+    fn observe(&mut self, text: &str) {
+        if matches!(self, Self::Other(_)) {
+            return;
+        }
         for (message, hint) in [
             (
                 "Cannot start FFmpeg",
@@ -287,34 +283,58 @@ async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
             ("corrupt input packet", "incomplete or damaged media input"),
             ("partial file", "incomplete or damaged media input"),
             ("Invalid data found", "incomplete or damaged media input"),
-            ("Unknown encoder", "requested encoder unavailable"),
         ] {
             if text.contains(message) {
-                reason = hint;
-                break;
+                *self = Self::Other(hint);
+                return;
             }
         }
+        if text.contains("Unknown encoder") {
+            *self = Self::Encoder;
+        }
+    }
+}
+
+async fn diagnostics(mut stderr: ChildStderr) -> Diagnostic {
+    let mut buffer = [0; 8192];
+    let mut retained = 0;
+    let mut reason = Diagnostic::Unknown;
+    while let Ok(count) = stderr.read(&mut buffer[retained..]).await {
+        if count == 0 {
+            break;
+        }
+        let end = retained + count;
+        reason.observe(&String::from_utf8_lossy(&buffer[..end]));
+        retained = end.min(64);
+        buffer.copy_within(end - retained..end, 0);
     }
     reason
 }
 
-type Ready = Option<oneshot::Sender<Result<()>>>;
+type Ready = Option<oneshot::Sender<Result<Encoder>>>;
 
-fn publish(ready: &mut Ready) -> Result<()> {
+fn publish(ready: &mut Ready, encoder: Encoder) -> Result<()> {
     if let Some(sender) = ready.take() {
         sender
-            .send(Ok(()))
+            .send(Ok(encoder))
             .map_err(|_| PrismError::Transcode("playback request cancelled".into()))?;
     }
     Ok(())
+}
+
+enum End {
+    Stopped,
+    StartupTimeout,
+    Exited(ExitStatus),
 }
 
 async fn monitor(
     child: &mut Child,
     output: &Path,
     plan: TranscodePlan,
+    encoder: Encoder,
     ready: &mut Ready,
-) -> Result<ExitStatus> {
+) -> Result<End> {
     let started = Instant::now();
     let mut progress = vec![(0, started); plan.playlists().len()];
     loop {
@@ -325,16 +345,14 @@ async fn monitor(
         };
         tokio::select! {
             biased;
-            result = child.wait() => return result.map_err(|error| PrismError::Transcode(format!("wait for FFmpeg failed: {error}"))),
+            result = child.wait() => return result.map(End::Exited).map_err(|error| PrismError::Transcode(format!("wait for FFmpeg failed: {error}"))),
             _ = sleep(interval) => {}
         }
         if ready.is_some() {
             if plan.playable_bytes(output, false).await?.is_some() {
-                publish(ready)?;
+                publish(ready, encoder)?;
             } else if started.elapsed() >= START_TIMEOUT {
-                return Err(PrismError::Transcode(
-                    "timed out waiting for the first HLS segment".into(),
-                ));
+                return Ok(End::StartupTimeout);
             }
             continue;
         }
@@ -354,7 +372,7 @@ async fn monitor(
     }
 }
 
-async fn input_failure(input: TranscodeInput) -> PrismError {
+async fn input_failure(input: &mut TranscodeInput) -> PrismError {
     match input {
         TranscodeInput::Local(_) => std::future::pending().await,
         TranscodeInput::Loopback { serve, .. } => serve
@@ -364,52 +382,82 @@ async fn input_failure(input: TranscodeInput) -> PrismError {
     }
 }
 
-pub(super) async fn run(
-    req: TranscodeRequest,
+async fn attempt(
+    req: &mut TranscodeRequest,
+    encoder: Encoder,
     output: &Path,
     ready: &mut Ready,
     stop: impl Future<Output = ()>,
-    finished: impl FnOnce(u64),
-) -> Result<()> {
-    info!(session_id = %req.session_id, plan = ?req.plan, "starting FFmpeg fMP4 HLS session");
-    let mut child = crate::supervisor::spawn(command(&req)?, output)
+) -> Result<(End, Diagnostic)> {
+    info!(session_id = %req.session_id, plan = ?req.plan, ?encoder, "starting FFmpeg fMP4 HLS session");
+    let mut child = crate::supervisor::spawn(command(req, encoder)?, output)
         .await
         .map_err(|error| PrismError::Transcode(format!("failed to start HLS process: {error}")))?;
     let worker_connection = child.stdin.take();
     let drain = tokio::spawn(diagnostics(
         child.stderr.take().expect("piped FFmpeg stderr"),
     ));
-    tokio::pin!(stop);
     let result = tokio::select! {
         biased;
-        _ = &mut stop => None,
-        error = input_failure(req.input) => Some(Err(error)),
-        result = monitor(&mut child, output, req.plan, ready) => Some(result),
+        _ = stop => Ok(End::Stopped),
+        error = input_failure(&mut req.input) => Err(error),
+        result = monitor(&mut child, output, req.plan, encoder, ready) => result,
     };
     let supervised = worker_connection.is_some();
     drop(worker_connection);
-    if !matches!(result, Some(Ok(_))) {
+    if !matches!(result, Ok(End::Exited(_))) {
         if !supervised {
             let _ = child.start_kill();
         }
         let _ = child.wait().await;
     }
-    let hint = drain.await.unwrap_or("unable to read FFmpeg diagnostics");
-    let Some(status) = result.transpose()? else {
-        return Ok(());
-    };
-    if !status.success() {
-        return Err(PrismError::Transcode(format!(
-            "FFmpeg exited with {status}: {hint}"
-        )));
+    let diagnosis = drain
+        .await
+        .unwrap_or(Diagnostic::Other("unable to read FFmpeg diagnostics"));
+    Ok((result?, diagnosis))
+}
+
+pub(super) async fn run(
+    mut req: TranscodeRequest,
+    output: &Path,
+    ready: &mut Ready,
+    stop: impl Future<Output = ()>,
+    finished: impl FnOnce(u64),
+) -> Result<()> {
+    tokio::pin!(stop);
+    let mut encoder = Encoder::select(&req);
+    loop {
+        let (end, diagnosis) = attempt(&mut req, encoder, output, ready, &mut stop).await?;
+        let failure = match end {
+            End::Stopped => return Ok(()),
+            End::Exited(status) if status.success() => break,
+            End::Exited(status) => format!("FFmpeg exited with {status}: {}", diagnosis.hint()),
+            End::StartupTimeout => "timed out waiting for the first HLS segment".into(),
+        };
+        if encoder != Encoder::VideoToolbox
+            || ready.is_none()
+            || matches!(diagnosis, Diagnostic::Other(_))
+        {
+            return Err(PrismError::Transcode(failure));
+        }
+        tracing::warn!(session_id = %req.session_id, %failure, "retrying VideoToolbox startup with libx264");
+        tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(()),
+            result = crate::scratch::clear_attempt(output) => result.map_err(|_| {
+                PrismError::Transcode(format!("cannot clear partial HLS output; {STORAGE_HINT}"))
+            })?,
+        }
+        encoder = Encoder::X264Fallback;
     }
+    drop(req.input);
     let Some(bytes) = req.plan.playable_bytes(output, true).await? else {
         return Err(PrismError::Transcode(format!(
             "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
         )));
     };
     finished(bytes);
-    publish(ready)?;
+    publish(ready, encoder)?;
     stop.await;
     Ok(())
 }

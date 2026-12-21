@@ -219,6 +219,14 @@ async fn dashboard_counts_traffic_and_shows_what_is_playing() {
         "4 Mbps video + 160 kbps audio"
     );
     assert_eq!(p.transcode_session_id, Some(play.session_id));
+    assert_eq!(
+        p.decision_reason.as_deref(),
+        Some(play.decision_reason.as_str())
+    );
+    assert!(
+        play.decision_reason.contains("libx264")
+            || play.decision_reason.contains("h264_videotoolbox")
+    );
     assert_eq!(p.position_ms, 5_000);
     assert!(!p.via_relay && p.device_name.is_some());
 

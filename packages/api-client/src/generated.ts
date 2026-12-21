@@ -1208,6 +1208,7 @@ export interface components {
              * @description The transcode's target, else the file's own bitrate.
              */
             bitrate_bps?: number | null;
+            decision_reason?: string | null;
             /**
              * @description `direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or
              *     `unknown` when the client didn't open a playback session.

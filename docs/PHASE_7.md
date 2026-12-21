@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. Cycle 72 stopped a running encode on worker death on macOS. Cycle 74 caught silent short writes and damaged live and replay fragments. | Check packaged workers, Linux and Windows, clean EOF on truncated input, a full test volume, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycle 75 verified uncapped H.264 on VideoToolbox, software recovery and dashboard reporting. | Check packaged workers, Linux and Windows, clean EOF on truncated input, a full test volume, capped hardware rates, NVENC, QSV, VAAPI, AMF, HDR and failure reporting after startup. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location and idle cleanup. Cycle 73 verified replay eviction by measured size and last read. | Bound active scratch growth. Prove encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1576,6 +1576,35 @@ frame in 0.61 s and closed all ten jobs. `cargo test --locked -p prism-transcode
 passed 30 tests, including loss of a byte from a later segment before FFmpeg
 finished. The 30 Cycle 71 worker tests passed with isolated MinIO. Strict
 all-target Clippy passed for transcode, worker-lib and worker.
+
+## Cycle 75: use VideoToolbox and report the encoder that started
+
+On `9aedbd8` the Mac worker invoked only `libx264` for an uncapped MPEG-4
+conversion. Automatic H.264 now tries `h264_videotoolbox -allow_sw 0` on
+macOS. A failed startup can retry once in software, in the same slot, after
+reaping the process and clearing only its HLS files. The session and dashboard
+share the reason from the attempt that delivered playable media. Capped H.264
+stays on `libx264` pending rate tests. VP9, copies and audio keep their paths.
+
+With the embedded worker built as in `tests/e2e/acceptance_fixtures.sh`, run
+`python3 -Bu tests/e2e/run_phase7_encoder_e2e.py --require-videotoolbox`
+and repeat with `--s3` for disposable MinIO. FFmpeg 8.1.2 decoded all five
+fragments per quality independently at 960 and 480 pixels. Both started on
+keyframes at 0.021 s and every 4 s thereafter, with 440 Hz on the selected
+nondefault track after a 6.250 s seek. With MinIO, a missing encoder and a
+stalled startup recovered in 0.263 and 15.238 s. Injected storage failure and
+process death after publication did not retry. The 2 Mbps case used software.
+The tests checked anonymous denial, session removal, original files and the
+dashboard reason. Reviewed the fallback row at 390/820/1280/1920 in both themes.
+
+Three alternating runs per encoder of the same local FFmpeg commands on this
+24 fps clip (17.75 s output) gave median elapsed / process CPU seconds of
+0.375 / 3.311 for `libx264` and 0.760 / 0.962 for VideoToolbox. Less CPU,
+not faster completion. Both playlists decoded each time. The Cycle 74 recovery,
+adaptive and seek runs passed, including 60.017 s without stalls and ten jobs
+stopped. All 30 transcode and 30 focused worker tests, strict Clippy for the
+same three crates, `pnpm typecheck`, `pnpm test` and `pnpm build` passed.
+Two `pnpm generate:api` runs gave identical changes.
 
 ## Encoding baseline
 

@@ -180,14 +180,6 @@ pub async fn create_playback_session(
     let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
     let decision = decide_playback(&profile, &effective_caps)?;
     let session_id = prism_core::new_id();
-    let mut opened = playback_record(
-        &auth,
-        restrictions.profile_id,
-        session_id,
-        &item,
-        primary_file,
-        &decision,
-    );
 
     // Collect external sidecar subtitle tracks attached to this item
     let markers = crate::markers::marker_dtos(&state, item.id).await?;
@@ -228,7 +220,8 @@ pub async fn create_playback_session(
     let duration_ms = file_duration_ms.or(item.duration_ms);
 
     let mut pending = None;
-    let response = match decision {
+    let mut native_hls_hash = None;
+    let response = match &decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
                 return Err(
@@ -247,7 +240,7 @@ pub async fn create_playback_session(
                 decryption: link.decryption,
                 subtitles,
                 duration_ms,
-                decision_reason: reason,
+                decision_reason: reason.clone(),
                 markers,
             }
         }
@@ -262,7 +255,7 @@ pub async fn create_playback_session(
             decryption: None,
             subtitles,
             duration_ms,
-            decision_reason: reason,
+            decision_reason: reason.clone(),
             markers,
         },
         PlaybackDecision::WorkerHls { plan, reason } => {
@@ -281,14 +274,18 @@ pub async fn create_playback_session(
                 primary_file,
                 driver,
                 session_id,
-                plan,
+                *plan,
                 start_position_ms,
             )
             .await?;
             let stream_start_ms = Some(job.stream_start_ms);
+            let decision_reason = match job.video_encoder {
+                Some(encoder) => format!("{reason} · {encoder}"),
+                None => reason.clone(),
+            };
             pending = Some(job);
             let token = prism_crypto::generate_opaque_token();
-            opened.native_hls_hash = Some(prism_crypto::hash_token(&token));
+            native_hls_hash = Some(prism_crypto::hash_token(&token));
 
             PlaybackSessionResponse {
                 session_id,
@@ -303,11 +300,20 @@ pub async fn create_playback_session(
                 decryption: None,
                 subtitles,
                 duration_ms,
-                decision_reason: reason,
+                decision_reason,
                 markers,
             }
         }
     };
+    let mut opened = playback_record(
+        &auth,
+        restrictions.profile_id,
+        &response,
+        &item,
+        primary_file,
+        &decision,
+    );
+    opened.native_hls_hash = native_hls_hash;
     let scope = ProfileScope::new(auth.user.id, opened.profile_id);
     let _grant = match lock_playback(
         state.db.pool(),
@@ -339,7 +345,7 @@ pub async fn create_playback_session(
 fn playback_record(
     auth: &AuthUser,
     profile_id: Option<Uuid>,
-    session_id: Uuid,
+    response: &PlaybackSessionResponse,
     item: &catalog_repo::MediaItemRow,
     file: &catalog_repo::MediaFileJoinedRow,
     decision: &PlaybackDecision,
@@ -358,7 +364,8 @@ fn playback_record(
         }
     };
     OpenedPlayback {
-        session_id,
+        session_id: response.session_id,
+        decision_reason: response.decision_reason.clone(),
         user_id: auth.user.id,
         profile_id,
         auth_session_id: auth.session_id,
