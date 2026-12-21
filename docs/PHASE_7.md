@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycle 75 verified uncapped H.264 on VideoToolbox, software recovery and dashboard reporting. | Check packaged workers, Linux and Windows, clean EOF on truncated input, a full test volume, capped hardware rates, NVENC, QSV, VAAPI, AMF, HDR and failure reporting after startup. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, clean EOF on truncated input, a full test volume, capped hardware rates, HDR and failure reporting after startup. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1627,6 +1627,36 @@ input. Both `db_integration` modes preserved an unknown stored encoder on an
 older client's save. Strict Clippy passed for core, protocol, DB, transcode,
 worker and worker-lib. Two API generations agreed. `pnpm typecheck`, `pnpm test`
 and `pnpm build` passed, followed by the web checks again after the layout fix.
+
+## Cycle 77: choose a hardware encoder and recover on startup
+
+On `49bc9d8` the worker returned 422 for `prefer_nvenc`. Admin now offers
+five named H.264 choices without requiring a successful discovery probe. A
+device permission error used to look like an unreadable file. A failed device
+initialization now permits one software retry. Input denial and storage errors
+still stop the job without a retry.
+
+Repeat the Cycle 75 local and MinIO commands. Playwright selected each backend.
+FFmpeg 8.1.2 encoded both qualities with VideoToolbox. This Mac lacks the other
+four encoders. Each attempted the selected backend, then ran `libx264` once.
+Both qualities decoded five independent fragments with matching starts and the
+selected 440 Hz track after a 6.25 s seek. The dashboard matched each attempt
+that delivered video. A 2 Mbps cap with NVENC selected launched only `libx264`.
+Injected device denial recovered. Injected input denial and full storage did not
+retry or expose the private path.
+
+On MinIO the explicit VideoToolbox session opened in 0.382 s. The four
+unavailable backends recovered in 0.244–0.263 s. The Cycle 76 web and recovery
+commands passed, including four older settings APIs and 60.04 s idle expiry.
+Reviewed the dialog and summary at all four widths in light and dark. All 32
+transcode tests, 30 focused worker tests, both DB modes and Cycle 76's Clippy,
+API regeneration and pnpm checks passed.
+
+On a worker with NVIDIA hardware and a matching FFmpeg build, run
+`python3 -Bu tests/e2e/run_phase7_encoder_e2e.py --require-hardware nvenc`.
+Substitute `qsv`, `amf` or `vaapi` on the corresponding host.
+Repeat with `--s3`. The named encoder must deliver both qualities without
+fallback. Those four hardware passes remain open.
 
 ## Encoding baseline
 

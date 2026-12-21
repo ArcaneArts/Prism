@@ -1,7 +1,8 @@
+use prism_core::EncoderPreference;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::{TranscodeMode, TranscodeRequest, VideoCodec};
+use crate::{TranscodeMode, TranscodePlan, VideoCodec};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -15,6 +16,29 @@ pub enum HwAccelBackend {
 }
 
 impl HwAccelBackend {
+    fn preferred(preference: EncoderPreference) -> Self {
+        match preference {
+            EncoderPreference::Auto if cfg!(target_os = "macos") => Self::VideoToolbox,
+            EncoderPreference::Auto | EncoderPreference::Software => Self::Software,
+            EncoderPreference::PreferVideoToolbox => Self::VideoToolbox,
+            EncoderPreference::PreferNvenc => Self::Nvenc,
+            EncoderPreference::PreferQsv => Self::Qsv,
+            EncoderPreference::PreferVaapi => Self::Vaapi,
+            EncoderPreference::PreferAmf => Self::Amf,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::VideoToolbox => "VideoToolbox",
+            Self::Nvenc => "NVENC",
+            Self::Qsv => "Quick Sync",
+            Self::Vaapi => "VAAPI",
+            Self::Amf => "AMF",
+            Self::Software => "software",
+        }
+    }
+
     pub fn h264_encoder_name(&self) -> &'static str {
         match self {
             Self::VideoToolbox => "h264_videotoolbox",
@@ -30,53 +54,70 @@ impl HwAccelBackend {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Encoder {
     NoVideoEncode,
-    VideoToolbox,
-    X264,
-    X264Fallback,
+    H264(HwAccelBackend),
+    X264Fallback(HwAccelBackend),
     Vp9,
 }
 
 impl Encoder {
-    pub fn select(req: &TranscodeRequest) -> Self {
-        let TranscodeMode::FullVideo { video, .. } = req.plan.mode() else {
+    pub fn select(plan: TranscodePlan, preference: EncoderPreference) -> Self {
+        let TranscodeMode::FullVideo { video, .. } = plan.mode() else {
             return Self::NoVideoEncode;
         };
         match video {
             VideoCodec::Vp9 => Self::Vp9,
-            VideoCodec::H264
-                if cfg!(target_os = "macos")
-                    && req.settings.hw_accel_preference == prism_core::EncoderPreference::Auto
-                    && req.plan.limit_bps().is_none() =>
-            {
-                Self::VideoToolbox
-            }
-            VideoCodec::H264 => Self::X264,
+            VideoCodec::H264 if plan.limit_bps().is_some() => Self::H264(HwAccelBackend::Software),
+            VideoCodec::H264 => Self::H264(HwAccelBackend::preferred(preference)),
         }
     }
 
-    pub fn describe(self) -> Option<&'static str> {
+    pub fn fallback(self) -> Option<Self> {
+        match self {
+            Self::H264(backend) if backend != HwAccelBackend::Software => {
+                Some(Self::X264Fallback(backend))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn describe(self) -> Option<String> {
         match self {
             Self::NoVideoEncode => None,
-            Self::VideoToolbox => Some("VideoToolbox (h264_videotoolbox)"),
-            Self::X264 => Some("software (libx264)"),
-            Self::X264Fallback => {
-                Some("software fallback (libx264) after VideoToolbox failed to start")
-            }
-            Self::Vp9 => Some("software (libvpx-vp9)"),
+            Self::H264(backend) => Some(format!(
+                "{} ({})",
+                backend.label(),
+                backend.h264_encoder_name()
+            )),
+            Self::X264Fallback(backend) => Some(format!(
+                "software fallback (libx264) after {} failed to start",
+                backend.label()
+            )),
+            Self::Vp9 => Some("software (libvpx-vp9)".into()),
         }
+    }
+
+    pub fn configure_device(self, cmd: &mut Command) {
+        if self.needs_upload() {
+            cmd.args([
+                "-init_hw_device",
+                "vaapi=prism",
+                "-filter_hw_device",
+                "prism",
+            ]);
+        } else if self == Self::H264(HwAccelBackend::Qsv) {
+            cmd.args(["-init_hw_device", "qsv=prism:hw_any"]);
+        }
+    }
+
+    pub fn needs_upload(self) -> bool {
+        self == Self::H264(HwAccelBackend::Vaapi)
     }
 
     pub fn configure(self, cmd: &mut Command) {
-        match self {
+        let backend = match self {
             Self::NoVideoEncode => return,
-            Self::VideoToolbox => cmd
-                .args(["-c:v", HwAccelBackend::VideoToolbox.h264_encoder_name()])
-                .args(["-allow_sw", "0", "-g", "250", "-bf", "0"]),
-            Self::X264 | Self::X264Fallback => cmd
-                .args(["-c:v", HwAccelBackend::Software.h264_encoder_name()])
-                .args(["-preset", "veryfast", "-flags:v", "+cgop"]),
-            Self::Vp9 => cmd
-                .args([
+            Self::Vp9 => {
+                cmd.args([
                     "-c:v",
                     "libvpx-vp9",
                     "-deadline",
@@ -84,8 +125,33 @@ impl Encoder {
                     "-cpu-used",
                     "5",
                 ])
-                .args(["-row-mt", "1", "-lag-in-frames", "0"]),
+                .args([
+                    "-row-mt",
+                    "1",
+                    "-lag-in-frames",
+                    "0",
+                    "-pix_fmt",
+                    "yuv420p",
+                ]);
+                return;
+            }
+            Self::H264(backend) => backend,
+            Self::X264Fallback(_) => HwAccelBackend::Software,
         };
+        cmd.args(["-c:v", backend.h264_encoder_name()]);
+        if backend != HwAccelBackend::Software {
+            cmd.args(["-g", "250", "-bf", "0"]);
+        }
+        let options: &[&str] = match backend {
+            HwAccelBackend::Software => &[
+                "-preset", "veryfast", "-flags:v", "+cgop", "-pix_fmt", "yuv420p",
+            ],
+            HwAccelBackend::VideoToolbox => &["-allow_sw", "0", "-pix_fmt", "yuv420p"],
+            HwAccelBackend::Nvenc => &["-forced-idr", "1", "-pix_fmt", "nv12"],
+            HwAccelBackend::Qsv | HwAccelBackend::Amf => &["-forced_idr", "1", "-pix_fmt", "nv12"],
+            HwAccelBackend::Vaapi => &[],
+        };
+        cmd.args(options);
     }
 }
 
@@ -100,25 +166,66 @@ pub async fn detect_hwaccel_backends() -> Vec<HwAccelBackend> {
 
     if let Ok(output) = out {
         let stdout = String::from_utf8_lossy(&output.stdout);
-        #[cfg(target_os = "macos")]
-        if stdout.contains("h264_videotoolbox") {
-            found.push(HwAccelBackend::VideoToolbox);
-        }
-        if stdout.contains("h264_nvenc") {
-            found.push(HwAccelBackend::Nvenc);
-        }
-        if stdout.contains("h264_qsv") {
-            found.push(HwAccelBackend::Qsv);
-        }
-        #[cfg(target_os = "linux")]
-        if stdout.contains("h264_vaapi") && std::path::Path::new("/dev/dri/renderD128").exists() {
-            found.push(HwAccelBackend::Vaapi);
-        }
-        if stdout.contains("h264_amf") {
-            found.push(HwAccelBackend::Amf);
+        for backend in [
+            HwAccelBackend::VideoToolbox,
+            HwAccelBackend::Nvenc,
+            HwAccelBackend::Qsv,
+            HwAccelBackend::Vaapi,
+            HwAccelBackend::Amf,
+        ] {
+            if stdout
+                .split_whitespace()
+                .any(|word| word == backend.h264_encoder_name())
+            {
+                found.push(backend);
+            }
         }
     }
 
     found.push(HwAccelBackend::Software);
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AudioCodec, BitrateLimit};
+
+    #[test]
+    fn explicit_hardware_only_changes_uncapped_h264_conversions() {
+        let capped = Some(BitrateLimit::new(2_000_000).unwrap());
+        for preference in [
+            EncoderPreference::PreferVideoToolbox,
+            EncoderPreference::PreferNvenc,
+            EncoderPreference::PreferQsv,
+            EncoderPreference::PreferVaapi,
+            EncoderPreference::PreferAmf,
+        ] {
+            let select = |plan| Encoder::select(plan, preference);
+            for plan in [
+                TranscodePlan::remux(None),
+                TranscodePlan::audio(None, AudioCodec::Opus),
+                TranscodePlan::copy_video(None, None, AudioCodec::Aac).unwrap(),
+            ] {
+                assert_eq!(select(plan), Encoder::NoVideoEncode);
+            }
+            for adaptive in [true, false] {
+                let video = |limit, codec| {
+                    select(TranscodePlan::video(
+                        limit,
+                        codec,
+                        AudioCodec::Aac,
+                        adaptive,
+                    ))
+                };
+                assert_eq!(video(None, VideoCodec::Vp9), Encoder::Vp9);
+                let cpu = video(capped, VideoCodec::H264);
+                assert_eq!(cpu, Encoder::H264(HwAccelBackend::Software));
+                assert_eq!(cpu.fallback(), None);
+                let fallback = video(None, VideoCodec::H264).fallback().unwrap();
+                assert_eq!(fallback.fallback(), None);
+                assert!(!fallback.needs_upload());
+            }
+        }
+    }
 }

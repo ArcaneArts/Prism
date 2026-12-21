@@ -2655,7 +2655,12 @@
         "type": "string",
         "enum": [
           "auto",
-          "software"
+          "software",
+          "prefer_videotoolbox",
+          "prefer_nvenc",
+          "prefer_qsv",
+          "prefer_vaapi",
+          "prefer_amf"
         ]
       },
       "FeatureSettingsDto": {
@@ -6742,12 +6747,19 @@
         "type": "object",
         "required": [
           "hw_accel_preference",
+          "encoder_preferences",
           "max_concurrent_transcodes",
           "hls_segment_duration_secs",
           "idle_timeout_minutes",
           "temp_cache_max_mb"
         ],
         "properties": {
+          "encoder_preferences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EncoderPreference"
+            }
+          },
           "hls_segment_duration_secs": {
             "type": "integer",
             "format": "int32",

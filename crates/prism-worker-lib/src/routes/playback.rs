@@ -279,7 +279,7 @@ pub async fn create_playback_session(
             )
             .await?;
             let stream_start_ms = Some(job.stream_start_ms);
-            let decision_reason = match job.video_encoder {
+            let decision_reason = match &job.video_encoder {
                 Some(encoder) => format!("{reason} · {encoder}"),
                 None => reason.clone(),
             };

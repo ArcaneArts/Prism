@@ -17,7 +17,8 @@ const SETTINGS: &str = "/api/v1/admin/settings/transcode";
 
 fn settings(jobs: u32, seconds: u32) -> Value {
     json!({"max_concurrent_transcodes":jobs, "hls_segment_duration_secs":seconds,
-        "idle_timeout_minutes":15, "temp_cache_max_mb":4096, "hw_accel_preference":"auto"})
+        "idle_timeout_minutes":15, "temp_cache_max_mb":4096, "hw_accel_preference":"auto",
+        "encoder_preferences":["auto", "software", "prefer_videotoolbox", "prefer_nvenc", "prefer_qsv", "prefer_vaapi", "prefer_amf"]})
 }
 
 async fn restart(mut worker: Harness) -> Harness {
@@ -235,6 +236,17 @@ async fn older_admin_clients_preserve_optional_transcode_settings() {
     changed["temp_cache_max_mb"] = json!(1);
     changed["hw_accel_preference"] = json!("software");
     assert_eq!(worker.put(SETTINGS, changed.clone()).await, changed);
+    changed["hw_accel_preference"] = json!("prefer_qsv");
+    let mut echoed = changed.clone();
+    echoed["encoder_preferences"] = json!(["auto"]);
+    assert_eq!(worker.put(SETTINGS, echoed).await, changed);
+    let stored: Value =
+        sqlx::query_scalar("SELECT transcode_settings FROM worker_config WHERE id = 1")
+            .fetch_one(worker.worker.state.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored["hw_accel_preference"], "prefer_qsv");
+    assert!(stored.get("encoder_preferences").is_none());
     let worker = restart(worker).await;
     assert_eq!(worker.get::<Value>(SETTINGS).await, changed);
     let legacy = json!({"max_concurrent_transcodes":2, "hls_segment_duration_secs":6});
@@ -270,6 +282,7 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
         json!({"max_concurrent_transcodes":1.5, "hls_segment_duration_secs":4}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "encoder":"auto"}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "hw_accel_preference":"unknown"}),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "hw_accel_preference":"nvenc"}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "hw_accel_preference":true}),
     ] {
         let status = worker

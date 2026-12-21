@@ -77,6 +77,7 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
         "error",
         "-xerror",
     ]);
+    encoder.configure_device(&mut cmd);
     if let Some(start_ms) = req.start_position_ms.filter(|&ms| ms > 0) {
         cmd.arg("-ss")
             .arg(format!("{:.3}", start_ms as f64 / 1000.0));
@@ -138,7 +139,7 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
             low_video_bps,
             audio_bps,
         } => {
-            cmd.args(["-pix_fmt", "yuv420p", "-force_key_frames:v"])
+            cmd.arg("-force_key_frames:v")
                 .arg(format!("expr:gte(t,n_forced*{segment_secs})"));
             let capped = req.plan.limit_bps().is_some();
             if video == VideoCodec::Vp9 && (capped || low_video_bps.is_some()) {
@@ -154,14 +155,14 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
             };
             video_rate(
                 &mut cmd,
-                video,
+                encoder,
                 0,
                 video_bps,
                 capped.then_some(peak_bps),
                 edge,
             );
             if let Some(low) = low_video_bps {
-                video_rate(&mut cmd, video, 1, low, Some(low + low / 10), 480);
+                video_rate(&mut cmd, encoder, 1, low, Some(low + low / 10), 480);
             }
             encode_audio(&mut cmd, audio, audio_bps);
         }
@@ -211,7 +212,7 @@ fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
 
 fn video_rate(
     cmd: &mut Command,
-    codec: VideoCodec,
+    encoder: Encoder,
     stream: u8,
     target: i64,
     peak: Option<i64>,
@@ -219,7 +220,7 @@ fn video_rate(
 ) {
     cmd.arg(format!("-b:v:{stream}")).arg(target.to_string());
     if let Some(mut peak) = peak {
-        if codec == VideoCodec::Vp9 {
+        if encoder == Encoder::Vp9 {
             cmd.arg(format!("-minrate:v:{stream}"))
                 .arg(target.to_string());
             peak = target;
@@ -229,8 +230,16 @@ fn video_rate(
             .arg(format!("-bufsize:v:{stream}"))
             .arg((peak / 2).to_string());
     }
+    let mut filters = Vec::new();
     if edge > 0 {
-        cmd.arg(format!("-filter:v:{stream}")).arg(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
+        filters.push(format!("scale='min(iw,{edge})':'min(ih,{edge})':force_original_aspect_ratio=decrease:force_divisible_by=2"));
+    }
+    if encoder.needs_upload() {
+        filters.push("format=nv12,hwupload".into());
+    }
+    if !filters.is_empty() {
+        cmd.arg(format!("-filter:v:{stream}"))
+            .arg(filters.join(","));
     }
 }
 
@@ -247,6 +256,7 @@ fn encode_audio(cmd: &mut Command, audio: AudioCodec, audio_bps: i64) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Diagnostic {
     Encoder,
+    Path(&'static str),
     Other(&'static str),
     Unknown,
 }
@@ -255,7 +265,7 @@ impl Diagnostic {
     fn hint(self) -> &'static str {
         match self {
             Self::Encoder => "requested encoder unavailable",
-            Self::Other(message) => message,
+            Self::Path(message) | Self::Other(message) => message,
             Self::Unknown => "check the input format and encoder settings",
         }
     }
@@ -272,14 +282,6 @@ impl Diagnostic {
             ("No space left on device", STORAGE_HINT),
             ("File too large", STORAGE_HINT),
             ("Disk quota exceeded", STORAGE_HINT),
-            (
-                "Permission denied",
-                "check input and scratch directory permissions",
-            ),
-            (
-                "No such file or directory",
-                "input or scratch directory unavailable",
-            ),
             ("corrupt input packet", "incomplete or damaged media input"),
             ("partial file", "incomplete or damaged media input"),
             ("Invalid data found", "incomplete or damaged media input"),
@@ -289,7 +291,16 @@ impl Diagnostic {
                 return;
             }
         }
-        if text.contains("Unknown encoder") {
+        if *self == Self::Encoder
+            || text.contains("Device creation failed:")
+            || text.contains("for option 'init_hw_device'")
+        {
+            *self = Self::Encoder;
+        } else if text.contains("Permission denied") {
+            *self = Self::Path("check input and scratch directory permissions");
+        } else if text.contains("No such file or directory") {
+            *self = Self::Path("input or scratch directory unavailable");
+        } else if *self == Self::Unknown && text.contains("Unknown encoder") {
             *self = Self::Encoder;
         }
     }
@@ -425,7 +436,7 @@ pub(super) async fn run(
     finished: impl FnOnce(u64),
 ) -> Result<()> {
     tokio::pin!(stop);
-    let mut encoder = Encoder::select(&req);
+    let mut encoder = Encoder::select(req.plan, req.settings.hw_accel_preference);
     loop {
         let (end, diagnosis) = attempt(&mut req, encoder, output, ready, &mut stop).await?;
         let failure = match end {
@@ -434,13 +445,12 @@ pub(super) async fn run(
             End::Exited(status) => format!("FFmpeg exited with {status}: {}", diagnosis.hint()),
             End::StartupTimeout => "timed out waiting for the first HLS segment".into(),
         };
-        if encoder != Encoder::VideoToolbox
-            || ready.is_none()
-            || matches!(diagnosis, Diagnostic::Other(_))
-        {
+        let Some(fallback) = encoder.fallback().filter(|_| {
+            ready.is_some() && matches!(diagnosis, Diagnostic::Encoder | Diagnostic::Unknown)
+        }) else {
             return Err(PrismError::Transcode(failure));
-        }
-        tracing::warn!(session_id = %req.session_id, %failure, "retrying VideoToolbox startup with libx264");
+        };
+        tracing::warn!(session_id = %req.session_id, ?encoder, %failure, "retrying hardware startup with libx264");
         tokio::select! {
             biased;
             _ = &mut stop => return Ok(()),
@@ -448,7 +458,7 @@ pub(super) async fn run(
                 PrismError::Transcode(format!("cannot clear partial HLS output; {STORAGE_HINT}"))
             })?,
         }
-        encoder = Encoder::X264Fallback;
+        encoder = fallback;
     }
     drop(req.input);
     let Some(bytes) = req.plan.playable_bytes(output, true).await? else {
@@ -460,4 +470,24 @@ pub(super) async fn run(
     publish(ready, encoder)?;
     stop.await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_startup_errors_take_precedence_over_generic_path_messages() {
+        for message in ["Permission denied", "No such file or directory"] {
+            let mut reason = Diagnostic::Unknown;
+            reason.observe(message);
+            assert!(matches!(reason, Diagnostic::Path(_)));
+            reason.observe("Device creation failed: -13.");
+            reason.observe(message);
+            assert_eq!(reason, Diagnostic::Encoder);
+            reason.observe("No space left on device");
+            reason.observe("Device creation failed: -13.");
+            assert_eq!(reason.hint(), STORAGE_HINT);
+        }
+    }
 }

@@ -147,10 +147,11 @@ def member_upload(ctx, root):
 
 def transcode_settings(ctx):
     endpoint = "/api/v1/admin/settings/transcode"
+    preferences = ["auto", "software", "prefer_videotoolbox", "prefer_nvenc", "prefer_qsv", "prefer_vaapi", "prefer_amf"]
     defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4, "idle_timeout_minutes": 15,
-                "temp_cache_max_mb": 4096, "hw_accel_preference": "auto"}
+                "temp_cache_max_mb": 4096, "hw_accel_preference": "auto", "encoder_preferences": preferences}
     changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6, "idle_timeout_minutes": 30,
-               "temp_cache_max_mb": 512, "hw_accel_preference": "software"}
+               "temp_cache_max_mb": 512, "hw_accel_preference": "software", "encoder_preferences": preferences}
     browser_ctx, page, token = sign_in(ctx, "encoder", touch=True)
     api = Api(ctx["base"], token)
     assert api("GET", endpoint) == defaults
@@ -173,6 +174,7 @@ def transcode_settings(ctx):
     expect(idle).to_have_value("15")
     expect(cache).to_have_value("4096")
     expect(encoder).to_have_value("auto")
+    assert encoder.locator("option").evaluate_all("options => options.map(option => option.value)") == preferences
     expect(dialog.get_by_text("Automatic tries hardware")).to_be_in_viewport(ratio=1)
     capture(page, dialog, "transcode")
     limit.fill("3")
@@ -250,14 +252,20 @@ def transcode_settings(ctx):
     page.set_viewport_size({"width": 1280, "height": 844})
     original = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4}
     with_idle = {**original, "idle_timeout_minutes": 15}
-    for legacy in (original, with_idle, {**with_idle, "temp_cache_max_mb": 4096}):
+    with_cache = {**with_idle, "temp_cache_max_mb": 4096}
+    for legacy in (original, with_idle, with_cache, {**with_cache, "hw_accel_preference": "software"}):
         page.route(f"**{endpoint}", lambda route: route.fulfill(json=legacy))
         page.reload(wait_until="networkidle")
         go(page, "admin", "settings")
         expect(row).not_to_contain_text("undefined")
-        expect(row).not_to_contain_text("H.264")
         edit.click()
-        expect(encoder).to_have_count(0)
+        if "hw_accel_preference" in legacy:
+            expect(row).to_contain_text("H.264: Software only")
+            expect(encoder).to_have_value("software")
+            assert encoder.locator("option").evaluate_all("options => options.map(option => option.value)") == ["auto", "software"]
+        else:
+            expect(row).not_to_contain_text("H.264")
+            expect(encoder).to_have_count(0)
         expect(cache).to_have_count(int("temp_cache_max_mb" in legacy))
         expect(idle).to_have_count(int("idle_timeout_minutes" in legacy))
         limit.fill("3")

@@ -659,15 +659,20 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   a successful read. This can end a paused or buffered session before its idle timeout.
   This is not a disk quota: running conversions and recently read files can use more
   space. The next conversion applies a changed budget to the whole replay cache.
-- H.264 encoder: **Automatic** (default) tries VideoToolbox on macOS for video
-  without a bitrate limit. Choose **Software only** to use `libx264` from the
-  start, for example if hardware encoding stalls. This doesn't change how the
-  worker copies video or converts audio.
+- H.264 encoder: **Automatic** (default) tries VideoToolbox on macOS and uses
+  software elsewhere. To prefer a particular encoder, choose **Apple VideoToolbox**,
+  **NVIDIA NVENC**, **Intel Quick Sync**, **VAAPI** or **AMD AMF**. Choose based
+  on the worker's hardware, even if you watch on another device. The menu lists
+  choices the worker understands, not installed GPUs. **Software only** starts
+  with `libx264`. Bitrate limits always use software for H.264 conversions.
+  This setting doesn't change video copies, VP9 or audio conversions.
 
-`GET /api/v1/admin/settings/transcode` returns the effective values. `PUT` takes both
+`GET /api/v1/admin/settings/transcode` returns the effective values and the
+read-only `encoder_preferences` list. `PUT` takes both
 `max_concurrent_transcodes` and `hls_segment_duration_secs` as integers, plus optional
 `idle_timeout_minutes`, `temp_cache_max_mb` (MiB) and `hw_accel_preference`
-(`auto` or `software`). Omitting an optional field or sending `null` keeps its
+(`auto`, `software`, `prefer_videotoolbox`, `prefer_nvenc`, `prefer_qsv`,
+`prefer_vaapi` or `prefer_amf`). Omitting an optional field or sending `null` keeps its
 current value. On upgrade, an out-of-range cache size uses the default. An absent
 encoder setting means Automatic. Unrecognized stored encoder names continue to
 use software. New invalid values are rejected.
@@ -680,15 +685,14 @@ gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alte
 need FFmpeg with `libvpx-vp9` and `libopus`, respectively. If only the audio needs
 conversion and the bitrate limit permits it, the worker copies the original video.
 
-If VideoToolbox fails to start or produces no playable segment in 15 seconds,
+If the hardware encoder fails to start or produces no playable segment in 15 seconds,
 the worker clears partial output and tries `libx264` once in the same slot.
 The retry keeps the seek position and soundtrack. It does not replace an
-already playing stream or retry a known storage or input failure. Capped H.264
-and other platforms use `libx264`. VP9 uses `libvpx-vp9`.
+already playing stream or retry a known storage or input failure. VP9 uses `libvpx-vp9`.
 
 In Admin → Dashboard → Now playing, look below the device for the playback
 reason. For video conversions this includes the encoder that produced the stream
-and says **software fallback** if VideoToolbox couldn't start. An encoder listed
+and says **software fallback** with the name of the encoder that failed. An encoder listed
 in server information describes the FFmpeg build, not a successful conversion.
 
 When the worker needs to encode video, it offers two qualities if it knows both

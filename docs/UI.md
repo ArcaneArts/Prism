@@ -24,8 +24,9 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   Content comes in through sources and libraries; there's no separate Import mode.
 - Admin: Dashboard, Server, Libraries and Users. Server → Playback shows the current
   conversion slots, HLS segment length, idle timeout, replay cache budget and H.264 encoder preference. Configure opens
-  the `TranscodeSettings` dialog to change them or reset them to the worker defaults. Older
-  workers show only the controls they support. Libraries is a grid of wide cards, one per
+  the `TranscodeSettings` dialog to change them or reset them to the worker defaults.
+  The H.264 menu lists the worker's accepted preferences, not the browser's hardware.
+  Older workers show only the controls they support. Libraries is a grid of wide cards, one per
   library: its picture over a blur of itself in the library's color, its size, item count and
   pending count, what it holds by kind, and its storage with each location's size. A card opens
   the library's page, where its storage is added (a folder, or an S3 bucket with its credentials

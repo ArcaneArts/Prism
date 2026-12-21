@@ -27,6 +27,7 @@ from run_phase7_web_e2e import capture
 
 VT = "h264_videotoolbox"
 CPU = "libx264"
+HARDWARE = {"nvenc": "NVENC", "qsv": "Quick Sync", "amf": "AMF", "vaapi": "VAAPI", "videotoolbox": "VideoToolbox"}
 SESSION = "/api/v1/playback/session"
 SETTINGS = "/api/v1/admin/settings/transcode"
 
@@ -42,11 +43,34 @@ args = sys.argv[1:]
 if ('-f', 'hls') in zip(args, args[1:]):
     index = args.index('-c:v') + 1
     encoder = args[index]
+    options = dict(zip(args, args[1:]))
+    if encoder == 'h264_vaapi':
+        assert args.index('-init_hw_device') < args.index('-i')
+        assert options['-init_hw_device'] == 'vaapi=prism' and options['-filter_hw_device'] == 'prism'
+        assert options['-filter:v:0'] == 'format=nv12,hwupload'
+        assert options['-filter:v:1'].startswith('scale=') and options['-filter:v:1'].endswith(',format=nv12,hwupload')
+        assert '-pix_fmt' not in args
+    elif encoder == 'h264_qsv':
+        assert args.index('-init_hw_device') < args.index('-i')
+        assert options['-init_hw_device'] == 'qsv=prism:hw_any'
+    else:
+        assert '-init_hw_device' not in args and not any('hwupload' in arg for arg in args)
+    if encoder in ('h264_qsv', 'h264_amf', 'h264_nvenc'):
+        assert options['-pix_fmt'] == 'nv12'
+        assert options['-forced-idr' if encoder == 'h264_nvenc' else '-forced_idr'] == '1'
+    if encoder == 'h264_videotoolbox':
+        assert options['-allow_sw'] == '0'
     with (root / 'attempts').open('a') as log:
         print(encoder, file=log)
     mode = (root / 'mode').read_text()
-    if encoder == 'h264_videotoolbox':
-        assert ('-allow_sw', '0') in zip(args, args[1:])
+    if encoder.startswith('h264_'):
+        if mode == 'denied-device':
+            print('Device creation failed: -13.', file=sys.stderr)
+            print("Failed to set value 'vaapi=prism' for option 'init_hw_device': Permission denied", file=sys.stderr)
+            sys.exit(1)
+        if mode == 'denied-input':
+            print('Error opening input file private-test-path: Permission denied', file=sys.stderr)
+            sys.exit(1)
         if mode == 'missing':
             Path('seg_low_99999.m4s.tmp').write_bytes(b'partial')
             Path('main.m3u8').write_bytes(b'partial')
@@ -111,7 +135,7 @@ def verify_output(api, job):
     print(f"[ok] 440 Hz at 6.25s, independent 960/480 H.264 fragments at {timings[0]}")
 
 
-def exercise(ctx, item, root, require_vt):
+def exercise(ctx, item, root, required):
     api = ctx["api"]
     scratch = ctx["worker_log"].parent / "worker" / "transcode"
     request = {"item_id": item, "audio_stream_index": 1, "start_position_ms": 6250,
@@ -140,13 +164,15 @@ def exercise(ctx, item, root, require_vt):
         assert attempts() == expected, attempts()
         reason = job["decision_reason"]
         assert expected[-1] in reason and ("fallback" in reason) == (len(expected) == 2), reason
+        if expected[0] != CPU:
+            assert HARDWARE[expected[0].removeprefix("h264_")] in reason, reason
         streams = api("GET", "/api/v1/admin/dashboard/now-playing")
         assert len(streams) == 1 and streams[0]["transcode_session_id"] == job["session_id"]
         assert streams[0]["decision_reason"] == reason
         verify_output(api, job)
 
     automatic = start("auto")
-    if require_vt:
+    if "videotoolbox" in required:
         assert attempts() == [VT], attempts()
     if sys.platform == "darwin":
         assert attempts() in [[VT], [VT, CPU]], attempts()
@@ -176,6 +202,32 @@ def exercise(ctx, item, root, require_vt):
     verify(software, [CPU])
     finish(software)
     print("[ok] Admin selected libx264, then reset during encoding without interrupting playback")
+    for backend in HARDWARE:
+        preference = f"prefer_{backend}"
+        edit.click()
+        encoder.select_option(preference)
+        dialog.get_by_role("button", name="Save").click()
+        expect(dialog).to_be_hidden()
+        assert api("GET", SETTINGS)["hw_accel_preference"] == preference
+        explicit = start(preference)
+        codec = f"h264_{backend}"
+        assert attempts() in [[codec], [codec, CPU]], attempts()
+        if backend in required:
+            assert attempts() == [codec], (backend, attempts())
+        verify(explicit, attempts())
+        finish(explicit)
+    api("PUT", SETTINGS, {**limits, "hw_accel_preference": "prefer_vaapi"})
+    denied = start("denied-device")
+    verify(denied, ["h264_vaapi", CPU])
+    finish(denied)
+    for mode, hint in [("denied-input", b"permissions"), ("storage", b"free space")]:
+        (root / "mode").write_text(mode)
+        (root / "attempts").write_text("")
+        status, _, payload = api("POST", SESSION, request, raw=True)
+        assert status == 500 and hint in payload and b"private-test-path" not in payload, status
+        assert attempts() == ["h264_vaapi"] and not list(scratch.iterdir())
+    print("[ok] retried device denial but not input denial or full storage")
+    api("PUT", SETTINGS, {**limits, "hw_accel_preference": "auto"})
     if sys.platform == "darwin":
         fallback = start("missing")
         verify(fallback, [VT, CPU])
@@ -200,6 +252,7 @@ def exercise(ctx, item, root, require_vt):
             assert attempts() == [VT] and api("GET", live["stream_url"], raw=True)[0] == 404
             print("[ok] no retry after publication or storage failure")
     browser.close()
+    api("PUT", SETTINGS, {**limits, "hw_accel_preference": "prefer_nvenc"})
     request["capabilities"]["max_bitrate_bps"] = 2_000_000
     capped = start("capped")
     verify(capped, [CPU])
@@ -209,8 +262,11 @@ def exercise(ctx, item, root, require_vt):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--require-videotoolbox", action="store_true")
+    parser.add_argument("--require-hardware", choices=HARDWARE, action="append", default=[])
     parser.add_argument("--s3", action="store_true")
     options = parser.parse_args()
+    if options.require_videotoolbox:
+        options.require_hardware.append("videotoolbox")
     with tempfile.TemporaryDirectory(dir=os.environ.get("PRISM_TEST_DATA_DIR")) as folder:
         root = Path(folder)
         install_wrapper(root)
@@ -219,7 +275,7 @@ if __name__ == "__main__":
                 return movie(media, duration=24, gop=60, video="mpeg4")
 
             def check(ctx, item):
-                exercise(ctx, item, root, options.require_videotoolbox)
+                exercise(ctx, item, root, options.require_hardware)
 
             if options.s3:
                 run_remote(check, fixture=fixture)

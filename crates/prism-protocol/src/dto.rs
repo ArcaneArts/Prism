@@ -783,6 +783,7 @@ pub struct IdentifyItemRequest {
 #[serde(deny_unknown_fields)]
 pub struct TranscodeSettingsDto {
     pub hw_accel_preference: prism_core::EncoderPreference,
+    pub encoder_preferences: Vec<prism_core::EncoderPreference>,
     #[schema(minimum = 1, maximum = 32)]
     pub max_concurrent_transcodes: u32,
     #[schema(minimum = 2, maximum = 8)]

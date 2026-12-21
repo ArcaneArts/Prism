@@ -48,7 +48,7 @@ pub struct PendingOpen {
     output_dir: Option<PathBuf>,
     plan: TranscodePlan,
     pub stream_start_ms: i64,
-    pub video_encoder: Option<&'static str>,
+    pub video_encoder: Option<String>,
 }
 
 impl PendingOpen {

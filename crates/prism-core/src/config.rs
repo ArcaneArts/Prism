@@ -72,6 +72,12 @@ pub struct RelayLinkConfig {
 pub enum EncoderPreference {
     Auto,
     Software,
+    #[serde(rename = "prefer_videotoolbox")]
+    PreferVideoToolbox,
+    PreferNvenc,
+    PreferQsv,
+    PreferVaapi,
+    PreferAmf,
 }
 
 fn stored_encoder<'de, Decoder: serde::Deserializer<'de>>(
@@ -123,6 +129,9 @@ pub struct TranscodeSettingsUpdate {
     pub temp_cache_max_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hw_accel_preference: Option<EncoderPreference>,
+    #[serde(default, skip_serializing, rename = "encoder_preferences")]
+    #[schema(ignore)]
+    _echoed_preferences: Option<Vec<EncoderPreference>>,
 }
 
 impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
@@ -133,6 +142,7 @@ impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
             idle_timeout_minutes: Some(settings.idle_timeout_minutes),
             temp_cache_max_mb: Some(settings.temp_cache_max_mb),
             hw_accel_preference: Some(settings.hw_accel_preference),
+            _echoed_preferences: None,
         }
     }
 }

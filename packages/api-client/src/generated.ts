@@ -772,7 +772,7 @@ export interface components {
             profile_id?: string | null;
         };
         /** @enum {string} */
-        EncoderPreference: "auto" | "software";
+        EncoderPreference: "auto" | "software" | "prefer_videotoolbox" | "prefer_nvenc" | "prefer_qsv" | "prefer_vaapi" | "prefer_amf";
         FeatureSettingsDto: {
             /** @description Never echoed back by the API (see `acoustid_key_configured`). */
             acoustid_api_key?: string | null;
@@ -1970,6 +1970,7 @@ export interface components {
             relay_bytes: number;
         };
         TranscodeSettingsDto: {
+            encoder_preferences: components["schemas"]["EncoderPreference"][];
             /** Format: int32 */
             hls_segment_duration_secs: number;
             hw_accel_preference: components["schemas"]["EncoderPreference"];

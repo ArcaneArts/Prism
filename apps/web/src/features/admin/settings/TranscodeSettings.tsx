@@ -9,6 +9,11 @@ import { DialogFooter, useSubmit } from "../shared";
 const encoders = [
   { value: "auto", label: "Automatic" },
   { value: "software", label: "Software only" },
+  { value: "prefer_videotoolbox", label: "Apple VideoToolbox" },
+  { value: "prefer_nvenc", label: "NVIDIA NVENC" },
+  { value: "prefer_qsv", label: "Intel Quick Sync" },
+  { value: "prefer_vaapi", label: "VAAPI" },
+  { value: "prefer_amf", label: "AMD AMF" },
 ] satisfies { value: TranscodeSettingsDto["hw_accel_preference"]; label: string }[];
 
 function encoderChoice(value: string) {
@@ -63,6 +68,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
   const [seconds, setSeconds] = useState(initial.hls_segment_duration_secs);
   const [idleMinutes, setIdleMinutes] = useState(initial.idle_timeout_minutes?.toString());
   const [cacheMiB, setCacheMiB] = useState(initial.temp_cache_max_mb?.toString());
+  const preferences = initial.encoder_preferences ?? ["auto", "software"];
   const [encoder, setEncoder] = useState(encoderChoice(initial.hw_accel_preference));
   const { busy, error, submit } = useSubmit(async (action: "save" | "reset") => {
     const saved = action === "reset"
@@ -147,9 +153,9 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           data-testid="transcode-cache"
         />
       </Field>}
-      {encoder && <Field label="H.264 encoder" hint="Automatic tries hardware on a Mac for video without a bitrate limit. Otherwise, or if startup fails, it uses software.">
+      {encoder && <Field label="H.264 encoder" hint="Automatic tries hardware on a Mac. Prism uses software for bitrate limits or if the chosen encoder can’t start.">
         <Select value={encoder.value} disabled={busy} onChange={(event) => setEncoder(encoderChoice(event.target.value))}>
-          {encoders.map(({ value, label }) => (
+          {encoders.filter(({ value }) => preferences.includes(value)).map(({ value, label }) => (
             <option key={value} value={value}>{label}{value === "auto" ? " (default)" : ""}</option>
           ))}
         </Select>

@@ -1,6 +1,6 @@
 use axum::extract::State;
 use axum::Json;
-use prism_core::{TranscodeSettings, TranscodeSettingsUpdate};
+use prism_core::{EncoderPreference, TranscodeSettings, TranscodeSettingsUpdate};
 use prism_db::repos::worker;
 use prism_protocol::TranscodeSettingsDto;
 
@@ -11,6 +11,15 @@ use crate::state::WorkerState;
 fn response(settings: TranscodeSettings) -> Json<TranscodeSettingsDto> {
     Json(TranscodeSettingsDto {
         hw_accel_preference: settings.hw_accel_preference,
+        encoder_preferences: vec![
+            EncoderPreference::Auto,
+            EncoderPreference::Software,
+            EncoderPreference::PreferVideoToolbox,
+            EncoderPreference::PreferNvenc,
+            EncoderPreference::PreferQsv,
+            EncoderPreference::PreferVaapi,
+            EncoderPreference::PreferAmf,
+        ],
         max_concurrent_transcodes: settings.max_concurrent_transcodes,
         hls_segment_duration_secs: settings.hls_segment_duration_secs,
         idle_timeout_minutes: settings.idle_timeout_minutes,
