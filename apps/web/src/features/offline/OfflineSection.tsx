@@ -356,18 +356,26 @@ export function OfflineSection() {
               key={r.id}
               icon={ruleIcon(r.kind)}
               title={describeRule(r)}
-              detail={r.enabled ? `Priority ${idx + 1}` : "Paused"}
-              onClick={() => setRuleModal(r)}
+              detail={!r.enabled ? "Paused" : r.target_unavailable ? "Sync resumes if access returns" : `Priority ${idx + 1}`}
+              onClick={r.target_unavailable ? undefined : () => setRuleModal(r)}
               data-testid={`offline-rule-${r.id}`}
               trailing={
                 <>
-                  <Switch
-                    checked={r.enabled}
-                    aria-label={`Enable ${describeRule(r)}`}
-                    data-testid={`offline-rule-toggle-${r.id}`}
-                    onChange={(e) => void toggleRule(r, e.target.checked)}
-                  />
-                  <Button size="sm" variant="ghost" onClick={() => void removeRule(r)} data-testid={`offline-rule-delete-${r.id}`}>
+                  {!r.target_unavailable && (
+                    <Switch
+                      checked={r.enabled}
+                      aria-label={`Enable ${describeRule(r)}`}
+                      data-testid={`offline-rule-toggle-${r.id}`}
+                      onChange={(event) => void toggleRule(r, event.target.checked)}
+                    />
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Remove rule ${idx + 1}: ${describeRule(r)}`}
+                    onClick={() => void removeRule(r)}
+                    data-testid={`offline-rule-delete-${r.id}`}
+                  >
                     Remove
                   </Button>
                 </>

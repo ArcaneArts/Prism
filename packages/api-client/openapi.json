@@ -4504,6 +4504,9 @@
               "null"
             ],
             "description": "Name of the show, playlist, bookshelf or podcast `target_id` points at."
+          },
+          "target_unavailable": {
+            "type": "boolean"
           }
         }
       },

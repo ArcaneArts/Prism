@@ -324,10 +324,12 @@ fn rule_sql(kind: &str) -> Option<String> {
         // A manual playlist's entries in order (smart playlists are evaluated in the worker).
         "playlist" => format!(
             "SELECT {} FROM playlist_items pi JOIN media_items mi ON mi.id = pi.item_id
-             WHERE pi.playlist_id = $7 AND mi.library_id = ANY($1)
+             JOIN playlists p ON p.id = pi.playlist_id
+             WHERE pi.playlist_id = $7 AND mi.library_id = ANY($1) AND {}
              ORDER BY pi.position, pi.added_at
              LIMIT $8",
-            candidate_cols("NULL::text")
+            candidate_cols("NULL::text"),
+            super::playlists::visible_playlist_predicate(6)
         ),
         // The newest episodes of each podcast the user has played (or of the target show).
         "podcast_latest" => format!(

@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–24 covered live grant, attachment and profile changes during playback and offline planning. | Test private rule targets, stale plans at download time, search, sync, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–25 covered live grant, attachment, playlist sharing and profile changes during playback and offline planning. | Test stale plans at download time, search, sync, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -462,6 +462,24 @@ empty plans without leaking titles through skipped entries. Restoring access res
 the plans, not discarded reports. This does not yet reauthorize a download requested
 from an old plan. Seven worker integration tests, 52 unit tests and strict all-target
 Clippy for `prism-db` and `prism-worker-lib` passed.
+
+## Cycle 25: stop syncing private playlists when sharing ends
+
+At `b9b2244` a new subscription got `404`, but two saved rules still returned the
+track, playlist ID and new private name, one manual and one smart. Device responses
+and plans now resolve the target under the registered profile. Both rules returned
+no files or private details, recovered with read-only collaboration and stopped again
+when the owner removed the collaborator. Changing a show's rating hid both enabled
+and paused rules on a Kids tablet, including from the parent managing it. Sending
+the redacted ID back could not turn the rule into every show in progress.
+
+`RUST_TEST_THREADS=1 cargo test --locked -p prism-worker-lib --lib --test offline_test
+--test playlists_loudness_test --test car_test` passed 58 tests. The Phase 4 web
+runner with `PRISM_P4_ONLY=offline` verified keyboard removal of an unavailable shelf
+without changing the two files from another rule. Reviewed light and dark screenshots
+at 390, 820, 1280 and 1920 px. Regenerated the API. Web and worker builds, `pnpm
+typecheck`, `pnpm test` and strict all-target Clippy for the DB, protocol and worker
+library passed. A previously issued plan still needs a download-time check.
 
 ## Encoding baseline
 

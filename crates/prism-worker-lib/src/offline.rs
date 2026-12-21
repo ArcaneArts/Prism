@@ -17,7 +17,7 @@ use axum::Json;
 use chrono::Utc;
 use prism_core::{PrismError, Result};
 use prism_db::repos::offline::{self as repo, CandidateRow, OfflineDeviceRow, PlanFileRow};
-use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions, ProfileScope};
+use prism_db::repos::profiles::{self as profiles_repo, ProfileScope};
 use prism_db::repos::{playlists as pl_repo, reading as reading_repo};
 use prism_protocol::{
     OfflineDeviceDto, OfflineDeviceListResponse, OfflinePlanFileDto, OfflinePlanResponse,
@@ -77,34 +77,93 @@ async fn device_or_404(
         .ok_or_else(|| PrismError::NotFound("no such offline device".into()))
 }
 
-/// The name of the show, playlist, shelf or podcast a rule points at.
-async fn target_name(
+async fn device_viewer(
     state: &WorkerState,
-    target: Option<Uuid>,
-    kind: &str,
-) -> Result<Option<String>> {
-    let Some(id) = target else { return Ok(None) };
-    let pool = state.db.pool();
-    Ok(match kind {
-        "playlist" => pl_repo::get_playlist(pool, id).await?.map(|p| p.name),
-        "bookshelf" => reading_repo::get_bookshelf(pool, id).await?.map(|b| b.name),
-        _ => prism_db::repos::catalog::get_media_item(pool, id)
-            .await?
-            .map(|i| i.title),
+    auth: &AuthUser,
+    device: &OfflineDeviceRow,
+) -> Result<Viewer> {
+    Ok(Viewer {
+        user_id: device.user_id,
+        scope: ProfileScope::new(device.user_id, device.profile_id),
+        libraries: state.downloadable_library_ids(&auth.user).await?,
+        restrictions: profiles_repo::resolve_restrictions(
+            state.db.pool(),
+            device.user_id,
+            device.profile_id,
+        )
+        .await?,
     })
 }
 
-async fn device_dto(state: &WorkerState, d: OfflineDeviceRow) -> Result<OfflineDeviceDto> {
+enum RuleTarget {
+    Untargeted,
+    Named(String),
+    Playlist(Box<pl_repo::PlaylistRow>),
+    Unavailable,
+}
+
+async fn resolve_target(
+    state: &WorkerState,
+    viewer: &Viewer,
+    kind: OfflineRuleKind,
+    target_id: Option<Uuid>,
+) -> Result<RuleTarget> {
+    let Some(id) = target_id else {
+        return Ok(match kind {
+            OfflineRuleKind::Playlist | OfflineRuleKind::Bookshelf => RuleTarget::Unavailable,
+            _ => RuleTarget::Untargeted,
+        });
+    };
+    let pool = state.db.pool();
+    Ok(match kind {
+        OfflineRuleKind::Playlist => pl_repo::visible_playlist(pool, viewer.user_id, id)
+            .await?
+            .map_or(RuleTarget::Unavailable, |row| {
+                RuleTarget::Playlist(Box::new(row))
+            }),
+        OfflineRuleKind::Bookshelf => reading_repo::get_bookshelf(pool, id)
+            .await?
+            .filter(|shelf| shelf.user_id == viewer.user_id)
+            .map_or(RuleTarget::Unavailable, |shelf| {
+                RuleTarget::Named(shelf.name)
+            }),
+        _ => {
+            let Some(item) = prism_db::repos::catalog::get_media_item(pool, id).await? else {
+                return Ok(RuleTarget::Unavailable);
+            };
+            if viewer.can_see(state, &item).await.map_err(|err| err.0)? {
+                RuleTarget::Named(item.title)
+            } else {
+                RuleTarget::Unavailable
+            }
+        }
+    })
+}
+
+async fn device_dto(
+    state: &WorkerState,
+    auth: &AuthUser,
+    d: OfflineDeviceRow,
+) -> Result<OfflineDeviceDto> {
+    let viewer = device_viewer(state, auth, &d).await?;
     let mut rules = Vec::new();
     for r in repo::list_rules(state.db.pool(), d.user_id, &d.device_id).await? {
         let Some(kind) = parse_kind(&r.kind) else {
             continue;
         };
+        let target = resolve_target(state, &viewer, kind, r.target_id).await?;
+        let target_unavailable = matches!(target, RuleTarget::Unavailable);
+        let target_name = match target {
+            RuleTarget::Playlist(row) => Some(row.name),
+            RuleTarget::Named(name) => Some(name),
+            RuleTarget::Untargeted | RuleTarget::Unavailable => None,
+        };
         rules.push(OfflineRuleDto {
             id: r.id,
             kind,
-            target_id: r.target_id,
-            target_name: target_name(state, r.target_id, &r.kind).await?,
+            target_id: r.target_id.filter(|_| !target_unavailable),
+            target_name,
+            target_unavailable,
             item_count: r.item_count,
             enabled: r.enabled,
             position: r.position,
@@ -135,7 +194,7 @@ pub async fn list_devices(
         if profile.is_some() && d.profile_id != profile {
             continue;
         }
-        devices.push(device_dto(&state, d).await?);
+        devices.push(device_dto(&state, &auth, d).await?);
     }
     Ok(Json(OfflineDeviceListResponse { devices }))
 }
@@ -167,7 +226,7 @@ pub async fn upsert_device(
     )
     .await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, d).await?))
+    Ok(Json(device_dto(&state, &auth, d).await?))
 }
 
 /// A sub-profile may only touch devices registered under it.
@@ -192,7 +251,7 @@ pub async fn delete_device(
 
 async fn check_rule(
     state: &WorkerState,
-    auth: &AuthUser,
+    viewer: &Viewer,
     req: &UpsertOfflineRuleRequest,
 ) -> Result<i32> {
     let count = req.item_count.unwrap_or(3);
@@ -201,35 +260,15 @@ async fn check_rule(
             "item count must be 1–{MAX_ITEM_COUNT}"
         )));
     }
-    let pool = state.db.pool();
-    match req.kind {
-        OfflineRuleKind::Playlist => {
-            let id = req
-                .target_id
-                .ok_or_else(|| PrismError::BadRequest("pick a playlist".into()))?;
-            if matches!(
-                pl_repo::playlist_access(pool, id, auth.user.id).await?,
-                pl_repo::PlaylistAccess::None
-            ) {
-                return Err(PrismError::NotFound("playlist not found".into()));
-            }
-        }
-        OfflineRuleKind::Bookshelf => {
-            let id = req
-                .target_id
-                .ok_or_else(|| PrismError::BadRequest("pick a bookshelf".into()))?;
-            let shelf = reading_repo::get_bookshelf(pool, id).await?;
-            if shelf.is_none_or(|s| s.user_id != auth.user.id) {
-                return Err(PrismError::NotFound("bookshelf not found".into()));
-            }
-        }
-        _ => {
-            if let Some(id) = req.target_id {
-                crate::routes::playlists::visible_item(state, auth, id)
-                    .await
-                    .map_err(|e| e.0)?;
-            }
-        }
+    if matches!(
+        resolve_target(state, viewer, req.kind, req.target_id).await?,
+        RuleTarget::Unavailable
+    ) {
+        return Err(match (req.kind, req.target_id) {
+            (OfflineRuleKind::Playlist, None) => PrismError::BadRequest("pick a playlist".into()),
+            (OfflineRuleKind::Bookshelf, None) => PrismError::BadRequest("pick a bookshelf".into()),
+            _ => PrismError::NotFound("rule target not found".into()),
+        });
     }
     Ok(count)
 }
@@ -243,7 +282,8 @@ pub async fn create_rule(
 ) -> AppResult<(StatusCode, Json<OfflineDeviceDto>)> {
     let d = device_or_404(&state, &auth, &device_id).await?;
     guard_profile(auth.active_profile_id(&state).await?, &d)?;
-    let count = check_rule(&state, &auth, &req).await?;
+    let viewer = device_viewer(&state, &auth, &d).await?;
+    let count = check_rule(&state, &viewer, &req).await?;
     repo::create_rule(
         state.db.pool(),
         auth.user.id,
@@ -255,7 +295,10 @@ pub async fn create_rule(
     )
     .await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok((StatusCode::CREATED, Json(device_dto(&state, d).await?)))
+    Ok((
+        StatusCode::CREATED,
+        Json(device_dto(&state, &auth, d).await?),
+    ))
 }
 
 /// `PUT /api/v1/offline/devices/{device_id}/rules/{rule_id}`.
@@ -276,7 +319,18 @@ pub async fn update_rule(
         enabled: req.enabled.or(Some(rule.enabled)),
         ..req
     };
-    let count = check_rule(&state, &auth, &req).await?;
+    let viewer = device_viewer(&state, &auth, &d).await?;
+    if rule.target_id.is_some()
+        && req.target_id.is_none()
+        && rule.kind == kind_str(req.kind)
+        && matches!(
+            resolve_target(&state, &viewer, req.kind, rule.target_id).await?,
+            RuleTarget::Unavailable
+        )
+    {
+        return Err(PrismError::NotFound("rule target not found".into()).into());
+    }
+    let count = check_rule(&state, &viewer, &req).await?;
     repo::update_rule(
         state.db.pool(),
         auth.user.id,
@@ -288,7 +342,7 @@ pub async fn update_rule(
     )
     .await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, d).await?))
+    Ok(Json(device_dto(&state, &auth, d).await?))
 }
 
 /// `DELETE /api/v1/offline/devices/{device_id}/rules/{rule_id}`.
@@ -305,7 +359,7 @@ pub async fn delete_rule(
     }
     repo::delete_rule(state.db.pool(), auth.user.id, rule_id).await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, d).await?))
+    Ok(Json(device_dto(&state, &auth, d).await?))
 }
 
 /// `POST /api/v1/offline/devices/{device_id}/report`: what the device holds now.
@@ -327,7 +381,7 @@ pub async fn report(
         profiles_repo::resolve_restrictions(state.db.pool(), d.user_id, d.profile_id).await?;
     repo::replace_held_files(state.db.pool(), &d, &files, &libraries, &limits).await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, d).await?))
+    Ok(Json(device_dto(&state, &auth, d).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -424,45 +478,44 @@ pub async fn plan(
     let pool = state.db.pool();
     // Both the device's own profile and the asking session's limits apply, so neither a parent
     // editing a kid's tablet nor a kid on a parent's device widens what gets downloaded.
-    let device_limits: ContentRestrictions =
-        profiles_repo::resolve_restrictions(pool, auth.user.id, device.profile_id).await?;
+    let viewer = device_viewer(&state, &auth, &device).await?;
     let requester = auth.restrictions(&state).await?;
-    let libraries = state.downloadable_library_ids(&auth.user).await?;
-    // "In progress" and "next up" follow the progress of the profile the device belongs to.
-    let device_scope = ProfileScope::new(auth.user.id, device.profile_id);
 
     let mut rules = Vec::new();
     for r in repo::list_rules(pool, auth.user.id, &device.device_id).await? {
         if !r.enabled {
             continue;
         }
-        let items = if r.kind == "playlist" && is_smart(&state, r.target_id).await? {
-            let row = pl_repo::get_playlist(pool, r.target_id.unwrap_or_default())
+        let Some(kind) = parse_kind(&r.kind) else {
+            continue;
+        };
+        let items = match resolve_target(&state, &viewer, kind, r.target_id).await? {
+            RuleTarget::Unavailable => continue,
+            RuleTarget::Playlist(row) if row.kind == "smart" => {
+                let mut ids = smart_item_ids(&state, &viewer, &row).await?;
+                ids.truncate(r.item_count.max(1) as usize);
+                repo::candidates_for_items(
+                    pool,
+                    &ids,
+                    &viewer.libraries,
+                    &viewer.restrictions,
+                    &requester,
+                )
                 .await?
-                .ok_or_else(|| PrismError::NotFound("playlist not found".into()))?;
-            let viewer = Viewer {
-                user_id: auth.user.id,
-                scope: device_scope,
-                libraries: libraries.clone(),
-                restrictions: device_limits.clone(),
-            };
-            let mut ids = smart_item_ids(&state, &viewer, &row)
-                .await
-                .map_err(|e| e.0)?;
-            ids.truncate(r.item_count.max(1) as usize);
-            repo::candidates_for_items(pool, &ids, &libraries, &device_limits, &requester).await?
-        } else {
-            repo::rule_candidates(
-                pool,
-                &r.kind,
-                device_scope,
-                r.target_id,
-                r.item_count,
-                &libraries,
-                &device_limits,
-                &requester,
-            )
-            .await?
+            }
+            _ => {
+                repo::rule_candidates(
+                    pool,
+                    &r.kind,
+                    viewer.scope,
+                    r.target_id,
+                    r.item_count,
+                    &viewer.libraries,
+                    &viewer.restrictions,
+                    &requester,
+                )
+                .await?
+            }
         };
         rules.push(RuleCandidates {
             rule_id: r.id,
@@ -480,13 +533,6 @@ pub async fn plan(
         &rules,
         &files,
     )))
-}
-
-async fn is_smart(state: &WorkerState, playlist: Option<Uuid>) -> Result<bool> {
-    let Some(id) = playlist else { return Ok(false) };
-    Ok(pl_repo::get_playlist(state.db.pool(), id)
-        .await?
-        .is_some_and(|p| p.kind == "smart"))
 }
 
 #[cfg(test)]

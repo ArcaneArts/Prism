@@ -1316,6 +1316,7 @@ export interface components {
             target_id?: string | null;
             /** @description Name of the show, playlist, bookshelf or podcast `target_id` points at. */
             target_name?: string | null;
+            target_unavailable?: boolean;
         };
         /** @enum {string} */
         OfflineRuleKind: "next_episodes" | "audiobook_in_progress" | "playlist" | "podcast_latest" | "bookshelf";

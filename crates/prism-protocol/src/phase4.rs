@@ -122,6 +122,8 @@ pub struct OfflineRuleDto {
     pub target_id: Option<Uuid>,
     /// Name of the show, playlist, bookshelf or podcast `target_id` points at.
     pub target_name: Option<String>,
+    #[serde(default)]
+    pub target_unavailable: bool,
     pub item_count: i32,
     pub enabled: bool,
     pub position: i32,

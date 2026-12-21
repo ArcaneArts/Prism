@@ -24,8 +24,17 @@ export const RULE_KINDS: { kind: OfflineRuleKind; label: string; icon: LucideIco
 
 export const ruleIcon = (kind: OfflineRuleKind) => RULE_KINDS.find((k) => k.kind === kind)?.icon ?? Tv;
 
+const UNAVAILABLE_TARGETS: Record<OfflineRuleKind, string> = {
+  next_episodes: "Show unavailable",
+  audiobook_in_progress: "Audiobook unavailable",
+  podcast_latest: "Podcast unavailable",
+  playlist: "Playlist unavailable",
+  bookshelf: "Bookshelf unavailable",
+};
+
 /** "Next 3 episodes of each show you're watching", "Up to 20 from Road Trip". */
-export function describeRule(r: Pick<OfflineRuleDto, "kind" | "item_count" | "target_name">): string {
+export function describeRule(r: Pick<OfflineRuleDto, "kind" | "item_count" | "target_name" | "target_unavailable">): string {
+  if (r.target_unavailable) return UNAVAILABLE_TARGETS[r.kind];
   const n = r.item_count;
   switch (r.kind) {
     case "next_episodes":

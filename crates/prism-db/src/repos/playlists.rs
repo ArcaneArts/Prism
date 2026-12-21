@@ -167,14 +167,35 @@ pub async fn delete_playlist(pool: &PgPool, playlist_id: Uuid) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn visible_playlist_predicate(user_param: usize) -> String {
+    format!(
+        "(p.owner_user_id = ${user_param} OR p.visibility = 'public'
+          OR EXISTS (SELECT 1 FROM playlist_collaborators c WHERE c.playlist_id = p.id AND c.user_id = ${user_param}))"
+    )
+}
+
+pub async fn visible_playlist(
+    pool: &PgPool,
+    user_id: Uuid,
+    playlist_id: Uuid,
+) -> Result<Option<PlaylistRow>> {
+    sqlx::query_as::<_, PlaylistRow>(&format!(
+        "SELECT {PLAYLIST_COLS} FROM playlists p WHERE p.id = $2 AND {}",
+        visible_playlist_predicate(1)
+    ))
+    .bind(user_id)
+    .bind(playlist_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("visible_playlist"))
+}
+
 /// Playlists the user owns, collaborates on, or that are public on this worker.
 pub async fn list_playlists_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<PlaylistRow>> {
     sqlx::query_as::<_, PlaylistRow>(&format!(
-        "SELECT {} FROM playlists p
-         WHERE p.owner_user_id = $1 OR p.visibility = 'public'
-            OR EXISTS (SELECT 1 FROM playlist_collaborators c WHERE c.playlist_id = p.id AND c.user_id = $1)
+        "SELECT {PLAYLIST_COLS} FROM playlists p WHERE {}
          ORDER BY (p.owner_user_id = $1) DESC, p.updated_at DESC",
-        PLAYLIST_COLS.split(", ").map(|c| format!("p.{c}")).collect::<Vec<_>>().join(", ")
+        visible_playlist_predicate(1)
     ))
     .bind(user_id)
     .fetch_all(pool)

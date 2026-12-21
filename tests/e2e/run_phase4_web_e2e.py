@@ -498,6 +498,28 @@ def section_offline(ctx):
     page.get_by_test_id("offline-plan-list").wait_for(timeout=10_000)
     print("[ok] Offline UI: registered device, added bookshelf rule, verified planned files and budget skip")
 
+    device = api("GET", "/api/v1/offline/devices")["devices"][0]
+    temporary = api("POST", "/api/v1/bookshelves", {"name": "Weekend books"})
+    updated = api("POST", f"/api/v1/offline/devices/{device['device_id']}/rules", {
+        "kind": "bookshelf", "target_id": temporary["id"],
+    })
+    rule_id = updated["rules"][-1]["id"]
+    api("DELETE", f"/api/v1/bookshelves/{temporary['id']}")
+    page.reload(wait_until="networkidle")
+    go(page, "settings", "offline")
+    unavailable = page.get_by_test_id(f"offline-rule-{rule_id}")
+    unavailable.wait_for()
+    assert "Bookshelf unavailable" in unavailable.inner_text() and temporary["name"] not in unavailable.inner_text()
+    assert unavailable.get_attribute("role") is None
+    assert page.get_by_test_id(f"offline-rule-toggle-{rule_id}").count() == 0
+    shot(ctx, page, "offline-unavailable", reveal=unavailable)
+    unavailable.get_by_role("button", name="Remove rule 2: Bookshelf unavailable").press("Enter")
+    unavailable.wait_for(state="detached")
+    assert page.get_by_test_id(f"offline-rule-{device['rules'][0]['id']}").is_visible()
+    page.get_by_test_id("offline-plan-list").wait_for(timeout=10_000)
+    assert "2 files planned" in page.get_by_test_id("offline-space-summary").inner_text()
+    print("[ok] Offline UI: removed a deleted shelf's rule by keyboard without changing the other plan")
+
     # Desktop/mobile vault sync flow in a second context with a platform vault adapter.
     enc_shelf = api("POST", "/api/v1/bookshelves", {"name": "Encrypted Only"})
     api("POST", f"/api/v1/bookshelves/{enc_shelf['id']}/items", {"item_id": vault_book["id"]})

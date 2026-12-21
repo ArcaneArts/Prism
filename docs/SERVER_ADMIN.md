@@ -435,6 +435,12 @@ libraries, subject to profile limits. The worker excludes libraries without Down
 before applying item counts. It ignores entries in new reports that the device cannot
 hold. Revoking Download changes the next plan, not bytes already on an offline phone.
 
+The worker checks each saved rule again when listing devices or making a plan.
+If a playlist goes private, a shelf disappears or a title falls outside the device's
+limits, Settings marks the rule unavailable. The API sets `target_unavailable` and
+returns neither the target name nor its ID. The rule contributes no files. Remove it
+or keep it: enabled rules resume automatically if access returns.
+
 The desktop app has no offline vault for plans to fill. Its vault holds only the encrypted S3
 files it already caches, so offline plans are for phones.
 

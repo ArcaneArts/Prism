@@ -270,6 +270,230 @@ async fn car_downloads(worker: &Harness, token: &str) -> Vec<Uuid> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saved_rules_lose_and_regain_access_with_the_playlist() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let seed = Seed {
+        pool: worker.worker.state.db.pool(),
+        library: worker.library.id,
+        source: worker.source.id,
+    };
+    let track = seed.item("track", "Crossing", None, None).await;
+    let file = seed.file(track, 100, "primary", None).await;
+    let (token, permissions) = member(&worker).await;
+    worker.put(&permissions, json!({"permissions":[{
+        "library_id":worker.library.id, "access_level":"read", "can_download":true, "can_delete":false
+    }]})).await;
+    let listener: Value = ok(&worker, Method::GET, &token, "/api/v1/auth/me", None).await;
+    let mut saved = Vec::new();
+    for (device, body) in [
+        (
+            "phone",
+            json!({"name":"Road", "kind":"manual", "visibility":"public", "item_ids":[track]}),
+        ),
+        (
+            "tablet",
+            json!({"name":"Rail", "kind":"smart", "visibility":"public",
+            "smart_rules":{"match_mode":"all","rules":[{"field":"title","operator":"contains","value":"Crossing"}]}}),
+        ),
+    ] {
+        let created = worker.post("/api/v1/playlists", body).await;
+        let playlist = &created["playlist"]["id"];
+        let path = format!("/api/v1/playlists/{}", playlist.as_str().unwrap());
+        let registered = subscribe(&worker, &token, device, playlist).await;
+        assert_eq!(planned(&worker, &token, device).await, [file]);
+        let _: Value = ok(
+            &worker,
+            Method::PATCH,
+            &worker.token,
+            &path,
+            Some(json!({"name":"Private mix", "visibility":"private"})),
+        )
+        .await;
+        let rules = format!("/api/v1/offline/devices/{device}/rules");
+        assert_eq!(
+            call(
+                &worker,
+                Method::POST,
+                &token,
+                &rules,
+                Some(json!({"kind":"playlist", "target_id":playlist})),
+            )
+            .await
+            .0,
+            404
+        );
+        saved.push((device, path, rules, registered.rules[0].clone()));
+    }
+    let list: OfflineDeviceListResponse = ok(
+        &worker,
+        Method::GET,
+        &token,
+        "/api/v1/offline/devices",
+        None,
+    )
+    .await;
+    assert_eq!(list.devices.len(), 2);
+    let mut exposed = Vec::new();
+    for device in list.devices {
+        let rule = &device.rules[0];
+        assert!(rule.enabled);
+        assert!(rule.target_unavailable);
+        let files = planned(&worker, &token, &device.device_id).await;
+        exposed.push((files, rule.target_name.clone(), rule.target_id));
+    }
+    assert_eq!(exposed, vec![(Vec::new(), None, None); 2]);
+    for (device, path, rules, original) in saved {
+        let collaborators = format!("{path}/collaborators");
+        worker
+            .put(
+                &collaborators,
+                json!({"username":"listener", "can_edit":false}),
+            )
+            .await;
+        assert_eq!(planned(&worker, &token, device).await, [file]);
+        let report = format!("/api/v1/offline/devices/{device}/report");
+        let restored: OfflineDeviceDto = ok(
+            &worker,
+            Method::POST,
+            &token,
+            &report,
+            Some(json!({"files":[]})),
+        )
+        .await;
+        assert_eq!(restored.rules[0].id, original.id);
+        assert!(!restored.rules[0].target_unavailable);
+        assert_eq!(restored.rules[0].target_id, original.target_id);
+        assert_eq!(
+            restored.rules[0].target_name.as_deref(),
+            Some("Private mix")
+        );
+        let _: Value = ok(
+            &worker,
+            Method::DELETE,
+            &worker.token,
+            &format!("{collaborators}/{}", listener["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+        assert!(planned(&worker, &token, device).await.is_empty());
+        let removed: OfflineDeviceDto = ok(
+            &worker,
+            Method::DELETE,
+            &token,
+            &format!("{rules}/{}", original.id),
+            None,
+        )
+        .await;
+        assert!(removed.rules.is_empty());
+    }
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unavailable_show_never_turns_into_every_show_on_a_kids_device() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let seed = Seed {
+        pool: worker.worker.state.db.pool(),
+        library: worker.library.id,
+        source: worker.source.id,
+    };
+    let (show, _, files) = seed.show("Matinee", "TV-G", 1, 100).await;
+    let (_, other, _) = seed.show("Morning", "TV-G", 1, 100).await;
+    let me: Value = ok(&worker, Method::GET, &worker.token, "/api/v1/auth/me", None).await;
+    let user = serde_json::from_value(me["id"].clone()).unwrap();
+    let kid: ProfileDto = ok(
+        &worker,
+        Method::POST,
+        &worker.token,
+        "/api/v1/me/profiles",
+        Some(json!({"name":"Kids", "is_kids":true, "max_content_rating":"TV-G"})),
+    )
+    .await;
+    seed.profile_progress(user, Some(kid.id), other[0], false, 1)
+        .await;
+    let token = login(&worker, "tablet").await;
+    let _: Value = ok(
+        &worker,
+        Method::POST,
+        &token,
+        "/api/v1/me/profiles/select",
+        Some(json!({"profile_id":kid.id, "pin":null})),
+    )
+    .await;
+    let path = "/api/v1/offline/devices/tablet";
+    let registration = json!({"device_name":"Tablet", "platform":"android"});
+    let _: OfflineDeviceDto = ok(
+        &worker,
+        Method::PUT,
+        &token,
+        path,
+        Some(registration.clone()),
+    )
+    .await;
+    let rules = format!("{path}/rules");
+    let rule = json!({"kind":"next_episodes", "target_id":show});
+    let saved: OfflineDeviceDto =
+        ok(&worker, Method::POST, &token, &rules, Some(rule.clone())).await;
+    assert_eq!(planned(&worker, &token, "tablet").await, files);
+    let _: OfflineDeviceDto = ok(
+        &worker,
+        Method::POST,
+        &token,
+        &rules,
+        Some(json!({"kind":"next_episodes", "target_id":show, "enabled":false})),
+    )
+    .await;
+    sqlx::query("UPDATE media_items SET content_rating = 'TV-MA' WHERE id = $1")
+        .bind(show)
+        .execute(seed.pool)
+        .await
+        .unwrap();
+    for requester in [&token, &worker.token] {
+        assert!(planned(&worker, requester, "tablet").await.is_empty());
+        let hidden: OfflineDeviceDto = ok(
+            &worker,
+            Method::PUT,
+            requester,
+            path,
+            Some(registration.clone()),
+        )
+        .await;
+        assert_eq!(hidden.rules.len(), 2);
+        assert!(hidden.rules.iter().all(|target| target.target_unavailable
+            && target.target_id.is_none()
+            && target.target_name.is_none()));
+        assert_eq!(
+            call(&worker, Method::POST, requester, &rules, Some(rule.clone()))
+                .await
+                .0,
+            404
+        );
+    }
+    let update = format!("{rules}/{}", saved.rules[0].id);
+    assert_eq!(
+        call(
+            &worker,
+            Method::PUT,
+            &token,
+            &update,
+            Some(json!({"kind":"next_episodes", "target_id":null, "enabled":true}))
+        )
+        .await
+        .0,
+        404
+    );
+    sqlx::query("UPDATE media_items SET content_rating = 'TV-G' WHERE id = $1")
+        .bind(show)
+        .execute(seed.pool)
+        .await
+        .unwrap();
+    assert_eq!(planned(&worker, &token, "tablet").await, files);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn download_grants_follow_the_library_not_the_shared_file_or_write_access() {
     let media = tempfile::tempdir().unwrap();
     let worker = Harness::start(media.path(), None).await;
