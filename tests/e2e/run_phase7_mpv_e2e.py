@@ -14,11 +14,12 @@ sys.dont_write_bytecode = True
 
 from run_phase7_audio_e2e import (
     FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie,
-    run_movie_test, sign_in, wait_until,
+    run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import movie
 from run_phase7_native_hls_e2e import Api, capped_profile, decode
 from run_phase7_seek_e2e import close_player, observe_jobs
+from run_phase7_web_e2e import capture
 
 DESKTOP = Path(__file__).resolve().parents[2] / "apps/desktop/src-tauri"
 SESSION = "**/api/v1/playback/session"
@@ -101,6 +102,146 @@ def desktop(ctx, send, *, capped=False):
     page.reload(wait_until="networkidle")
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
     return browser, page, token, kids
+
+
+def marker(api, item_id, kind, start, end):
+    api("PUT", f"/api/v1/items/{item_id}/markers/{kind}", {
+        "marker_type": kind, "start_ms": start, "end_ms": end,
+    })
+
+
+def edit_intro(page, api, item_id):
+    button = page.get_by_test_id("skip-intro-btn")
+    assert button.get_attribute("data-target-ms", timeout=5000) == "5500"
+    pending = []
+    path = f"**/api/v1/items/{item_id}/markers"
+    page.route(path, lambda route: pending.append((route, route.fetch())), times=1)
+    marker(api, item_id, "intro", 0, 6500)
+    request, stale = take_request(page, pending)
+    assert any(entry["end_ms"] == 6500 for entry in stale.json())
+    marker(api, item_id, "intro", 0, 7330)
+    wait_until(lambda: button.get_attribute("data-target-ms") == "7330", 5, "new intro end")
+    with page.expect_response(path):
+        request.fulfill(response=stale)
+    page.wait_for_timeout(150)
+    assert button.get_attribute("data-target-ms") == "7330"
+    button.press("Space")
+    button.wait_for(state="detached", timeout=5000)
+
+
+def markers(ctx, item_id):
+    api = ctx["api"]
+    marker(api, item_id, "recap", 0, 3000)
+    marker(api, item_id, "intro", 0, 5500)
+    marker(api, item_id, "preview", 7000, 11000)
+    marker(api, item_id, "credits", 12000, 19000)
+    positions = []
+
+    def invoke(command):
+        result = send(command)
+        positions.extend(event["position_ms"] for event in result["events"] if event["kind"] == "position")
+        return result
+
+    with native_engine(api.base) as send:
+        browser, page, token, _ = desktop(ctx, invoke)
+        stage = page.get_by_test_id("mpv-stage")
+        toggle = page.get_by_test_id("mpv-play-toggle")
+        timeline = page.get_by_test_id("mpv-seek")
+
+        def landed(target):
+            wait_until(lambda: abs(int(stage.get_attribute("data-position-ms")) - target) < 100 and
+                       positions and abs(positions[-1] - target) < 100, 5, f"mpv frame at {target}", 0.05)
+            assert toggle.get_attribute("aria-label") == "Play"
+
+        with page.expect_response(SESSION) as opened:
+            page.get_by_test_id("detail-play-btn").click()
+        assert opened.value.json()["delivery"] == "worker_stream"
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 200, 8, "playing recap", 0.05)
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
+        page.get_by_test_id("skip-recap-btn").click(timeout=3000)
+        landed(3000)
+        button = page.get_by_test_id("skip-intro-btn")
+        capture(page, page.get_by_test_id("video-player-modal"), "mpv-skip")
+        for width in (390, 820, 1280, 1920):
+            page.set_viewport_size({"width": width, "height": 844})
+            button.click(trial=True, timeout=3000)
+            box = button.bounding_box()
+            assert box["y"] + box["height"] <= stage.bounding_box()["y"], (width, box)
+        edit_intro(page, api, item_id)
+        landed(7330)
+        print(f"[ok] mpv paused, recap before intro, Space reached edited end at {positions[-1]} ms")
+        page.get_by_test_id("skip-preview-btn").click()
+        landed(11000)
+        page.get_by_test_id("auto-skip-credits-toggle").check()
+        wait_until(lambda: api("GET", "/api/v1/me/preferences/playback", token=token)["auto_skip_credits"],
+                   5, "saved credits preference")
+        timeline.press("ArrowRight")
+        landed(19000)
+        assert page.get_by_test_id("auto-skip-notice").inner_text() == "Skipped credits"
+        timeline.press("ArrowLeft")
+        landed(14000)
+        page.get_by_test_id("skip-credits-btn").wait_for(timeout=3000)
+        page.get_by_test_id("close-player-btn").click()
+        print("[ok] mpv preview, automatic credits, manual skip available after rewinding to 14 s")
+        browser.close()
+
+    marker(api, item_id, "intro", 0, 5500)
+    browser, page, _ = sign_in(ctx, "browser-skip")
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-play-btn").click()
+    video = page.get_by_test_id(VIDEO)
+    page.wait_for_function("document.querySelector('video')?.readyState >= 2")
+    video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 3.5; }")
+    check_position(video, 3.5)
+    edit_intro(page, api, item_id)
+    print(f"[ok] Chromium decoded the edited intro end at {check_position(video):.3f} s")
+    page.get_by_test_id("close-player-btn").click()
+    browser.close()
+
+
+def skip_conversion(ctx, item_id):
+    api = ctx["api"]
+    marker(api, item_id, "intro", 0, 30000)
+    marker(api, item_id, "preview", 29000, 47000)
+    clocks = []
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            clocks.append((command["streamStartMs"], []))
+        result = send(command)
+        clocks[-1][1].extend(event["position_ms"] for event in result["events"] if event["kind"] == "position")
+        return result
+
+    with native_engine(api.base) as send:
+        browser, page, _, _ = desktop(ctx, invoke, capped=True)
+        sessions, stopped = observe_jobs(page)
+        stage = page.get_by_test_id("mpv-stage")
+        toggle = page.get_by_test_id("mpv-play-toggle")
+
+        def position():
+            return int(stage.get_attribute("data-position-ms", timeout=1000))
+
+        def at_offset(target):
+            wait_until(lambda: abs(position() - target) < 100 and clocks[-1][0] == target and
+                       clocks[-1][1] and clocks[-1][1][-1] < 100, 12, f"conversion at {target}", 0.05)
+            assert toggle.get_attribute("aria-label") == "Play"
+
+        page.get_by_test_id("detail-play-btn").click()
+        wait_until(lambda: position() > 200, 12, "playing intro")
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
+        page.get_by_test_id("auto-skip-intro-toggle").check()
+        at_offset(30000)
+        page.get_by_test_id("skip-preview-btn").click(timeout=4000)
+        at_offset(47000)
+        page.get_by_test_id("mpv-seek").press("Home")
+        at_offset(0)
+        page.get_by_test_id("skip-intro-btn").wait_for(timeout=3000)
+        assert [offset for offset, _ in clocks] == [0, 30000, 47000, 0]
+        close_player(page, sessions, stopped, 4)
+        print("[ok] automatic intro and manual preview reopened at 30 and 47 s, paused rewind stayed at zero")
+        browser.close()
 
 
 def replay(page, api, item_id, token, duration, track):
@@ -479,6 +620,8 @@ def replay_conversion(ctx, item_id):
 
 
 if __name__ == "__main__":
+    run_movie_test(make_subtitled_movie, markers)
+    run_movie_test(movie, skip_conversion, pace_hls=True)
     run_movie_test(lambda media: movie(media, duration=8, gop=24), short_conversion)
     run_movie_test(make_subtitled_movie, recovery)
     run_movie_test(subtitled_movie, conversion, pace_hls=True)

@@ -1,15 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { SkipForward } from "lucide-react";
 import type { MediaMarkerDto, PlaybackPreferencesDto } from "@prism/api-client";
-import { mediaPositionMs, seekMediaMs } from "@prism/player";
+import { mediaPositionMs, seekMediaMs, type PlayerEngine } from "@prism/player";
 import { Button, Checkbox } from "@prism/ui";
 import { queryKeys, usePlaybackPreferences as usePlaybackPreferencesQuery } from "../lib/queries";
 import { prismClient } from "../lib/store";
 
 /** Marker types that get a skip button, in priority order when ranges overlap. */
-const SKIPPABLE = ["recap", "intro", "credits", "preview"] as const;
-type Skippable = (typeof SKIPPABLE)[number];
+type Skippable = MediaMarkerDto["marker_type"];
+const SKIPPABLE: readonly Skippable[] = ["recap", "intro", "credits", "preview"];
 
 const LABEL: Record<Skippable, string> = {
   recap: "Skip Recap",
@@ -43,56 +43,76 @@ export function usePlaybackPreferences() {
 
 export function activeMarker(markers: MediaMarkerDto[], positionMs: number): MediaMarkerDto | null {
   for (const type of SKIPPABLE) {
-    const m = markers.find((x) => x.marker_type === type);
-    if (m && positionMs >= m.start_ms && positionMs < m.end_ms - END_GUARD_MS) return m;
+    const marker = markers.find((candidate) => candidate.marker_type === type);
+    if (marker && positionMs >= marker.start_ms && positionMs < marker.end_ms - END_GUARD_MS) return marker;
   }
   return null;
 }
 
 interface SkipMarkerOverlayProps {
-  video: HTMLVideoElement | null;
+  player: HTMLVideoElement | PlayerEngine | null;
   markers: MediaMarkerDto[];
-  /** Watch Party members follow the room clock; local skips would desync them. */
-  disabled: boolean;
   autoSkipIntro: boolean;
   autoSkipCredits: boolean;
 }
 
+function focusOnTv(button: HTMLButtonElement | null) {
+  if (document.documentElement.dataset.tv === "true") button?.focus();
+}
+
 /** Skip Intro / Credits (and Recap / Preview) buttons over the video, plus optional auto-skip. */
-export function SkipMarkerOverlay({ video, markers, disabled, autoSkipIntro, autoSkipCredits }: SkipMarkerOverlayProps) {
+export function SkipMarkerOverlay({ player, markers, autoSkipIntro, autoSkipCredits }: SkipMarkerOverlayProps) {
   const [current, setCurrent] = useState<MediaMarkerDto | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Each range auto-skips at most once per playback, so seeking back into it lets the viewer watch.
-  const autoSkipped = useRef(new Set<string>());
+  const autoSkipped = useRef(new Set<Skippable>());
+
+  const skip = useCallback(async (marker: MediaMarkerDto, automatic: boolean) => {
+    if (!player) return;
+    try {
+      if (player instanceof HTMLVideoElement) {
+        seekMediaMs(player, marker.end_ms);
+        if (automatic) player.dataset.autoSkipped = [...autoSkipped.current].join(",");
+      } else {
+        await player.seek(marker.end_ms);
+      }
+      if (automatic) setNotice(marker.marker_type === "intro" ? "Skipped intro" : "Skipped credits");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    }
+  }, [player]);
 
   useEffect(() => {
-    if (!video || disabled || markers.length === 0) {
-      setCurrent(null);
-      return;
+    setCurrent(null);
+    if (!player || markers.length === 0) return;
+    const onPosition = (positionMs: number) => {
+      const marker = activeMarker(markers, positionMs);
+      setCurrent(marker);
+      const auto = (marker?.marker_type === "intro" && autoSkipIntro) ||
+        (marker?.marker_type === "credits" && autoSkipCredits);
+      if (marker && auto && !autoSkipped.current.has(marker.marker_type)) {
+        autoSkipped.current.add(marker.marker_type);
+        void skip(marker, true);
+      }
+    };
+    if (!(player instanceof HTMLVideoElement)) {
+      return player.subscribe((event) => {
+        if (event.kind === "position") onPosition(event.positionMs);
+      });
     }
     const onTime = () => {
-      const pos = mediaPositionMs(video);
-      const m = activeMarker(markers, pos);
-      const auto =
-        m && ((m.marker_type === "intro" && autoSkipIntro) || (m.marker_type === "credits" && autoSkipCredits));
-      if (m && auto && !autoSkipped.current.has(m.marker_type)) {
-        autoSkipped.current.add(m.marker_type);
-        seekMediaMs(video, m.end_ms);
-        video.dataset.autoSkipped = [...autoSkipped.current].join(",");
-        setNotice(m.marker_type === "intro" ? "Skipped intro" : "Skipped credits");
-        setCurrent(null);
-        return;
-      }
-      setCurrent((prev) => (prev?.marker_type === m?.marker_type ? prev : m));
+      if (player.readyState >= 1 && !player.seeking) onPosition(mediaPositionMs(player));
     };
     onTime();
-    video.addEventListener("timeupdate", onTime);
-    video.addEventListener("seeked", onTime);
+    player.addEventListener("loadeddata", onTime);
+    player.addEventListener("timeupdate", onTime);
+    player.addEventListener("seeked", onTime);
     return () => {
-      video.removeEventListener("timeupdate", onTime);
-      video.removeEventListener("seeked", onTime);
+      player.removeEventListener("loadeddata", onTime);
+      player.removeEventListener("timeupdate", onTime);
+      player.removeEventListener("seeked", onTime);
     };
-  }, [video, markers, disabled, autoSkipIntro, autoSkipCredits]);
+  }, [player, markers, autoSkipIntro, autoSkipCredits, skip]);
 
   useEffect(() => {
     if (!notice) return;
@@ -100,9 +120,9 @@ export function SkipMarkerOverlay({ video, markers, disabled, autoSkipIntro, aut
     return () => window.clearTimeout(t);
   }, [notice]);
 
-  if (disabled) return null;
+  if (!player) return null;
   return (
-    <div className="pointer-events-none absolute bottom-16 right-8 flex flex-col items-end gap-2">
+    <>
       {notice && (
         <div
           className="rounded-md bg-black/80 px-3 py-1.5 text-xs text-zinc-200 shadow"
@@ -114,27 +134,19 @@ export function SkipMarkerOverlay({ video, markers, disabled, autoSkipIntro, aut
       )}
       {current && (
         <Button
-          ref={(el) => {
-            if (el && document.documentElement.dataset.tv === "true") {
-              el.focus();
-            }
-          }}
+          ref={focusOnTv}
           size="sm"
           className="pointer-events-auto shadow-lg focus-visible:scale-105 focus-visible:ring-4 focus-visible:ring-white"
           data-testid={`skip-${current.marker_type}-btn`}
           data-target-ms={current.end_ms}
           data-source={current.source}
-          onClick={() => {
-            if (!video) return;
-            seekMediaMs(video, current.end_ms);
-            setCurrent(null);
-          }}
+          onClick={() => void skip(current, false)}
         >
           <SkipForward className="h-4 w-4" />
-          {LABEL[current.marker_type as Skippable]}
+          {LABEL[current.marker_type]}
         </Button>
       )}
-    </div>
+    </>
   );
 }
 

@@ -17,7 +17,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
-| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
+| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
@@ -1339,6 +1339,27 @@ Only a running clock past the recovery point earns another automatic attempt.
   tests, both typechecks, the web and embedded worker builds, Phase 5
   `airplay,s3_fallback,s3_ranges` and Phase 6 `link_renewal`. Revoking access
   still stopped each player on one 403 from the worker.
+
+## Cycle 64: skip marked sections in either Watch player
+
+On `84e9298`, a seven-second intro had no button 792 ms into mpv playback.
+HTML5 received an edited end of 7,330 ms but still sought to 5,500 ms. The
+overlay now uses the active player's file clock and the latest marker range.
+Up Next and Skip sit above the controls even when the bar wraps. Space activates
+the focused button instead of toggling playback.
+
+- Repeat Cycle 55's `python3 -Bu tests/e2e/run_phase7_mpv_e2e.py` with real
+  libmpv. Both engines landed at 7,330 ms while paused despite an older reply
+  arriving last. mpv skipped a recap and preview, automatically skipped credits
+  and let the viewer rewind. With one conversion slot, auto-skip and a manual
+  skip opened streams at 30 and 47 s. Home stayed at zero. All four jobs closed.
+  A separate direct and converted credits test reached EOF and saved 16,000 ms.
+- Phase 3 web passed, including automatic intro skip and Watch Together within
+  47 ms after an encrypted stream stalled. Phase 4 `engine,tv,casting`, Phase 5
+  `mpv_sidecars,up_next_and_audiobook_prefs,search_and_trickplay`, 212 web/player
+  tests, typechecks and both builds passed. `PRISM_P7_SHOTS` showed clear skip
+  buttons at 390/820/1280/1920 px in both themes but unreadable light-mode mpv
+  menus. The headless bridge checks controls, not the packaged Tauri picture.
 
 ## Encoding baseline
 

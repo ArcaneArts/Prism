@@ -1466,6 +1466,11 @@ def section_up_next_and_audiobook_prefs(ctx):
 
     overlay = page.get_by_test_id("up-next-overlay")
     overlay.wait_for(timeout=8000)
+    skip = page.get_by_test_id("skip-credits-btn")
+    page.get_by_test_id("up-next-play-now").click(trial=True, timeout=3000)
+    skip.click(trial=True, timeout=3000)
+    panel = overlay.bounding_box()
+    assert panel["y"] + panel["height"] <= skip.bounding_box()["y"], "Up Next covers Skip Credits"
     assert ep2["title"] in page.get_by_test_id("up-next-title").inner_text()
     assert "playing in" in (page.get_by_test_id("up-next-countdown").text_content() or "").lower()
     if os.environ.get("PRISM_P5_SHOTS"):

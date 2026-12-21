@@ -357,6 +357,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   scrubber to jump anywhere. Seeking outside the available segments opens a new stream at
   the requested time, keeping the version, soundtrack, speed and pause state. Further
   scrubber input while it loads replaces the pending target.
+- Both players offer **Skip Recap**, **Skip Intro**, **Skip Credits** and **Skip Preview**
+  above the controls. The buttons follow edits made during playback. Settings → Watch
+  can skip intros and credits automatically once per play. Rewind to watch a skipped
+  section without turning off the setting. Watch Together and Chromecast follow the
+  room or receiver clock instead.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`
   floats a 10-second countdown card for the next episode in the season (or episode 1 of the next
   season) with `Play now` and `Cancel`.

@@ -514,13 +514,19 @@ export function VideoPlayerModal({
   }, [mpvEngine]);
 
   // Markers detected or edited while this plays (skip buttons, Up Next) take effect at once.
-  useServerEvent((evt) => {
-    if (evt.type !== "markers_updated" || evt.item_id !== itemId) return;
+  const markerRevision = useRef(0);
+  const refreshMarkers = () => {
+    const revision = ++markerRevision.current;
     void prismClient
       .listItemMarkers(itemId)
-      .then((markers) => setSession((s) => (s ? { ...s, markers } : s)))
+      .then((markers) => {
+        if (revision === markerRevision.current) setSession((current) => current && { ...current, markers });
+      })
       .catch(() => {});
-  });
+  };
+  useServerEvent((event) => {
+    if (event.type === "markers_updated" && event.item_id === itemId) refreshMarkers();
+  }, refreshMarkers);
 
   // Show the Up Next countdown when an episode ends or reaches its credits marker.
   const creditsStartMs = session?.markers?.find((m) => m.marker_type === "credits")?.start_ms ?? null;
@@ -672,9 +678,7 @@ export function VideoPlayerModal({
               Retry playback
             </Button>
           </div>
-        ) : mpvEngine ? (
-          <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} trickplayCues={trickplayCues} marks={scrubMarks} />
-        ) : (
+        ) : !mpvEngine && (
           <video
             ref={setVideoNode}
             controls={!partyRoom && !casting.castState.active}
@@ -710,21 +714,27 @@ export function VideoPlayerModal({
             startPositionMs={selection.positionMs}
             onSeekWhileLoading={(positionMs) => setSelection((current) => ({ ...current, positionMs }))} />
         )}
-        {!error && !workerRetry && !casting.castState.active && !mpvEngine && (
-          <SkipMarkerOverlay
-            video={videoEl}
-            markers={session?.markers ?? []}
-            disabled={Boolean(partyRoom)}
-            autoSkipIntro={prefs?.auto_skip_intro ?? false}
-            autoSkipCredits={prefs?.auto_skip_credits ?? false}
-          />
-        )}
-        {!error && showUpNext && nextEpisode && (
-          <UpNextOverlay
-            nextEpisode={nextEpisode}
-            onPlayNow={handlePlayNext}
-            onCancel={() => setUpNextDismissed(true)}
-          />
+        {!error && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col justify-end">
+            <div className={`flex flex-col items-end gap-3 px-6 ${mpvEngine ? "" : "pb-16"}`}>
+              {showUpNext && nextEpisode && (
+                <UpNextOverlay
+                  nextEpisode={nextEpisode}
+                  onPlayNow={handlePlayNext}
+                  onCancel={() => setUpNextDismissed(true)}
+                />
+              )}
+              <SkipMarkerOverlay
+                player={partyRoom || casting.castState.active || workerRetry ? null : wantMpv ? mpvEngine : videoEl}
+                markers={session?.markers ?? []}
+                autoSkipIntro={prefs?.auto_skip_intro ?? false}
+                autoSkipCredits={prefs?.auto_skip_credits ?? false}
+              />
+            </div>
+            {mpvEngine && (
+              <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} trickplayCues={trickplayCues} marks={scrubMarks} />
+            )}
+          </div>
         )}
       </div>
       {partyRoom && (

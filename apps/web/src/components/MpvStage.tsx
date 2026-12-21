@@ -76,7 +76,7 @@ export function MpvStage({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== " " || (e.target instanceof HTMLElement && e.target.closest("input, select, textarea"))) return;
+      if (e.key !== " " || (e.target instanceof HTMLElement && e.target.closest("input, select, textarea, button"))) return;
       e.preventDefault();
       toggle();
     };
@@ -90,7 +90,7 @@ export function MpvStage({
   const preview = useMemo(() => trickplayPreview(trickplayCues), [trickplayCues]);
 
   return (
-    <div className="absolute inset-0 flex flex-col justify-end" data-testid="mpv-stage" data-duration-ms={durationMs} data-position-ms={positionMs}>
+    <div className="flex flex-col" data-testid="mpv-stage" data-duration-ms={durationMs} data-position-ms={positionMs}>
       {buffering && (
         <div className="absolute inset-0 grid place-items-center pointer-events-none">
           <Loader2 className="size-10 animate-spin text-white/80" />
@@ -99,7 +99,7 @@ export function MpvStage({
       {notice && (
         <div
           role="status"
-          className="prism-fade-in mx-4 flex items-start gap-2 self-start rounded-lg bg-black/70 px-3 py-2 text-xs text-white/85 backdrop-blur-md"
+          className="prism-fade-in pointer-events-auto mx-4 flex items-start gap-2 self-start rounded-lg bg-black/70 px-3 py-2 text-xs text-white/85 backdrop-blur-md"
           data-testid="mpv-notice"
         >
           <span className="min-w-0 break-words">{notice}</span>
@@ -108,7 +108,7 @@ export function MpvStage({
           </button>
         </div>
       )}
-      <div className="m-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-black/70 px-3 py-2 text-white backdrop-blur-md">
+      <div className="pointer-events-auto m-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-black/70 px-3 py-2 text-white backdrop-blur-md">
         <Button variant="ghost" size="icon" onClick={toggle} aria-label={paused ? "Play" : "Pause"} data-testid="mpv-play-toggle">
           {paused ? <Play className="size-5" /> : <Pause className="size-5" />}
         </Button>
