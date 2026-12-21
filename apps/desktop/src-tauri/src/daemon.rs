@@ -33,6 +33,9 @@ impl DesktopWorkerDaemon {
             WorkerRuntimeConfig {
                 bind_addr,
                 data_dir: data_dir.clone(),
+                transcode_temp_dir: std::env::var_os("PRISM_TRANSCODE_TEMP_DIR")
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from),
                 database_url: None,
                 display_name: "Prism Desktop Worker".into(),
                 tmdb_api_base_url: std::env::var("PRISM_TMDB_API_BASE_URL").ok(),

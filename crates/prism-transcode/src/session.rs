@@ -111,7 +111,7 @@ impl TranscodeManager {
     pub async fn for_worker(base_dir: PathBuf, worker_id: &str) -> Self {
         let owner = Arc::<str>::from(worker_id);
         if let Err(error) = scratch::recover(base_dir.clone(), owner.clone()).await {
-            warn!(%error, "unable to scan for abandoned HLS output");
+            warn!(%error, "unable to prepare HLS scratch directory; retrying on conversion");
         }
         Self {
             worker_id: Some(owner),
@@ -201,7 +201,7 @@ impl TranscodeManager {
                 Err(error) => {
                     drop(req);
                     Err(PrismError::Transcode(format!(
-                        "create transcode dir failed: {error}"
+                        "cannot create HLS output; check the worker's transcode directory: {error}"
                     )))
                 }
             };

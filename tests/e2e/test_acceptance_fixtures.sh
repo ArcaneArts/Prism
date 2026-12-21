@@ -14,6 +14,16 @@ done
 postgres="$(head -1 "$TEST_DATA_DIR/worker/pgdata/postmaster.pid")"
 expected="$(printf '%s\n' "$worker" "$postgres" | sort -n)"
 [[ "$(fixture_processes | sort -n)" == "$expected" ]]
+(cd "$TEST_DATA_DIR" && exec ffmpeg -v error -nostdin -re -f lavfi -i sine -t 30 -f null -) &
+encoder=$!
+for _ in {1..50}; do
+  if fixture_processes | grep -qx "$encoder"; then break; fi
+  sleep 0.1
+done
+[[ "$(fixture_processes | sort -n)" == "$(printf '%s\n' "$worker" "$postgres" "$encoder" | sort -n)" ]]
+kill -TERM "$encoder"
+wait "$encoder" || true
+[[ "$(fixture_processes | sort -n)" == "$expected" ]]
 python3 - "$TEST_DATA_DIR/worker.log" <<'PY'
 import pathlib, re, subprocess, sys, time, urllib.error, urllib.request
 
@@ -43,10 +53,10 @@ touch "$TEST_DATA_DIR/sibling"
 
 for scenario in success failure interrupt; do
   result=0
-  DATABASE_URL=unused PRISM_TEST_EXTERNAL_DATABASE_URL=unused PRISM_TEST_MINIO_ENDPOINT=unused \
+  DATABASE_URL=unused PRISM_TEST_EXTERNAL_DATABASE_URL=unused PRISM_TEST_MINIO_ENDPOINT=unused PRISM_TRANSCODE_TEMP_DIR=unused \
     bash -euo pipefail -s -- "$scenario" "$TEST_DATA_DIR" "$MINIO_PORT" <<'RUN' || result=$?
 source tests/e2e/acceptance_fixtures.sh
-[[ -z "${DATABASE_URL+x}${PRISM_TEST_EXTERNAL_DATABASE_URL+x}${PRISM_TEST_MINIO_ENDPOINT+x}" ]]
+[[ -z "${DATABASE_URL+x}${PRISM_TEST_EXTERNAL_DATABASE_URL+x}${PRISM_TEST_MINIO_ENDPOINT+x}${PRISM_TRANSCODE_TEMP_DIR+x}" ]]
 [[ "$TEST_DATA_DIR" != "$2" ]]
 echo "$TEST_DATA_DIR" > "$2/child-dir"
 echo "$PRISM_ACCEPTANCE_LABEL" > "$2/child-label"

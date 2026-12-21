@@ -66,8 +66,9 @@ pub(super) async fn keyframe_start_ms(output: &Path, requested_ms: i64) -> i64 {
     }
 }
 
-fn command(req: &TranscodeRequest, output: &Path) -> Command {
+fn command(req: &TranscodeRequest, output: &Path) -> Result<Command> {
     let mut cmd = Command::new("ffmpeg");
+    cmd.current_dir(output).env_remove("FFREPORT");
     cmd.args([
         "-y",
         "-nostdin",
@@ -85,11 +86,13 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
     }
     match &req.input {
         TranscodeInput::Local(path) => {
-            cmd.args(["-protocol_whitelist", "file", "-i"]).arg(path);
+            let input = std::path::absolute(path).map_err(|error| {
+                PrismError::Transcode(format!("cannot resolve the local input: {error}"))
+            })?;
+            cmd.args(["-protocol_whitelist", "file", "-i"]).arg(input);
         }
         TranscodeInput::Loopback { url, .. } => {
-            cmd.env_remove("FFREPORT")
-                .env_remove("http_proxy")
+            cmd.env_remove("http_proxy")
                 .env_remove("HTTP_PROXY")
                 .args(["-protocol_whitelist", "http,tcp"])
                 .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
@@ -198,9 +201,13 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
     } else {
         ("init.mp4", "seg_%05d.m4s", INDEX)
     };
-    cmd.args(["-hls_fmp4_init_filename", init, "-hls_segment_filename"])
-        .arg(output.join(segments))
-        .arg(output.join(playlist));
+    cmd.args([
+        "-hls_fmp4_init_filename",
+        init,
+        "-hls_segment_filename",
+        segments,
+        playlist,
+    ]);
     if seeks_to_keyframe(req) {
         cmd.args(["-map", "0:V:0?", "-c", "copy", "-frames", "1"])
             .args([
@@ -211,13 +218,13 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                 "-f",
                 "framecrc",
             ])
-            .arg(output.join(FIRST_PACKET));
+            .arg(FIRST_PACKET);
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    cmd
+    Ok(cmd)
 }
 
 fn video_rate(
@@ -361,7 +368,7 @@ pub(super) async fn run(
     finished: impl FnOnce(),
 ) -> Result<()> {
     info!(session_id = %req.session_id, plan = ?req.plan, "starting FFmpeg fMP4 HLS session");
-    let mut child = command(&req, output)
+    let mut child = command(&req, output)?
         .spawn()
         .map_err(|error| PrismError::Transcode(format!("failed to spawn ffmpeg: {error}")))?;
     let drain = tokio::spawn(diagnostics(

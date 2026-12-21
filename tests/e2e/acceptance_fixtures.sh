@@ -2,7 +2,7 @@
 
 unset DATABASE_URL PRISM_TEST_EXTERNAL_PG_URL PRISM_TEST_EXTERNAL_DATABASE_URL PRISM_TEST_CLOUD_DIR
 unset PRISM_TEST_MINIO_ENDPOINT PRISM_TEST_MINIO_BUCKET PRISM_TEST_MINIO_ACCESS_KEY PRISM_TEST_MINIO_SECRET_KEY
-unset PRISM_MASTER_KEY_HEX PRISM_SETUP_TOKEN PRISM_TMDB_API_KEY PRISM_ACOUSTID_API_KEY
+unset PRISM_MASTER_KEY_HEX PRISM_SETUP_TOKEN PRISM_TMDB_API_KEY PRISM_ACOUSTID_API_KEY PRISM_TRANSCODE_TEMP_DIR
 unset PRISM_P4_ONLY PRISM_P5_ONLY PRISM_P6_ONLY PRISM_P7_ONLY
 
 GIT_STATUS_BEFORE="$(git status --porcelain)"
@@ -25,8 +25,19 @@ disk_check() {
 }
 
 fixture_processes() {
+  local pid cwd
   ps -axww -o pid=,command= | awk -v root="$TEST_DATA_DIR/" '
-    index($0, root) && $2 ~ /(^|\/)(prism-worker|prism-relay|postgres|ffmpeg|ffprobe)$/ {print $1}'
+    index($0, root) && $2 ~ /(^|\/)(prism-worker|prism-relay|postgres|ffmpeg|ffprobe)$/ {print $1; next}
+    $2 ~ /(^|\/)ffmpeg$/ {print "cwd:" $1}' | while read -r pid; do
+      if [[ "$pid" != cwd:* ]]; then echo "$pid"; continue; fi
+      pid="${pid#cwd:}"
+      if [[ -d /proc ]]; then
+        cwd="$(readlink "/proc/$pid/cwd")" || continue
+      else
+        cwd="$(lsof -anP -p "$pid" -d cwd -Fn | sed -n 's/^n//p')" || continue
+      fi
+      if [[ "$cwd" == "$TEST_DATA_DIR/"* ]]; then echo "$pid"; fi
+    done
 }
 
 fixture_resources() {

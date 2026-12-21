@@ -19,6 +19,13 @@ struct Args {
     #[arg(long, env = "PRISM_DATA_DIR", default_value = ".prism-data")]
     data_dir: PathBuf,
 
+    #[arg(
+        long,
+        env = "PRISM_TRANSCODE_TEMP_DIR",
+        help = "Private HLS scratch directory (defaults to <data-dir>/transcode)"
+    )]
+    transcode_temp_dir: Option<PathBuf>,
+
     #[arg(long, env = "DATABASE_URL")]
     database_url: Option<String>,
 
@@ -47,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
         database_url: args.database_url,
         display_name: args.display_name,
         master_key_hex: args.master_key_hex,
-        transcode_temp_dir: None,
+        transcode_temp_dir: args.transcode_temp_dir,
         artifacts_dir: None,
         tmdb_api_base_url: std::env::var("PRISM_TMDB_API_BASE_URL").ok(),
         musicbrainz_api_base_url: std::env::var("PRISM_MUSICBRAINZ_API_BASE_URL").ok(),

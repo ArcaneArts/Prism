@@ -686,12 +686,24 @@ until the session stops or goes 15 minutes without a successful asset read.
 After expiry, reopen the title to start a fresh session. Stopping a session or shutting
 down the worker releases the process and its temporary files, not the source media.
 
+**HLS storage.** The worker writes temporary video and audio to `transcode` under
+its data directory. To use another disk, set `PRISM_TRANSCODE_TEMP_DIR` when
+launching the standalone or desktop worker. The standalone `--transcode-temp-dir`
+option takes precedence. Use an absolute path to a private folder outside your
+libraries. In Docker, mount the volume and use its path inside the container.
+Restart the worker to change locations. Remove the option and variable to go back
+to the default. Changing the path doesn't move files or clean the previous folder.
+
+If the worker can't create a session there, direct play still works. Conversions
+report an error instead of writing to another disk. Fix the path or permissions
+and retry playback. The worker attempts to create the directory again on each
+new conversion.
+
 After a crash, reopen the title. On startup the worker removes abandoned HLS files
 that it can identify as its own. It leaves live sessions, unmarked folders from
-older versions and folders with unexpected files alone. Keep the `transcode`
-folder private and use a local filesystem that supports file locks. If the worker
-can't mark or lock a session, playback can continue but automatic crash cleanup
-isn't available for that session.
+older versions and folders with unexpected files alone. Use a local filesystem
+that supports file locks. If the worker can't mark or lock a session, playback
+can continue but automatic crash cleanup isn't available for that session.
 
 **Resume on launch.** The apps keep what they showed and had open for each profile on each device:
 the mode, section and pages, the audio bar's queue and spot, and the video or book in front. It

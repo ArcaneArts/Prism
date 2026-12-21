@@ -77,8 +77,6 @@ impl WorkerState {
             .unwrap_or_else(|| config.data_dir.join("transcode"));
         std::fs::create_dir_all(&artifacts_dir)
             .map_err(|e| PrismError::Internal(format!("failed to create artifacts_dir: {e}")))?;
-        std::fs::create_dir_all(&transcode_dir)
-            .map_err(|e| PrismError::Internal(format!("failed to create transcode_dir: {e}")))?;
 
         let kek = KeyWrapper::load_or_create(&config.data_dir, config.master_key_hex.as_deref())?;
         let db = PrismDb::connect(&config.data_dir, config.database_url.as_deref()).await?;

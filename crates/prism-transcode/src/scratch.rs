@@ -27,6 +27,7 @@ pub(super) async fn create(
     session: Uuid,
 ) -> io::Result<Option<File>> {
     tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(directory.parent().expect("session under scratch directory"))?;
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -104,6 +105,7 @@ fn recover_session(entry: fs::DirEntry, worker: &str) -> io::Result<()> {
 }
 
 fn scan(root: &Path, worker: &str) -> io::Result<()> {
+    fs::create_dir_all(root)?;
     for entry in fs::read_dir(root)? {
         if let Err(error) = entry.and_then(|entry| recover_session(entry, worker)) {
             warn!(%error, "unable to recover HLS output");

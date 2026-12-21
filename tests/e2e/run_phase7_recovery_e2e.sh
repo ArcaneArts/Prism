@@ -7,6 +7,7 @@ start_postgres
 
 PYTHONPATH=tests/e2e python3 -Bu - "$PG_PORT" <<'PY'
 import hashlib
+import json
 import os
 import signal
 import sys
@@ -30,12 +31,16 @@ for service in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "A
     env[f"PRISM_{service}_API_BASE_URL"] = "http://127.0.0.1:9"
 
 
-def play(api, item):
-    job = api("POST", "/api/v1/playback/session", {
+def remux_request(item):
+    return {
         "item_id": item, "audio_stream_index": 1,
         "capabilities": {"containers": ["mkv"], "audio_codecs": ["aac"], "video_codecs": ["h264"],
                          "supports_s3_direct_decrypt": False},
-    })
+    }
+
+
+def play(api, item):
+    job = api("POST", "/api/v1/playback/session", remux_request(item))
     assert job["delivery"] == "worker_hls", job["delivery"]
     wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", job["stream_url"], raw=True)[2], 15, "finished HLS")
     decode(api.base + job["native_hls_url"], 440)
@@ -89,4 +94,44 @@ finally:
 assert worker.returncode == 0 and set(scratch.iterdir()) == {other, link}
 assert hashlib.sha256(source.read_bytes()).digest() == original
 print("[ok] old HLS removed and refused, fresh 440 Hz playback, source and unrelated paths unchanged")
+
+blocked = root / "scratch volume"
+blocked.write_bytes(b"unrelated file")
+custom = blocked / "Prism HLS"
+env["PRISM_TRANSCODE_TEMP_DIR"] = str(custom)
+worker, log, base = start_worker(env, data, root / "blocked.log")
+try:
+    api = Api(base, api.token)
+    endpoint = "/api/v1/playback/session"
+    direct = api("POST", endpoint, {
+        "item_id": item, "capabilities": {"containers": ["mp4"], "audio_codecs": ["aac"],
+        "video_codecs": ["h264"], "supports_s3_direct_decrypt": False},
+    })
+    assert direct["delivery"] == "worker_stream"
+    assert hashlib.sha256(api("GET", direct["stream_url"], raw=True)[2]).digest() == original
+    for attempt in range(3):
+        status, _, payload = api("POST", endpoint, remux_request(item), raw=True)
+        assert status == 500, f"blocked scratch returned {status}"
+        assert json.loads(payload)["code"] == "transcode_error" and bytes(root) not in payload
+    assert blocked.read_bytes() == b"unrelated file" and set(scratch.iterdir()) == {other, link}
+    blocked.unlink()
+    repaired = play(api, item)
+    assert (custom / repaired["session_id"] / "index.m3u8").is_file()
+finally:
+    stop_worker(worker, log)
+assert worker.returncode == 0 and not list(custom.iterdir())
+print("[ok] byte-exact direct play, three failed conversions, then live recovery on the configured volume")
+
+override = root / "50%done" / "CLI location"
+worker, log, base = start_worker(env, data, root / "override.log", "--transcode-temp-dir", str(override))
+try:
+    api = Api(base, api.token)
+    selected = play(api, item)
+    assert (override / selected["session_id"] / "index.m3u8").is_file()
+    assert not list(custom.iterdir()) and set(scratch.iterdir()) == {other, link}
+finally:
+    stop_worker(worker, log)
+assert worker.returncode == 0 and not list(override.iterdir())
+assert hashlib.sha256(source.read_bytes()).digest() == original
+print("[ok] CLI override won over environment, SIGTERM cleaned only its own output")
 PY

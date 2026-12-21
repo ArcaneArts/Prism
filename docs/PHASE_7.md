@@ -12,7 +12,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. | Check crashes during encoding, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
-| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
+| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycle 70 verified scratch location, precedence and recovery. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
@@ -1459,6 +1459,29 @@ after FFmpeg finished, not during a running encode.
 recovery with interrupted writes. The same 29 worker tests as Cycle 68 passed
 with managed Postgres and disposable MinIO. Strict all-target Clippy passed for
 both crates.
+
+## Cycle 70: choose HLS storage without risking direct play
+
+On `5c7f87c` the worker ignored `PRISM_TRANSCODE_TEMP_DIR` and returned 200
+using the default disk. A file in place of the default folder stopped the entire
+worker with OS error 17. With a configurable location, FFmpeg also treated `%d`
+in `50%done` as a filename pattern and exited 254. FFmpeg now runs inside its
+session directory with fixed output patterns and absolute local inputs.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` passed with external Postgres. Direct
+play matched the original hash while three conversions failed without leaking
+the path or filling slots. Removing the obstruction allowed 440 Hz playback
+without restart. `--transcode-temp-dir` beat the environment, including spaces
+and literal `%d`. Shutdown cleared the chosen output. A blocked default path
+also allowed first run with managed Postgres. The two `desktop_smoke` tests
+passed with MinIO and a custom folder created by the desktop daemon.
+
+The 25 transcode and 29 worker tests from Cycle 69 passed, as did strict
+all-target Clippy for both crates, `prism-worker` and desktop. The adaptive and
+seek scripts from Cycle 68 reached 60.017 s with no stalls, decoded the paused
+7.332 s frame in 0.69 s and released ten jobs. `bash tests/e2e/test_acceptance_fixtures.sh`
+found FFmpeg by its working directory even without a fixture path in the arguments.
+All cleanup checks passed, including 407 UI loads during a rebuild.
 
 ## Encoding baseline
 
