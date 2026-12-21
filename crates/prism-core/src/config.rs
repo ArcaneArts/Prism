@@ -99,6 +99,7 @@ pub struct TranscodeSettings {
     pub idle_timeout_minutes: u32,
     #[serde(deserialize_with = "stored_cache_mib")]
     pub temp_cache_max_mb: u64,
+    pub max_output_mib: u64,
 }
 
 const CACHE_MIB: std::ops::RangeInclusive<u64> = 1..=1_048_576;
@@ -128,6 +129,9 @@ pub struct TranscodeSettingsUpdate {
     #[schema(minimum = 1, maximum = 1048576)]
     pub temp_cache_max_mb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 0, maximum = 1048576)]
+    pub max_output_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hw_accel_preference: Option<EncoderPreference>,
     #[serde(default, skip_serializing, rename = "encoder_preferences")]
     #[schema(ignore)]
@@ -141,6 +145,7 @@ impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
             hls_segment_duration_secs: settings.hls_segment_duration_secs,
             idle_timeout_minutes: Some(settings.idle_timeout_minutes),
             temp_cache_max_mb: Some(settings.temp_cache_max_mb),
+            max_output_mib: Some(settings.max_output_mib),
             hw_accel_preference: Some(settings.hw_accel_preference),
             _echoed_preferences: None,
         }
@@ -175,6 +180,12 @@ impl TranscodeSettingsUpdate {
                 "Choose a replay cache between 1 and 1048576 MiB".into(),
             ));
         }
+        if self.max_output_mib.is_some_and(|mib| mib > 1_048_576) {
+            return Err(crate::PrismError::BadRequest(
+                "Choose an output limit of 1 to 1048576 MiB per conversion, or 0 for no limit"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -187,6 +198,7 @@ impl Default for TranscodeSettings {
             hls_segment_duration_secs: 4,
             idle_timeout_minutes: 15,
             temp_cache_max_mb: 4096,
+            max_output_mib: 0,
         }
     }
 }

@@ -1,5 +1,6 @@
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use prism_core::{PrismError, Result};
 
@@ -59,6 +60,55 @@ pub(super) fn is_output(name: &str) -> bool {
     [SINGLE, MAIN, LOW]
         .iter()
         .any(|playlist| name == playlist.name || name == playlist.init || playlist.is_segment(name))
+}
+
+pub(super) struct OutputMeter {
+    directory: PathBuf,
+    next_segment: Vec<(Playlist, u64)>,
+    published_bytes: u64,
+}
+
+impl OutputMeter {
+    pub fn new(directory: &Path, plan: TranscodePlan) -> Self {
+        Self {
+            directory: directory.into(),
+            next_segment: plan.playlists().iter().map(|&list| (list, 0)).collect(),
+            published_bytes: 0,
+        }
+    }
+
+    pub async fn sample(mut self) -> io::Result<(Self, u64)> {
+        tokio::task::spawn_blocking(move || {
+            let size = |name: &str| match fs::symlink_metadata(self.directory.join(name)) {
+                Ok(file) => Ok(Some(file.len())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            };
+            let mut changing_bytes = 0u64;
+            if self.next_segment.len() > 1 {
+                changing_bytes += size(INDEX)?.unwrap_or_default();
+                changing_bytes += size("index.m3u8.tmp")?.unwrap_or_default();
+            }
+            for (playlist, next) in &mut self.next_segment {
+                for name in [playlist.init, playlist.name] {
+                    changing_bytes += size(name)?.unwrap_or_default();
+                    changing_bytes += size(&format!("{name}.tmp"))?.unwrap_or_default();
+                }
+                loop {
+                    let name = format!("{}{next:05}.m4s", playlist.prefix);
+                    let Some(bytes) = size(&name)? else {
+                        changing_bytes += size(&format!("{name}.tmp"))?.unwrap_or_default();
+                        break;
+                    };
+                    self.published_bytes = self.published_bytes.saturating_add(bytes);
+                    *next += 1;
+                }
+            }
+            let total = self.published_bytes.saturating_add(changing_bytes);
+            Ok((self, total))
+        })
+        .await?
+    }
 }
 
 impl Playlist {
@@ -189,5 +239,44 @@ impl TranscodePlan {
             }
         }
         Ok(Some(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AudioCodec, VideoCodec};
+
+    #[tokio::test]
+    async fn output_meter_counts_both_variants_and_only_counts_renames_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        let plan = TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, true);
+        let meter = OutputMeter::new(path, plan);
+        for name in [
+            INDEX,
+            MAIN.init,
+            MAIN.name,
+            LOW.init,
+            LOW.name,
+            "seg_main_00000.m4s",
+            "seg_low_00000.m4s.tmp",
+        ] {
+            fs::write(path.join(name), [0; 10]).unwrap();
+        }
+        fs::write(path.join(".prism-hls"), [0; 100]).unwrap();
+        let (meter, bytes) = meter.sample().await.unwrap();
+        assert_eq!(bytes, 70);
+        fs::rename(
+            path.join("seg_low_00000.m4s.tmp"),
+            path.join("seg_low_00000.m4s"),
+        )
+        .unwrap();
+        fs::write(path.join("seg_main_00001.m4s"), [0; 20]).unwrap();
+        fs::write(path.join("main.m3u8.tmp"), [0; 15]).unwrap();
+        let (meter, bytes) = meter.sample().await.unwrap();
+        assert_eq!(bytes, 105);
+        fs::rename(path.join("main.m3u8.tmp"), path.join(MAIN.name)).unwrap();
+        assert_eq!(meter.sample().await.unwrap().1, 95);
     }
 }

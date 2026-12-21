@@ -89,7 +89,7 @@ pub async fn update_transcode_settings(
         "UPDATE worker_config SET transcode_settings =
             CASE WHEN $1::jsonb IS NULL THEN
                 transcode_settings - 'max_concurrent_transcodes' - 'hls_segment_duration_secs'
-                    - 'idle_timeout_minutes' - 'temp_cache_max_mb' - 'hw_accel_preference'
+                    - 'idle_timeout_minutes' - 'temp_cache_max_mb' - 'max_output_mib' - 'hw_accel_preference'
             ELSE transcode_settings || $1 END,
             updated_at = NOW() WHERE id = 1 RETURNING transcode_settings",
     )

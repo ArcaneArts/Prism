@@ -94,9 +94,9 @@ fn movie(path: PathBuf, seconds: u32, args: &[&str]) -> PathBuf {
 }
 
 async fn interrupted_input(
-    dir: &Path,
+    source: PathBuf,
 ) -> (TranscodeRequest, std::net::SocketAddr, oneshot::Sender<()>) {
-    let bytes = std::fs::read(faststart_movie(dir)).unwrap();
+    let bytes = std::fs::read(source).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (finish, paused) = oneshot::channel();
@@ -183,6 +183,69 @@ async fn assert_incomplete_input(partial: &[u8]) {
 }
 
 #[tokio::test]
+async fn unfinished_segment_over_limit_releases_the_remote_input_and_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let (mut job, address, connected) = blocked_remote().await;
+    job.settings.max_concurrent_transcodes = 1;
+    job.settings.max_output_mib = 1;
+    let output = dir.path().join(job.session_id.to_string());
+    let opener = manager.clone();
+    let task = tokio::spawn(async move { opener.start_session(job).await });
+    timeout(Duration::from_secs(5), connected)
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::write(output.join("seg_00000.m4s.tmp"), vec![0; 1024 * 1024 + 1]).unwrap();
+    let error = timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("1 MiB"), "{error}");
+    assert_reaped(&manager, &output).await;
+    assert_input_closed(address).await;
+}
+
+#[tokio::test]
+async fn published_remote_remux_reaching_the_limit_cannot_be_replayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let source = movie(
+        dir.path().join("larger.mp4"),
+        24,
+        &[
+            "-g",
+            "20",
+            "-bf",
+            "0",
+            "-movflags",
+            "+faststart",
+            "-b:v",
+            "460k",
+            "-minrate",
+            "460k",
+            "-maxrate",
+            "460k",
+            "-bufsize",
+            "460k",
+            "-x264-params",
+            "nal-hrd=cbr",
+        ],
+    );
+    let (mut job, address, finish) = interrupted_input(source).await;
+    job.settings.max_output_mib = 1;
+    let pending = manager.start_session(job).await.unwrap();
+    let status = pending.status.clone();
+    let output = pending.publish().unwrap();
+    assert!(output.join("seg_00000.m4s").is_file());
+    finish.send(()).unwrap();
+    assert_reaped(&manager, &output).await;
+    assert_input_closed(address).await;
+    assert!(status.failure().unwrap().0.contains("1 MiB"));
+}
+
+#[tokio::test]
 async fn lost_segment_invalidates_a_finished_stream() {
     damage_before_finish(|path| std::fs::remove_file(path).unwrap()).await;
     damage_before_finish(|path| {
@@ -195,7 +258,7 @@ async fn lost_segment_invalidates_a_finished_stream() {
 async fn damage_before_finish(damage: impl FnOnce(&Path)) {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
-    let (job, address, finish) = interrupted_input(dir.path()).await;
+    let (job, address, finish) = interrupted_input(faststart_movie(dir.path())).await;
     let session = job.session_id;
     let pending = manager.start_session(job).await.unwrap();
     let status = pending.status.clone();
@@ -231,7 +294,7 @@ async fn damage_before_finish(damage: impl FnOnce(&Path)) {
 async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
-    let (job, address, mut finish) = interrupted_input(dir.path()).await;
+    let (job, address, mut finish) = interrupted_input(faststart_movie(dir.path())).await;
     let session = job.session_id;
     let pending = manager.start_session(job).await.unwrap();
     let status = pending.status.clone();

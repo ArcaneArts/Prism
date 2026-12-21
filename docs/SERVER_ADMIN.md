@@ -682,6 +682,13 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   a successful read. This can end a paused or buffered session before its idle timeout.
   This is not a disk quota: running conversions and recently read files can use more
   space. The next conversion applies a changed budget to the whole replay cache.
+- Output per conversion: leave blank for no limit, the default, or enter 1 to
+  1,048,576 MiB. The worker measures HLS output across all qualities of a single
+  conversion, including temporary segments. If the total exceeds the limit, Prism
+  stops that conversion, removes its output and frees the slot. A long movie can
+  stop mid-playback. Choose another version or raise the limit and retry.
+  Direct play is unaffected. Leave extra disk space for writes between samples,
+  simultaneous conversions and completed replays. This isn't a volume quota.
 - H.264 encoder: **Automatic** (default) tries VideoToolbox on macOS and uses
   software elsewhere. To prefer a particular encoder, choose **Apple VideoToolbox**,
   **NVIDIA NVENC**, **Intel Quick Sync**, **VAAPI** or **AMD AMF**. Choose based
@@ -693,15 +700,16 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
 `GET /api/v1/admin/settings/transcode` returns the effective values and the
 read-only `encoder_preferences` list. `PUT` takes both
 `max_concurrent_transcodes` and `hls_segment_duration_secs` as integers, plus optional
-`idle_timeout_minutes`, `temp_cache_max_mb` (MiB) and `hw_accel_preference`
+`idle_timeout_minutes`, `temp_cache_max_mb` (MiB), `max_output_mib` (0 disables
+the per-conversion limit) and `hw_accel_preference`
 (`auto`, `software`, `prefer_videotoolbox`, `prefer_nvenc`, `prefer_qsv`,
 `prefer_vaapi` or `prefer_amf`). Omitting an optional field or sending `null` keeps its
 current value. On upgrade, an out-of-range cache size uses the default. An absent
 encoder setting means Automatic. Unrecognized stored encoder names continue to
 use software. New invalid values are rejected.
-Reset defaults (`DELETE`) removes all five overrides from the worker database.
+Reset defaults (`DELETE`) removes all six overrides from the worker database.
 There are no environment overrides for these settings. Existing sessions keep the
-timeout and encoder they started with, even after a reset.
+timeout, output limit and encoder they started with, even after a reset.
 
 For conversions the worker prefers H.264 and AAC. A client that lists VP9 but not H.264
 gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alternatives

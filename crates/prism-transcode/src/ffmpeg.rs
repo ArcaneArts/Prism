@@ -12,7 +12,7 @@ use tokio::time::{sleep, Instant};
 use tracing::info;
 
 use crate::fmp4::STORAGE_HINT;
-use crate::hls::INDEX;
+use crate::hls::{OutputMeter, INDEX};
 use crate::hwaccel::Encoder;
 use crate::{
     AudioCodec, TranscodeInput, TranscodeMode, TranscodePlan, TranscodeRequest, VideoCodec,
@@ -328,6 +328,7 @@ fn publish(ready: &mut Ready, encoder: Encoder) -> Result<()> {
 
 enum End {
     Stopped,
+    OutputLimit,
     StartupTimeout,
     Stalled,
     InputFailed(PrismError),
@@ -338,14 +339,18 @@ async fn monitor(
     child: &mut Child,
     output: &Path,
     plan: TranscodePlan,
+    max_output_mib: u64,
     encoder: Encoder,
     ready: &mut Ready,
 ) -> Result<End> {
     let started = Instant::now();
     let mut progress = vec![(0, started); plan.playlists().len()];
+    let mut meter = (max_output_mib > 0).then(|| OutputMeter::new(output, plan));
     loop {
         let interval = if ready.is_some() {
             Duration::from_millis(60)
+        } else if meter.is_some() {
+            Duration::from_millis(250)
         } else {
             Duration::from_secs(2)
         };
@@ -354,8 +359,20 @@ async fn monitor(
             result = child.wait() => return result.map(End::Exited).map_err(|error| PrismError::Transcode(format!("wait for FFmpeg failed: {error}"))),
             _ = sleep(interval) => {}
         }
+        if let Some(current) = meter.take() {
+            let (updated, bytes) = current.sample().await.map_err(|_| {
+                PrismError::Transcode(format!("cannot measure HLS output; {STORAGE_HINT}"))
+            })?;
+            if exceeds_output_limit(bytes, max_output_mib) {
+                return Ok(End::OutputLimit);
+            }
+            meter = Some(updated);
+        }
         if ready.is_some() {
-            if plan.playable_bytes(output, false).await?.is_some() {
+            if let Some(bytes) = plan.playable_bytes(output, false).await? {
+                if exceeds_output_limit(bytes, max_output_mib) {
+                    return Ok(End::OutputLimit);
+                }
                 publish(ready, encoder)?;
             } else if started.elapsed() >= START_TIMEOUT {
                 return Ok(End::StartupTimeout);
@@ -405,7 +422,7 @@ async fn attempt(
         biased;
         _ = stop => Ok(End::Stopped),
         error = input_failure(&mut req.input) => Ok(End::InputFailed(error)),
-        result = monitor(&mut child, output, req.plan, encoder, ready) => result,
+        result = monitor(&mut child, output, req.plan, req.settings.max_output_mib, encoder, ready) => result,
     };
     let supervised = worker_connection.is_some();
     drop(worker_connection);
@@ -423,14 +440,26 @@ async fn attempt(
 
 pub(super) struct RunFailure {
     pub error: PrismError,
-    pub hint: &'static str,
+    pub hint: String,
+}
+
+fn exceeds_output_limit(bytes: u64, limit_mib: u64) -> bool {
+    limit_mib > 0 && bytes > limit_mib.saturating_mul(1024 * 1024)
+}
+
+fn output_limit_failure(limit_mib: u64) -> RunFailure {
+    let hint = format!("output exceeded the {limit_mib} MiB limit per conversion. Try another version or ask an admin to raise the limit");
+    RunFailure {
+        error: PrismError::Transcode(hint.clone()),
+        hint,
+    }
 }
 
 impl From<PrismError> for RunFailure {
     fn from(error: PrismError) -> Self {
         Self {
             error,
-            hint: "check the worker log for the conversion error",
+            hint: "check the worker log for the conversion error".into(),
         }
     }
 }
@@ -448,16 +477,17 @@ pub(super) async fn run(
         let (end, diagnosis) = attempt(&mut req, encoder, output, ready, &mut stop).await?;
         let failure = match end {
             End::Stopped => return Ok(()),
+            End::OutputLimit => return Err(output_limit_failure(req.settings.max_output_mib)),
             End::Stalled => {
                 return Err(RunFailure {
                     error: PrismError::Transcode("FFmpeg stopped producing HLS segments".into()),
-                    hint: "FFmpeg produced no new segments for two minutes",
+                    hint: "FFmpeg produced no new segments for two minutes".into(),
                 });
             }
             End::InputFailed(error) => {
                 return Err(RunFailure {
                     error,
-                    hint: "the worker could not read the remote media",
+                    hint: "the worker could not read the remote media".into(),
                 });
             }
             End::Exited(status) if status.success() => break,
@@ -469,7 +499,7 @@ pub(super) async fn run(
         }) else {
             return Err(RunFailure {
                 error: PrismError::Transcode(failure),
-                hint: diagnosis.hint(),
+                hint: diagnosis.hint().into(),
             });
         };
         tracing::warn!(session_id = %req.session_id, ?encoder, %failure, "retrying hardware startup with libx264");
@@ -488,7 +518,7 @@ pub(super) async fn run(
             _ = &mut stop => return Ok(()),
             result = tokio::task::spawn_blocking(move || crate::Mp4Input::check_local(&path)) => {
                 result.map_err(|_| PrismError::Transcode("media input check interrupted".into()))?
-                    .map_err(|error| RunFailure { error, hint: "finish copying or restore the damaged MP4 file" })?;
+                    .map_err(|error| RunFailure { error, hint: "finish copying or restore the damaged MP4 file".into() })?;
             }
         }
     }
@@ -502,10 +532,13 @@ pub(super) async fn run(
                         "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
                     ))
                 }),
-                hint: STORAGE_HINT,
+                hint: STORAGE_HINT.into(),
             });
         }
     };
+    if exceeds_output_limit(bytes, req.settings.max_output_mib) {
+        return Err(output_limit_failure(req.settings.max_output_mib));
+    }
     finished(bytes);
     publish(ready, encoder)?;
     stop.await;

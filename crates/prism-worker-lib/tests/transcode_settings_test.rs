@@ -17,7 +17,7 @@ const SETTINGS: &str = "/api/v1/admin/settings/transcode";
 
 fn settings(jobs: u32, seconds: u32) -> Value {
     json!({"max_concurrent_transcodes":jobs, "hls_segment_duration_secs":seconds,
-        "idle_timeout_minutes":15, "temp_cache_max_mb":4096, "hw_accel_preference":"auto",
+        "idle_timeout_minutes":15, "temp_cache_max_mb":4096, "max_output_mib":0, "hw_accel_preference":"auto",
         "encoder_preferences":["auto", "software", "prefer_videotoolbox", "prefer_nvenc", "prefer_qsv", "prefer_vaapi", "prefer_amf"]})
 }
 
@@ -217,6 +217,7 @@ async fn saved_settings_apply_to_player_and_cast_after_restart() {
     check_output(&worker, play(&worker, item, "h264"), 4).await;
     let mut next = settings(1, 6);
     next["hw_accel_preference"] = json!("software");
+    next["max_output_mib"] = json!(16);
     assert_eq!(worker.put(SETTINGS, next.clone()).await, next);
     check_output(&worker, cast(&worker, item), 6).await;
     let worker = restart(worker).await;
@@ -234,6 +235,7 @@ async fn older_admin_clients_preserve_optional_transcode_settings() {
     let mut changed = settings(1, 2);
     changed["idle_timeout_minutes"] = json!(1);
     changed["temp_cache_max_mb"] = json!(1);
+    changed["max_output_mib"] = json!(8);
     changed["hw_accel_preference"] = json!("software");
     assert_eq!(worker.put(SETTINGS, changed.clone()).await, changed);
     changed["hw_accel_preference"] = json!("prefer_qsv");
@@ -255,6 +257,7 @@ async fn older_admin_clients_preserve_optional_transcode_settings() {
     assert_eq!(worker.put(SETTINGS, legacy).await, changed);
     let mut previous = changed.clone();
     previous["temp_cache_max_mb"] = Value::Null;
+    previous["max_output_mib"] = Value::Null;
     previous["hw_accel_preference"] = Value::Null;
     assert_eq!(worker.put(SETTINGS, previous).await, changed);
     assert_eq!(worker.get::<Value>(SETTINGS).await, changed);
@@ -278,6 +281,9 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "temp_cache_max_mb":0}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "temp_cache_max_mb":1048577}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "temp_cache_max_mb":1.5}),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "max_output_mib":-1}),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "max_output_mib":1048577}),
+        json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "max_output_mib":1.5}),
         json!({"max_concurrent_transcodes":1}),
         json!({"max_concurrent_transcodes":1.5, "hls_segment_duration_secs":4}),
         json!({"max_concurrent_transcodes":1, "hls_segment_duration_secs":4, "encoder":"auto"}),
@@ -303,6 +309,7 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
     let mut maximum = settings(32, 8);
     maximum["idle_timeout_minutes"] = json!(120);
     maximum["temp_cache_max_mb"] = json!(1_048_576);
+    maximum["max_output_mib"] = json!(1_048_576);
     maximum["hw_accel_preference"] = json!("software");
     assert_eq!(worker.put(SETTINGS, maximum.clone()).await, maximum);
     worker
@@ -347,6 +354,7 @@ async fn settings_reject_bad_values_members_and_secondary_profiles() {
     let saved = prism_db::repos::worker::transcode_settings(worker.worker.state.db.pool())
         .await
         .unwrap();
+    assert_eq!(saved.max_output_mib, 1_048_576);
     assert_eq!(
         saved.hw_accel_preference,
         prism_core::EncoderPreference::Software

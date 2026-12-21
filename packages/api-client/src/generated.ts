@@ -1984,6 +1984,8 @@ export interface components {
             /** Format: int32 */
             max_concurrent_transcodes: number;
             /** Format: int64 */
+            max_output_mib: number;
+            /** Format: int64 */
             temp_cache_max_mb: number;
         };
         TranscodeSettingsUpdate: {
@@ -1994,6 +1996,8 @@ export interface components {
             idle_timeout_minutes?: number | null;
             /** Format: int32 */
             max_concurrent_transcodes: number;
+            /** Format: int64 */
+            max_output_mib?: number | null;
             /** Format: int64 */
             temp_cache_max_mb?: number | null;
         };

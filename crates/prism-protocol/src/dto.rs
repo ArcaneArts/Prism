@@ -794,6 +794,8 @@ pub struct TranscodeSettingsDto {
     pub idle_timeout_minutes: u32,
     #[schema(minimum = 1, maximum = 1048576)]
     pub temp_cache_max_mb: u64,
+    #[schema(minimum = 0, maximum = 1048576)]
+    pub max_output_mib: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

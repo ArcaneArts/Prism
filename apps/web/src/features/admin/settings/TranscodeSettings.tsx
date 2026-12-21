@@ -25,6 +25,7 @@ function summary(settings: TranscodeSettingsDto) {
   const parts = [`${limit} ${limit === 1 ? "slot" : "slots"}`, `${settings.hls_segment_duration_secs}s segments`];
   if (settings.idle_timeout_minutes != null) parts.push(`${settings.idle_timeout_minutes}\u00a0min idle`);
   if (settings.temp_cache_max_mb != null) parts.push(`${settings.temp_cache_max_mb}\u00a0MiB cache`);
+  if (settings.max_output_mib > 0) parts.push(`${settings.max_output_mib}\u00a0MiB per conversion`);
   const encoder = encoderChoice(settings.hw_accel_preference);
   if (encoder) parts.push(`H.264: ${encoder.label}`);
   return parts.join(" · ");
@@ -68,6 +69,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
   const [seconds, setSeconds] = useState(initial.hls_segment_duration_secs);
   const [idleMinutes, setIdleMinutes] = useState(initial.idle_timeout_minutes?.toString());
   const [cacheMiB, setCacheMiB] = useState(initial.temp_cache_max_mb?.toString());
+  const [outputMiB, setOutputMiB] = useState(initial.max_output_mib ? String(initial.max_output_mib) : "");
   const preferences = initial.encoder_preferences ?? ["auto", "software"];
   const [encoder, setEncoder] = useState(encoderChoice(initial.hw_accel_preference));
   const { busy, error, submit } = useSubmit(async (action: "save" | "reset") => {
@@ -78,6 +80,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           hls_segment_duration_secs: seconds,
           idle_timeout_minutes: idleMinutes == null ? undefined : Number(idleMinutes),
           temp_cache_max_mb: cacheMiB == null ? undefined : Number(cacheMiB),
+          max_output_mib: initial.max_output_mib == null ? undefined : Number(outputMiB),
           hw_accel_preference: encoder?.value,
         });
     cache.setQueryData(queryKeys.admin.transcode(), saved);
@@ -89,7 +92,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
     <Dialog
       open
       title="Transcoding"
-      bodyClassName="sm:max-h-none"
+      bodyClassName="space-y-3 sm:max-h-none"
       onClose={close}
       onSubmit={() => void submit("save")}
       error={error}
@@ -139,7 +142,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           data-testid="transcode-idle"
         />
       </Field>}
-      {cacheMiB != null && <Field label="Replay cache (MiB)" hint="Over budget, Prism removes the oldest finished streams after a minute without a read. Active streams can use more space. Default: 4096.">
+      {cacheMiB != null && <Field label="Replay cache (MiB)" hint="Over budget, Prism removes finished streams after a minute without a read, oldest first. Default: 4096.">
         <Input
           type="number"
           inputMode="numeric"
@@ -151,6 +154,19 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           value={cacheMiB}
           onChange={(event) => setCacheMiB(event.target.value)}
           data-testid="transcode-cache"
+        />
+      </Field>}
+      {initial.max_output_mib != null && <Field label="Output per conversion (MiB)" hint="Prism stops playback if all qualities combined exceed this size. Leave blank for no limit.">
+        <Input
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={1048576}
+          step={1}
+          placeholder="No limit"
+          disabled={busy}
+          value={outputMiB}
+          onChange={(event) => setOutputMiB(event.target.value)}
         />
       </Field>}
       {encoder && <Field label="H.264 encoder" hint="Automatic tries hardware on a Mac. Prism uses software for bitrate limits or if the chosen encoder can’t start.">

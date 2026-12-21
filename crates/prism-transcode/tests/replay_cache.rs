@@ -108,6 +108,42 @@ async fn new_budget_trims_an_already_idle_replay_without_waiting_for_another_rea
 }
 
 #[tokio::test]
+async fn fast_remux_checks_the_output_limit_before_replay() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(root.path().join("cache"));
+    let source = fixture(root.path(), 2);
+    let original = std::fs::read(&source).unwrap();
+    let job = |limit| TranscodeRequest {
+        session_id: prism_core::new_id(),
+        settings: TranscodeSettings {
+            max_concurrent_transcodes: 1,
+            max_output_mib: limit,
+            ..Default::default()
+        },
+        input: TranscodeInput::Local(source.clone()),
+        plan: TranscodePlan::remux(None),
+        start_position_ms: None,
+    };
+    let first = manager
+        .start_session(job(2))
+        .await
+        .unwrap()
+        .publish()
+        .unwrap();
+    let total = bytes(&first);
+    assert!(total > MIB && total < 2 * MIB);
+    let error = manager.start_session(job(1)).await.unwrap_err();
+    assert!(error.to_string().contains("1 MiB"), "{error}");
+    assert_eq!(manager.active_sessions().await.len(), 1);
+    assert_eq!(manager.base_dir().read_dir().unwrap().count(), 1);
+    assert_eq!(bytes(&first), total);
+    manager.start_session(job(0)).await.unwrap().cancel().await;
+    manager.shutdown_all().await;
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    assert!(manager.base_dir().read_dir().unwrap().next().is_none());
+}
+
+#[tokio::test]
 async fn oversized_replay_stays_available_until_reads_stop() {
     let root = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(root.path().join("cache"));

@@ -59,7 +59,7 @@ struct Failure {
 pub struct TranscodeStatus(Arc<OnceLock<Failure>>);
 
 impl TranscodeStatus {
-    fn fail(&self, hint: &'static str) {
+    fn fail(&self, hint: &str) {
         self.0.get_or_init(|| Failure {
             at: Instant::now(),
             message: format!("Conversion stopped: {hint}."),
@@ -342,7 +342,7 @@ impl TranscodeManager {
                     .await
                     .map_err(|failure| {
                         if ready.is_none() && !matches!(*activity.borrow(), Activity::Stopped) {
-                            status.fail(failure.hint);
+                            status.fail(&failure.hint);
                         }
                         failure.error
                     });

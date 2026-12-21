@@ -83,9 +83,11 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(settings.hls_segment_duration_secs, 3);
     assert_eq!(settings.idle_timeout_minutes, 15);
     assert_eq!(settings.temp_cache_max_mb, 512);
+    assert_eq!(settings.max_output_mib, 0);
     assert_eq!(settings.hw_accel_preference, EncoderPreference::Software);
     settings.max_concurrent_transcodes = 5;
     settings.idle_timeout_minutes = 30;
+    settings.max_output_mib = 2048;
     worker::update_transcode_settings(pool, Some((&settings).into()))
         .await
         .unwrap();
@@ -93,12 +95,14 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(saved.max_concurrent_transcodes, 5);
     assert_eq!(saved.idle_timeout_minutes, 30);
     assert_eq!(saved.temp_cache_max_mb, 512);
+    assert_eq!(saved.max_output_mib, 2048);
     assert_eq!(saved.hw_accel_preference, EncoderPreference::Software);
     let reset = worker::update_transcode_settings(pool, None).await.unwrap();
     assert_eq!(reset.max_concurrent_transcodes, 2);
     assert_eq!(reset.hls_segment_duration_secs, 4);
     assert_eq!(reset.idle_timeout_minutes, 15);
     assert_eq!(reset.temp_cache_max_mb, 4096);
+    assert_eq!(reset.max_output_mib, 0);
     assert_eq!(reset.hw_accel_preference, EncoderPreference::Auto);
 
     // 2. Multi-user auth & RBAC

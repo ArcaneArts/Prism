@@ -24,6 +24,7 @@ fn response(settings: TranscodeSettings) -> Json<TranscodeSettingsDto> {
         hls_segment_duration_secs: settings.hls_segment_duration_secs,
         idle_timeout_minutes: settings.idle_timeout_minutes,
         temp_cache_max_mb: settings.temp_cache_max_mb,
+        max_output_mib: settings.max_output_mib,
     })
 }
 

@@ -149,9 +149,9 @@ def transcode_settings(ctx):
     endpoint = "/api/v1/admin/settings/transcode"
     preferences = ["auto", "software", "prefer_videotoolbox", "prefer_nvenc", "prefer_qsv", "prefer_vaapi", "prefer_amf"]
     defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4, "idle_timeout_minutes": 15,
-                "temp_cache_max_mb": 4096, "hw_accel_preference": "auto", "encoder_preferences": preferences}
+                "temp_cache_max_mb": 4096, "max_output_mib": 0, "hw_accel_preference": "auto", "encoder_preferences": preferences}
     changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6, "idle_timeout_minutes": 30,
-               "temp_cache_max_mb": 512, "hw_accel_preference": "software", "encoder_preferences": preferences}
+               "temp_cache_max_mb": 512, "max_output_mib": 8192, "hw_accel_preference": "software", "encoder_preferences": preferences}
     browser_ctx, page, token = sign_in(ctx, "encoder", touch=True)
     api = Api(ctx["base"], token)
     assert api("GET", endpoint) == defaults
@@ -167,12 +167,14 @@ def transcode_settings(ctx):
     seconds = dialog.get_by_test_id("transcode-seconds")
     idle = dialog.get_by_role("spinbutton", name="Idle timeout (minutes)")
     cache = dialog.get_by_role("spinbutton", name="Replay cache (MiB)")
+    output = dialog.get_by_role("spinbutton", name="Output per conversion (MiB)")
     encoder = dialog.get_by_role("combobox", name="H.264 encoder")
     expect(limit).to_be_focused()
     expect(limit).to_have_value("2")
     expect(seconds).to_have_value("4")
     expect(idle).to_have_value("15")
     expect(cache).to_have_value("4096")
+    expect(output).to_have_value("")
     expect(encoder).to_have_value("auto")
     assert encoder.locator("option").evaluate_all("options => options.map(option => option.value)") == preferences
     expect(dialog.get_by_text("Automatic tries hardware")).to_be_in_viewport(ratio=1)
@@ -209,11 +211,20 @@ def transcode_settings(ctx):
         assert not cache.evaluate("input => input.validity.valid"), invalid
     cache.fill("512")
     cache.press("Tab")
+    expect(output).to_be_focused()
+    for invalid in ("-1", "0", "1048577", "1.5"):
+        output.fill(invalid)
+        output.press("Enter")
+        expect(dialog).to_be_visible()
+        assert not output.evaluate("input => input.validity.valid"), invalid
+    output.fill("8192")
+    output.press("Tab")
     expect(encoder).to_be_focused()
     encoder.select_option("software")
     page.route(f"**{endpoint}", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
     cache.press("Enter")
     expect(dialog.get_by_role("alert")).to_be_visible()
+    expect(output).to_have_value("8192")
     expect(limit).to_have_value("1")
     expect(seconds).to_have_value("6")
     expect(idle).to_have_value("30")
@@ -226,11 +237,13 @@ def transcode_settings(ctx):
     expect(row).to_contain_text("1 slot · 6s segments · 30 min idle")
     page.reload(wait_until="networkidle")
     go(page, "admin", "settings")
-    expect(row).to_contain_text("1 slot · 6s segments · 30 min idle · 512 MiB cache · H.264: Software only")
+    expect(row).to_contain_text("1 slot · 6s segments · 30 min idle · 512 MiB cache · 8192 MiB per conversion · H.264: Software only")
     capture(page, row, "transcode-row")
     page.set_viewport_size({"width": 390, "height": 844})
     page.emulate_media(color_scheme="dark", reduced_motion="reduce")
     edit.tap()
+    expect(output).to_have_value("8192")
+    output.fill("")
     expect(limit).to_have_value("1")
     expect(seconds).to_have_value("6")
     expect(idle).to_have_value("30")
@@ -244,6 +257,7 @@ def transcode_settings(ctx):
     expect(dialog).to_be_hidden()
     assert api("GET", endpoint) == changed
     edit.tap()
+    expect(output).to_have_value("8192")
     expect(encoder).to_have_value("software")
     dialog.get_by_role("button", name="Reset defaults").tap()
     expect(dialog).to_be_hidden()
@@ -267,6 +281,7 @@ def transcode_settings(ctx):
             expect(row).not_to_contain_text("H.264")
             expect(encoder).to_have_count(0)
         expect(cache).to_have_count(int("temp_cache_max_mb" in legacy))
+        expect(output).to_have_count(0)
         expect(idle).to_have_count(int("idle_timeout_minutes" in legacy))
         limit.fill("3")
         with page.expect_request(lambda req: req.url.endswith(endpoint) and req.method == "PUT") as saved:

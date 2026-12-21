@@ -6772,7 +6772,8 @@
           "max_concurrent_transcodes",
           "hls_segment_duration_secs",
           "idle_timeout_minutes",
-          "temp_cache_max_mb"
+          "temp_cache_max_mb",
+          "max_output_mib"
         ],
         "properties": {
           "encoder_preferences": {
@@ -6801,6 +6802,12 @@
             "format": "int32",
             "maximum": 32,
             "minimum": 1
+          },
+          "max_output_mib": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 1048576,
+            "minimum": 0
           },
           "temp_cache_max_mb": {
             "type": "integer",
@@ -6848,6 +6855,15 @@
             "format": "int32",
             "maximum": 32,
             "minimum": 1
+          },
+          "max_output_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "maximum": 1048576,
+            "minimum": 0
           },
           "temp_cache_max_mb": {
             "type": [
