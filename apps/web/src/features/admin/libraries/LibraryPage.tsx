@@ -10,6 +10,7 @@ import { formatBytes } from "../../../lib/format";
 import { navigateTo } from "../../../lib/navigation";
 import {
   invalidateMediaHomes,
+  invalidateScanResults,
   queryKeys,
   useJobs,
   useLibraries,
@@ -52,9 +53,13 @@ function LibraryView({ lib, libraries }: { lib: LibraryDto; libraries: LibraryDt
 
   useEffect(() => {
     if (!job || (job.state !== "succeeded" && job.state !== "failed")) return;
-    toast(job.state === "failed" ? `Rescanning ${lib.name} failed` : `${lib.name} rescanned`, job.state === "failed" ? "error" : undefined);
+    if (job.state === "failed") {
+      const reason = job.error_message?.startsWith("storage error: ") ? job.error_message.slice("storage error: ".length) : "";
+      toast(reason ? `Rescan incomplete. ${reason}` : `Rescanning ${lib.name} failed`, "error");
+    } else toast(`${lib.name} rescanned`);
     setJobId(null);
-    void invalidateMediaHomes(qc, true);
+    void invalidateMediaHomes(qc);
+    void invalidateScanResults(qc);
   }, [job, lib.name, qc]);
 
   const sources = lib.sources
@@ -68,10 +73,11 @@ function LibraryView({ lib, libraries }: { lib: LibraryDto; libraries: LibraryDt
   const scan = async () => {
     try {
       await prismClient.scanLibrary(lib.id);
-      await Promise.all([qc.invalidateQueries({ queryKey: queryKeys.pending() }), qc.invalidateQueries({ queryKey: queryKeys.admin.libraryStats() })]);
       toast(`Scanned ${lib.name}`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Scan failed", "error");
+      toast(err instanceof Error ? err.message.replace(/^storage error: /, "") : "Scan failed", "error");
+    } finally {
+      await invalidateScanResults(qc);
     }
   };
 

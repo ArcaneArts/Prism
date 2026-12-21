@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProgressDto, ServerEvent } from "@prism/api-client";
-import { invalidateMediaHomes, queryKeys } from "./queries";
+import { invalidateMediaHomes, invalidateScanResults, invalidateStorage, queryKeys } from "./queries";
 
 /**
  * Live updates from the worker's event socket. The socket carries only this session's events
@@ -138,15 +138,19 @@ export function applyServerEvent(qc: QueryClient, evt: ServerEvent): void {
       applyProgress(qc, evt);
       break;
     case "item_identified":
-      soon("homes", () => void invalidateMediaHomes(qc, true));
+      soon("homes", () => void invalidateMediaHomes(qc));
+      soon("pending", () => void qc.invalidateQueries({ queryKey: queryKeys.pending() }));
       // A new episode, or an extra attached to the title on screen.
       soon("titles", () => {
         for (const key of ["item-detail", "item-children", "missing-episodes"]) void qc.invalidateQueries({ queryKey: [key] });
       });
       break;
     case "scan_progress":
-      if (evt.completed) soon("homes", () => void invalidateMediaHomes(qc, true));
-      else soon("pending", () => void qc.invalidateQueries({ queryKey: queryKeys.pending() }));
+      if (evt.completed) {
+        soon("homes", () => void invalidateMediaHomes(qc));
+        soon("storage", () => void invalidateStorage(qc));
+      }
+      soon("pending", () => void qc.invalidateQueries({ queryKey: queryKeys.pending() }));
       break;
     case "source_file_discovered":
     case "item_processing_updated":
@@ -170,6 +174,7 @@ export function applyServerEvent(qc: QueryClient, evt: ServerEvent): void {
 
 /** After a reconnect: refresh what events would have updated. */
 export function catchUp(qc: QueryClient): void {
-  void invalidateMediaHomes(qc, true);
+  void invalidateMediaHomes(qc);
+  void invalidateScanResults(qc);
   void qc.invalidateQueries({ queryKey: queryKeys.playlists() });
 }

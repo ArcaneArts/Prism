@@ -29,17 +29,18 @@ pub struct LocalFsDriver {
 impl LocalFsDriver {
     pub fn new(root: impl AsRef<Path>) -> Result<Self> {
         let root_path = root.as_ref();
-        if !root_path.exists() {
-            return Err(PrismError::NotFound(format!(
-                "local source root does not exist: {}",
-                root_path.display()
-            )));
-        }
         let canonical_root = fs::canonicalize(root_path).map_err(|e| {
-            PrismError::Storage(format!(
-                "failed to canonicalize local root {}: {e}",
-                root_path.display()
-            ))
+            if e.kind() == std::io::ErrorKind::NotFound {
+                PrismError::NotFound(format!(
+                    "local source root does not exist: {}",
+                    root_path.display()
+                ))
+            } else {
+                PrismError::Storage(format!(
+                    "failed to canonicalize local root {}: {e}",
+                    root_path.display()
+                ))
+            }
         })?;
         if !canonical_root.is_dir() {
             return Err(PrismError::BadRequest(format!(
@@ -201,18 +202,27 @@ impl StorageDriver for LocalFsDriver {
                 }
             };
 
+            if start_dir
+                .components()
+                .any(|part| part.as_os_str() == STAGING_DIR_NAME)
+            {
+                return Ok(Vec::new());
+            }
             let mut out = Vec::new();
-            for entry in WalkDir::new(&start_dir).follow_links(false).into_iter() {
-                let Ok(entry) = entry else { continue };
-                if entry.file_name() == STAGING_DIR_NAME {
-                    continue;
-                }
-                if entry
-                    .path()
-                    .components()
-                    .any(|c| c.as_os_str() == STAGING_DIR_NAME)
-                {
-                    continue;
+            let entries = WalkDir::new(&start_dir)
+                .follow_root_links(false)
+                .into_iter()
+                .filter_entry(|entry| entry.file_name() != STAGING_DIR_NAME);
+            for result in entries {
+                let entry = match result {
+                    Ok(entry) => entry,
+                    Err(err) if vanished_child(&err) => continue,
+                    Err(err) => return Err(PrismError::Storage(format!("list folder: {err}"))),
+                };
+                if entry.depth() == 0 && prefix.is_root() && !entry.file_type().is_dir() {
+                    return Err(PrismError::Storage(
+                        "source root is no longer a directory".into(),
+                    ));
                 }
                 if !entry.file_type().is_file() {
                     continue;
@@ -226,9 +236,14 @@ impl StorageDriver for LocalFsDriver {
                     .collect::<Vec<_>>()
                     .join("/");
                 if let Ok(rel) = RelPath::parse(&posix) {
-                    if let Ok(meta) = entry.metadata() {
-                        out.push(metadata_to_object_meta(rel, &meta));
-                    }
+                    let meta = match entry.metadata() {
+                        Ok(meta) => meta,
+                        Err(err) if vanished_child(&err) => continue,
+                        Err(err) => {
+                            return Err(PrismError::Storage(format!("read file metadata: {err}")))
+                        }
+                    };
+                    out.push(metadata_to_object_meta(rel, &meta));
                 }
             }
             out.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
@@ -453,6 +468,13 @@ impl StorageDriver for LocalFsDriver {
             is_encrypted_s3: false,
         }
     }
+}
+
+fn vanished_child(err: &walkdir::Error) -> bool {
+    err.depth() > 0
+        && err
+            .io_error()
+            .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
 }
 
 impl LocalFsDriver {

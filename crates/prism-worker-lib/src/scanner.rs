@@ -4,11 +4,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use prism_core::{DetectedKind, JobType, PrismError, RelPath, Result};
 use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::ServerEvent;
-use prism_storage::StorageDriver;
-use tracing::info;
+use prism_storage::ObjectMeta;
+use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::state::{ResolvedDriver, WorkerState};
+use crate::state::WorkerState;
 
 /// Processing states that mean a file was never fully read and identified.
 fn unfinished(processing_state: &str) -> bool {
@@ -39,24 +39,109 @@ pub struct ScanReport {
     pub newly_discovered: u64,
 }
 
+pub(crate) struct LibraryScan {
+    pub total_objects: u64,
+    pub newly_discovered: u64,
+    scanned: usize,
+    locations: usize,
+}
+
+impl LibraryScan {
+    pub fn ensure_complete(&self) -> Result<()> {
+        if self.scanned != self.locations {
+            return Err(PrismError::Storage(format!(
+                "Scanned {} of {} storage locations. Check the offline locations and scan again.",
+                self.scanned, self.locations
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn scan_library(
+    state: &WorkerState,
+    library_id: Uuid,
+    mut seen: Option<&mut Vec<Uuid>>,
+) -> Result<LibraryScan> {
+    let sources = storage_repo::list_library_sources(state.db.pool(), library_id).await?;
+    let mut summary = LibraryScan {
+        total_objects: 0,
+        newly_discovered: 0,
+        scanned: 0,
+        locations: sources.len(),
+    };
+    for source in sources {
+        match scan_source_into(state, source.source_id, seen.as_deref_mut()).await {
+            Ok(report) => {
+                summary.scanned += 1;
+                summary.total_objects += report.total_objects;
+                summary.newly_discovered += report.newly_discovered;
+            }
+            Err(PrismError::Storage(_)) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(summary)
+}
+
+async fn list_objects(
+    state: &WorkerState,
+    source: &storage_repo::SourceRow,
+) -> Result<Vec<ObjectMeta>> {
+    let listing = match state.resolve_source_driver(source).await {
+        Ok(driver) => driver.as_driver().list_prefix(&RelPath::root()).await,
+        Err(err) => Err(err),
+    };
+    match listing {
+        Err(PrismError::Storage(_) | PrismError::NotFound(_) | PrismError::BadRequest(_)) => {
+            let message = if source.driver_kind == "s3" {
+                "Can't list files. Check the bucket and its list permissions, then scan again."
+            } else {
+                "Can't read this folder. Check the drive and its permissions, then scan again."
+            };
+            sqlx::query("UPDATE sources SET status = 'offline', last_error = $2 WHERE id = $1")
+                .bind(source.id)
+                .bind(message)
+                .execute(state.db.pool())
+                .await
+                .map_err(|err| PrismError::Database(format!("record failed source scan: {err}")))?;
+            warn!(source_id = %source.id, "{message}");
+            state.emit_to(
+                ServerEvent::ScanProgress {
+                    source_id: source.id,
+                    discovered_count: 0,
+                    completed: true,
+                },
+                crate::events::Audience::AdminsAnd(Vec::new()),
+            );
+            Err(PrismError::Storage(message.into()))
+        }
+        other => other,
+    }
+}
+
 /// Fast passive source scan:
 /// 1. Lists all files in the source (local FS or S3 prefix) without ever moving or renaming files.
 /// 2. Immediately inserts/updates `source_objects` and links pending `media_items` in every
 ///    attached Library so every discovered file is playable by filename right away!
 /// 3. Enqueues background `ProbeObject` jobs for newly discovered media files.
 pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanReport> {
+    scan_source_into(state, source_id, None).await
+}
+
+async fn scan_source_into(
+    state: &WorkerState,
+    source_id: Uuid,
+    mut seen: Option<&mut Vec<Uuid>>,
+) -> Result<ScanReport> {
     let lock = scan_lock(source_id);
     let _scanning = lock.lock().await;
     let source = storage_repo::get_source(state.db.pool(), source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound(format!("source {source_id} not found")))?;
 
-    let driver = state.resolve_source_driver(&source).await?;
     crate::activity::step(Some("Listing files"));
-    let objects = match driver {
-        ResolvedDriver::Local(d) => d.list_prefix(&RelPath::root()).await?,
-        ResolvedDriver::S3(d) => d.list_prefix(&RelPath::root()).await?,
-    };
+    let objects = list_objects(state, &source).await?;
 
     let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
     let mut newly_discovered = 0u64;
@@ -118,6 +203,9 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
             DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
         );
         if playable {
+            if let Some(ids) = &mut seen {
+                ids.push(so_row.id);
+            }
             for library in &attached_libs {
                 catalog_repo::ensure_pending_item_for_object(state.db.pool(), library.id, &so_row)
                     .await?;
@@ -144,12 +232,12 @@ pub async fn scan_source(state: &WorkerState, source_id: Uuid) -> Result<ScanRep
             // New and changed files are probed; so is a file whose processing never finished
             // (it failed, or the worker stopped mid-way), unless it is already queued.
             if is_new_or_changed {
-                let _ = jobs_repo::enqueue_job(
+                jobs_repo::enqueue_job(
                     state.db.pool(),
                     JobType::ProbeObject,
                     serde_json::json!({ "source_object_id": so_row.id }),
                 )
-                .await;
+                .await?;
             } else if unfinished(&so_row.processing_state) {
                 jobs_repo::enqueue_job_unless_pending(
                     state.db.pool(),

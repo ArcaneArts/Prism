@@ -165,11 +165,15 @@ async fn finish_job(
     result: Option<prism_core::Result<()>>,
 ) {
     let pool = state.db.pool();
+    let retry = match &result {
+        Some(Err(PrismError::Storage(_))) if job.job_type == "reidentify_library" => None,
+        _ => retry_delay_secs(job.attempts),
+    };
     let outcome = match &result {
         None => "requeued",
         Some(Ok(())) => "succeeded",
         Some(Err(PrismError::NeedsCloudDownload(_))) => "cloud",
-        Some(Err(_)) if retry_delay_secs(job.attempts).is_some() => "retry",
+        Some(Err(_)) if retry.is_some() => "retry",
         Some(Err(_)) => "failed",
     };
     state.metrics.record_job(&job.job_type, outcome);
@@ -191,7 +195,7 @@ async fn finish_job(
                 let _ = jobs_repo::complete_job(pool, job.id).await;
             }
         }
-        Some(Err(err)) => match retry_delay_secs(job.attempts) {
+        Some(Err(err)) => match retry {
             Some(delay) => {
                 warn!(job_id = %job.id, job_type = %job.job_type, attempt = job.attempts, retry_in_secs = delay, error = %err, "background job failed; will retry");
                 let _ = jobs_repo::retry_job_later(pool, job.id, &err.to_string(), delay).await;

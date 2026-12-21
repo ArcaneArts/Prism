@@ -7,7 +7,11 @@ mod common;
 use std::time::Duration;
 
 use common::{write_mp3, write_pdf, Harness};
-use prism_protocol::{LibraryDto, MediaItemSummaryDto, ReadHomeResponse, SourceDto};
+use prism_core::JobState;
+use prism_db::repos::fingerprints;
+use prism_protocol::{
+    JobDto, LibraryDto, MediaItemSummaryDto, ReadHomeResponse, ReidentifyLibraryResponse, SourceDto,
+};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
@@ -65,6 +69,88 @@ async fn ingest(h: &Harness) {
         (items(h, "track").await.len() == 2 && read.all_books.len() == 1).then_some(())
     })
     .await;
+}
+
+async fn rescan(harness: &Harness) -> JobDto {
+    let job: ReidentifyLibraryResponse = serde_json::from_value(
+        harness
+            .post(
+                &format!("/api/v1/admin/libraries/{}/reidentify", harness.library.id),
+                serde_json::json!({}),
+            )
+            .await,
+    )
+    .unwrap();
+    wait_until("rescan result", || async {
+        let jobs: Vec<JobDto> = harness.get("/api/v1/admin/jobs").await;
+        jobs.into_iter().find(|row| {
+            row.id == job.job_id && matches!(row.state, JobState::Succeeded | JobState::Failed)
+        })
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rescan_preserves_review_and_processing_state_until_the_file_returns() {
+    let disk = tempfile::tempdir().unwrap();
+    let folder = disk.path().join("mounted");
+    let detached = disk.path().join("detached");
+    library_media(&folder);
+    let harness = Harness::start(&folder, None).await;
+    ingest(&harness).await;
+    let pool = harness.worker.state.db.pool().clone();
+    let object: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM source_objects WHERE filename = 'EDRO - Subliminal.mp3'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let suggestion = fingerprints::upsert_suggestion(
+        &pool,
+        object,
+        "test",
+        "track-1",
+        "track",
+        "Review me",
+        None,
+        0.7,
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    let snapshot = || async {
+        sqlx::query_as::<_, (String, bool)>(
+            "SELECT processing_state, EXISTS (SELECT 1 FROM identify_suggestions WHERE id = $2)
+             FROM source_objects WHERE id = $1",
+        )
+        .bind(object)
+        .bind(suggestion.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = snapshot().await;
+    std::fs::rename(&folder, &detached).unwrap();
+    let offline = rescan(&harness).await;
+    let disconnected = snapshot().await;
+    std::fs::create_dir(&folder).unwrap();
+    let empty = rescan(&harness).await;
+    let unmounted = snapshot().await;
+    std::fs::remove_dir(&folder).unwrap();
+    std::fs::rename(&detached, &folder).unwrap();
+    let reconnected = rescan(&harness).await;
+    let restored = snapshot().await;
+    harness.worker.shutdown().await;
+
+    assert_eq!(before, ("ready".to_string(), true));
+    assert_eq!(disconnected, before, "failed listing changed the catalog");
+    assert_eq!(unmounted, before, "empty mount changed the catalog");
+    assert_eq!(offline.state, JobState::Failed);
+    assert_eq!(offline.attempts, 1);
+    assert!(offline.error_message.unwrap().contains("0 of 1"));
+    assert_eq!(empty.state, JobState::Succeeded);
+    assert_eq!(reconnected.state, JobState::Succeeded);
+    assert_eq!(restored, ("ready".to_string(), false));
 }
 
 #[tokio::test]
@@ -202,20 +288,7 @@ async fn rescan_unfiles_show_extras_an_older_run_filed_as_movies() {
         .await
         .unwrap();
 
-    let job: prism_protocol::ReidentifyLibraryResponse = serde_json::from_value(
-        h.post(
-            &format!("/api/v1/admin/libraries/{}/reidentify", h.library.id),
-            serde_json::json!({}),
-        )
-        .await,
-    )
-    .unwrap();
-    wait_until("rescan done", || async {
-        let jobs: Vec<Value> = h.get("/api/v1/admin/jobs").await;
-        jobs.into_iter()
-            .find(|j| j["id"] == serde_json::json!(job.job_id) && j["state"] == "succeeded")
-    })
-    .await;
+    assert_eq!(rescan(&h).await.state, JobState::Succeeded);
 
     let (kind, state, title, ids, year): (String, String, String, Value, Option<i32>) =
         sqlx::query_as(

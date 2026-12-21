@@ -32,9 +32,10 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   library: its picture over a blur of itself in the library's color, its size, item count and
   pending count, what it holds by kind, and its storage with each location's size. A card opens
   the library's page, where its storage is added (a folder, or an S3 bucket with its credentials
-  entered right there), scanned and removed; there's no separate Storage list. Storage that no
-  library files from any more (its library was removed) is listed under the grid. A user's row
-  opens their page.
+  entered right there), scanned and removed; there's no separate Storage list. A failed listing
+  shows **offline** and a recovery hint on that row. A successful scan clears the hint, even
+  when started from the CLI. The library reports partial scans instead of claiming success.
+  Storage no longer attached to a library appears under the grid. A user's row opens their page.
 - Library and user pages are detail pages: the window takes the chosen color, else the
   picture's, else the app's violet. Libraries and users each carry an optional picture and
   color, set in `AppearanceDialog` (`POST /api/v1/images` stores the picture). Your own picture,

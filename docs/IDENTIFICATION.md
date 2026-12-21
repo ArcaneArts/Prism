@@ -208,10 +208,15 @@ each storage location it files from:
 
 - **Scan** lists a source's files and probes new and changed ones. It also queues again any file
   whose processing never finished (it failed, or the worker stopped mid-way).
+  A library scan tries the other locations if it can't list a folder or bucket. The failed
+  location shows as **offline** with its last successful scan time unchanged. Reconnect the
+  drive or restore access to the bucket, then choose **Scan** on that row to clear the error.
 - **Rescan all** (a library) scans its sources, then runs steps 1 to 3 again with today's logic
-  for every file whose items were identified automatically, failed, were never identified, or need
-  review. Online lookups and AcoustID fingerprinting are queued again, so work that failed earlier
-  (a service down, a wrong API key) is retried. A show's extra that an older run filed as a movie
+  for files it found whose items were identified automatically, failed, were never identified,
+  or need review. Files it didn't find keep their catalog entries and suggestions, even when
+  an unmounted drive leaves an empty folder. Online lookups and AcoustID fingerprinting are
+  queued again, so Prism retries work that failed during an outage or with a wrong API key.
+  A show's extra that an older run filed as a movie
   goes back to an unidentified video. It never touches `manual` or `metadata_locked` items. Old
   suggestions are cleared and albums left empty are removed (curated ones stay). It runs as a
   `reidentify_library` job with progress.
@@ -220,8 +225,10 @@ each storage location it files from:
   holds the only keys to its files. **Remove** (a library) drops everything filed in it; its
   sources stay. Neither touches the files themselves.
 
-A failed background job runs again after 30 s, 2 min and 8 min before it is marked failed
-(`worker_loop::retry_delay_secs`).
+Most failed background jobs run again after 30 s, 2 min and 8 min before Prism marks them
+failed. An incomplete **Rescan all** reports how many locations it scanned and stops rather
+than repeating work on the accessible files. Run it again after restoring access if you want
+to redo identification on the other files too.
 
 **Files that aren't media.** A scan or upload names each file's kind from its name
 (`DetectedKind::from_file_name`). System files (`.DS_Store` and other dot files, `Thumbs.db`,

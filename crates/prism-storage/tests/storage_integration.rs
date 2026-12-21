@@ -31,6 +31,31 @@ async fn check_competing_uploads(first: &dyn StorageDriver, second: &dyn Storage
 }
 
 #[tokio::test]
+async fn a_disconnected_root_is_not_an_empty_folder() {
+    let disk = tempfile::tempdir().unwrap();
+    let folder = disk.path().join("library");
+    std::fs::create_dir(&folder).unwrap();
+    let driver = LocalFsDriver::new(&folder).unwrap();
+    let root = RelPath::root();
+    assert!(driver.list_prefix(&root).await.unwrap().is_empty());
+    std::fs::remove_dir(&folder).unwrap();
+    assert!(driver.list_prefix(&root).await.is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(disk.path(), &folder).unwrap();
+        assert!(driver.list_prefix(&root).await.is_err());
+        std::fs::remove_file(&folder).unwrap();
+    }
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("song.mp3"), b"song").unwrap();
+    let staging = RelPath::parse(".prism-tmp/parts").unwrap();
+    std::fs::create_dir_all(folder.join(staging.as_str())).unwrap();
+    std::fs::write(folder.join(".prism-tmp/parts/upload.mp3"), b"part").unwrap();
+    assert!(driver.list_prefix(&staging).await.unwrap().is_empty());
+    assert_eq!(driver.list_prefix(&root).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn local_uploads_do_not_replace_a_competing_writer() {
     let dir = tempfile::tempdir().unwrap();
     let first = LocalFsDriver::new(dir.path()).unwrap();

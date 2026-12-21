@@ -75,6 +75,22 @@ describe("applyServerEvent", () => {
     vi.useRealTimers();
   });
 
+  it("refreshes storage once even when identification and multiple scans finish together", async () => {
+    vi.useFakeTimers();
+    const qc = new QueryClient();
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    applyServerEvent(qc, { type: "item_identified", item_id: "track", library_id: "music", title: "Arrival" });
+    for (const source_id of ["folder", "bucket"]) {
+      applyServerEvent(qc, { type: "scan_progress", source_id, discovered_count: 0, completed: true });
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    const keys = invalidate.mock.calls.map(([filter]) => filter?.queryKey);
+    for (const key of [queryKeys.admin.sources(), queryKeys.admin.libraryStats(), queryKeys.pending(), queryKeys.listenHomeAll()]) {
+      expect(keys.filter((entry) => entry?.[0] === key[0])).toEqual([key]);
+    }
+    vi.useRealTimers();
+  });
+
   it("refreshes a changed playlist", () => {
     const qc = new QueryClient();
     const invalidate = vi.spyOn(qc, "invalidateQueries");

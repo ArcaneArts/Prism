@@ -362,9 +362,18 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                 }
             }
-            for s in picked {
-                c.scan_source(s.id).await?;
-                println!("Scanning {}", s.name);
+            let mut scanned = 0;
+            for location in &picked {
+                match c.scan_source(location.id).await {
+                    Ok(()) => {
+                        scanned += 1;
+                        println!("Scanned {}", location.name);
+                    }
+                    Err(err) => eprintln!("{}: {err}", location.name),
+                }
+            }
+            if scanned != picked.len() {
+                bail!("Scanned {scanned} of {} storage locations", picked.len());
             }
         }
     }

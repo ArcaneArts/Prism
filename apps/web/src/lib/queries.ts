@@ -105,6 +105,17 @@ export function invalidateMediaHomes(qc: QueryClient, includePending = false): P
   return Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey })));
 }
 
+export function invalidateStorage(qc: QueryClient) {
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: queryKeys.admin.sources() }),
+    qc.invalidateQueries({ queryKey: queryKeys.admin.libraryStats() }),
+  ]);
+}
+
+export function invalidateScanResults(qc: QueryClient) {
+  return Promise.all([invalidateStorage(qc), qc.invalidateQueries({ queryKey: queryKeys.pending() })]);
+}
+
 /**
  * Run an async UI action and guarantee errors are never swallowed silently.
  * Pass `setError` inside a Dialog to show the error inline; omit it to surface a toast.

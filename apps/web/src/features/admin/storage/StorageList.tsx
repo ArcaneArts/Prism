@@ -4,7 +4,7 @@ import { Cloud, Folder, RefreshCw, Trash2 } from "lucide-react";
 import type { LibraryDto, LibraryStatsDto, SourceDto, StorageConnectionDto } from "@prism/api-client";
 import { Badge, Button, Dialog, Field, List, ListRow, Switch, errorText, toast } from "@prism/ui";
 import { formatBytes } from "../../../lib/format";
-import { invalidateMediaHomes, queryKeys } from "../../../lib/queries";
+import { invalidateMediaHomes, invalidateScanResults, queryKeys } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { RemoveDialog, RowAction, plural } from "../shared";
 
@@ -94,7 +94,7 @@ export function StorageList({
               }
               detail={
                 s.last_error ? (
-                  <span className="select-text text-danger">{s.last_error}</span>
+                  <span className="block select-text whitespace-normal text-danger">{s.last_error}</span>
                 ) : own ? (
                   `${where} · ${plural(own.file_count, "file")} · ${formatBytes(own.total_bytes)}`
                 ) : (
@@ -123,9 +123,12 @@ export function StorageList({
                     icon={RefreshCw}
                     label="Scan"
                     run={async () => {
-                      const r = await prismClient.scanSource(s.id);
-                      await Promise.all([qc.invalidateQueries({ queryKey: queryKeys.pending() }), refresh()]);
-                      return `${s.name}: ${plural(r.total_objects, "file")}`;
+                      try {
+                        const report = await prismClient.scanSource(s.id);
+                        return `${s.name}: ${plural(report.total_objects, "file")}`;
+                      } finally {
+                        await invalidateScanResults(qc);
+                      }
                     }}
                   />
                   <Button

@@ -287,8 +287,12 @@ worker. Passphrases come from `--passphrase-file`, then `PRISM_PASSPHRASE`, then
 - **`prism scan --offline <dir>`**: what the scanner would make of a folder (kind, title,
   artist or year, episode numbers, ambiguous names that would wait in Pending), without a worker.
   It only reads.
-- **`prism status`**, **`prism jobs`**, **`prism rescan [source]`** talk to a running worker
+- **`prism status`**, **`prism jobs`**, **`prism rescan [--source <name-or-id>]`** talk to a running worker
   (`--url`, `--username`/`--password` or `--token`, or `PRISM_URL` and friends).
+  `prism rescan` tries every selected source, prints each result and exits nonzero if any
+  failed. Check **Admin → Libraries** for offline locations. Restore access and run
+  `prism rescan --source "Archive"` to retry just that location. This is **Scan**, not
+  **Rescan all**: it doesn't redo identification for unchanged, finished files.
 
 **The sealed format.** Backups and key files start with a 48-byte header: magic `PRSMSEAL`,
 version, kind (backup or key), the Argon2id cost (64 MiB, 3 passes by default) and salt, and the

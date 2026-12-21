@@ -9,7 +9,7 @@
 //! their names. Online lookups queue on their own paced lane as after any ingest.
 
 use prism_core::{PrismError, Result};
-use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo, storage as storage_repo};
+use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -18,19 +18,20 @@ use crate::state::WorkerState;
 /// Background job: re-identifies the library's eligible files, reporting progress as it goes.
 pub async fn run_job(state: &WorkerState, job_id: Uuid, library_id: Uuid) -> Result<()> {
     let pool = state.db.pool();
-    for ls in storage_repo::list_library_sources(pool, library_id).await? {
-        if let Err(e) = crate::scanner::scan_source(state, ls.source_id).await {
-            warn!(source_id = %ls.source_id, error = %e, "scanning a source before re-identify failed");
-        }
-    }
+    let mut seen = Vec::new();
+    let scan = crate::scanner::scan_library(state, library_id, Some(&mut seen)).await?;
     let objects: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT mf.source_object_id FROM media_files mf
          JOIN media_items i ON i.id = mf.item_id
+         JOIN source_objects so ON so.id = mf.source_object_id
+         JOIN library_sources ls ON ls.library_id = i.library_id AND ls.source_id = so.source_id
          WHERE i.library_id = $1 AND i.metadata_locked = FALSE
+           AND mf.source_object_id = ANY($2)
            AND i.identification_state IN ('matched', 'uncategorized', 'pending')
          ORDER BY mf.source_object_id",
     )
     .bind(library_id)
+    .bind(seen)
     .fetch_all(pool)
     .await
     .map_err(|e| PrismError::Database(format!("list files to re-identify: {e}")))?;
@@ -47,6 +48,7 @@ pub async fn run_job(state: &WorkerState, job_id: Uuid, library_id: Uuid) -> Res
         jobs_repo::set_job_progress(pool, job_id, 100.0 * (done + 1) as f32 / total).await?;
         crate::activity::touch();
     }
+    scan.ensure_complete()?;
     let removed = remove_empty_albums(state, library_id).await?;
     info!(%library_id, files = objects.len(), failed, empty_albums_removed = removed, "library re-identified");
     Ok(())

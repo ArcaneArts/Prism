@@ -380,18 +380,12 @@ pub async fn scan_library_now(
     _admin: AdminUser,
     Path(library_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let sources = storage_repo::list_library_sources(state.db.pool(), library_id).await?;
-    let mut total_objects = 0u64;
-    let mut newly_discovered = 0u64;
-    for ls in sources {
-        let rep = scanner::scan_source(&state, ls.source_id).await?;
-        total_objects += rep.total_objects;
-        newly_discovered += rep.newly_discovered;
-    }
+    let report = scanner::scan_library(&state, library_id, None).await?;
+    report.ensure_complete()?;
     Ok(Json(serde_json::json!({
         "library_id": library_id,
-        "total_objects": total_objects,
-        "newly_discovered": newly_discovered,
+        "total_objects": report.total_objects,
+        "newly_discovered": report.newly_discovered,
     })))
 }
 

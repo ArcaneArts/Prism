@@ -47,6 +47,7 @@ cargo build --locked --manifest-path "$desktop" --example mpv_bridge
 
 echo '=== P7.5: embedded worker, Chromium, WebKit, real libmpv and MinIO ==='
 build_acceptance_worker
+cargo build --locked -p prism-cli --bin prism
 run_browser() {
   echo "--- $*"
   python3 -Bu "$@"
