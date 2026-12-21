@@ -44,9 +44,8 @@ if [ -x "$WORKER_BIN" ]; then
 
   PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
   PRISM_BIND_ADDR="127.0.0.1:$PORT" \
-  PRISM_DATA_DIR="$TMP_DIR/data" \
   PRISM_TMDB_API_BASE_URL="http://127.0.0.1:9" \
-    "$WORKER_BIN" >"$TMP_DIR/worker.log" 2>&1 &
+    "$WORKER_BIN" --data-dir "$TMP_DIR/data" >"$TMP_DIR/worker.log" 2>&1 &
   WORKER_PID="$!"
 
   BASE="http://127.0.0.1:$PORT"

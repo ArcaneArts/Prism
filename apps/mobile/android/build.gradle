@@ -18,6 +18,10 @@ buildscript {
 apply from: "variables.gradle"
 
 allprojects {
+    def acceptanceDir = System.getenv('PRISM_ANDROID_BUILD_DIR')
+    if (acceptanceDir) {
+        layout.buildDirectory.set(file("${acceptanceDir}/${project.name}"))
+    }
     repositories {
         google()
         mavenCentral()

@@ -43,6 +43,7 @@ from run_phase2_web_e2e import (  # noqa: E402
     pick_free_port,
     sigv4_put_bucket_and_cors,
     snapshot_tree,
+    start_minio,
     plain_start,
 )
 
@@ -424,10 +425,9 @@ def main():
     upload_dir.mkdir(parents=True)
     worker_log = tmp_dir / "worker.log"
 
-    minio_port = pick_free_port()
     worker_port = pick_free_port()
     mock_port = pick_free_port()
-    container_name = f"prism-test-minio-{tmp_dir.name}"
+    minio_id = None
     mock_srv = start_mock_tmdb(mock_port)
     worker_proc = None
     log_fh = None
@@ -476,13 +476,7 @@ def main():
         print(f"[fixture] sync movie {local_movie.stat().st_size / 1024:.0f} KiB (VP9/Opus WebM, 90 s)")
 
         # 2. Docker MinIO.
-        subprocess.run([
-            "docker", "run", "-d", "--name", container_name,
-            "-p", f"127.0.0.1:{minio_port}:9000",
-            "-e", "MINIO_ROOT_USER=prismminio",
-            "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
-            "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
-        ], check=True, stdout=subprocess.DEVNULL)
+        minio_id, minio_port = start_minio(tmp_dir)
         for _ in range(60):
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{minio_port}/minio/health/ready", timeout=2) as r:
@@ -506,7 +500,6 @@ def main():
         # 3. prism-worker with the embedded web UI.
         env = os.environ.copy()
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{worker_port}"
-        env["PRISM_DATA_DIR"] = str(data_dir)
         env["PRISM_TMDB_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
         env["PRISM_MUSICBRAINZ_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}/ws/2"
         env["PRISM_COVERART_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
@@ -516,7 +509,7 @@ def main():
         for _svc in ("DEEZER", "ITUNES", "TVMAZE", "AUDIBLE", "LRCLIB"):
             env[f"PRISM_{_svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         log_fh = open(worker_log, "wb")
-        worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        worker_proc = subprocess.Popen([str(worker_bin), "--data-dir", str(data_dir)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base_url = f"http://127.0.0.1:{worker_port}"
         for _ in range(80):
             try:
@@ -1670,7 +1663,8 @@ def main():
             tail = worker_log.read_bytes()[-6000:].decode(errors="replace")
             print("[debug] worker log tail:\n" + tail)
         mock_srv.shutdown()
-        subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if minio_id:
+            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
         shutil.rmtree(tmp_dir, ignore_errors=True)
         print("[cleanup] Phase 3 E2E worker, MinIO, and temp fixtures cleaned up")
 

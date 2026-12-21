@@ -4,17 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-TEST_DATA_DIR="$ROOT_DIR/.prism-test-data"
-PD_DIR="$TEST_DATA_DIR/public-domain"
+source tests/e2e/acceptance_fixtures.sh
 
-cleanup() {
-  echo "[cleanup] Stopping and removing Docker test containers & temp data..."
-  docker rm -f -v prism-test-minio prism-test-pg prism-test-relay prism-test-worker >/dev/null 2>&1 || true
-  docker network rm prism-test-net >/dev/null 2>&1 || true
-  rm -rf "$TEST_DATA_DIR"
-  echo "[cleanup] Done."
-}
-trap cleanup EXIT
+PD_DIR="$TEST_DATA_DIR/public-domain"
 
 echo "=== 1. Static analysis & OpenAPI/TS codegen ==="
 cargo clippy --workspace --all-targets -- -D warnings
@@ -38,64 +30,38 @@ if ! curl -fsSL --max-time 25 \
     "$PD_MOVIE"
 fi
 ffprobe -v error -show_entries format=duration,size -of default=nw=1 "$PD_MOVIE"
-DATA_KB="$(du -sk "$TEST_DATA_DIR" | awk '{print $1}')"
-echo "[disk] .prism-test-data usage: ${DATA_KB} KiB (cap: 26214400 KiB = 25 GiB)"
-if [ "$DATA_KB" -ge 26214400 ]; then
-  echo "ERROR: .prism-test-data exceeded 25 GiB cap!" >&2
-  exit 1
-fi
+disk_check "after public-domain media"
 
 echo "=== 3. Spin up ephemeral Docker PostgreSQL 16 + MinIO ==="
-docker rm -f -v prism-test-minio prism-test-pg >/dev/null 2>&1 || true
-docker run -d --name prism-test-pg \
-  -p 15432:5432 \
-  -e POSTGRES_USER=prism \
-  -e POSTGRES_PASSWORD=prismpass \
-  -e POSTGRES_DB=prism \
-  postgres:16-alpine >/dev/null
-
-docker run -d --name prism-test-minio \
-  -p 19002:9000 \
-  -e MINIO_ROOT_USER=prismminio \
-  -e MINIO_ROOT_PASSWORD=prismminiosecret \
-  cgr.dev/chainguard/minio:latest server /tmp/minio-data >/dev/null
-
-for i in $(seq 1 60); do
-  if docker exec prism-test-pg pg_isready -U prism -d prism >/dev/null 2>&1 \
-     && curl -sf http://127.0.0.1:19002/minio/health/live >/dev/null; then
-    echo "[ok] Docker Postgres & MinIO are ready"
-    break
-  fi
-  sleep 0.5
-done
+start_postgres
+start_minio
 
 echo "=== 4. Full Rust workspace test suite (embedded PG + external PG + MinIO S3 + HLS + 1:1 Relay) ==="
-PRISM_TEST_EXTERNAL_PG_URL="postgres://prism:prismpass@127.0.0.1:15432/prism" \
-PRISM_TEST_MINIO_ENDPOINT="http://127.0.0.1:19002" \
+PRISM_TEST_EXTERNAL_PG_URL="postgres://prism:prismpass@127.0.0.1:$PG_PORT/prism" \
+PRISM_TEST_MINIO_ENDPOINT="http://127.0.0.1:$MINIO_PORT" \
 PRISM_TEST_MINIO_BUCKET="prism-acceptance-test" \
 PRISM_TEST_MINIO_ACCESS_KEY="prismminio" \
 PRISM_TEST_MINIO_SECRET_KEY="prismminiosecret" \
 cargo test --workspace
 
 echo "=== 5. Tauri v2 Desktop daemon + native loopback AES-256-GCM S3 decryptor tests (w/ MinIO) ==="
-PRISM_TEST_MINIO_ENDPOINT="http://127.0.0.1:19002" \
+PRISM_TEST_MINIO_ENDPOINT="http://127.0.0.1:$MINIO_PORT" \
 PRISM_TEST_MINIO_BUCKET="prism-desktop-acceptance" \
 PRISM_TEST_MINIO_ACCESS_KEY="prismminio" \
 PRISM_TEST_MINIO_SECRET_KEY="prismminiosecret" \
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 echo "=== 6. Headless Playwright Web E2E against live prism-worker + embedded UI + MinIO ==="
-# Release ports cleanly before Playwright test spawns its own MinIO/worker or reuse
-docker rm -f -v prism-test-minio prism-test-pg >/dev/null 2>&1 || true
-cargo build --bin prism-worker
+docker rm -fv "$MINIO_ID" "$PG_ID" >/dev/null
+build_acceptance_worker
 
 echo "=== 6a. Real public-domain media passive scan + non-destructive inode check + Range playback ==="
-PD_MOVIE="$PD_MOVIE" PD_DIR="$PD_DIR" TEST_DATA_DIR="$TEST_DATA_DIR" python3 - <<'PY'
+PD_MOVIE="$PD_MOVIE" PD_DIR="$PD_DIR" python3 - <<'PY'
 import json, os, signal, socket, subprocess, time, urllib.request
 
 pd_movie = os.environ["PD_MOVIE"]
 pd_dir = os.environ["PD_DIR"]
-worker_data = os.path.join(os.environ["TEST_DATA_DIR"], "pd-worker")
+worker_data = os.path.join(os.environ["PRISM_TEST_DATA_DIR"], "pd-worker")
 os.makedirs(worker_data, exist_ok=True)
 orig_stat = os.stat(pd_movie)
 
@@ -105,11 +71,10 @@ with socket.socket() as s:
 
 env = os.environ.copy()
 env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
-env["PRISM_DATA_DIR"] = worker_data
 # Keyless catalogs point nowhere: tests never call the real services.
 for _svc in ("DEEZER", "ITUNES", "TVMAZE", "AUDIBLE", "LRCLIB"):
     env[f"PRISM_{_svc}_API_BASE_URL"] = "http://127.0.0.1:9"
-proc = subprocess.Popen(["./target/debug/prism-worker"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+proc = subprocess.Popen(["./target/debug/prism-worker", "--data-dir", worker_data], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 base = f"http://127.0.0.1:{port}"
 
 def req(method, path, body=None, headers=None):
@@ -194,9 +159,12 @@ finally:
         proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait()
 PY
 
 echo "=== 6b. Headless Playwright Web E2E ==="
 python3 tests/e2e/run_web_e2e.py
+
+finish_acceptance
 
 echo "=== ALL PHASE 1 ACCEPTANCE CHECKS PASSED! ==="

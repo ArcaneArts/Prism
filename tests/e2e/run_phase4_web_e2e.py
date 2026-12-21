@@ -1235,8 +1235,7 @@ def main():
     try:
         comic_upload, video_upload = make_media(media_dir, upload_dir)
 
-        minio_port = pick_free_port()
-        minio_id = start_minio(tmp_dir, minio_port)
+        minio_id, minio_port = start_minio(tmp_dir)
         # MinIO answers health checks a moment before its S3 API takes requests (503).
         wait_until(
             lambda: sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", BUCKET, "prismminio", "prismminiosecret") or True,
@@ -1246,12 +1245,11 @@ def main():
         port = pick_free_port()
         env = os.environ.copy()
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
-        env["PRISM_DATA_DIR"] = str(data_dir)
         # Tests never call the real catalogs.
         for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE", "AUDIBLE", "LRCLIB"):
             env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
         log_fh = open(worker_log, "wb")
-        worker_proc = subprocess.Popen([str(worker_bin)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        worker_proc = subprocess.Popen([str(worker_bin), "--data-dir", str(data_dir)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
         base = f"http://127.0.0.1:{port}"
         for _ in range(120):
             try:

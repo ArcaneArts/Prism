@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 verified AirPlay and Chromecast setup cancellation. Cycle 43 covered interrupted AirPlay and video handback after codec failure. These checks used simulated receivers. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
 ## Cycle 1: private HLS sessions
 
@@ -977,6 +977,33 @@ Retry playback reopened the paused film at 9.25 s and 1.25×. Play resumed the
 song at 23.61 s after its last reading of 23.38 s. Both requested fresh sessions.
 All 12 `launch_and_renew_test` cases passed with MinIO. Real mpv recovery remains
 untested.
+
+## Cycle 49: isolate acceptance runs
+
+The former name filter selected an unrelated `prism-test-` container. Phases 1–6
+now allocate private directories, label Docker resources per run and publish
+Postgres and MinIO on dynamic loopback ports. Cleanup checks only that run's
+resources and compares Git status with the starting snapshot. The debug worker
+embeds the web build so another Vite build can't remove the pages it's serving.
+
+- `bash tests/e2e/test_acceptance_fixtures.sh`: before embedding, 19 of 202 UI
+  requests failed during a rebuild. After, all 314 succeeded. A sibling worker,
+  its managed Postgres, MinIO, volume, network and data survived normal exit,
+  forced failure (23) and SIGTERM (143). All four cleanup audits passed.
+- The Phase 2 and 4 Android build passed the JVM tests, produced the debug APK
+  and contained all five required manifest entries (67,120 KiB of test data).
+  The first concurrent Phase 6 run passed its tests but failed its Git audit
+  when a Kotlin session file disappeared. Both Gradle outputs and Kotlin
+  sessions now stay in the run's directory, verified during a second build.
+- `PRISM_SKIP_PHASE2=1 bash tests/e2e/run_phase3_acceptance.sh` passed both
+  database modes and the browser suite (74 MiB). Maximum sampled Watch Together
+  spread was 48 ms local and 37 ms encrypted. The Phase 1 and 2 web suites,
+  Phase 4 `casting` and Phase 5 `s3_fallback,s3_ranges` passed separately. The
+  first Phase 5 run timed out loading navigation during a web rebuild.
+- `PRISM_SKIP_PHASE5=1 RUST_TEST_THREADS=2 bash tests/e2e/run_phase6_acceptance.sh`
+  passed independently on rerun, including both 364-file benchmark modes, all
+  11 browser checks and the cleanup audit (5,532 KiB before cleanup). This did
+  not rerun Phases 1–5 or resolve the TVOS.4 host mismatch.
 
 ## Encoding baseline
 

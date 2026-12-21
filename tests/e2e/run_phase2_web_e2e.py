@@ -66,12 +66,20 @@ def pick_free_port() -> int:
         return s.getsockname()[1]
 
 
-def start_minio(tmp_dir, port):
-    return subprocess.check_output([
-        "docker", "run", "-d", "--name", f"prism-test-minio-{tmp_dir.name}", "-p", f"127.0.0.1:{port}:9000",
+def start_minio(tmp_dir):
+    label = os.environ.get("PRISM_ACCEPTANCE_LABEL")
+    container = subprocess.check_output([
+        "docker", "run", "-d", "--name", f"prism-test-minio-{tmp_dir.name}", "-p", "127.0.0.1::9000",
+        *(["--label", label] if label else []),
         "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
         "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
     ], text=True).strip()
+    try:
+        address = subprocess.check_output(["docker", "port", container, "9000/tcp"], text=True)
+        return container, int(address.rsplit(":", 1)[1])
+    except BaseException:
+        subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
+        raise
 
 
 def stored_file_keys(page):
@@ -302,7 +310,6 @@ def main():
     if not worker_bin.exists():
         raise SystemExit(f"Missing {worker_bin}; run `cargo build --bin prism-worker` first")
 
-    # Acceptance runs keep every fixture inside the gitignored .prism-test-data/ budget dir.
     test_data_root = os.environ.get("PRISM_TEST_DATA_DIR")
     if test_data_root:
         Path(test_data_root).mkdir(parents=True, exist_ok=True)
@@ -313,7 +320,6 @@ def main():
     data_dir.mkdir(parents=True)
     upload_dir.mkdir(parents=True)
 
-    minio_port = pick_free_port()
     worker_port = pick_free_port()
     mock_port = pick_free_port()
     minio_id = None
@@ -338,7 +344,7 @@ def main():
         assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
         # 2. Boot ephemeral Docker MinIO
-        minio_id = start_minio(tmp_dir, minio_port)
+        minio_id, minio_port = start_minio(tmp_dir)
 
         for _ in range(50):
             try:
@@ -364,7 +370,6 @@ def main():
         # 3. Boot prism-worker with embedded Phase 2 Web UI
         env = os.environ.copy()
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{worker_port}"
-        env["PRISM_DATA_DIR"] = str(data_dir)
         env["PRISM_TMDB_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
         env["PRISM_MUSICBRAINZ_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}/ws/2"
         env["PRISM_COVERART_API_BASE_URL"] = f"http://127.0.0.1:{mock_port}"
@@ -375,7 +380,7 @@ def main():
             env[f"PRISM_{_svc}_API_BASE_URL"] = "http://127.0.0.1:9"
 
         worker_proc = subprocess.Popen(
-            [str(worker_bin)],
+            [str(worker_bin), "--data-dir", str(data_dir)],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

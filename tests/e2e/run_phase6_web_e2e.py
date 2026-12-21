@@ -1286,9 +1286,8 @@ def denied_renewal(ctx, library_id, title, host):
 
 def section_link_renewal(ctx):
     api = ctx["api"]
-    port = pick_free_port()
+    minio_id, port = start_minio(ctx["tmp"])
     host = f"127.0.0.1:{port}"
-    minio_id = start_minio(ctx["tmp"], port)
     try:
         wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO to take the bucket", interval_s=0.5)
         film = ctx["tmp"] / "s3" / f"{RENEW_FILM} (2021).webm"
@@ -1589,9 +1588,9 @@ def make_setup_media(root: Path):
 def start_worker(base_env, data_dir: Path, log_path: Path):
     """A prism-worker on a free port with a data dir of its own; returns (process, log, base URL)."""
     port = pick_free_port()
-    env = {**base_env, "PRISM_BIND_ADDR": f"127.0.0.1:{port}", "PRISM_DATA_DIR": str(data_dir)}
+    env = {**base_env, "PRISM_BIND_ADDR": f"127.0.0.1:{port}"}
     log_fh = open(log_path, "wb")
-    proc = subprocess.Popen([str(WORKER_BIN)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen([str(WORKER_BIN), "--data-dir", str(data_dir)], env=env, stdout=log_fh, stderr=subprocess.STDOUT)
     base = f"http://127.0.0.1:{port}"
     for _ in range(120):
         try:
