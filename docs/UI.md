@@ -319,6 +319,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   player sheet uses `tone="clear"`, `html.prism-native-video` clears the page behind it, and
   `MpvStage` floats a blurred control bar (play/pause, time, seek, audio, subtitles, speed,
   volume) over the picture.
+- On macOS, libmpv's software renderer draws into a view beneath the controls.
+  Resizing fits the picture without stretching it. Closing the player removes
+  that view. A library without the required render API falls back to HTML5.
 - When the worker converts a video, the time and scrubber refer to the whole file.
   Seeking outside the available part opens a new conversion at the chosen position
   without changing speed or starting a paused video.

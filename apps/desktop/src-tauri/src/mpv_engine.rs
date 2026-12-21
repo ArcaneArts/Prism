@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use libloading::Library;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
@@ -92,11 +95,12 @@ pub enum MpvEvent {
     Error { message: String },
 }
 
-#[derive(Debug, Clone, Copy)]
 pub enum MpvRenderTarget {
     /// Headless decode (`vo=null`, `ao=null`) for automated codec/container verification.
     Headless,
-    /// Native platform view handle (`NSView*` on macOS, `HWND` on Windows, XID on X11).
+    #[cfg(target_os = "macos")]
+    Webview(Box<tauri::WebviewWindow>),
+    #[cfg(not(target_os = "macos"))]
     WindowId(i64),
 }
 
@@ -106,7 +110,6 @@ struct MpvSymbols {
     terminate_destroy: unsafe extern "C" fn(*mut c_void),
     wakeup: unsafe extern "C" fn(*mut c_void),
     set_option_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
-    set_option: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_void) -> c_int,
     command: unsafe extern "C" fn(*mut c_void, *mut *const c_char) -> c_int,
     set_property_string: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int,
     get_property: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut c_void) -> c_int,
@@ -120,13 +123,18 @@ struct MpvSymbols {
 struct MpvHandle {
     ctx: *mut c_void,
     syms: MpvSymbols,
-    // Declared last so `ctx` is destroyed in `MpvEngine::drop` before `Library` unloads.
-    _lib: Library,
+    _library: Library,
 }
 
 // `mpv_handle` is documented as thread-safe in libmpv's client.h.
 unsafe impl Send for MpvHandle {}
 unsafe impl Sync for MpvHandle {}
+
+impl Drop for MpvHandle {
+    fn drop(&mut self) {
+        unsafe { (self.syms.terminate_destroy)(self.ctx) };
+    }
+}
 
 impl MpvHandle {
     fn err_msg(&self, code: c_int, context: &str) -> String {
@@ -147,23 +155,6 @@ impl MpvHandle {
         let rc = unsafe { (self.syms.set_option_string)(self.ctx, k.as_ptr(), v.as_ptr()) };
         if rc < 0 {
             Err(self.err_msg(rc, &format!("mpv_set_option_string({key})")))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn set_opt_i64(&self, key: &str, val: i64) -> Result<(), String> {
-        let k = CString::new(key).map_err(|e| e.to_string())?;
-        let rc = unsafe {
-            (self.syms.set_option)(
-                self.ctx,
-                k.as_ptr(),
-                MPV_FORMAT_INT64,
-                (&val as *const i64).cast::<c_void>(),
-            )
-        };
-        if rc < 0 {
-            Err(self.err_msg(rc, &format!("mpv_set_option({key})")))
         } else {
             Ok(())
         }
@@ -328,11 +319,13 @@ unsafe fn load_sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, String> {
 }
 
 pub struct MpvEngine {
+    #[cfg(target_os = "macos")]
+    _renderer: Option<macos::Renderer>,
     handle: Arc<MpvHandle>,
     stopping: Arc<AtomicBool>,
     /// Sidecars for the file being loaded; `sub-add` needs the file loaded first.
     sidecars: Arc<Mutex<Vec<MpvSidecar>>>,
-    event_thread: Mutex<Option<JoinHandle<()>>>,
+    event_thread: Option<JoinHandle<()>>,
 }
 
 impl MpvEngine {
@@ -348,7 +341,6 @@ impl MpvEngine {
                 terminate_destroy: load_sym(&lib, b"mpv_terminate_destroy\0")?,
                 wakeup: load_sym(&lib, b"mpv_wakeup\0")?,
                 set_option_string: load_sym(&lib, b"mpv_set_option_string\0")?,
-                set_option: load_sym(&lib, b"mpv_set_option\0")?,
                 command: load_sym(&lib, b"mpv_command\0")?,
                 set_property_string: load_sym(&lib, b"mpv_set_property_string\0")?,
                 get_property: load_sym(&lib, b"mpv_get_property\0")?,
@@ -374,10 +366,10 @@ impl MpvEngine {
         let handle = Arc::new(MpvHandle {
             ctx,
             syms,
-            _lib: lib,
+            _library: lib,
         });
 
-        let init_res = (|| -> Result<(), String> {
+        {
             let _ = handle.set_opt_str("config", "no");
             let _ = handle.set_opt_str("terminal", "no");
             let _ = handle.set_opt_str("osc", "no");
@@ -385,14 +377,20 @@ impl MpvEngine {
             let _ = handle.set_opt_str("input-vo-keyboard", "no");
             let _ = handle.set_opt_str("idle", "yes");
             handle.set_opt_str("demuxer-lavf-o", "live_start_index=0")?;
-            match target {
+            match &target {
                 MpvRenderTarget::Headless => {
                     handle.set_opt_str("vo", "null")?;
                     handle.set_opt_str("ao", "null")?;
                     let _ = handle.set_opt_str("keep-open", "no");
                 }
+                #[cfg(target_os = "macos")]
+                MpvRenderTarget::Webview(_) => {
+                    handle.set_opt_str("vo", "libmpv")?;
+                    let _ = handle.set_opt_str("hwdec", "auto-safe");
+                }
+                #[cfg(not(target_os = "macos"))]
                 MpvRenderTarget::WindowId(wid) => {
-                    handle.set_opt_i64("wid", wid)?;
+                    handle.set_opt_str("wid", &wid.to_string())?;
                     let _ = handle.set_opt_str("hwdec", "auto-safe");
                     let _ = handle.set_opt_str("keep-open", "yes");
                 }
@@ -406,12 +404,6 @@ impl MpvEngine {
             handle.observe(3, "paused-for-cache", MPV_FORMAT_FLAG)?;
             handle.observe(4, "pause", MPV_FORMAT_FLAG)?;
             handle.observe(5, "track-list/count", MPV_FORMAT_INT64)?;
-            Ok(())
-        })();
-
-        if let Err(err) = init_res {
-            unsafe { (handle.syms.terminate_destroy)(handle.ctx) };
-            return Err(err);
         }
 
         let stopping = Arc::new(AtomicBool::new(false));
@@ -419,17 +411,39 @@ impl MpvEngine {
         let pump_handle = Arc::clone(&handle);
         let pump_stopping = Arc::clone(&stopping);
         let pump_sidecars = Arc::clone(&sidecars);
-        let callback = Arc::new(on_event);
+        let callback: Arc<dyn Fn(MpvEvent) + Send + Sync> = Arc::new(on_event);
+        #[cfg(target_os = "macos")]
+        let renderer = match target {
+            MpvRenderTarget::Headless => None,
+            MpvRenderTarget::Webview(window) => Some(macos::Renderer::start(
+                &window,
+                handle.clone(),
+                callback.clone(),
+            )?),
+        };
+        #[cfg(target_os = "macos")]
+        let picture = renderer.as_ref().map(macos::Renderer::picture);
         let join = std::thread::Builder::new()
             .name("prism-mpv-events".into())
-            .spawn(move || event_loop(pump_handle, pump_stopping, pump_sidecars, callback))
+            .spawn(move || {
+                event_loop(
+                    pump_handle,
+                    pump_stopping,
+                    pump_sidecars,
+                    callback,
+                    #[cfg(target_os = "macos")]
+                    picture,
+                )
+            })
             .map_err(|e| format!("failed to spawn mpv event thread: {e}"))?;
 
         Ok(Self {
+            #[cfg(target_os = "macos")]
+            _renderer: renderer,
             handle,
             stopping,
             sidecars,
-            event_thread: Mutex::new(Some(join)),
+            event_thread: Some(join),
         })
     }
 
@@ -508,23 +522,18 @@ impl MpvEngine {
         self.handle.read_tracks()
     }
 
-    pub fn shutdown(&self) {
-        if self.stopping.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        unsafe { (self.handle.syms.wakeup)(self.handle.ctx) };
-        if let Ok(mut guard) = self.event_thread.lock()
-            && let Some(join) = guard.take()
-        {
-            let _ = join.join();
-        }
-        unsafe { (self.handle.syms.terminate_destroy)(self.handle.ctx) };
+    pub fn shutdown(self) {
+        drop(self);
     }
 }
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
-        self.shutdown();
+        self.stopping.store(true, Ordering::SeqCst);
+        unsafe { (self.handle.syms.wakeup)(self.handle.ctx) };
+        if let Some(join) = self.event_thread.take() {
+            let _ = join.join();
+        }
     }
 }
 
@@ -550,6 +559,7 @@ fn event_loop(
     stopping: Arc<AtomicBool>,
     sidecars: Arc<Mutex<Vec<MpvSidecar>>>,
     callback: Arc<dyn Fn(MpvEvent) + Send + Sync>,
+    #[cfg(target_os = "macos")] picture: Option<macos::Picture>,
 ) {
     let mut last_pos_emit: Option<Instant> = None;
     let mut last_pos_ms: u64 = u64::MAX;
@@ -563,6 +573,12 @@ fn event_loop(
         match ev.event_id {
             MPV_EVENT_NONE => continue,
             MPV_EVENT_SHUTDOWN => break,
+            #[cfg(target_os = "macos")]
+            macos::MPV_EVENT_VIDEO_RECONFIG => {
+                if let Some(picture) = &picture {
+                    picture.resize(&handle);
+                }
+            }
             MPV_EVENT_FILE_LOADED => {
                 let pending = sidecars
                     .lock()

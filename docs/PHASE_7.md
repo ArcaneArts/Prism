@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycle 55 verified real headless libmpv decode, track selection, seeks and error recovery. | Verify native room drift under 300 ms, PIN fallback, background transfers, embedded mpv picture and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–57 verified real libmpv decode, tracks, seeks, recovery and macOS window pixels with ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
@@ -1180,6 +1180,30 @@ It never treats the length of a growing playlist as the full runtime.
   206 unit tests, web and worker builds, Phase 4 `engine`, Phase 5 `mpv_sidecars`
   and Phase 7 native WebKit passed. This still uses null video and audio output.
   Next: check the actual Tauri video surface.
+
+## Cycle 57: show the mpv picture in the macOS window
+
+On `be2fc8a`, the native handle used to clear the WebView was its parent.
+Even with the surface attached to the right parent, the installed libmpv's
+window output crashed in Vulkan initialization. On macOS the app now asks
+libmpv to render software frames on a dedicated thread, then presents the
+latest frame beneath the actual WKWebView. The display buffer is capped at
+3,840 pixels on the longer side. Stop releases the view and renderer before
+destroying the mpv handle. A cancelled open cannot install a late engine.
+
+- On macOS, set `PRISM_LIBMPV_PATH` to a real library and, if needed,
+  `DYLD_FALLBACK_LIBRARY_PATH` to its dependency directory. Run
+  `cargo run --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --example mpv_window`.
+  The hidden Tauri window uses the app's WebView configuration and a blank
+  page. AppKit read back red during playback, blue paused at 2,500 ms, green
+  from an external ASS drawing, then blue again with subtitles off after
+  resizing from 960×600 to 390×700. H.264 MKV, HEVC MP4 and AV1 MP4 all
+  passed with the local IINA library. No image view remained after each close.
+- Desktop Clippy, `mpv_headless` with and without the real library, and both
+  `run_phase7_mpv_e2e.py` scenarios passed. The window test is silent and
+  does not run the web client. Still test packaged controls, sound, HDR,
+  sustained high-resolution playback and Windows/Linux output. Next: replay
+  after natural EOF.
 
 ## Encoding baseline
 

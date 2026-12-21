@@ -12,7 +12,6 @@ use loopback_decrypt::LoopbackDecryptorServer;
 use media_controls::OsMediaControls;
 use mpv_engine::{MpvEngine, MpvEvent, MpvRenderTarget, MpvSidecar, MpvTrackDto};
 use prism_protocol::S3DecryptionParamsDto;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, Wry};
@@ -21,12 +20,6 @@ use tauri_plugin_dialog::DialogExt;
 use tokio::sync::Mutex;
 use tracing::info;
 
-pub struct DesktopMpvState {
-    pub engine: Option<MpvEngine>,
-    #[cfg(target_os = "macos")]
-    pub macos_host_view: Option<usize>,
-}
-
 pub struct DesktopAppState {
     pub worker_daemon: Arc<Mutex<Option<DesktopWorkerDaemon>>>,
     /// Where the worker keeps its data (and embedded PostgreSQL); reused by Restart Worker.
@@ -34,7 +27,7 @@ pub struct DesktopAppState {
     pub bind_addr: SocketAddr,
     pub loopback: Arc<Mutex<Option<LoopbackDecryptorServer>>>,
     pub media_controls: Arc<std::sync::Mutex<OsMediaControls>>,
-    pub mpv: Arc<std::sync::Mutex<DesktopMpvState>>,
+    mpv: std::sync::Mutex<DesktopMpvState>,
     pub worker_url: Arc<std::sync::RwLock<String>>,
     pub loopback_url: Arc<std::sync::RwLock<String>>,
 }
@@ -231,103 +224,58 @@ fn emit_mpv_event(app: &AppHandle, event: &MpvEvent) {
     }
 }
 
-/// Ensures a native video surface exists under the WebView (on macOS: a dedicated child `NSView`
-/// ordered below `WKWebView` with WebView background drawing disabled while active) and returns
-/// the native window/view identifier for `libmpv`'s `wid` option.
-fn prepare_mpv_render_target(app: &AppHandle, mpv_state: &mut DesktopMpvState) -> MpvRenderTarget {
-    let Some(win) = app.get_webview_window("main") else {
-        return MpvRenderTarget::Headless;
-    };
+#[derive(Default)]
+struct DesktopMpvState {
+    generation: u64,
+    engine: Option<MpvEngine>,
+}
 
+impl DesktopMpvState {
+    fn take(&mut self) -> Option<MpvEngine> {
+        self.generation = self.generation.wrapping_add(1);
+        self.engine.take()
+    }
+
+    fn loaded(&self) -> Result<&MpvEngine, String> {
+        self.engine
+            .as_ref()
+            .ok_or_else(|| "mpv engine is not loaded".into())
+    }
+}
+
+impl DesktopAppState {
+    fn lock_mpv(&self) -> Result<std::sync::MutexGuard<'_, DesktopMpvState>, String> {
+        self.mpv.lock().map_err(|_| "mpv state poisoned".into())
+    }
+}
+
+fn mpv_target(app: &AppHandle) -> Result<MpvRenderTarget, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("The video window is closed.")?;
     #[cfg(target_os = "macos")]
     {
-        if let Some(existing) = mpv_state.macos_host_view {
-            set_macos_mpv_surface_visible(&win, existing, true);
-            return MpvRenderTarget::WindowId(existing as i64);
-        }
-        if let Ok(handle) = win.window_handle()
-            && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
-        {
-            let webview_addr = appkit.ns_view.as_ptr() as usize;
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Option<usize>>(1);
-            let _ = win.run_on_main_thread(move || {
-                let created = unsafe { attach_macos_mpv_subview(webview_addr) };
-                let _ = tx.send(created);
-            });
-            if let Ok(Some(host_addr)) = rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                mpv_state.macos_host_view = Some(host_addr);
-                return MpvRenderTarget::WindowId(host_addr as i64);
-            }
-        }
-        MpvRenderTarget::Headless
+        Ok(MpvRenderTarget::Webview(Box::new(window)))
     }
-
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = mpv_state;
-        if let Ok(handle) = win.window_handle() {
-            match handle.as_raw() {
-                RawWindowHandle::Win32(h) => return MpvRenderTarget::WindowId(h.hwnd.get() as i64),
-                RawWindowHandle::Xlib(h) => return MpvRenderTarget::WindowId(h.window as i64),
-                RawWindowHandle::Xcb(h) => return MpvRenderTarget::WindowId(h.window.get() as i64),
-                _ => {}
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        match window
+            .window_handle()
+            .map_err(|err| err.to_string())?
+            .as_raw()
+        {
+            RawWindowHandle::Win32(handle) => {
+                Ok(MpvRenderTarget::WindowId(handle.hwnd.get() as i64))
             }
+            RawWindowHandle::Xlib(handle) => Ok(MpvRenderTarget::WindowId(handle.window as i64)),
+            RawWindowHandle::Xcb(handle) => {
+                Ok(MpvRenderTarget::WindowId(handle.window.get() as i64))
+            }
+            _ => Err("mpv cannot draw in this window.".into()),
         }
-        MpvRenderTarget::Headless
     }
-}
-
-#[cfg(target_os = "macos")]
-unsafe fn attach_macos_mpv_subview(webview_addr: usize) -> Option<usize> {
-    use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
-    use objc2_foundation::{NSNumber, NSObjectNSKeyValueCoding, NSString};
-
-    let webview = unsafe { (webview_addr as *mut NSView).as_ref()? };
-    let container = unsafe { webview.superview()? };
-    let frame = container.bounds();
-    let mtm = objc2::MainThreadMarker::new()?;
-    let host = NSView::initWithFrame(mtm.alloc::<NSView>(), frame);
-    host.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
-    unsafe {
-        container.addSubview_positioned_relativeTo(
-            &host,
-            NSWindowOrderingMode::Below,
-            Some(webview),
-        );
-        let key = NSString::from_str("drawsBackground");
-        let no = NSNumber::new_bool(false);
-        webview.setValue_forKey(Some(&no), &key);
-    }
-    let ptr = objc2::rc::Retained::into_raw(host) as usize;
-    Some(ptr)
-}
-
-#[cfg(target_os = "macos")]
-fn set_macos_mpv_surface_visible(win: &tauri::WebviewWindow, host_addr: usize, active: bool) {
-    use objc2_app_kit::NSView;
-    use objc2_foundation::{NSNumber, NSObjectNSKeyValueCoding, NSString};
-
-    let webview_addr = win
-        .window_handle()
-        .ok()
-        .and_then(|h| match h.as_raw() {
-            RawWindowHandle::AppKit(a) => Some(a.ns_view.as_ptr() as usize),
-            _ => None,
-        })
-        .unwrap_or(0);
-
-    let _ = win.run_on_main_thread(move || unsafe {
-        if let Some(host) = (host_addr as *mut NSView).as_ref() {
-            host.setHidden(!active);
-        }
-        if let Some(webview) = (webview_addr as *mut NSView).as_ref() {
-            let key = NSString::from_str("drawsBackground");
-            let draws = NSNumber::new_bool(!active);
-            webview.setValue_forKey(Some(&draws), &key);
-        }
-    });
 }
 
 #[tauri::command]
@@ -338,80 +286,45 @@ async fn mpv_load(
     start_position_ms: Option<u64>,
     subtitles: Option<Vec<MpvSidecar>>,
 ) -> Result<(), String> {
-    let mut guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
+    let mut guard = state.lock_mpv()?;
     if guard.engine.is_none() {
-        // Open libmpv first so we do not alter WebView opacity if dlopen fails.
-        let target = prepare_mpv_render_target(&app, &mut guard);
-        let emitter_app = app.clone();
-        match MpvEngine::open(target, move |evt| emit_mpv_event(&emitter_app, &evt)) {
-            Ok(engine) => {
-                guard.engine = Some(engine);
-            }
-            Err(err) => {
-                #[cfg(target_os = "macos")]
-                if let Some(host_addr) = guard.macos_host_view
-                    && let Some(win) = app.get_webview_window("main")
-                {
-                    set_macos_mpv_surface_visible(&win, host_addr, false);
-                }
-                return Err(err);
-            }
+        guard.generation = guard.generation.wrapping_add(1);
+        let generation = guard.generation;
+        drop(guard);
+        let target = mpv_target(&app)?;
+        let engine = MpvEngine::open(target, move |event| emit_mpv_event(&app, &event))?;
+        guard = state.lock_mpv()?;
+        if generation != guard.generation {
+            drop(guard);
+            return Err("Playback was cancelled.".into());
         }
-    } else {
-        #[cfg(target_os = "macos")]
-        if let Some(host_addr) = guard.macos_host_view
-            && let Some(win) = app.get_webview_window("main")
-        {
-            set_macos_mpv_surface_visible(&win, host_addr, true);
-        }
+        guard.engine = Some(engine);
     }
-    guard
-        .engine
-        .as_ref()
-        .expect("mpv engine initialized")
-        .load_with_subtitles(&url, start_position_ms, subtitles.unwrap_or_default())
+    let result =
+        guard
+            .loaded()?
+            .load_with_subtitles(&url, start_position_ms, subtitles.unwrap_or_default());
+    if result.is_err() {
+        let failed = guard.take();
+        drop(guard);
+        drop(failed);
+    }
+    result
 }
 
 #[tauri::command]
 async fn mpv_play(state: State<'_, DesktopAppState>) -> Result<(), String> {
-    let guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
-    guard
-        .engine
-        .as_ref()
-        .ok_or_else(|| "mpv engine is not loaded".to_string())?
-        .play()
+    state.lock_mpv()?.loaded()?.play()
 }
 
 #[tauri::command]
 async fn mpv_pause(state: State<'_, DesktopAppState>) -> Result<(), String> {
-    let guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
-    guard
-        .engine
-        .as_ref()
-        .ok_or_else(|| "mpv engine is not loaded".to_string())?
-        .pause()
+    state.lock_mpv()?.loaded()?.pause()
 }
 
 #[tauri::command]
 async fn mpv_seek(state: State<'_, DesktopAppState>, position_ms: u64) -> Result<(), String> {
-    let guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
-    guard
-        .engine
-        .as_ref()
-        .ok_or_else(|| "mpv engine is not loaded".to_string())?
-        .seek(position_ms)
+    state.lock_mpv()?.loaded()?.seek(position_ms)
 }
 
 #[tauri::command]
@@ -420,17 +333,7 @@ async fn mpv_set_audio_track(
     state: State<'_, DesktopAppState>,
     track_id: Option<i64>,
 ) -> Result<Vec<MpvTrackDto>, String> {
-    let tracks = {
-        let guard = state
-            .mpv
-            .lock()
-            .map_err(|_| "mpv state poisoned".to_string())?;
-        guard
-            .engine
-            .as_ref()
-            .ok_or_else(|| "mpv engine is not loaded".to_string())?
-            .set_audio_track(track_id)?
-    };
+    let tracks = state.lock_mpv()?.loaded()?.set_audio_track(track_id)?;
     emit_mpv_event(
         &app,
         &MpvEvent::Tracks {
@@ -446,17 +349,7 @@ async fn mpv_set_subtitle_track(
     state: State<'_, DesktopAppState>,
     track_id: Option<i64>,
 ) -> Result<Vec<MpvTrackDto>, String> {
-    let tracks = {
-        let guard = state
-            .mpv
-            .lock()
-            .map_err(|_| "mpv state poisoned".to_string())?;
-        guard
-            .engine
-            .as_ref()
-            .ok_or_else(|| "mpv engine is not loaded".to_string())?
-            .set_subtitle_track(track_id)?
-    };
+    let tracks = state.lock_mpv()?.loaded()?.set_subtitle_track(track_id)?;
     emit_mpv_event(
         &app,
         &MpvEvent::Tracks {
@@ -468,47 +361,20 @@ async fn mpv_set_subtitle_track(
 
 #[tauri::command]
 async fn mpv_set_volume(state: State<'_, DesktopAppState>, volume: f64) -> Result<(), String> {
-    let guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
-    guard
-        .engine
-        .as_ref()
-        .ok_or_else(|| "mpv engine is not loaded".to_string())?
-        .set_volume(volume)
+    state.lock_mpv()?.loaded()?.set_volume(volume)
 }
 
 #[tauri::command]
 async fn mpv_set_rate(state: State<'_, DesktopAppState>, rate: f64) -> Result<(), String> {
-    let guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
-    guard
-        .engine
-        .as_ref()
-        .ok_or_else(|| "mpv engine is not loaded".to_string())?
-        .set_rate(rate)
+    state.lock_mpv()?.loaded()?.set_rate(rate)
 }
 
 #[tauri::command]
-async fn mpv_stop(app: tauri::AppHandle, state: State<'_, DesktopAppState>) -> Result<(), String> {
-    let guard = state
-        .mpv
-        .lock()
-        .map_err(|_| "mpv state poisoned".to_string())?;
-    if let Some(engine) = guard.engine.as_ref() {
-        let _ = engine.stop();
+async fn mpv_stop(state: State<'_, DesktopAppState>) -> Result<(), String> {
+    let engine = state.lock_mpv()?.take();
+    if let Some(engine) = engine {
+        engine.stop()?;
     }
-    #[cfg(target_os = "macos")]
-    if let Some(host_addr) = guard.macos_host_view
-        && let Some(win) = app.get_webview_window("main")
-    {
-        set_macos_mpv_surface_visible(&win, host_addr, false);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (&app, &guard);
     Ok(())
 }
 
@@ -596,16 +462,23 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
     let Some(win_cfg) = app.config().app.windows.first() else {
         return Ok(());
     };
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut builder = tauri::WebviewWindowBuilder::from_config(app, win_cfg)?;
+    let builder = tauri::WebviewWindowBuilder::from_config(app, win_cfg)?;
     #[cfg(target_os = "macos")]
-    if let Some(mtm) = objc2::MainThreadMarker::new() {
-        let cfg = unsafe { objc2_web_kit::WKWebViewConfiguration::new(mtm) };
-        unsafe { cfg.setAllowsAirPlayForMediaPlayback(true) };
-        builder = builder.with_webview_configuration(cfg);
-    }
+    let builder = configure_video_window(builder);
     builder.build()?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn configure_video_window(
+    builder: tauri::WebviewWindowBuilder<'_, Wry, tauri::App>,
+) -> tauri::WebviewWindowBuilder<'_, Wry, tauri::App> {
+    let marker = objc2::MainThreadMarker::new().expect("window setup runs on the main thread");
+    let config = unsafe { objc2_web_kit::WKWebViewConfiguration::new(marker) };
+    unsafe { config.setAllowsAirPlayForMediaPlayback(true) };
+    builder
+        .with_webview_configuration(config)
+        .background_color(tauri::window::Color(0, 0, 0, 255))
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -632,9 +505,8 @@ fn shutdown_services(app: &AppHandle) {
     let Some(state) = app.try_state::<DesktopAppState>() else {
         return;
     };
-    if let Ok(mut mpv_guard) = state.mpv.lock()
-        && let Some(engine) = mpv_guard.engine.take()
-    {
+    let engine = state.lock_mpv().ok().and_then(|mut guard| guard.take());
+    if let Some(engine) = engine {
         engine.shutdown();
     }
     let daemon_arc = state.worker_daemon.clone();
@@ -870,11 +742,7 @@ pub fn run() {
                 bind_addr,
                 loopback: Arc::new(Mutex::new(Some(loopback))),
                 media_controls: Arc::new(std::sync::Mutex::new(media_controls)),
-                mpv: Arc::new(std::sync::Mutex::new(DesktopMpvState {
-                    engine: None,
-                    #[cfg(target_os = "macos")]
-                    macos_host_view: None,
-                })),
+                mpv: std::sync::Mutex::default(),
                 worker_url: Arc::new(std::sync::RwLock::new(worker_url)),
                 loopback_url: Arc::new(std::sync::RwLock::new(loopback_url)),
             });
