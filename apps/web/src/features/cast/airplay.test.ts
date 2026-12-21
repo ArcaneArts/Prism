@@ -4,6 +4,7 @@ import { AirPlayLink, isLocalOnlyUrl, playbackPoint, swapSource, type SwappableM
 describe("isLocalOnlyUrl", () => {
   it("flags blob: and loopback sources", () => {
     expect(isLocalOnlyUrl("blob:http://app/1234")).toBe(true);
+    expect(isLocalOnlyUrl("https://prism.example/prism-media/1234")).toBe(true);
     expect(isLocalOnlyUrl("http://127.0.0.1:41234/stream/a")).toBe(true);
     expect(isLocalOnlyUrl("http://localhost:5173/x")).toBe(true);
     expect(isLocalOnlyUrl("http://[::1]:9000/x")).toBe(true);

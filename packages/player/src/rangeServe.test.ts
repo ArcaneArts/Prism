@@ -79,5 +79,35 @@ describe("serveDecryptedRange", () => {
       expect(reader.cachedChunks).toBeLessThanOrEqual(2);
     }
     expect(out).toEqual(plain);
+    const wide = await reader.readRange(0, 4 * span);
+    expect(wide).toEqual(plain.slice(0, 4 * span));
+    expect(reader.cachedChunks).toBeLessThanOrEqual(2);
+  });
+
+  it("keeps cached bytes for a pending read while a seek replaces the cache", async () => {
+    const key = bytesToBase64(new Uint8Array(32).fill(4));
+    const salt = bytesToBase64(new Uint8Array(32).fill(8));
+    const plain = new Uint8Array(3 * 1024).map((_, index) => index % 251);
+    const encrypted = await encryptAllWebCrypto(key, salt, 1024, plain);
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const reader = new EncryptedS3RangeReader("https://storage.example/file", {
+      source_object_id: "01900000-0000-7000-8000-000000000003", cipher_suite: "aes256_gcm_v1",
+      chunk_size_bytes: 1024, plaintext_size_bytes: plain.length, ciphertext_size_bytes: encrypted.length,
+      file_key_b64: key, file_salt_b64: salt,
+    }, async (_, init) => {
+      const range = new Headers(init?.headers).get("range");
+      const match = range?.match(/^bytes=(\d+)-(\d+)$/);
+      if (!match) throw new Error("missing range");
+      const start = Number(match[1]);
+      if (start === 64 + 1040) await held;
+      return new Response(encrypted.slice(start, Number(match[2]) + 1), { status: 206 });
+    }, { maxCachedChunks: 1 });
+    await reader.readRange(0, 1);
+    const pending = reader.readRange(0, 1200);
+    await reader.readRange(2048, 2200);
+    release();
+    expect(await pending).toEqual(plain.slice(0, 1200));
+    expect(reader.cachedChunks).toBe(1);
   });
 });

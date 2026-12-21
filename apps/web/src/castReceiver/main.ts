@@ -6,6 +6,7 @@
  * stream the sender sent. It reports what it's doing to the sender over `PRISM_CAST_NAMESPACE`.
  */
 import { fetchAndDecryptDirectS3ToBlobUrl } from "@prism/player";
+import { controlMediaPage } from "../lib/browserMedia";
 import { mediaUrl, type CastDirect, type ReceiverMode } from "./resolve";
 import { startReceiver, type CafNamespace } from "./receiver";
 
@@ -24,19 +25,7 @@ function show(mode: ReceiverMode | "error", note: string | null) {
 }
 
 async function serviceWorkerUrl(direct: CastDirect): Promise<string> {
-  const sw = navigator.serviceWorker;
-  if (!sw) throw new Error("this receiver has no service workers");
-  await sw.register("/cast-receiver/sw.js", { scope: "/cast-receiver/" });
-  await sw.ready;
-  if (!sw.controller) {
-    await new Promise<void>((resolve, reject) => {
-      const t = window.setTimeout(() => reject(new Error("the service worker never took control")), 4000);
-      sw.addEventListener("controllerchange", () => {
-        window.clearTimeout(t);
-        resolve();
-      }, { once: true });
-    });
-  }
+  await controlMediaPage("/cast-receiver/sw.js", "/cast-receiver/");
   // Read the first bytes through the worker before handing it to the player.
   const url = mediaUrl(direct);
   const probe = await fetch(url, { headers: { Range: "bytes=0-15" } });

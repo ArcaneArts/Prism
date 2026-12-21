@@ -11,7 +11,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent segments, seek sync and bitrate enforcement. Cycles 31–33 covered audio selection, rewind and midstream retry. Cycles 36–38 verified VP9/Opus recovery in Chromium without H.264/AAC, including a kids cap. | Test native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
-| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry. Cycle 34 tested encrypted Watch and Listen direct traffic, CORS fallback and revocation. | Bound browser memory on large direct objects. Test raw S3 and native recovery and measure relay traffic independently. |
+| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. | Check Cast receiver keys and large-file fallback. Test raw S3 and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
@@ -881,6 +881,34 @@ After building the web client and worker, run these with `python3 -Bu` in `tests
   Chromecast receiver still used two MinIO ranges and zero worker media bytes.
 - `pnpm typecheck` and `pnpm test` passed (251 Vitest, four desktop tests).
   Physical receiver behavior remains unverified.
+
+## Cycle 44: start encrypted playback before the whole file arrives
+
+The browser now serves large encrypted files through a random URL owned by the
+playing tab. The tab keeps the key and signed link, reads at most 512 KiB of
+plaintext at a time and caches 2 MiB with standard 64 KiB chunks. In-flight reads
+retain their chunks even when a seek evicts them. Small files (up to 2 MiB
+encrypted) still use a blob. Native loopback playback is unchanged.
+
+Build `@prism/web` and `prism-worker`, then run `python3 -Bu` with the following
+scripts in `tests/e2e` against disposable MinIO and managed Postgres:
+
+- `PRISM_P5_ONLY=s3_ranges,s3_fallback,cast_receiver,airplay run_phase5_web_e2e.py`:
+  the same 80 s VP9/Opus clip needed one 14,065,487-byte GET before playback on
+  `7995a2a` (1.686 s), versus nine ranges totaling 4,195,328 bytes (1.683 s).
+  These are response lengths, not a browser memory measurement. After the 10 s
+  link expired, seeking to 68.25 s took 38 ms and one renewal. The largest range
+  was 524,416 bytes. MP3 playback started after 2,097,664 bytes and sought to
+  280.5 s. Both used zero worker media bytes. Cross-chunk bytes matched the
+  original. Closing cancelled a held request. The URL returned 410 after close
+  and in another tab. Blocked service workers and CORS failures used authorized
+  worker ranges, while HTTP denial and corruption did not trigger fallback.
+- `run_phase3_web_e2e.py`: two Chromium viewers used only ranged MinIO GETs for
+  the encrypted movie. Maximum spread was 14 ms after play, 13 ms after seeking
+  to 40 s and 55 ms after a 1.3 s stall. Neither requested media from the worker.
+- Phase 2 web and Phase 4 `casting` passed. `pnpm typecheck` and `pnpm test`
+  passed (256 Vitest, four desktop tests). This does not establish native, relay
+  or physical receiver performance.
 
 ## Encoding baseline
 

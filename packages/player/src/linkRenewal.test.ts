@@ -103,4 +103,28 @@ describe("renewingFetch", () => {
     expect((await s.f("https://elsewhere/x")).status).toBe(200);
     expect(s.hits).toEqual(["https://elsewhere/x"]);
   });
+
+  it("does not use the old URL after a renewal denial", async () => {
+    let reads = 0;
+    const get = renewingFetch("original", at(100), async () => { throw new Error("access revoked"); }, async () => {
+      reads++;
+      return new Response("stale");
+    });
+    await expect(get("original")).rejects.toThrow("access revoked");
+    expect(reads).toBe(0);
+  });
+
+  it("does not start another storage request when closed during renewal", async () => {
+    const stop = new AbortController();
+    let reads = 0;
+    const get = renewingFetch("original", at(100), async () => {
+      stop.abort();
+      return { stream_url: "fresh", expires_at: at(Date.now() + 60000) };
+    }, async () => {
+      reads++;
+      return new Response("bytes");
+    });
+    await expect(get("original", { signal: stop.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(reads).toBe(0);
+  });
 });

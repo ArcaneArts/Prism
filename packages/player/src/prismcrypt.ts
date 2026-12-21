@@ -304,30 +304,65 @@ export async function decryptAllWebCrypto(
 
 export class DirectS3TransportError extends Error {}
 
-export async function fetchAndDecryptDirectS3ToBlobUrl(
-  presignedUrl: string,
-  params: S3DecryptionParamsDto,
-  mimeType = "video/mp4",
-  signal?: AbortSignal
-): Promise<string> {
-  let ciphertext: Uint8Array;
+export async function fetchCiphertext(options: {
+  fetch: typeof fetch;
+  url: string;
+  start?: number;
+  length: number;
+  signal?: AbortSignal;
+}): Promise<Uint8Array<ArrayBuffer>> {
+  const { fetch, url, start, length, signal } = options;
+  const headers = start === undefined ? undefined : { Range: `bytes=${start}-${start + length - 1}` };
   try {
-    const res = await fetch(presignedUrl, { signal });
-    if (!res.ok) throw new Error(`Direct S3 fetch failed (${res.status})`);
-    ciphertext = new Uint8Array(await res.arrayBuffer());
+    const response = await fetch(url, { headers, signal, cache: "no-store" });
+    if (response.status !== (headers ? 206 : 200) || !response.body) {
+      await response.body?.cancel();
+      if (headers && response.status === 200) throw new DirectS3TransportError("Storage ignored the requested range.");
+      throw new Error(`Direct S3 fetch failed (${response.status})`);
+    }
+    const reader = response.body.getReader();
+    const data = new Uint8Array(length);
+    let offset = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.length > length - offset) {
+          await reader.cancel();
+          throw new Error("Storage returned more data than requested.");
+        }
+        data.set(value, offset);
+        offset += value.length;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (offset !== length) throw new Error("Storage returned an incomplete response.");
+    return data;
   } catch (error) {
     if (error instanceof TypeError && !signal?.aborted) {
       throw new DirectS3TransportError("The browser couldn't reach the storage server.");
     }
     throw error;
   }
+}
+
+export function reportDecryptionError(error: unknown): never {
+  if (error instanceof DOMException && error.name === "OperationError") {
+    throw new Error("Couldn't verify the encrypted media. Check the file and its key.");
+  }
+  throw error;
+}
+
+export async function fetchAndDecryptDirectS3ToBlobUrl(
+  presignedUrl: string,
+  params: S3DecryptionParamsDto,
+  mimeType = "video/mp4",
+  signal?: AbortSignal
+): Promise<string> {
+  const ciphertext = await fetchCiphertext({ fetch, url: presignedUrl, length: params.ciphertext_size_bytes, signal });
   signal?.throwIfAborted();
-  const plain = await decryptAllWebCrypto(params, ciphertext).catch((error: unknown) => {
-    if (error instanceof DOMException && error.name === "OperationError") {
-      throw new Error("Couldn't verify the encrypted media. Check the file and its key.");
-    }
-    throw error;
-  });
+  const plain = await decryptAllWebCrypto(params, ciphertext).catch(reportDecryptionError);
   signal?.throwIfAborted();
   const blob = new Blob([plain], { type: mimeType });
   return URL.createObjectURL(blob);

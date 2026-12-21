@@ -4,11 +4,12 @@
  * local-only source while wireless playback is on.
  */
 import type { CastLinkResponse, CreateCastLinkRequest } from "@prism/api-client";
+import { MEDIA_PATH } from "../../lib/browserMedia";
 
-/** `blob:` URLs and loopback decryptors live on this device; an AirPlay receiver can't load them. */
 export function isLocalOnlyUrl(src: string): boolean {
   return (
     src.startsWith("blob:") ||
+    src.replace(/^https?:\/\/[^/]+/, "").startsWith(MEDIA_PATH) ||
     src.startsWith("http://127.0.0.1:") ||
     src.startsWith("http://localhost:") ||
     src.startsWith("http://[::1]:")

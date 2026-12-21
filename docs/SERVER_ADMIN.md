@@ -568,9 +568,18 @@ new range requests elsewhere in the object. The S3 endpoint must honor byte rang
 The worker closes the input when FFmpeg exits, even while it keeps segments for replay.
 Compatible direct S3 playback still goes straight from the bucket to the client.
 
+For encrypted S3 files larger than 2 MiB on disk, the web player reads ranges
+as needed. Serve Prism over HTTPS or on localhost, allow the browser to load
+`/prism-media-sw.js` from the site root and allow ranged `GET` requests from
+Prism's origin in the bucket's CORS settings. The tab decrypts the data in
+memory and renews expiring links without changing the player's position.
+The `/prism-media/` address works only in that tab while the player is open.
+Smaller files can play from an in-memory blob without a service worker.
+
 If a browser cannot fetch an encrypted object in Watch or Listen, Prism asks the
 worker once to authorize the same file and position without direct decryption.
-The worker rechecks access and bitrate limits. **Worker Direct Play** or **Worker
+This also applies if the service worker can't start for a large file. The
+worker rechecks access and bitrate limits. **Worker Direct Play** or **Worker
 Stream** means the worker now reads and decrypts ranges, so media counts toward
 its traffic. Check the bucket's CORS rules and public endpoint to restore direct
 play. An HTTP denial the browser can read, a failed integrity check or closing

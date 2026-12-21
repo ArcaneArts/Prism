@@ -78,14 +78,19 @@ export function renewingFetch(
       }));
   return async (input, init) => {
     if (input !== firstUrl) return fetchImpl(input, init);
-    if (linkNeedsRenewal(link, now())) await refresh().catch(() => undefined);
+    init?.signal?.throwIfAborted();
+    const due = linkNeedsRenewal(link, now());
+    if (due) await refresh();
+    init?.signal?.throwIfAborted();
     const res = await fetchImpl(url, init);
-    if (res.status !== 403 || !link.expiresAt) return res;
+    if (res.status !== 403 || !link.expiresAt || due || init?.signal?.aborted) return res;
     try {
       await refresh();
     } catch {
       return res;
     }
+    await res.body?.cancel();
+    init?.signal?.throwIfAborted();
     return fetchImpl(url, init);
   };
 }

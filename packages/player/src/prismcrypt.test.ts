@@ -4,6 +4,8 @@ import {
   ciphertextSizeForPlaintext,
   decryptAllWebCrypto,
   encryptAllWebCrypto,
+  fetchCiphertext,
+  DirectS3TransportError,
   mapPlaintextRangeToCiphertext,
 } from "./prismcrypt";
 
@@ -55,5 +57,35 @@ describe("PrismCrypt v1 WebCrypto AES-256-GCM", () => {
     expect(plan.lastChunk).toBe(2);
     expect(plan.leadingPlaintextOffset).toBe(70_000 - 65536);
     expect(plan.expectedPlaintextLen).toBe(70_000);
+  });
+});
+
+describe("storage response limits", () => {
+  it("cancels an ignored range or oversized response without reading to EOF", async () => {
+    for (const status of [200, 206]) {
+      let cancelled = false;
+      const body = new ReadableStream({
+        start(controller) { controller.enqueue(new Uint8Array(80)); },
+        cancel() { cancelled = true; },
+      });
+      const read = fetchCiphertext({
+        url: "https://storage.example/file", start: 64, length: 79,
+        fetch: async () => new Response(body, { status }),
+      });
+      if (status === 200) await expect(read).rejects.toBeInstanceOf(DirectS3TransportError);
+      else await expect(read).rejects.toThrow("more data");
+      expect(cancelled).toBe(true);
+    }
+  });
+
+  it("does not treat a short read or HTTP denial as a CORS failure", async () => {
+    for (const status of [206, 403]) {
+      const read = fetchCiphertext({
+        url: "https://storage.example/file", start: 64, length: 80,
+        fetch: async () => new Response(new Uint8Array(79), { status }),
+      });
+      await expect(read).rejects.toThrow(status === 206 ? "incomplete" : "403");
+      await expect(read).rejects.not.toBeInstanceOf(DirectS3TransportError);
+    }
   });
 });

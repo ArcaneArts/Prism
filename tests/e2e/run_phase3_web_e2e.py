@@ -541,12 +541,12 @@ def main():
 
                 def on_request(req):
                     if f"127.0.0.1:{minio_port}" in req.url:
-                        rec["minio"].append((req.method, req.url))
+                        rec["minio"].append((req.method, req.headers.get("range", "")))
                     if (
                         f"127.0.0.1:{worker_port}/api/v1/stream/" in req.url
                         or f"127.0.0.1:{worker_port}/api/v1/transcode/" in req.url
                     ):
-                        rec["worker_media"].append(req.url)
+                        rec["worker_media"].append(req.url.split("?")[0])
 
                 pg.on("request", on_request)
                 pg.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type in ("error", "warning") else None)
@@ -880,22 +880,24 @@ def main():
             for rec in traffic.values():
                 rec["minio"].clear()
                 rec["worker_media"].clear()
+
+            def wait_direct_movie(pg):
+                pg.wait_for_function("""() => {
+                    const video = document.querySelector('[data-testid="prism-video-element"]');
+                    if (!video?.src || video.readyState < 1) return false;
+                    const url = new URL(video.src);
+                    return url.origin === location.origin && url.pathname.startsWith('/prism-media/') && !url.search;
+                }""", timeout=20_000)
+                assert "Direct Encrypted S3" in pg.get_by_test_id("playback-delivery-badge").inner_text()
+
             open_movie(alice, "Cipher Party")
-            alice.wait_for_function(
-                "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.src || '').startsWith('blob:')",
-                timeout=20_000,
-            )
-            assert "Direct Encrypted S3" in alice.get_by_test_id("playback-delivery-badge").inner_text()
+            wait_direct_movie(alice)
             alice.get_by_test_id("watch-party-btn").click()
             alice.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
             code2 = alice.get_by_test_id("watch-party-invite-code").inner_text().strip()
             assert code2 != code
             join(bob, code2)
-            bob.wait_for_function(
-                "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.src || '').startsWith('blob:')",
-                timeout=20_000,
-            )
-            assert "Direct Encrypted S3" in bob.get_by_test_id("playback-delivery-badge").inner_text()
+            wait_direct_movie(bob)
             duo = [alice, bob]
             for pg in duo:
                 wait_until(lambda pg=pg: members_connected(pg, ["Alice", "Bob"]), 20, "both members connected")
@@ -930,8 +932,8 @@ def main():
             wait_all_playing(duo, 10)
             assert_synced(duo, f"encrypted S3: after a {held_ms} ms stall and restart")
             for label in ("alice", "bob"):
-                gets = [r for r in traffic[label]["minio"] if r[0] == "GET"]
-                assert gets, f"{label}: expected direct presigned GETs to MinIO"
+                gets = [span for method, span in traffic[label]["minio"] if method == "GET"]
+                assert len(gets) > 1 and all(span.startswith("bytes=") for span in gets), (label, gets)
                 assert not traffic[label]["worker_media"], (
                     f"{label}: worker proxied media bytes during an encrypted-S3 watch party: {traffic[label]['worker_media']}"
                 )

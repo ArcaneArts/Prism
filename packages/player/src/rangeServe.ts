@@ -43,31 +43,35 @@ export function parseByteRange(
   return [start, end];
 }
 
+export function describeMediaRange(
+  size: number,
+  rangeHeader: string | null | undefined,
+  contentType: string,
+  maxSpan = DEFAULT_MAX_RANGE_SPAN,
+): { status: number; headers: Record<string, string>; start: number; end: number } {
+  const range = parseByteRange(rangeHeader, size, maxSpan);
+  const base = { "Content-Type": contentType, "Accept-Ranges": "bytes", "Cache-Control": "no-store" };
+  if (range === "unsatisfiable") {
+    return { status: 416, headers: { ...base, "Content-Range": `bytes */${size}` }, start: 0, end: 0 };
+  }
+  const [start, end] = range ?? [0, size];
+  return {
+    start, end, status: range ? 206 : 200,
+    headers: {
+      ...base,
+      "Content-Length": String(end - start),
+      ...(range ? { "Content-Range": `bytes ${start}-${end - 1}/${size}` } : {}),
+    },
+  };
+}
+
 export async function serveDecryptedRange(
   reader: PlaintextRangeReader,
   rangeHeader: string | null | undefined,
   contentType: string,
   maxSpan = DEFAULT_MAX_RANGE_SPAN,
 ): Promise<RangeReply> {
-  const size = reader.plaintextLength;
-  const range = parseByteRange(rangeHeader, size, maxSpan);
-  const base = { "Content-Type": contentType, "Accept-Ranges": "bytes", "Cache-Control": "no-store" };
-  if (range === "unsatisfiable") {
-    return { status: 416, headers: { ...base, "Content-Range": `bytes */${size}` }, body: new Uint8Array(0) };
-  }
-  if (range === null) {
-    const body = await reader.readRange(0, size);
-    return { status: 200, headers: { ...base, "Content-Length": String(body.length) }, body };
-  }
-  const [start, end] = range;
-  const body = await reader.readRange(start, end);
-  return {
-    status: 206,
-    headers: {
-      ...base,
-      "Content-Length": String(body.length),
-      "Content-Range": `bytes ${start}-${start + body.length - 1}/${size}`,
-    },
-    body,
-  };
+  const { status, headers, start, end } = describeMediaRange(reader.plaintextLength, rangeHeader, contentType, maxSpan);
+  const body = start === end ? new Uint8Array(0) : await reader.readRange(start, end);
+  return { status, headers, body };
 }

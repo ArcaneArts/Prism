@@ -1,11 +1,13 @@
 import type { CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto } from "@prism/api-client";
 import { DirectS3TransportError, fetchAndDecryptDirectS3ToBlobUrl } from "@prism/player";
+import { openBrowserMedia } from "./browserMedia";
+import { readerFetch } from "./linkRenewal";
 import { progressOwner } from "./progressSync";
 import { prismClient } from "./store";
 
 type MediaPlayback = { session: PlaybackSessionResponse } & (
   | { kind: "session" }
-  | { kind: "blob"; url: string }
+  | { kind: "local"; url: string }
   | { kind: "direct"; url: string; renew: (link: RenewedPlaybackDto) => Promise<string> }
 );
 
@@ -58,9 +60,15 @@ export async function openMediaPlayback(
   }
 
   try {
+    if (decryption.ciphertext_size_bytes > 2 * 1024 * 1024) {
+      const local = await openBrowserMedia({
+        url, decryption, contentType: mime, fetch: readerFetch(session), signal, checkOwner,
+      });
+      return { kind: "local", session, url: local };
+    }
     const blob = await fetchAndDecryptDirectS3ToBlobUrl(url, decryption, mime, signal);
     releaseOnClose(() => URL.revokeObjectURL(blob));
-    return { kind: "blob", session, url: blob };
+    return { kind: "local", session, url: blob };
   } catch (error) {
     if (!(error instanceof DirectS3TransportError)) throw error;
     const fallback = await negotiate({
@@ -70,7 +78,7 @@ export async function openMediaPlayback(
     });
     if (fallback.delivery === "s3_direct") throw error;
     const reason = fallback.delivery === "worker_stream"
-      ? "The browser couldn't read from S3. The worker is decrypting the stream."
+      ? `${error.message} The worker is decrypting the stream.`
       : fallback.decision_reason;
     return { kind: "session", session: { ...fallback, decision_reason: reason } };
   }

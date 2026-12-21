@@ -5,7 +5,9 @@ import {
   PRISM_CRYPT_TAG_LEN,
   base64ToBytes,
   buildPrismCryptHeader,
+  fetchCiphertext,
   mapPlaintextRangeToCiphertext,
+  reportDecryptionError,
 } from "./prismcrypt";
 
 const NONCE_DOMAIN = new TextEncoder().encode("prismcrypt-v1-nonce");
@@ -57,9 +59,7 @@ export class EncryptedS3RangeReader {
   public fetchCount = 0;
 
   /**
-   * `maxCachedChunks` bounds the decrypted chunks kept in memory (oldest first out, never the
-   * ones the current read needs). Unbounded by default, which suits books; a streaming movie
-   * sets it.
+   * `maxCachedChunks` bounds the shared cache. In-flight reads keep their own references.
    */
   constructor(
     public readonly presignedUrl: string,
@@ -99,7 +99,8 @@ export class EncryptedS3RangeReader {
     return this.headerPromise;
   }
 
-  async readRange(begin: number, end: number): Promise<Uint8Array> {
+  async readRange(begin: number, end: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+    signal?.throwIfAborted();
     const clampedBegin = Math.max(0, Math.min(begin, this.plaintextLength));
     const clampedEnd = Math.max(clampedBegin, Math.min(end, this.plaintextLength));
     if (clampedBegin === clampedEnd) {
@@ -114,11 +115,14 @@ export class EncryptedS3RangeReader {
       this.params.ciphertext_size_bytes
     );
 
-    // Check whether every needed chunk is already cached in memory
+    const chunks = new Map<number, Uint8Array>();
     let missingFirst: number | null = null;
     let missingLast = -1;
     for (let idx = plan.firstChunk; idx <= plan.lastChunk; idx++) {
-      if (!this.chunkCache.has(idx)) {
+      const cached = this.chunkCache.get(idx);
+      if (cached) {
+        chunks.set(idx, cached);
+      } else {
         if (missingFirst === null) missingFirst = idx;
         missingLast = idx;
       }
@@ -131,15 +135,9 @@ export class EncryptedS3RangeReader {
         this.params.ciphertext_size_bytes,
         PRISM_CRYPT_HEADER_LEN + (missingLast + 1) * stride
       );
-      const res = await this.fetchImpl(this.presignedUrl, {
-        headers: {
-          Range: `bytes=${fetchStart}-${fetchEndExclusive - 1}`,
-        },
+      const ctSlice = await fetchCiphertext({
+        fetch: this.fetchImpl, url: this.presignedUrl, start: fetchStart, length: fetchEndExclusive - fetchStart, signal,
       });
-      if (!res.ok) {
-        throw new Error(`Direct S3 range fetch failed (${res.status})`);
-      }
-      const ctSlice = new Uint8Array(await res.arrayBuffer());
       this.fetchedBytesTotal += ctSlice.length;
       this.fetchCount += 1;
 
@@ -150,21 +148,25 @@ export class EncryptedS3RangeReader {
 
       let cursor = 0;
       for (let idx = missingFirst; idx <= missingLast; idx++) {
+        signal?.throwIfAborted();
         const isFinal = idx + 1 === plan.totalChunks;
         const remaining = ctSlice.length - cursor;
         const ctLen = isFinal ? remaining : Math.min(stride, remaining);
         const chunkCt = ctSlice.slice(cursor, cursor + ctLen);
         cursor += ctLen;
 
-        if (!this.chunkCache.has(idx)) {
+        if (!chunks.has(idx)) {
           const nonce = await deriveChunkNonce(this.saltBytes, idx);
           const aad = buildChunkAad(header, idx, isFinal);
           const plainBuf = await crypto.subtle.decrypt(
             { name: "AES-GCM", iv: nonce, additionalData: aad },
             aesKey,
             chunkCt
-          );
-          this.chunkCache.set(idx, new Uint8Array(plainBuf));
+          ).catch(reportDecryptionError);
+          const chunk = new Uint8Array(plainBuf);
+          chunks.set(idx, chunk);
+          this.chunkCache.set(idx, chunk);
+          this.evict();
         }
       }
     }
@@ -172,7 +174,7 @@ export class EncryptedS3RangeReader {
     const out = new Uint8Array(plan.expectedPlaintextLen);
     let writePos = 0;
     for (let idx = plan.firstChunk; idx <= plan.lastChunk; idx++) {
-      const plainChunk = this.chunkCache.get(idx);
+      const plainChunk = chunks.get(idx);
       if (!plainChunk) {
         throw new Error(`Missing decrypted chunk ${idx}`);
       }
@@ -183,7 +185,6 @@ export class EncryptedS3RangeReader {
       writePos += sliceEnd - sliceStart;
     }
 
-    this.evict(plan.firstChunk, plan.lastChunk);
     return out;
   }
 
@@ -192,12 +193,11 @@ export class EncryptedS3RangeReader {
     return this.chunkCache.size;
   }
 
-  private evict(keepFirst: number, keepLast: number): void {
+  private evict(): void {
     const max = this.options.maxCachedChunks;
     if (max === undefined) return;
     for (const idx of this.chunkCache.keys()) {
       if (this.chunkCache.size <= max) break;
-      if (idx >= keepFirst && idx <= keepLast) continue;
       this.chunkCache.delete(idx);
     }
   }

@@ -43,6 +43,7 @@ screenshots for review.
     uploaded bytes and reports holdings. Pausing the rule removes the files on the next run.
   * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
     authorized worker ranges. Denial, corruption and closing the player don't start another stream.
+  * s3_ranges: Play and seek large encrypted files without downloading the whole object.
 
 Google's Cast SDKs are never loaded: the sender mock is an init script and the receiver's
 gstatic script URL is routed to the shim.
@@ -1582,6 +1583,173 @@ def section_s3_fallback(ctx):
     browser.close()
 
 
+def section_s3_ranges(ctx):
+    api = ctx["api"]
+    title = "Sunlit Range"
+    movie = ctx["tmp"] / f"{title} (2024) {{tmdb-77718}}.webm"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+        "testsrc2=duration=80:size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=660:duration=80",
+        "-c:v", "libvpx-vp9", "-g", "48", "-b:v", "1800k", "-deadline", "realtime", "-cpu-used", "8",
+        "-c:a", "libopus", "-b:a", "64k", str(movie),
+    ], check=True)
+    track = ctx["tmp"] / "01 - Long Arc.mp3"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=480:duration=320",
+        "-c:a", "libmp3lame", "-b:a", "256k", "-metadata", "title=Long Arc", "-metadata", "artist=Solar Winds",
+        "-metadata", "album=Sunlit Range", str(track),
+    ], check=True)
+    import_files(ctx["admin_page"], [movie, track])
+    wait_until(lambda: movie_by_title(api, title), 60, "encrypted range movie")
+    browser = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
+    auth_script = "localStorage.setItem('prism_session_v1', " + json.dumps(json.dumps(ctx["session"])) + ");"
+    browser.add_init_script(auth_script)
+    page = browser.new_page()
+    page.set_default_timeout(15_000)
+    reads, streams, renewals, sessions, links = [], [], [], [], []
+
+    def observe(response):
+        url = urlsplit(response.url)
+        if url.port == ctx["minio_port"] and response.request.method == "GET":
+            reads.append((response.status, response.headers.get("content-range"), int(response.headers["content-length"])))
+            links.append(response.url)
+        if url.path == "/api/v1/playback/session":
+            sessions.append(response.request.post_data_json["capabilities"]["supports_s3_direct_decrypt"])
+        if url.path.startswith(("/api/v1/stream/", "/api/v1/transcode/")):
+            streams.append(response.status)
+        if url.path.endswith("/renew"):
+            renewals.append(response.status)
+
+    page.on("response", observe)
+    page.goto(ctx["base"], wait_until="networkidle")
+    before = library_bytes(api, ctx["library"]["id"])
+    go(page, "watch", "movies")
+    page.get_by_test_id(f"media-card-{title}").first.click(position={"x": 20, "y": 20})
+    started = time.monotonic()
+    page.get_by_test_id("detail-play-btn").click()
+    video = page.get_by_test_id("prism-video-element")
+    page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.videoWidth === 640 && media.currentTime > 0",
+                           arg=video.element_handle())
+    source = video.evaluate("media => { media.pause(); return media.src; }")
+    size = movie.stat().st_size
+    first = sum(entry[2] for entry in reads)
+    print(f"[measure] First frame in {time.monotonic()-started:.3f}s: {first} MinIO bytes across {len(reads)} reads for {size} plain bytes")
+    assert 0 < first < size // 2, reads
+    assert all(status == 206 and span and length <= 1024 * 1024 for status, span, length in reads), reads
+    assert urlsplit(source).path.startswith("/prism-media/") and not urlsplit(source).query
+    assert len(urlsplit(source).path.split("/")[-1]) == 36 and stored_file_keys(page) == 0
+    assert page.evaluate("async url => (await fetch(url, { method: 'HEAD' })).headers.get('Content-Length')", source) == str(size)
+    sample = page.evaluate("""async url => {
+        const response = await fetch(url, {headers: {Range: 'bytes=65518-65681'}});
+        return [response.status, response.headers.get('Content-Range'), response.headers.get('Cache-Control'),
+                Array.from(new Uint8Array(await response.arrayBuffer()))];
+    }""", source)
+    assert sample[:3] == [206, f"bytes 65518-65681/{size}", "no-store"]
+    assert bytes(sample[3]) == movie.read_bytes()[65518:65682]
+    status, mime, length, received = page.evaluate("""async url => {
+        const response = await fetch(url);
+        const reader = response.body.getReader();
+        const {value} = await reader.read();
+        await reader.cancel();
+        return [response.status, response.headers.get('Content-Type'), response.headers.get('Content-Length'), value.length];
+    }""", source)
+    assert (status, mime, length) == (200, "video/webm", str(size)) and 0 < received <= 512 * 1024
+    assert page.evaluate("async url => (await fetch(url, {headers: {Range: 'bytes=999999999-'}})).status", source) == 416
+    other = browser.new_page()
+    other.goto(ctx["base"], wait_until="networkidle")
+    assert other.evaluate("async url => (await fetch(url)).status", source) == 410
+    other.close()
+    print("[ok] Cross-chunk sample matched, HEAD and 416 correct, another tab received 410")
+    page.wait_for_timeout(max(0, (12 - (time.monotonic() - started)) * 1000))
+    old_link = links[0]
+    seek_time = time.monotonic()
+    video.evaluate("media => { media.currentTime = 68.25; }")
+    page.wait_for_function("media => !media.seeking && media.readyState >= 2 && Math.abs(media.currentTime - 68.25) < 0.1",
+                           arg=video.element_handle())
+    assert video.evaluate("media => media.src") == source
+    assert renewals == [200] and links[-1] != old_link, (renewals, reads)
+    assert any(int(span.split()[1].split('-')[0]) > 0.75 * size for _, span, _ in reads), reads
+    assert all(status == 206 and span and length <= 1024 * 1024 for status, span, length in reads), reads
+    print(f"[ok] Sought to 68.25s in {time.monotonic()-seek_time:.3f}s after expiry with one renewal, largest read {max(r[2] for r in reads)} bytes")
+    held = []
+    storage_url = f"http://127.0.0.1:{ctx['minio_port']}/**"
+    page.route(storage_url, lambda route: held.append(route))
+    page.evaluate("""url => { window.late = fetch(url, {headers: {Range: 'bytes=6000000-6000100'}})
+        .then(result => result.arrayBuffer()).then(() => true, () => false); }""", source)
+    wait_until(lambda: page.wait_for_timeout(20) or held, 5, "held range")
+    with page.expect_event("requestfailed", predicate=lambda req: urlsplit(req.url).port == ctx["minio_port"]):
+        page.get_by_test_id("close-player-btn").click()
+    for route in held:
+        route.abort()
+    page.unroute(storage_url)
+    assert not page.evaluate("() => window.late")
+    assert page.evaluate("async url => (await fetch(url)).status", source) == 410
+    assert sessions == [True] and stored_file_keys(page) == 0
+    print("[ok] Closing cancelled the held S3 request and invalidated the movie URL")
+    page.reload(wait_until="networkidle")
+    reads.clear()
+    go(page, "listen", "music")
+    page.get_by_test_id("track-row-Long Arc").get_by_role("button", name="Play Long Arc").click()
+    audio = page.get_by_test_id("prism-audio-element")
+    page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.currentTime > 0", arg=audio.element_handle())
+    first_audio = sum(entry[2] for entry in reads)
+    assert 0 < first_audio < track.stat().st_size // 2, reads
+    audio.evaluate("media => { media.pause(); media.currentTime = 280.5; }")
+    page.wait_for_function("media => !media.seeking && media.readyState >= 2 && Math.abs(media.currentTime - 280.5) < 0.1",
+                           arg=audio.element_handle())
+    assert all(status == 206 and span and length <= 1024 * 1024 for status, span, length in reads), reads
+    assert sessions == [True, True] and stored_file_keys(page) == 0
+    assert not streams and library_bytes(api, ctx["library"]["id"]) == before
+    print(f"[ok] Audio started after {first_audio} bytes, sought to 280.5s. Zero worker media bytes for Watch and Listen")
+    browser.close()
+
+    def failure(mode):
+        browser = ctx["browser"].new_context(viewport={"width": 1280, "height": 800},
+                                              service_workers="block" if mode == "blocked" else "allow")
+        browser.add_init_script(auth_script)
+        page = browser.new_page()
+        page.set_default_timeout(15_000)
+        for history in (reads, streams, renewals, sessions, links):
+            history.clear()
+        page.on("response", observe)
+
+        def intercept(route):
+            assert route.request.headers.get("range") == "bytes=64-65615"
+            response = route.fetch()
+            assert response.status == 206
+            if mode == "cors":
+                route.fulfill(response=response, headers={**response.headers, "access-control-allow-origin": "https://other.invalid"})
+            elif mode == "corrupt":
+                data = bytearray(response.body())
+                data[-1] ^= 1
+                route.fulfill(response=response, body=bytes(data))
+            elif mode == "denied":
+                route.fulfill(status=403, headers={"access-control-allow-origin": "*"}, body="Denied")
+            else:
+                raise AssertionError("Blocked service worker must not fetch the whole object")
+
+        page.route(storage_url, intercept)
+        page.goto(ctx["base"], wait_until="networkidle")
+        go(page, "watch", "movies")
+        page.get_by_test_id(f"media-card-{title}").first.click(position={"x": 20, "y": 20})
+        page.get_by_test_id("detail-play-btn").click()
+        if mode in ("blocked", "cors"):
+            video = page.get_by_test_id("prism-video-element")
+            page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.videoWidth === 640 && media.currentTime > 0",
+                                   arg=video.element_handle())
+            assert sessions == [True, False] and streams and all(status == 206 for status in streams), (sessions, streams)
+        else:
+            alert = page.get_by_test_id("video-player-modal").get_by_role("alert")
+            assert ("403" if mode == "denied" else "verify the encrypted media") in alert.inner_text()
+            assert sessions == [True] and not streams, (sessions, streams)
+        assert all(length <= 65552 for _, _, length in reads), reads
+        print(f"[ok] Large movie {mode}: direct capabilities {sessions}, worker responses {streams}")
+        browser.close()
+
+    for mode in ("blocked", "cors", "denied", "corrupt"):
+        failure(mode)
+
+
 SECTIONS = [
     ("cast_receiver", section_cast_receiver),
     ("airplay", section_airplay),
@@ -1591,6 +1759,7 @@ SECTIONS = [
     ("search_and_trickplay", section_search_and_trickplay),
     ("up_next_and_audiobook_prefs", section_up_next_and_audiobook_prefs),
     ("s3_fallback", section_s3_fallback),
+    ("s3_ranges", section_s3_ranges),
 ]
 
 
@@ -1631,6 +1800,7 @@ def main():
         env = os.environ.copy()
         env["PRISM_BIND_ADDR"] = f"127.0.0.1:{port}"
         env["PRISM_DATA_DIR"] = str(data_dir)
+        env["PRISM_PLAYBACK_LINK_TTL_SECS"] = "10"
         env.pop("PRISM_CAST_APP_ID", None)
         for svc in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "DEEZER", "ITUNES", "TVMAZE", "AUDIBLE", "LRCLIB"):
             env[f"PRISM_{svc}_API_BASE_URL"] = "http://127.0.0.1:9"
