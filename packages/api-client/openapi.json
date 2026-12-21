@@ -1842,6 +1842,9 @@
           "retry_capped_video": {
             "type": "boolean"
           },
+          "retry_video_decode": {
+            "type": "boolean"
+          },
           "start_position_ms": {
             "type": [
               "integer",

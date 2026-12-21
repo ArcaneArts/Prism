@@ -10,11 +10,11 @@ from run_phase7_renewal_e2e import run as run_remote
 from run_phase7_seek_e2e import observe_jobs
 
 
-def movie(media, video, audio):
+def movie(media, video, audio, *, vp9_format="yuv420p"):
     folder = media / "Movies" / f"{FILM} (2024)"
     folder.mkdir(parents=True)
     picture = ["-c:v", "libx264", "-pix_fmt", "yuv420p10le"] if video == "h264" else [
-        "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-pix_fmt", "yuv420p",
+        "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-pix_fmt", vp9_format,
     ]
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:size=320x180:rate=24:duration=16",

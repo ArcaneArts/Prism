@@ -19,7 +19,9 @@ use prism_protocol::{
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
     BitrateLimit, MediaStreamProfile, PendingOpen, PlaybackAudio, PlaybackDecision, TranscodeMode,
-    decision::decide_playback_with_retry, detect_hwaccel_backends, session::FailureKind,
+    decision::{VideoRetry, decide_playback_with_retry},
+    detect_hwaccel_backends,
+    session::FailureKind,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -179,7 +181,12 @@ pub async fn create_playback_session(
     }
 
     let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
-    let decision = decide_playback_with_retry(&profile, &effective_caps, req.retry_capped_video)?;
+    let retry = if req.retry_video_decode {
+        Some(VideoRetry::Decode)
+    } else {
+        req.retry_capped_video.then_some(VideoRetry::CappedCopy)
+    };
+    let decision = decide_playback_with_retry(&profile, &effective_caps, retry)?;
     let session_id = prism_core::new_id();
 
     // Collect external sidecar subtitle tracks attached to this item

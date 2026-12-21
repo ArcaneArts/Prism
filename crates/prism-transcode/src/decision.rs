@@ -49,6 +49,12 @@ pub enum PlaybackDecision {
     WorkerHls { plan: TranscodePlan, reason: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoRetry {
+    CappedCopy,
+    Decode,
+}
+
 fn normalize_container(container: Option<&str>, filename: &str) -> String {
     let ext = filename
         .rsplit_once('.')
@@ -105,13 +111,13 @@ pub fn decide_playback(
     profile: &MediaStreamProfile,
     caps: &ClientCapabilitiesDto,
 ) -> Result<PlaybackDecision> {
-    decide_playback_with_retry(profile, caps, false)
+    decide_playback_with_retry(profile, caps, None)
 }
 
 pub fn decide_playback_with_retry(
     profile: &MediaStreamProfile,
     caps: &ClientCapabilitiesDto,
-    retry_capped_video: bool,
+    retry: Option<VideoRetry>,
 ) -> Result<PlaybackDecision> {
     let limit = caps.max_bitrate_bps.map(BitrateLimit::new).transpose()?;
     if caps.max_audio_channels == Some(0) {
@@ -126,7 +132,7 @@ pub fn decide_playback_with_retry(
     let channels_ok = channels
         .zip(caps.max_audio_channels)
         .is_none_or(|(count, maximum)| count <= i32::from(maximum));
-    let mut delivery = choose_delivery(profile, caps, limit, channels_ok, retry_capped_video);
+    let mut delivery = choose_delivery(profile, caps, limit, channels_ok, retry);
     if let PlaybackDecision::WorkerHls { plan, reason } = &mut delivery {
         if let PlaybackAudio::Track(track) = &profile.audio {
             plan.audio_stream_index = Some(track.index);
@@ -148,7 +154,7 @@ fn choose_delivery(
     caps: &ClientCapabilitiesDto,
     limit: Option<BitrateLimit>,
     channels_ok: bool,
-    retry_capped_video: bool,
+    retry: Option<VideoRetry>,
 ) -> PlaybackDecision {
     let container = normalize_container(profile.container.as_deref(), &profile.filename);
     let video_codec = normalize_codec(profile.video_codec.as_deref());
@@ -164,7 +170,9 @@ fn choose_delivery(
         {
             return PlaybackDecision::DirectS3 {
                 reason: if profile.is_encrypted_s3 {
-                    format!("direct S3 encrypted {container} with client-side PrismCrypt v1 range decryption")
+                    format!(
+                        "direct S3 encrypted {container} with client-side PrismCrypt v1 range decryption"
+                    )
                 } else {
                     format!("direct S3 {container} stream")
                 },
@@ -177,6 +185,7 @@ fn choose_delivery(
 
     let container_ok = caps.containers.is_empty() || list_contains(&caps.containers, &container);
     let video_ok = match video_codec.as_deref() {
+        Some(_) if retry == Some(VideoRetry::Decode) => false,
         Some(vc) => caps.video_codecs.is_empty() || list_contains(&caps.video_codecs, vc),
         None => true,
     };
@@ -187,7 +196,7 @@ fn choose_delivery(
         };
     let retry_limit = caps
         .max_bitrate_bps
-        .filter(|_| retry_capped_video && video_codec.is_some());
+        .filter(|_| retry == Some(VideoRetry::CappedCopy) && video_codec.is_some());
     let bitrate_ok =
         retry_limit.is_none() && limit.is_none_or(|cap| cap.allows(profile.bitrate_bps));
 
@@ -270,7 +279,9 @@ fn choose_delivery(
         } else {
             (VideoCodec::H264, "H.264")
         };
-    let reason = if let Some(bps) = retry_limit {
+    let reason = if retry == Some(VideoRetry::Decode) {
+        "encoding video after a direct playback decode error".into()
+    } else if let Some(bps) = retry_limit {
         format!(
             "encoding video to fit the {} kbps cap after a copy failed",
             bps / 1000
@@ -335,7 +346,7 @@ mod tests {
             filename: "clip.mp4".into(),
         };
         assert!(matches!(
-            decide_playback_with_retry(&source, &caps, true).unwrap(),
+            decide_playback_with_retry(&source, &caps, Some(VideoRetry::CappedCopy)).unwrap(),
             PlaybackDecision::WorkerDirectStream { .. }
         ));
         caps.max_bitrate_bps = Some(500_000);
@@ -344,14 +355,58 @@ mod tests {
             PlaybackDecision::WorkerDirectStream { .. }
         ));
         assert!(matches!(
-            decide_playback_with_retry(&source, &caps, true).unwrap(),
+            decide_playback_with_retry(&source, &caps, Some(VideoRetry::CappedCopy)).unwrap(),
             PlaybackDecision::WorkerHls { plan, .. }
                 if !plan.copies_video() && plan.limit_bps() == Some(500_000)
         ));
         source.video_codec = None;
         assert!(matches!(
-            decide_playback_with_retry(&source, &caps, true).unwrap(),
+            decide_playback_with_retry(&source, &caps, Some(VideoRetry::CappedCopy)).unwrap(),
             PlaybackDecision::WorkerDirectStream { .. }
+        ));
+    }
+
+    #[test]
+    fn decode_retry_reencodes_even_when_the_output_codec_matches_the_source() {
+        let mut caps = web_caps();
+        let mut source = MediaStreamProfile {
+            driver_kind: DriverKind::S3,
+            is_encrypted_s3: true,
+            container: Some("mp4".into()),
+            video_codec: Some("vp9".into()),
+            video_long_edge: Some(640),
+            audio: PlaybackAudio::Unindexed(Some("opus".into()), Some(2)),
+            bitrate_bps: Some(300_000),
+            filename: "clip.mp4".into(),
+        };
+        caps.video_codecs = vec!["vp9".into()];
+        caps.audio_codecs = vec!["opus".into()];
+        for limit in [None, Some(500_000)] {
+            caps.max_bitrate_bps = limit;
+            assert!(matches!(
+                decide_playback(&source, &caps).unwrap(),
+                PlaybackDecision::DirectS3 { .. }
+            ));
+            let decision =
+                decide_playback_with_retry(&source, &caps, Some(VideoRetry::Decode)).unwrap();
+            let PlaybackDecision::WorkerHls { plan, reason } = decision else {
+                panic!("a rejected profile cannot be copied");
+            };
+            assert!(reason.contains("decode"));
+            assert_eq!(plan.limit_bps(), limit);
+            assert!(matches!(
+                plan.mode(),
+                TranscodeMode::FullVideo {
+                    video: VideoCodec::Vp9,
+                    audio: AudioCodec::Opus,
+                    ..
+                }
+            ));
+        }
+        source.video_codec = None;
+        assert!(matches!(
+            decide_playback_with_retry(&source, &caps, Some(VideoRetry::Decode)).unwrap(),
+            PlaybackDecision::DirectS3 { .. }
         ));
     }
 

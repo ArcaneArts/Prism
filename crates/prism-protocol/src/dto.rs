@@ -818,6 +818,8 @@ pub struct CreatePlaybackSessionRequest {
     pub subtitle_stream_index: Option<i32>,
     #[serde(default)]
     pub retry_capped_video: bool,
+    #[serde(default)]
+    pub retry_video_decode: bool,
     pub capabilities: ClientCapabilitiesDto,
 }
 

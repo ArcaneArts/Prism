@@ -564,6 +564,7 @@ export interface components {
             /** Format: uuid */
             media_file_id?: string | null;
             retry_capped_video?: boolean;
+            retry_video_decode?: boolean;
             /** Format: int64 */
             start_position_ms?: number | null;
             /** Format: int32 */

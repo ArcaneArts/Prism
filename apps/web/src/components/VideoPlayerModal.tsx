@@ -43,7 +43,7 @@ interface PlaybackSelection {
   paused: boolean;
   rate: number;
   retryCaps?: ClientCapabilitiesDto;
-  retryCappedVideo?: boolean;
+  videoRetry?: "capped" | "decode";
 }
 
 type PlaybackDetails = Pick<PlaybackSessionResponse,
@@ -189,8 +189,8 @@ export function VideoPlayerModal({
       paused: loaded ? video.paused : point.paused,
       rate: loaded ? video.playbackRate : point.rate,
       retryCaps: fileId === selection.fileId ? selection.retryCaps : undefined,
-      retryCappedVideo: fileId === selection.fileId && audioIndex === selection.audioIndex
-        ? selection.retryCappedVideo : undefined,
+      videoRetry: fileId === selection.fileId && (selection.videoRetry === "decode" || audioIndex === selection.audioIndex)
+        ? selection.videoRetry : undefined,
     });
     setWorkerRetry(null);
     setSession(null);
@@ -245,26 +245,31 @@ export function VideoPlayerModal({
       if (typeof window.MediaSource?.isTypeSupported !== "function") return undefined;
       return compatibleHlsRetry((type) => MediaSource.isTypeSupported(type), HTML5_CAPABILITIES, missing) ?? undefined;
     };
-    const hlsCaps = selection.retryCaps ?? (selection.retryCappedVideo ? browserCaps() : undefined);
+    const hlsCaps = selection.retryCaps ?? (selection.videoRetry ? browserCaps() : undefined);
     const retryCappedVideo = () => {
-      if (cancelled || failed || selection.retryCappedVideo || owner !== progressOwner()) return false;
+      if (cancelled || failed || selection.videoRetry || owner !== progressOwner()) return false;
       rememberFrame();
       failed = true;
       setSession(null);
       setSelection({
         ...resume,
         sidecarId: selectedSidecar(element, resume.sidecarId),
-        retryCappedVideo: true,
+        videoRetry: "capped",
       });
       setStatusMsg("Converting to fit the bitrate limit…");
       return true;
     };
-    const retryFormat = (missing?: MissingDirectCodec) => {
+    const retryFormat = (problem?: MissingDirectCodec | "decode") => {
       if (cancelled || failed || hlsCaps || owner !== progressOwner()) return false;
-      const retryCaps = browserCaps(missing);
+      const retryCaps = problem === "decode" ? browserCaps() ?? HTML5_CAPABILITIES : browserCaps(problem);
       if (!retryCaps) return false;
       failed = true;
-      const retry = { ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), retryCaps };
+      const retry: PlaybackSelection = {
+        ...resume,
+        sidecarId: selectedSidecar(element, resume.sidecarId),
+        retryCaps,
+        videoRetry: problem === "decode" ? "decode" : resume.videoRetry,
+      };
       if (directS3 && !initialPartyRef.current) {
         element?.pause();
         playback.abort();
@@ -279,11 +284,6 @@ export function VideoPlayerModal({
     };
     const unsupportedStreams = () => element?.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED &&
       element.error.message.includes("NO_SUPPORTED_STREAMS");
-    const onRenewableError = () => {
-      if (!unsupportedStreams()) return;
-      onMediaError();
-      playback.abort();
-    };
     const onMediaError = () => {
       if (!element?.error || element.error.code === MediaError.MEDIA_ERR_ABORTED) return;
       if (unsupportedStreams() && retryFormat()) return;
@@ -309,7 +309,8 @@ export function VideoPlayerModal({
           media_file_id: selection.fileId,
           start_position_ms: effectiveStartMs > 0 ? effectiveStartMs : null,
           audio_stream_index: selection.audioIndex,
-          retry_capped_video: selection.retryCappedVideo,
+          retry_capped_video: selection.videoRetry === "capped" || undefined,
+          retry_video_decode: selection.videoRetry === "decode" || undefined,
           subtitle_stream_index: null,
           capabilities: useMpv ? MPV_CAPABILITIES : hlsCaps ?? HTML5_CAPABILITIES,
         }, {
@@ -437,6 +438,14 @@ export function VideoPlayerModal({
         for (const event of frameEvents) video.addEventListener(event, rememberFrame);
         video.defaultPlaybackRate = selection.rate;
 
+        if (delivery !== "worker_hls") {
+          video.addEventListener("error", () => {
+            const decodeFailed = video.error?.code === MediaError.MEDIA_ERR_DECODE && video.videoWidth > 0;
+            if (source.kind === "direct" && !decodeFailed && !unsupportedStreams()) return;
+            if (!decodeFailed || !retryFormat("decode")) onMediaError();
+            if (source.kind === "direct") playback.abort();
+          }, { signal: playback.signal });
+        }
         if (delivery !== "worker_hls" && !hlsCaps) {
           let playingAt: number | undefined;
           const startEvents = ["playing", "seeked"];
@@ -458,7 +467,6 @@ export function VideoPlayerModal({
 
         if (source.kind !== "session") {
           if (source.kind === "direct") {
-            video.addEventListener("error", onRenewableError);
             keepLinkFresh({
               session: res,
               signal: playback.signal,
@@ -466,15 +474,12 @@ export function VideoPlayerModal({
               onFailed: fail,
               apply: async (renewed) => swapMediaSource(video, await source.renew(renewed), playback.signal, resume),
             });
-          } else {
-            video.addEventListener("error", onMediaError);
           }
           video.src = source.url;
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
           const url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
-          video.addEventListener("error", onMediaError);
           video.src = url;
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
@@ -536,8 +541,6 @@ export function VideoPlayerModal({
       window.removeEventListener("pagehide", saveSpot);
       saveSpot();
       for (const event of frameEvents) element?.removeEventListener(event, rememberFrame);
-      element?.removeEventListener("error", onMediaError);
-      element?.removeEventListener("error", onRenewableError);
       playback.abort();
       if (element) {
         element.pause();

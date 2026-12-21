@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80 and 82 recovered missing picture or sound during direct play and copied video above the cap. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -1900,6 +1900,29 @@ Phases 1 and 2 now check the Rust export and generated TypeScript without
 overwriting stale files. With the pair from `330c9d0`, `pnpm check:api`
 reported both mismatches and left both files unchanged. Regenerating the
 pair in the disposable checkout made the check pass.
+
+## Cycle 87: recover after a direct video decoder failure
+
+WebKit reported VP9 support and read the dimensions of two MP4s, then
+raised `MEDIA_ERR_DECODE` before the first picture. Watch stopped on the
+local file. For raw S3 it renewed a valid link and failed a second time.
+Watch now asks for one conversion with `retry_video_decode` when the
+direct player knows the picture width and reports that error. The worker
+rechecks access and limits and encodes even if the output codec matches
+the input. A soundtrack change keeps the fix. A different version gets a
+fresh decision. An older worker returning the original twice leaves a
+manual retry, not a loop.
+
+`python3 -Bu tests/e2e/run_phase7_decode_e2e.py` with the acceptance
+fixtures: WebKit resumed from 7.330 s on local VP9 Profile 1 and raw MinIO
+Profile 3. Both showed the red frame at 7.943 s with two opens and no
+renewal. MinIO waited for **Play through worker**. Switching tracks while
+paused kept 7.943 s and 1.25× speed. FFmpeg decoded 440 then 880 Hz from
+the native playlists. Chromium played Profile 1 directly in one open
+(red at 8.076 s, 439 Hz). The partial playback, audio, bitrate retry,
+native failure and renewal suites passed, as did 41 transcode and 21
+worker integration tests, workspace Clippy, API checks, typecheck, web
+and player tests, the embedded worker build and fixture cleanup audits.
 
 ## Encoding baseline
 

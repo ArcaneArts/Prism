@@ -598,8 +598,12 @@ the player handles the browser error instead. Stop cancels the check.
 If the browser rejects the codecs and reports support for VP9 instead of H.264
 or Opus instead of AAC, Watch can request one compatible replacement. This
 also works when the browser plays sound with no picture, or plays a picture
-but reports zero decoded audio bytes for an unsupported AAC track. Watch
-keeps the same version, soundtrack, position, speed and pause state. For direct S3,
+but reports zero decoded audio bytes for an unsupported AAC track. If the
+browser reads the picture dimensions but then reports a decoder error,
+Watch requests one video conversion instead of renewing the file link.
+This can happen when the browser supports the codec but not the file's
+specific profile. Watch keeps the same version, soundtrack, position,
+speed and pause state. For direct S3,
 choose **Play through worker** to send media through the worker, or cast the
 original to a compatible receiver. Worker streams and Watch Together retry
 automatically. If conversion also fails, choose another version or browser.

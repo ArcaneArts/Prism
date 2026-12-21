@@ -320,6 +320,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   when the playlist starts at an earlier keyframe.
 - At the end of a video, mpv holds the last frame. **Play** starts again from
   the beginning. To replay just a scene, seek to it first, then press **Play**.
+- If the browser recognizes a video but fails to decode it during direct play,
+  Watch tries conversion once. For direct S3 outside Watch Together, choose
+  **Play through worker** to allow conversion. Changing the soundtrack keeps
+  conversion on for that version.
 - If a copied video segment exceeds the bitrate limit, Watch tries once with
   video conversion in hls.js and native browser HLS. It keeps the position, soundtrack,
   captions, speed and pause state. A second refusal offers **Retry playback**.
