@@ -195,7 +195,7 @@ Prism/
 ```
 
 ### Schema & Type Synchronization Pipeline
-`prism-protocol` annotates all Client & Admin API DTOs with `utoipa`. CI/build scripts generate `openapi.json` -> `packages/api-client/src/generated.ts` via `openapi-typescript`, ensuring zero contract drift between Rust and TypeScript.
+`prism-protocol` annotates Client and Admin API DTOs with `utoipa`. After a contract change, run `pnpm generate:api` and commit both `packages/api-client/openapi.json` and `packages/api-client/src/generated.ts`. Acceptance runs `pnpm check:api` to compare both files against fresh output without rewriting either one.
 
 ---
 

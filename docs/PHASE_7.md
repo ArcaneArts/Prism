@@ -20,8 +20,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
-| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. | Check touch, focus and reduced motion across screens. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
-| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
+| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
+| Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
 ## Cycle 1: private HLS sessions
 
@@ -1871,6 +1871,35 @@ worker integration tests with MinIO, 52 worker unit tests, targeted Clippy,
 API regeneration, pnpm typecheck, tests and builds passed. The Phase 7 web
 and recovery scripts passed, including older clients, reset and cleanup.
 Reviewed Admin at 390, 820, 1280 and 1920 px in both themes.
+
+## Cycle 86: run Phase 7 acceptance
+
+`bash tests/e2e/run_phase7_acceptance.sh` runs the Phase 6 chain first,
+clearing earlier phase skips and keeping Python assertions on. It stops on
+failure. Use `--phase7-only` for local iteration, never for sign-off. The
+Phase 7 checks need the Rust and pnpm toolchains, Docker, FFmpeg and ffprobe,
+Python Playwright with Chromium and WebKit, and real libmpv. Set
+`PRISM_TEST_LIBMPV_PATH` to the absolute library path for a nonstandard
+install. On macOS, desktop test binaries also look there for dependencies.
+Set `PRISM_TEST_HARDWARE=videotoolbox` to require that encoder on both local
+and MinIO inputs. Without a requirement, inspect the reported encoder.
+
+The local Phase 7 run passed the fixture isolation and restart suites,
+`pnpm check:api`, 40 transcode tests, the catalog probe, libmpv decode and
+macOS window pixels, and 18 browser suite invocations. All six cleanup
+audits passed. Both automatic VideoToolbox opens took 383 ms. NVENC, QSV,
+VAAPI and AMF exercised software fallback only. The full chain still needs
+the TVOS.4 rerun described in Cycle 5.
+
+`perf_probe_test` seeded 21,200 items in 0.9 s and timed 13 endpoints.
+After three warmups, p95 over 25 samples was 72.6 ms for Watch Home,
+119.8 ms for Listen Home, 35.3 ms for Read Home and 17.0 ms for a search
+for `starlight`. These measurements exclude competing scans and playback.
+
+Phases 1 and 2 now check the Rust export and generated TypeScript without
+overwriting stale files. With the pair from `330c9d0`, `pnpm check:api`
+reported both mismatches and left both files unchanged. Regenerating the
+pair in the disposable checkout made the check pass.
 
 ## Encoding baseline
 

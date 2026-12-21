@@ -19,8 +19,8 @@ bash tests/e2e/run_phase1_acceptance.sh
 source tests/e2e/acceptance_fixtures.sh
 
 echo "=== P2.1 OpenAPI -> TypeScript contract is committed and current ==="
-pnpm generate:api
-git diff --exit-code -- packages/api-client/src/generated.ts
+pnpm check:api
+git diff --exit-code -- packages/api-client/openapi.json packages/api-client/src/generated.ts
 
 echo "=== P2.2 PrismCrypt v1 cross-language vectors match the Rust reference ==="
 cargo test -p prism-crypto --test cross_language_vectors

@@ -11,7 +11,7 @@ PD_DIR="$TEST_DATA_DIR/public-domain"
 echo "=== 1. Static analysis & OpenAPI/TS codegen ==="
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-pnpm generate:api
+pnpm check:api
 pnpm typecheck
 pnpm test
 pnpm build

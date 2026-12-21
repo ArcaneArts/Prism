@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 PYTHONDONTWRITEBYTECODE=1
+unset PYTHONOPTIMIZE PRISM_SKIP_PHASE2 PRISM_SKIP_PHASE3 PRISM_SKIP_PHASE4 PRISM_SKIP_PHASE5
+
+case "$*" in
+  '')
+    echo '=== Phases 1-6: full acceptance ==='
+    bash tests/e2e/run_phase6_acceptance.sh
+    ;;
+  --phase7-only) echo '[local] Phase 7 only. This does not verify Phases 1-6.' ;;
+  *) echo "Usage: bash $0 [--phase7-only]" >&2; exit 2 ;;
+esac
+
+echo '=== P7.1: concurrent web builds, worker isolation and cleanup ==='
+bash tests/e2e/test_acceptance_fixtures.sh
+
+echo '=== P7.2: restart, interrupted conversions, replay and scratch recovery ==='
+bash tests/e2e/run_phase7_recovery_e2e.sh
+
+source tests/e2e/acceptance_fixtures.sh
+echo '=== P7.3: generated contracts, fMP4 output and catalog latency ==='
+pnpm check:api
+cargo test --locked -p prism-transcode
+cargo test --locked -p prism-worker-lib --test perf_probe_test -- --ignored --nocapture
+disk_check 'after catalog probe'
+
+echo '=== P7.4: desktop decode, window pixels and player bridge ==='
+desktop=apps/desktop/src-tauri/Cargo.toml
+(
+  if [[ -n "${PRISM_TEST_LIBMPV_PATH:-}" ]]; then
+    export PRISM_LIBMPV_PATH="$PRISM_TEST_LIBMPV_PATH"
+    if [[ "$OSTYPE" == darwin* ]]; then
+      DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$PRISM_LIBMPV_PATH")${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+      export DYLD_FALLBACK_LIBRARY_PATH
+    fi
+  fi
+  cargo test --locked --manifest-path "$desktop" --test mpv_headless -- --nocapture
+  if [[ "$OSTYPE" == darwin* ]]; then
+    cargo run --locked --manifest-path "$desktop" --example mpv_window
+  else
+    echo '[platform] mpv_window tests AppKit on macOS only.'
+  fi
+)
+cargo build --locked --manifest-path "$desktop" --example mpv_bridge
+
+echo '=== P7.5: embedded worker, Chromium, WebKit, real libmpv and MinIO ==='
+build_acceptance_worker
+run_browser() {
+  echo "--- $*"
+  python3 -Bu "$@"
+  disk_check "$*"
+}
+
+for suite in tests/e2e/run_phase7_*_e2e.py; do
+  case "$suite" in
+    *_encoder_e2e.py|*_channels_e2e.py)
+      set -- "$suite"
+      if [[ "$suite" == *_encoder_e2e.py && -n "${PRISM_TEST_HARDWARE:-}" ]]; then
+        set -- "$@" --require-hardware "$PRISM_TEST_HARDWARE"
+      fi
+      run_browser "$@"
+      run_browser "$@" --s3
+      ;;
+    *) run_browser "$suite" ;;
+  esac
+done
+finish_acceptance
+echo '=== PHASE 7 CHECKS PASSED! ==='

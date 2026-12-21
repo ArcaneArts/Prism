@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,12 +15,21 @@ const openapiJson = execFileSync(
   { cwd: repoRoot, encoding: "utf8" }
 );
 
-writeFileSync(openapiPath, openapiJson, "utf8");
-
-execFileSync(
+const typescript = execFileSync(
   "pnpm",
-  ["exec", "openapi-typescript", openapiPath, "-o", outPath],
-  { cwd: pkgRoot, stdio: "inherit" }
+  ["exec", "openapi-typescript"],
+  { cwd: pkgRoot, input: openapiJson, encoding: "utf8" }
 );
 
-console.log(`Generated ${outPath} from ${openapiPath}`);
+if (process.argv.includes("--check")) {
+  for (const [path, expected] of [[openapiPath, openapiJson], [outPath, typescript]]) {
+    if (readFileSync(path, "utf8") !== expected) {
+      console.error(`${path} is out of date. Run pnpm generate:api.`);
+      process.exitCode = 1;
+    }
+  }
+} else {
+  writeFileSync(openapiPath, openapiJson, "utf8");
+  writeFileSync(outPath, typescript, "utf8");
+  console.log(`Generated ${outPath} from ${openapiPath}`);
+}

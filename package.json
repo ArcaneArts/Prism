@@ -4,6 +4,7 @@
   "packageManager": "pnpm@11.15.1",
   "scripts": {
     "generate:api": "pnpm --filter @prism/api-client generate",
+    "check:api": "pnpm --filter @prism/api-client generate --check",
     "typecheck": "pnpm -r run typecheck",
     "build": "pnpm -r run build",
     "test": "pnpm -r run test",
