@@ -30,7 +30,6 @@ use crate::error::AppResult;
 use crate::routes::catalog::enrich_summaries;
 use crate::state::WorkerState;
 
-const LISTEN_KINDS: [&str; 3] = ["track", "audiobook", "podcast_episode"];
 const MAX_MANUAL_ITEMS_PER_REQUEST: usize = 500;
 
 /// Viewer context for filtering playlist contents: accessible libraries + content restrictions.
@@ -56,6 +55,28 @@ impl Viewer {
             )
             .await?,
         })
+    }
+
+    pub(crate) fn history(&self) -> pl_repo::HistoryAccess<'_> {
+        pl_repo::HistoryAccess::Viewer {
+            scope: self.scope,
+            libraries: &self.libraries,
+            restrictions: &self.restrictions,
+        }
+    }
+
+    pub(crate) async fn item(
+        &self,
+        state: &WorkerState,
+        item_id: Uuid,
+    ) -> AppResult<catalog_repo::MediaItemRow> {
+        let item = catalog_repo::get_media_item(state.db.pool(), item_id)
+            .await?
+            .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
+        if !self.can_see(state, &item).await? {
+            return Err(PrismError::NotFound("item not found".into()).into());
+        }
+        Ok(item)
     }
 
     pub(crate) async fn can_see(
@@ -616,14 +637,7 @@ pub(crate) async fn visible_item(
     auth: &AuthUser,
     item_id: Uuid,
 ) -> AppResult<catalog_repo::MediaItemRow> {
-    let item = catalog_repo::get_media_item(state.db.pool(), item_id)
-        .await?
-        .ok_or_else(|| PrismError::NotFound("item not found".into()))?;
-    let viewer = Viewer::load(state, auth).await?;
-    if !viewer.can_see(state, &item).await? {
-        return Err(PrismError::NotFound("item not found".into()).into());
-    }
-    Ok(item)
+    Viewer::load(state, auth).await?.item(state, item_id).await
 }
 
 pub async fn get_item_rating(
@@ -683,16 +697,14 @@ pub async fn list_history(
         })
         .unwrap_or_default();
     // A sub-profile sees only its own plays; the main profile sees the whole account's.
-    let profile = auth.active_profile_id(&state).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
     let rows = pl_repo::list_history(
         state.db.pool(),
-        auth.user.id,
-        profile,
+        viewer.history(),
         &kinds,
         q.limit.unwrap_or(50).clamp(1, 500),
     )
     .await?;
-    let viewer = Viewer::load(&state, &auth).await?;
     Ok(Json(
         history_entries(&state, viewer.scope, rows, Some(&viewer)).await?,
     ))
@@ -755,12 +767,10 @@ pub async fn listening_stats(
         "all" => chrono::DateTime::<Utc>::UNIX_EPOCH,
         other => return Err(PrismError::BadRequest(format!("unknown range {other}")).into()),
     };
-    let listen: Vec<String> = LISTEN_KINDS.iter().map(|s| s.to_string()).collect();
-    let tracks = vec!["track".to_string()];
-    let (played_ms, _, _) =
-        pl_repo::totals_since(state.db.pool(), auth.user.id, &listen, since).await?;
-    let tracks_played =
-        pl_repo::count_plays_since(state.db.pool(), auth.user.id, &tracks, since).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let access = viewer.history();
+    let (played_ms, tracks_played) =
+        pl_repo::listening_since(state.db.pool(), access, since).await?;
     let top = |rows: Vec<pl_repo::TopEntryRow>| {
         rows.into_iter()
             .map(|r| TopEntryDto {
@@ -776,10 +786,8 @@ pub async fn listening_stats(
         since,
         minutes_listened: played_ms / 60_000,
         tracks_played,
-        top_artists: top(pl_repo::top_artists(state.db.pool(), auth.user.id, since, 10).await?),
-        top_tracks: top(
-            pl_repo::top_items(state.db.pool(), auth.user.id, &tracks, since, 10).await?,
-        ),
+        top_artists: top(pl_repo::top_artists(state.db.pool(), access, since, 10).await?),
+        top_tracks: top(pl_repo::top_tracks(state.db.pool(), access, since, 10).await?),
     }))
 }
 
@@ -787,7 +795,7 @@ pub async fn listening_stats(
 /// Pings ~5 s apart merge into one session row (10 min window); jumps (seeks) don't count.
 pub async fn record_progress_history(
     state: &WorkerState,
-    auth: &AuthUser,
+    scope: ProfileScope,
     item: &catalog_repo::MediaItemRow,
     previous_position_ms: Option<i64>,
     new_position_ms: i64,
@@ -813,11 +821,10 @@ pub async fn record_progress_history(
     // Generous bound: 2 min of media between pings at up to 3x speed; anything else is a seek.
     let max = (120_000.0 * playback_rate.clamp(0.25, 3.0) as f64) as i64;
     let played = if (0..=max).contains(&delta) { delta } else { 0 };
-    let profile = auth.active_profile_id(state).await?;
     pl_repo::accumulate_play(
         state.db.pool(),
-        auth.user.id,
-        profile,
+        scope.user_id,
+        scope.profile_id,
         item.id,
         &item.item_kind,
         "direct",

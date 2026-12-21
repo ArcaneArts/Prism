@@ -8,7 +8,8 @@ use std::time::Duration;
 use common::{write_mp3, Harness};
 use prism_protocol::{
     ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, ListenHomeResponse,
-    MediaItemSummaryDto, PlaylistDetailResponse, PlaylistDto,
+    ListeningStatsResponse, MediaItemSummaryDto, PlayHistoryEntryDto, PlaylistDetailResponse,
+    PlaylistDto, UserActivityResponse,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -230,20 +231,11 @@ async fn music_home_lists_artists_and_recently_used_playlists() {
     h.worker.shutdown().await;
 }
 
-#[tokio::test]
-async fn playlist_totals_artwork_and_edits_follow_the_active_profile() {
-    let media = tempfile::tempdir().unwrap();
-    for title in ["Amber", "Blue", "Coral"] {
-        tagged(
-            media.path(),
-            &format!("{title}.mp3"),
-            "Drift",
-            title,
-            title,
-            "1",
-        );
+async fn scan_tracks(media: &std::path::Path) -> (Harness, Vec<MediaItemSummaryDto>) {
+    for (title, artist) in [("Amber", "Drift"), ("Blue", "Sea"), ("Coral", "Reef")] {
+        tagged(media, &format!("{title}.mp3"), artist, title, title, "1");
     }
-    let worker = Harness::start(media.path(), None).await;
+    let worker = Harness::start(media, None).await;
     worker.scan().await;
     let tracks = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -257,6 +249,102 @@ async fn playlist_totals_artwork_and_edits_follow_the_active_profile() {
     })
     .await
     .unwrap();
+    (worker, tracks)
+}
+
+#[tokio::test]
+async fn history_and_stats_filter_plays_before_ranking_or_limiting() {
+    let media = tempfile::tempdir().unwrap();
+    let (worker, tracks) = scan_tracks(media.path()).await;
+    let play = async |item_id: Uuid| {
+        for position in [0, 60_000] {
+            worker
+                .put(
+                    &format!("/api/v1/progress/{item_id}"),
+                    json!({"position_ms":position, "percent_complete":0.5}),
+                )
+                .await;
+        }
+    };
+    play(tracks[0].id).await;
+    let kids = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name":"Kids", "is_kids":true, "max_content_rating":"PG", "allow_unrated":true}),
+        )
+        .await;
+    worker
+        .post(
+            "/api/v1/me/profiles/select",
+            json!({"profile_id":kids["id"]}),
+        )
+        .await;
+    play(tracks[1].id).await;
+    play(tracks[2].id).await;
+    sqlx::query("UPDATE media_items SET content_rating = 'R' WHERE id = $1")
+        .bind(tracks[2].id)
+        .execute(worker.worker.state.db.pool())
+        .await
+        .unwrap();
+    let history: Vec<PlayHistoryEntryDto> = worker.get("/api/v1/me/history?limit=1").await;
+    let stats: ListeningStatsResponse = worker.get("/api/v1/me/stats/listening?range=all").await;
+    let activity: UserActivityResponse = worker.get("/api/v1/me/activity").await;
+    let mut previews = Vec::new();
+    for (field, operator) in [("play_count", "gte"), ("last_played_days_ago", "lt")] {
+        let preview = worker
+            .post(
+                "/api/v1/playlists/smart/preview",
+                json!({
+                    "rules":{"rules":[{"field":field, "operator":operator, "value":1}]}
+                }),
+            )
+            .await;
+        previews.push(serde_json::from_value::<Vec<MediaItemSummaryDto>>(preview).unwrap());
+    }
+    worker
+        .post(
+            "/api/v1/me/profiles/select",
+            json!({"profile_id":null, "password":"admin-password"}),
+        )
+        .await;
+    let account: UserActivityResponse = worker.get("/api/v1/me/activity").await;
+    let account_preview = worker
+        .post(
+            "/api/v1/playlists/smart/preview",
+            json!({
+                "rules":{"rules":[{"field":"play_count", "operator":"gte", "value":1}]}
+            }),
+        )
+        .await;
+    worker.worker.shutdown().await;
+    assert_eq!((account.stats.plays, account.stats.listen_ms), (3, 180_000));
+    assert_eq!(account_preview.as_array().unwrap().len(), 3);
+    assert_eq!((stats.tracks_played, stats.minutes_listened), (1, 1));
+    assert_eq!(
+        (activity.stats.plays, activity.stats.listen_ms),
+        (1, 60_000)
+    );
+    assert_eq!(activity.history.len(), 1);
+    assert_eq!(activity.history[0].item.id, tracks[1].id);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].item.id, tracks[1].id);
+    assert_eq!(stats.top_tracks.len(), 1);
+    assert_eq!(stats.top_tracks[0].item_id, Some(tracks[1].id));
+    assert_eq!(stats.top_artists.len(), 1);
+    assert_eq!(
+        stats.top_artists[0].label,
+        tracks[1].author_or_artist.as_deref().unwrap()
+    );
+    for preview in previews {
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].id, tracks[1].id);
+    }
+}
+
+#[tokio::test]
+async fn playlist_totals_artwork_and_edits_follow_the_active_profile() {
+    let media = tempfile::tempdir().unwrap();
+    let (worker, tracks) = scan_tracks(media.path()).await;
     let pool = worker.worker.state.db.pool();
     let mut posters = Vec::new();
     for (item, rating) in [

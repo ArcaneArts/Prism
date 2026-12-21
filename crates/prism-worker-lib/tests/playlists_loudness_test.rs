@@ -14,7 +14,7 @@ use prism_core::{ItemKind, RelPath, WorkerRuntimeConfig};
 use prism_crypto::{encrypt_all, PrismCryptFileKey};
 use prism_protocol::{
     AuthResponse, ListenHomeResponse, LoudnessDto, PlayHistoryEntryDto, PlaylistDetailResponse,
-    PlaylistDto, UploadSessionResponse,
+    PlaylistDto, UploadSessionResponse, UserActivityResponse,
 };
 use prism_storage::StorageDriver;
 use prism_worker_lib::PrismWorkerHandle;
@@ -472,7 +472,8 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
         400
     );
     assert_eq!(
-        api.status(Method::PUT, &a, &permissions, Some(read)).await,
+        api.status(Method::PUT, &a, &permissions, Some(read.clone()))
+            .await,
         204
     );
     let restored: PlaylistDetailResponse = api
@@ -617,6 +618,55 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
         )
         .await;
     assert_eq!(played.len(), 1);
+
+    assert_eq!(
+        api.status(
+            Method::PUT,
+            &a,
+            &permissions,
+            Some(json!({"permissions":[]}))
+        )
+        .await,
+        204
+    );
+    let hidden: UserActivityResponse = api.ok(Method::GET, &b, "/api/v1/me/activity", None).await;
+    let revoked: serde_json::Value = api
+        .ok(
+            Method::GET,
+            &b,
+            "/api/v1/me/stats/listening?range=week",
+            None,
+        )
+        .await;
+    let audit: UserActivityResponse = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/admin/users/{}/activity", user_ids[0]),
+            None,
+        )
+        .await;
+    assert_eq!(audit.stats.listen_ms, 11_000);
+    assert_eq!(audit.history[0].item.id, loud);
+    assert_eq!(
+        api.status(Method::PUT, &a, &permissions, Some(read)).await,
+        204
+    );
+    let restored: UserActivityResponse = api.ok(Method::GET, &b, "/api/v1/me/activity", None).await;
+    assert_eq!(restored.stats.listen_ms, 11_000);
+    assert_eq!(restored.history[0].id, history[0].id);
+    assert!(hidden.history.is_empty());
+    assert_eq!(
+        (
+            hidden.stats.plays,
+            hidden.stats.listen_ms,
+            hidden.stats.last_played_at
+        ),
+        (0, 0, None)
+    );
+    assert_eq!(revoked["tracks_played"], 0);
+    assert_eq!(revoked["top_tracks"], json!([]));
+    assert_eq!(revoked["top_artists"], json!([]));
 
     // ---- Playback preferences (normalization mode) ----
     let prefs: serde_json::Value = api

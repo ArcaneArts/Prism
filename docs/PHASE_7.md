@@ -17,7 +17,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. | Test search, sync, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
-| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. | Trace intermittent starts, test reconnect and check listening stats after access changes. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
+| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
@@ -570,6 +570,30 @@ The controlled delay does not establish the cause of the original 929 ms spread.
 One repeat also caught both S3 viewers paused at 1,258 ms during startup. A
 traced retry passed. Capture room and media events if it recurs. Reconnect and
 native playback still need separate proof.
+
+## Cycle 30: count only visible activity
+
+On `be12726`, Kids saw three plays and 14 pages instead of one play and two pages.
+With the latest song now rated R, `history?limit=1` returned no song at all.
+Removing a library left 11 seconds of listening and the last-play time visible.
+
+History now filters by profile, library and effective rating before applying limits,
+ranking tracks and artists or computing totals. Progress and history writes use the
+same profile. This changes the Phase 6 account-wide smart rules: a sub-profile can
+no longer use play count or last played to infer another viewer's activity. The
+main profile still sees all authorized account plays. Admin activity retains the
+audit record, and restoring library access returns the original history entry.
+
+Reproduce with `cargo test --locked -p prism-worker-lib --test music_shelves_test
+--test playlists_loudness_test --test reading_annotations_test` against disposable
+storage. All five tests passed with MinIO. The broader run passed 20 worker tests,
+three database unit tests and Clippy for both crates. The database lifecycle suite
+passed on managed PostgreSQL 17.9 and external PostgreSQL 16.
+
+`python3 tests/e2e/run_phase3_web_e2e.py` passed against the rebuilt worker. Real
+playback appeared in listening history and stats. Reading goals counted three pages
+and one book. The profile and admin activity screens passed. All 24 originals kept
+their inode, size and modification time. The run cleaned up its 74.0 MiB working set.
 
 ## Encoding baseline
 

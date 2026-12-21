@@ -179,7 +179,8 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     from the sessions list. Older workers could leave them on the main profile, and
     the upgrade cannot tell those sessions apart from ordinary main sign-ins.
 - **Activity.** `GET …/activity`: 30-day stats (plays, watched, listened, pages read, finished)
-  and recent history.
+  and recent history across all profiles. This admin view includes plays from libraries
+  the user can no longer access.
 - `DELETE /api/v1/admin/users/{id}` deletes a user.
 
 ### Your own profile
@@ -187,8 +188,11 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
 - `PATCH /api/v1/me` (name, picture, color), `POST /api/v1/me/password` (needs the current
   password; signs out your other devices), `GET /api/v1/me/sessions` and
   `DELETE /api/v1/me/sessions/{id}`, `GET /api/v1/me/activity`.
-- A sub-profile sees only its own history and stats; devices and password are the main
-  profile's.
+- A sub-profile sees only its own plays. The main profile sees plays across the account.
+  Both views exclude titles the viewer can no longer access. This applies to recent
+  history, activity totals, listening charts, reading goal progress and smart playlist
+  rules for play count and last played. Reading targets are shared across the account.
+  Only the main profile manages devices and the password.
 - Sharing a playlist doesn't grant library access. Counts, duration and the cover mosaic
   reflect what the current profile can see. Editors can remove and reorder those entries.
   Hidden entries keep their places. If access changes while editing, reload the playlist

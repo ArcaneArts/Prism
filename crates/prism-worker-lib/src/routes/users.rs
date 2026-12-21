@@ -309,14 +309,10 @@ pub async fn delete_user_profile(
 
 // ---- Activity ---------------------------------------------------------------------------------
 
-async fn stats(
-    state: &WorkerState,
-    user_id: Uuid,
-    profile: Option<Uuid>,
-) -> AppResult<UserStatsDto> {
+async fn stats(state: &WorkerState, access: pl_repo::HistoryAccess<'_>) -> AppResult<UserStatsDto> {
     let since = Utc::now() - Duration::days(ACTIVITY_DAYS);
     let (plays, watch_ms, listen_ms, pages_read, finished, last_played_at) =
-        pl_repo::usage_since(state.db.pool(), user_id, profile, since).await?;
+        pl_repo::usage_since(state.db.pool(), access, since).await?;
     Ok(UserStatsDto {
         since,
         plays,
@@ -333,12 +329,11 @@ pub async fn my_activity(
     State(state): State<WorkerState>,
     auth: AuthUser,
 ) -> AppResult<Json<UserActivityResponse>> {
-    let profile = auth.active_profile_id(&state).await?;
-    let rows =
-        pl_repo::list_history(state.db.pool(), auth.user.id, profile, &[], ACTIVITY_PLAYS).await?;
     let viewer = Viewer::load(&state, &auth).await?;
+    let rows =
+        pl_repo::list_history(state.db.pool(), viewer.history(), &[], ACTIVITY_PLAYS).await?;
     Ok(Json(UserActivityResponse {
-        stats: stats(&state, auth.user.id, profile).await?,
+        stats: stats(&state, viewer.history()).await?,
         history: history_entries(&state, viewer.scope, rows, Some(&viewer)).await?,
     }))
 }
@@ -350,9 +345,10 @@ pub async fn user_activity(
     Path(user_id): Path<Uuid>,
 ) -> AppResult<Json<UserActivityResponse>> {
     target_user(&state, user_id).await?;
-    let rows = pl_repo::list_history(state.db.pool(), user_id, None, &[], ACTIVITY_PLAYS).await?;
+    let access = pl_repo::HistoryAccess::AccountAudit(user_id);
+    let rows = pl_repo::list_history(state.db.pool(), access, &[], ACTIVITY_PLAYS).await?;
     Ok(Json(UserActivityResponse {
-        stats: stats(&state, user_id, None).await?,
+        stats: stats(&state, access).await?,
         history: history_entries(
             &state,
             prism_db::repos::profiles::ProfileScope::main(user_id),

@@ -778,6 +778,59 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
         (current("books"), current("pages"), current("minutes")),
         (1, 12, 10)
     );
+    let kids: serde_json::Value = api.ok(Method::POST, &a, "/api/v1/me/profiles",
+        Some(json!({"name":"Kids", "is_kids":true, "max_content_rating":"PG", "allow_unrated":true}))).await;
+    let _: serde_json::Value = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id":kids["id"]})),
+        )
+        .await;
+    let empty: Vec<ReadingGoalDto> = api
+        .ok(Method::GET, &a, "/api/v1/me/reading-goals", None)
+        .await;
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            "/api/v1/me/reading-sessions",
+            Some(session(2, 60_000, false))
+        )
+        .await,
+        204
+    );
+    let pages: ReadingGoalDto = api
+        .ok(
+            Method::PUT,
+            &a,
+            "/api/v1/me/reading-goals",
+            Some(json!({"metric":"pages", "period":"week", "target":50})),
+        )
+        .await;
+    let _: serde_json::Value = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id":null,"password":"alice-password"})),
+        )
+        .await;
+    let combined: Vec<ReadingGoalDto> = api
+        .ok(Method::GET, &a, "/api/v1/me/reading-goals", None)
+        .await;
+    assert_eq!(
+        combined
+            .iter()
+            .find(|goal| goal.id == pages.id)
+            .unwrap()
+            .current,
+        14
+    );
+    assert_eq!(pages.current, 2);
+    assert_eq!(empty.len(), 3);
+    assert!(empty.iter().all(|goal| goal.current == 0));
     let bob_goals: Vec<ReadingGoalDto> = api
         .ok(Method::GET, &b, "/api/v1/me/reading-goals", None)
         .await;

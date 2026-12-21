@@ -17,7 +17,7 @@ use super::db_err;
 use super::profiles::{ContentRestrictions, ProfileScope};
 
 /// Parameters `$1..$5` are reserved: user id, library ids, max rating rank (nullable), allow
-/// unrated, and the profile key ratings are read from.
+/// unrated, and the active profile id (nullable).
 const FIRST_RULE_PARAM: usize = 6;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -193,10 +193,11 @@ pub fn build_sql(compiled: &CompiledSmart) -> String {
          LEFT JOIN music_track_details mt ON mt.item_id = mi.id
          LEFT JOIN audiobook_details ab ON ab.item_id = mi.id
          LEFT JOIN podcast_episode_details pe ON pe.item_id = mi.id
-         LEFT JOIN user_item_ratings r ON r.profile_key = $5 AND r.item_id = mi.id
+         LEFT JOIN user_item_ratings r ON r.profile_key = COALESCE($5::uuid, $1) AND r.item_id = mi.id
          LEFT JOIN LATERAL (
              SELECT COUNT(*)::BIGINT AS plays, MAX(h.ended_at) AS last_played
              FROM play_history h WHERE h.user_id = $1 AND h.item_id = mi.id
+               AND ($5::uuid IS NULL OR h.profile_id = $5)
          ) ph ON TRUE
          WHERE mi.library_id = ANY($2)
            AND mi.item_kind IN ('track', 'audiobook', 'podcast_episode')
@@ -211,7 +212,7 @@ pub fn build_sql(compiled: &CompiledSmart) -> String {
 }
 
 /// Evaluates a smart playlist for a profile over `library_ids`, returning ordered item ids. Ratings
-/// are the profile's own; play counts are the account's.
+/// are the profile's own; only the main profile counts plays across the account.
 pub async fn evaluate(
     pool: &PgPool,
     scope: ProfileScope,
@@ -233,7 +234,7 @@ pub async fn evaluate(
         .bind(library_ids)
         .bind(restrictions.max_rank())
         .bind(restrictions.allow_unrated)
-        .bind(scope.key());
+        .bind(scope.profile_id);
     for b in &compiled.binds {
         q = match b {
             SmartBind::Text(s) => q.bind(s.clone()),

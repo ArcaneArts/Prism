@@ -1094,30 +1094,36 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     .await
     .unwrap();
     let since = chrono::Utc::now() - chrono::Duration::days(7);
-    let (ms, _, done) = playlists::totals_since(pool, f.admin, &["track".to_string()], since)
+    let history = playlists::HistoryAccess::Viewer {
+        scope: profiles::ProfileScope::main(f.admin),
+        libraries: &libraries,
+        restrictions: &viewer,
+    };
+    let (plays, _, ms, _, done, _) = playlists::usage_since(pool, history, since).await.unwrap();
+    assert_eq!((plays, ms, done), (2, 675_000, 1));
+    assert_eq!(
+        playlists::listening_since(pool, history, since)
+            .await
+            .unwrap(),
+        (675_000, 1)
+    );
+    let top = playlists::top_tracks(pool, history, since, 5)
         .await
         .unwrap();
-    assert_eq!((ms, done), (75_000, 1));
-    let (all_ms, _, _) = playlists::totals_since(pool, f.admin, &[], since)
-        .await
-        .unwrap();
-    assert_eq!(all_ms, 675_000);
-    let top = playlists::top_items(pool, f.admin, &["track".to_string()], since, 5)
-        .await
-        .unwrap();
+    assert_eq!((top.len(), top[0].played_ms), (1, 75_000));
     assert_eq!(
         (top[0].item_id, top[0].key.as_str()),
         (Some(f.track), "Time")
     );
     assert_eq!(
-        playlists::top_artists(pool, f.admin, since, 5)
+        playlists::top_artists(pool, history, since, 5)
             .await
             .unwrap()[0]
             .key,
         "Pink Floyd"
     );
     assert_eq!(
-        playlists::list_history(pool, f.admin, None, &[], 10)
+        playlists::list_history(pool, history, &[], 10)
             .await
             .unwrap()
             .len(),
@@ -1557,21 +1563,21 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     .await
     .unwrap();
     assert_eq!(
-        reading::goal_progress(pool, f.admin, "pages", "week")
+        reading::goal_progress(pool, history, "pages", "week")
             .await
             .unwrap()
             .0,
         30
     );
     assert_eq!(
-        reading::goal_progress(pool, f.admin, "books", "year")
+        reading::goal_progress(pool, history, "books", "year")
             .await
             .unwrap()
             .0,
         1
     );
     assert_eq!(
-        reading::goal_progress(pool, f.admin, "minutes", "day")
+        reading::goal_progress(pool, history, "minutes", "day")
             .await
             .unwrap()
             .0,

@@ -631,10 +631,12 @@ fn parse_period(s: &str) -> GoalPeriod {
 
 async fn goal_dto(
     state: &WorkerState,
+    viewer: &Viewer,
     row: &reading_repo::ReadingGoalRow,
 ) -> AppResult<ReadingGoalDto> {
     let (current, period_start) =
-        reading_repo::goal_progress(state.db.pool(), row.user_id, &row.metric, &row.period).await?;
+        reading_repo::goal_progress(state.db.pool(), viewer.history(), &row.metric, &row.period)
+            .await?;
     Ok(ReadingGoalDto {
         id: row.id,
         metric: parse_metric(&row.metric),
@@ -649,10 +651,11 @@ pub async fn list_goals(
     State(state): State<WorkerState>,
     auth: AuthUser,
 ) -> AppResult<Json<Vec<ReadingGoalDto>>> {
-    let rows = reading_repo::list_goals(state.db.pool(), auth.user.id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let rows = reading_repo::list_goals(state.db.pool(), viewer.user_id).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
-        out.push(goal_dto(&state, row).await?);
+        out.push(goal_dto(&state, &viewer, row).await?);
     }
     Ok(Json(out))
 }
@@ -665,15 +668,16 @@ pub async fn upsert_goal(
     if !(1..=1_000_000).contains(&req.target) {
         return Err(bad("target must be between 1 and 1000000"));
     }
+    let viewer = Viewer::load(&state, &auth).await?;
     let row = reading_repo::upsert_goal(
         state.db.pool(),
-        auth.user.id,
+        viewer.user_id,
         metric_str(req.metric),
         period_str(req.period),
         req.target,
     )
     .await?;
-    Ok(Json(goal_dto(&state, &row).await?))
+    Ok(Json(goal_dto(&state, &viewer, &row).await?))
 }
 
 pub async fn delete_goal(
@@ -715,7 +719,8 @@ pub async fn record_reading_session(
     auth: AuthUser,
     Json(req): Json<RecordReadingSessionRequest>,
 ) -> AppResult<StatusCode> {
-    let item = visible_item(&state, &auth, req.item_id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let item = viewer.item(&state, req.item_id).await?;
     if !SHELF_KINDS.contains(&item.item_kind.as_str()) {
         return Err(bad(
             "reading sessions are only recorded for books and audiobooks",
@@ -727,11 +732,10 @@ pub async fn record_reading_session(
             "played_ms must be 0..=900000 and pages_read 0..=500 per report",
         ));
     }
-    let profile = auth.active_profile_id(&state).await?;
     pl_repo::accumulate_play(
         state.db.pool(),
-        auth.user.id,
-        profile,
+        viewer.user_id,
+        viewer.scope.profile_id,
         item.id,
         &item.item_kind,
         "reader",

@@ -34,7 +34,17 @@ pub(crate) async fn ensure_item_allowed(
     auth: &AuthUser,
     item_id: Uuid,
 ) -> AppResult<ContentRestrictions> {
-    let restrictions = auth.restrictions(state).await?;
+    ensure_item_allowed_for_scope(state, auth.scope(state).await?, item_id).await
+}
+
+async fn ensure_item_allowed_for_scope(
+    state: &WorkerState,
+    scope: ProfileScope,
+    item_id: Uuid,
+) -> AppResult<ContentRestrictions> {
+    let restrictions =
+        profiles_repo::resolve_restrictions(state.db.pool(), scope.user_id, scope.profile_id)
+            .await?;
     if !profiles_repo::item_allowed(state.db.pool(), item_id, &restrictions).await? {
         return Err(PrismError::NotFound("media item not found".into()).into());
     }
@@ -989,7 +999,7 @@ pub async fn update_progress(
     {
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
-    ensure_item_allowed(&state, &auth, item_id).await?;
+    ensure_item_allowed_for_scope(&state, scope, item_id).await?;
     let completed = req.completed.unwrap_or(req.percent_complete >= 0.92);
     let previous_position = catalog_repo::get_progress(state.db.pool(), scope, item_id)
         .await?
@@ -1027,7 +1037,7 @@ pub async fn update_progress(
 
     crate::routes::playlists::record_progress_history(
         &state,
-        &auth,
+        scope,
         &item,
         previous_position,
         row.position_ms,

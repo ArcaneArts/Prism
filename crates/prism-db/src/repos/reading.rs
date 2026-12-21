@@ -6,6 +6,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
+use super::playlists::{history_sql, HistoryAccess};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct AnnotationRow {
@@ -350,35 +351,24 @@ pub async fn delete_goal(pool: &PgPool, user_id: Uuid, goal_id: Uuid) -> Result<
 /// sessions log pages & minutes; finishing a book logs a completion).
 pub async fn goal_progress(
     pool: &PgPool,
-    user_id: Uuid,
+    access: HistoryAccess<'_>,
     metric: &str,
     period: &str,
 ) -> Result<(i64, DateTime<Utc>)> {
-    let since: DateTime<Utc> = sqlx::query_scalar("SELECT date_trunc($1, NOW())")
+    let aggregate = match metric {
+        "books" => "COUNT(DISTINCT item_id) FILTER (WHERE completed AND item_kind IN ('ebook', 'audiobook'))",
+        "pages" => "COALESCE(SUM(pages_read), 0)::BIGINT",
+        "minutes" => "(COALESCE(SUM(played_ms) FILTER (WHERE item_kind IN ('ebook', 'audiobook')), 0) / 60000)::BIGINT",
+        other => return Err(PrismError::BadRequest(format!("unknown goal metric '{other}'"))),
+    };
+    access
+        .query(&history_sql(&format!(
+            "SELECT {aggregate}, date_trunc($6, NOW()) FROM history WHERE ended_at >= date_trunc($6, NOW())"
+        )))
         .bind(period)
         .fetch_one(pool)
         .await
-        .map_err(db_err("goal_progress"))?;
-    let value: i64 = match metric {
-        "books" => sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT item_id)::BIGINT FROM play_history
-             WHERE user_id = $1 AND completed AND item_kind IN ('ebook', 'audiobook') AND ended_at >= $2",
-        ),
-        "pages" => sqlx::query_scalar(
-            "SELECT COALESCE(SUM(pages_read), 0)::BIGINT FROM play_history WHERE user_id = $1 AND ended_at >= $2",
-        ),
-        "minutes" => sqlx::query_scalar(
-            "SELECT (COALESCE(SUM(played_ms), 0) / 60000)::BIGINT FROM play_history
-             WHERE user_id = $1 AND item_kind IN ('ebook', 'audiobook') AND ended_at >= $2",
-        ),
-        other => return Err(PrismError::BadRequest(format!("unknown goal metric '{other}'"))),
-    }
-    .bind(user_id)
-    .bind(since)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err("goal_progress"))?;
-    Ok((value, since))
+        .map_err(db_err("goal_progress"))
 }
 
 // ---- Series progress ---------------------------------------------------------------------------

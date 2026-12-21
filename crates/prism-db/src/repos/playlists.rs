@@ -560,139 +560,146 @@ pub async fn accumulate_play(
     }
 }
 
-/// A user's plays, newest first. With `profile`, only that sub-profile's.
+#[derive(Clone, Copy)]
+pub enum HistoryAccess<'viewer> {
+    Viewer {
+        scope: ProfileScope,
+        libraries: &'viewer [Uuid],
+        restrictions: &'viewer ContentRestrictions,
+    },
+    AccountAudit(Uuid),
+}
+
+pub(super) fn history_sql(statement: &str) -> String {
+    format!(
+        "WITH history AS (
+             SELECT h.*, i.title FROM play_history h JOIN media_items i ON i.id = h.item_id
+             WHERE h.user_id = $1 AND ($2::uuid IS NULL OR h.profile_id = $2)
+               AND ($3::uuid[] IS NULL OR i.library_id = ANY($3)) AND {}
+         ) {statement}",
+        rating_predicate("i.id", 4)
+    )
+}
+
+impl<'viewer> HistoryAccess<'viewer> {
+    pub(super) fn query<'sql, Row>(
+        self,
+        sql: &'sql str,
+    ) -> sqlx::query::QueryAs<'sql, sqlx::Postgres, Row, sqlx::postgres::PgArguments>
+    where
+        'viewer: 'sql,
+        Row: for<'row> FromRow<'row, sqlx::postgres::PgRow>,
+    {
+        let (scope, libraries, limits) = match self {
+            Self::Viewer {
+                scope,
+                libraries,
+                restrictions,
+            } => (scope, Some(libraries), restrictions.sql_binds()),
+            Self::AccountAudit(user_id) => (ProfileScope::main(user_id), None, (None, true)),
+        };
+        sqlx::query_as(sql)
+            .bind(scope.user_id)
+            .bind(scope.profile_id)
+            .bind(libraries)
+            .bind(limits.0)
+            .bind(limits.1)
+    }
+}
+
 pub async fn list_history(
     pool: &PgPool,
-    user_id: Uuid,
-    profile: Option<Uuid>,
+    access: HistoryAccess<'_>,
     kinds: &[String],
     limit: i64,
 ) -> Result<Vec<PlayHistoryRow>> {
-    sqlx::query_as::<_, PlayHistoryRow>(
-        "SELECT id, user_id, profile_id, item_id, item_kind, context, started_at, ended_at, played_ms, pages_read, completed
-         FROM play_history WHERE user_id = $1 AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))
-           AND ($4::uuid IS NULL OR profile_id = $4)
-         ORDER BY started_at DESC LIMIT $3",
-    )
-    .bind(user_id)
-    .bind(kinds)
-    .bind(limit)
-    .bind(profile)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err("list_history"))
+    access
+        .query(&history_sql(
+            "SELECT * FROM history WHERE cardinality($6::text[]) = 0 OR item_kind = ANY($6)
+         ORDER BY started_at DESC, id DESC LIMIT $7",
+        ))
+        .bind(kinds)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err("list_history"))
 }
 
-/// Plays, video and audio time, pages, finished titles and the last play since `since`;
-/// with `profile`, only that sub-profile's.
+/// Plays, video and audio time, pages, finished titles and the last play since `since`.
 #[allow(clippy::type_complexity)]
 pub async fn usage_since(
     pool: &PgPool,
-    user_id: Uuid,
-    profile: Option<Uuid>,
+    access: HistoryAccess<'_>,
     since: DateTime<Utc>,
 ) -> Result<(i64, i64, i64, i64, i64, Option<DateTime<Utc>>)> {
-    sqlx::query_as(
+    access.query(&history_sql(
         "SELECT COUNT(*)::BIGINT,
                 COALESCE(SUM(played_ms) FILTER (WHERE item_kind IN ('movie','episode','unclassified_video')), 0)::BIGINT,
                 COALESCE(SUM(played_ms) FILTER (WHERE item_kind IN ('track','audiobook','podcast_episode','unclassified_audio')), 0)::BIGINT,
                 COALESCE(SUM(pages_read), 0)::BIGINT,
                 COUNT(DISTINCT item_id) FILTER (WHERE completed),
                 MAX(ended_at)
-         FROM play_history WHERE user_id = $1 AND started_at >= $2 AND ($3::uuid IS NULL OR profile_id = $3)",
-    )
-    .bind(user_id)
+         FROM history WHERE started_at >= $6",
+    ))
     .bind(since)
-    .bind(profile)
     .fetch_one(pool)
     .await
     .map_err(db_err("usage_since"))
 }
 
-/// Total played milliseconds / pages / completions since `since` for item kinds `kinds`.
-pub async fn totals_since(
+pub async fn listening_since(
     pool: &PgPool,
-    user_id: Uuid,
-    kinds: &[String],
+    access: HistoryAccess<'_>,
     since: DateTime<Utc>,
-) -> Result<(i64, i64, i64)> {
-    sqlx::query_as(
-        "SELECT COALESCE(SUM(played_ms), 0)::BIGINT, COALESCE(SUM(pages_read), 0)::BIGINT,
-                COUNT(DISTINCT item_id) FILTER (WHERE completed)
-         FROM play_history WHERE user_id = $1 AND started_at >= $3
-           AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))",
-    )
-    .bind(user_id)
-    .bind(kinds)
+) -> Result<(i64, i64)> {
+    access.query(&history_sql(
+        "SELECT COALESCE(SUM(played_ms), 0)::BIGINT, COUNT(*) FILTER (WHERE item_kind = 'track')
+         FROM history WHERE started_at >= $6 AND item_kind IN ('track','audiobook','podcast_episode')",
+    ))
     .bind(since)
     .fetch_one(pool)
     .await
-    .map_err(db_err("totals_since"))
+    .map_err(db_err("listening_since"))
 }
 
 /// Top tracks (by item) for a user since `since`.
-pub async fn top_items(
+pub async fn top_tracks(
     pool: &PgPool,
-    user_id: Uuid,
-    kinds: &[String],
+    access: HistoryAccess<'_>,
     since: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<TopEntryRow>> {
-    sqlx::query_as::<_, TopEntryRow>(
-        "SELECT i.title AS key, h.item_id AS item_id, COUNT(*)::BIGINT AS play_count, COALESCE(SUM(h.played_ms), 0)::BIGINT AS played_ms
-         FROM play_history h JOIN media_items i ON i.id = h.item_id
-         WHERE h.user_id = $1 AND h.started_at >= $3 AND (cardinality($2::text[]) = 0 OR h.item_kind = ANY($2))
-         GROUP BY h.item_id, i.title
-         ORDER BY play_count DESC, played_ms DESC, i.title LIMIT $4",
-    )
-    .bind(user_id)
-    .bind(kinds)
+    access.query(&history_sql(
+        "SELECT title AS key, item_id, COUNT(*) AS play_count, SUM(played_ms)::BIGINT AS played_ms
+         FROM history WHERE started_at >= $6 AND item_kind = 'track'
+         GROUP BY item_id, title ORDER BY play_count DESC, played_ms DESC, title, item_id LIMIT $7",
+    ))
     .bind(since)
     .bind(limit)
     .fetch_all(pool)
     .await
-    .map_err(db_err("top_items"))
+    .map_err(db_err("top_tracks"))
 }
 
 /// Top artists for a user since `since` (music tracks only).
 pub async fn top_artists(
     pool: &PgPool,
-    user_id: Uuid,
+    access: HistoryAccess<'_>,
     since: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<TopEntryRow>> {
-    sqlx::query_as::<_, TopEntryRow>(
+    access.query(&history_sql(
         "SELECT COALESCE(NULLIF(t.artist_name, ''), NULLIF(t.album_artist, ''), 'Unknown Artist') AS key,
                 NULL::UUID AS item_id, COUNT(*)::BIGINT AS play_count, COALESCE(SUM(h.played_ms), 0)::BIGINT AS played_ms
-         FROM play_history h JOIN music_track_details t ON t.item_id = h.item_id
-         WHERE h.user_id = $1 AND h.started_at >= $2
-         GROUP BY 1 ORDER BY play_count DESC, played_ms DESC, key LIMIT $3",
-    )
-    .bind(user_id)
+         FROM history h JOIN music_track_details t ON t.item_id = h.item_id
+         WHERE h.started_at >= $6 AND h.item_kind = 'track'
+         GROUP BY 1 ORDER BY play_count DESC, played_ms DESC, key LIMIT $7",
+    ))
     .bind(since)
     .bind(limit)
     .fetch_all(pool)
     .await
     .map_err(db_err("top_artists"))
-}
-
-/// Number of play sessions (history rows) since `since` for item kinds `kinds`.
-pub async fn count_plays_since(
-    pool: &PgPool,
-    user_id: Uuid,
-    kinds: &[String],
-    since: DateTime<Utc>,
-) -> Result<i64> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM play_history WHERE user_id = $1 AND started_at >= $3
-           AND (cardinality($2::text[]) = 0 OR item_kind = ANY($2))",
-    )
-    .bind(user_id)
-    .bind(kinds)
-    .bind(since)
-    .fetch_one(pool)
-    .await
-    .map_err(db_err("count_plays_since"))
 }
 
 pub enum PlaylistItems<'items> {
