@@ -275,31 +275,6 @@ pub async fn is_session_active(pool: &PgPool, session_id: Uuid) -> Result<bool> 
     Ok(active.unwrap_or(false))
 }
 
-pub async fn lock_active_profile(
-    pool: &PgPool,
-    session_id: Uuid,
-    scope: ProfileScope,
-) -> Result<Transaction<'static, Postgres>> {
-    let mut transaction = pool.begin().await.map_err(db_err("begin profile check"))?;
-    let active: Option<Uuid> = sqlx::query_scalar(
-        "SELECT active_profile_id FROM (
-             SELECT s.active_profile_id, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.id = $1 AND s.user_id = $2 AND s.revoked_at IS NULL AND NOT u.is_disabled
-             FOR SHARE OF u, s
-         ) locked WHERE expires_at > clock_timestamp()",
-    )
-    .bind(session_id)
-    .bind(scope.user_id)
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(db_err("lock active profile"))?
-    .ok_or_else(|| PrismError::Unauthorized("session has expired or been revoked".into()))?;
-    if active != scope.profile_id {
-        return Err(PrismError::Forbidden("playback profile changed".into()));
-    }
-    Ok(transaction)
-}
-
 pub async fn list_active_relay_keys(pool: &PgPool) -> Result<Vec<RelayLinkageKeyRow>> {
     sqlx::query_as::<_, RelayLinkageKeyRow>(
         r#"

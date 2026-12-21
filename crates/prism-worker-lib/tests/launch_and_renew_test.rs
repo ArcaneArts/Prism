@@ -440,6 +440,19 @@ async fn deleting_a_profile_during_playback_start_leaves_no_stream() {
     assert!(body.get("stream_url").is_none());
 }
 
+async fn encrypted_movie(worker: &Harness, minio: &str) -> String {
+    let source = common::encrypted_minio_source(worker, minio, "prism-open", "movies").await;
+    let fixture = tempfile::tempdir().unwrap();
+    let name = "Orbit Run (2024).mp4";
+    let path = fixture.path().join(name);
+    make_clip(&path);
+    common::upload_encrypted(worker, &source["id"], name, &std::fs::read(path).unwrap()).await;
+    wait_filed(worker, "Orbit Run").await
+}
+
+const KEY_LOCK: &str = "LOCK TABLE file_encryption_keys IN ACCESS EXCLUSIVE MODE";
+const KEY_LOOKUP: &str = "%FROM file_encryption_keys%WHERE source_object_id = $1%";
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn switching_or_signing_out_during_playback_start_withholds_s3_keys() {
     let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
@@ -448,21 +461,13 @@ async fn switching_or_signing_out_during_playback_start_withholds_s3_keys() {
     };
     let media = tempfile::tempdir().unwrap();
     let worker = Harness::start(media.path(), None).await;
-    let source = common::encrypted_minio_source(&worker, &minio, "prism-open", "movies").await;
-    let fixture = tempfile::tempdir().unwrap();
-    let name = "Orbit Run (2024).mp4";
-    let path = fixture.path().join(name);
-    make_clip(&path);
-    common::upload_encrypted(&worker, &source["id"], name, &std::fs::read(path).unwrap()).await;
-    let item = wait_filed(&worker, "Orbit Run").await;
+    let item = encrypted_movie(&worker, &minio).await;
     let (kid, profile) = kids_session(&worker, true).await;
     let tablet = login(&worker, "admin", "admin-password", "second-tablet").await;
-    let lock = "LOCK TABLE file_encryption_keys IN ACCESS EXCLUSIVE MODE";
-    let query = "%FROM file_encryption_keys%WHERE source_object_id = $1%";
     let switched = during_playback_start(
         &worker,
-        lock,
-        query,
+        KEY_LOCK,
+        KEY_LOOKUP,
         open_session(&worker, &tablet, &item),
         call(
             &worker,
@@ -482,8 +487,8 @@ async fn switching_or_signing_out_during_playback_start_withholds_s3_keys() {
     let last_renewal = live.live_session(session_id).unwrap().renewed_at;
     let revoked = during_playback_start(
         &worker,
-        lock,
-        query,
+        KEY_LOCK,
+        KEY_LOOKUP,
         renew(&worker, &tablet, session),
         call(&worker, Method::POST, &tablet, "/api/v1/auth/logout", None),
     )
@@ -499,6 +504,263 @@ async fn switching_or_signing_out_during_playback_start_withholds_s3_keys() {
         assert!(body.get("stream_url").is_none() && body.get("decryption").is_none());
     }
     assert_eq!(last_renewal, renewed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn policy_changes_during_playback_start_withhold_s3_credentials() {
+    let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the S3 policy race");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let item = encrypted_movie(&worker, &minio).await;
+    let member = worker.post("/api/v1/admin/users", json!({
+        "username":"viewer", "display_name":"Viewer", "password":"viewer-password", "is_admin":false
+    })).await;
+    let permissions = format!(
+        "/api/v1/admin/users/{}/permissions",
+        member["id"].as_str().unwrap()
+    );
+    let read = json!({"permissions":[{"library_id":worker.library.id, "access_level":"read",
+        "can_delete":false, "can_download":false}]});
+    worker.put(&permissions, read.clone()).await;
+    let viewer = login(&worker, "viewer", "viewer-password", "viewer-screen").await;
+    let revoked = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        open_session(&worker, &viewer, &item),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &permissions,
+            Some(json!({"permissions":[]})),
+        ),
+    )
+    .await;
+    let account = format!("/api/v1/admin/users/{}", member["id"].as_str().unwrap());
+    let role = |admin| {
+        call(
+            &worker,
+            Method::PATCH,
+            &worker.token,
+            &account,
+            Some(json!({"is_admin":admin})),
+        )
+    };
+    assert!(role(true).await.0.is_success());
+    let demoted = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        open_session(&worker, &viewer, &item),
+        role(false),
+    )
+    .await;
+    let live = &worker.worker.state.live;
+    let viewer_id = serde_json::from_value(member["id"].clone()).unwrap();
+    let item_id = item.parse().unwrap();
+    let published = live.latest_for(viewer_id, item_id).is_some();
+    worker.put(&permissions, read).await;
+    assert_eq!(
+        open_session(&worker, &viewer, &item).await.0,
+        StatusCode::OK
+    );
+
+    let (kid, mut profile) = kids_session(&worker, true).await;
+    let path = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
+    let (status, opened) = open_session(&worker, &kid, &item).await;
+    assert_eq!(status, StatusCode::OK);
+    let session = opened["session_id"].as_str().unwrap();
+    profile["max_bitrate_bps"] = json!(64_000);
+    let capped = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        renew(&worker, &kid, session),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &path,
+            Some(profile.clone()),
+        ),
+    )
+    .await;
+    let renewed = live
+        .live_session(session.parse().unwrap())
+        .unwrap()
+        .renewed_at;
+    profile["max_bitrate_bps"] = Value::Null;
+    worker.put(&path, profile.clone()).await;
+    assert_eq!(renew(&worker, &kid, session).await.0, StatusCode::OK);
+    let (status, cast) = call(
+        &worker,
+        Method::POST,
+        &kid,
+        "/api/v1/cast/links",
+        Some(json!({"item_id":item, "receiver":"chromecast", "custom_receiver":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(cast["direct"], true);
+    let token = cast["url"].as_str().unwrap().rsplit('/').next().unwrap();
+    let direct = || async {
+        let response = worker
+            .http
+            .get(format!("{}/api/v1/cast/direct/{token}", worker.base))
+            .send()
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    };
+    profile["allow_unrated"] = json!(false);
+    let hidden = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        direct(),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &path,
+            Some(profile.clone()),
+        ),
+    )
+    .await;
+    profile["allow_unrated"] = json!(true);
+    worker.put(&path, profile).await;
+    let shortened = during_playback_start(&worker, KEY_LOCK, KEY_LOOKUP, direct(), async {
+        let updated = sqlx::query(
+            "UPDATE cast_links SET expires_at = NOW() + INTERVAL '10 minutes' WHERE id = $1",
+        )
+        .bind(serde_json::from_value::<uuid::Uuid>(cast["id"].clone()).unwrap())
+        .execute(worker.worker.state.db.pool())
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1);
+        (StatusCode::OK, Value::Null)
+    })
+    .await;
+    let (status, retried) = direct().await;
+    assert_eq!(status, StatusCode::OK);
+    let expiry: DateTime<Utc> = serde_json::from_value(retried["expires_at"].clone()).unwrap();
+    assert!(expiry <= Utc::now() + chrono::Duration::minutes(10));
+    let cast_path = format!("/api/v1/cast/links/{}", cast["id"].as_str().unwrap());
+    let closed = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        direct(),
+        call(&worker, Method::DELETE, &kid, &cast_path, None),
+    )
+    .await;
+    let sources = format!("/api/v1/admin/libraries/{}/sources", worker.library.id);
+    let detached = during_playback_start(
+        &worker,
+        KEY_LOCK,
+        KEY_LOOKUP,
+        renew(&worker, &kid, session),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &sources,
+            Some(json!({"sources":worker.library.sources})),
+        ),
+    )
+    .await;
+    worker.worker.shutdown().await;
+    assert_eq!(
+        [
+            revoked.0,
+            demoted.0,
+            capped.0,
+            hidden.0,
+            shortened.0,
+            closed.0,
+            detached.0
+        ],
+        [
+            StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_FOUND
+        ]
+    );
+    assert!(!published);
+    assert!(renewed.is_none());
+    for (_, body) in [
+        revoked, demoted, capped, hidden, shortened, closed, detached,
+    ] {
+        assert!(
+            body.get("stream_url").is_none()
+                && body.get("url").is_none()
+                && body.get("decryption").is_none()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tightening_limits_during_playback_start_cancels_player_and_cast_jobs() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let (kid, mut profile) = kids_session(&worker, true).await;
+    let path = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
+    let lock = "LOCK TABLE media_files IN ACCESS EXCLUSIVE MODE";
+    let query = "%FROM media_files mf%WHERE mf.item_id = $1%";
+    profile["max_bitrate_bps"] = json!(72_000);
+    let player = during_playback_start(
+        &worker,
+        lock,
+        query,
+        open_with_container(&worker, &kid, &item, "mkv"),
+        call(
+            &worker,
+            Method::PUT,
+            &worker.token,
+            &path,
+            Some(profile.clone()),
+        ),
+    )
+    .await;
+    profile["max_bitrate_bps"] = json!(64_000);
+    let cast = during_playback_start(
+        &worker,
+        lock,
+        query,
+        call(
+            &worker,
+            Method::POST,
+            &kid,
+            "/api/v1/cast/links",
+            Some(json!({"item_id":item,"receiver":"chromecast"})),
+        ),
+        call(&worker, Method::PUT, &worker.token, &path, Some(profile)),
+    )
+    .await;
+    let state = &worker.worker.state;
+    let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cast_links")
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap();
+    let jobs = state.transcoder.active_sessions().await.len();
+    let live = state.live.transcodes().len();
+    let dirs = std::fs::read_dir(&state.transcode_dir).unwrap().count();
+    worker.worker.shutdown().await;
+    assert_eq!(
+        (player.0, cast.0, links, jobs, live, dirs),
+        (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN, 0, 0, 0, 0)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

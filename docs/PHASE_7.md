@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycle 21 covered changes of sign-in or profile during player startup and renewal. | Change permissions and limits during signing. Test revocation during search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–22 covered changes of sign-in, profile, grants and limits during startup and signing. | Detach a shared source during playback. Test revocation during search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -407,6 +407,24 @@ profile could renew. Cancelling the handler after the playlist appeared removed 
 before the test released the lock. The transcode lifecycle suite also checks shutdown
 between readiness and publication. The wider run passed 56 tests with MinIO and both
 PostgreSQL modes. Strict all-target Clippy passed for db, transcode and worker-lib.
+
+## Cycle 22: apply permission changes before releasing playback credentials
+
+On `3b73ed0`, six encrypted MinIO requests returned `200` despite a library revocation,
+admin demotion, lower bitrate cap, stricter rating rule, closed cast or detached source.
+Lowering the cap while opening player and Cast HLS returned `200` and `201` and left
+two jobs, two scratch directories, one cast link and one dashboard entry.
+
+`cargo test --locked -p prism-worker-lib --test launch_and_renew_test during_playback_start`
+pauses requests at PostgreSQL reads with disposable MinIO. The six requests now return
+`403`, `403`, `403`, `401`, `401` and `404` without credentials. Denied requests do not
+publish a session or refresh its activity. Both HLS requests return `403` and all four
+counts are zero. The worker takes short row locks after signing or starting FFmpeg,
+not during storage or encoder work. Already issued URLs still last until expiry.
+Shortening the Cast lifetime to ten minutes during signing also returned `401` without
+credentials. Retrying produced a URL within the new deadline. The wider run passed 58
+tests with MinIO, managed and external PostgreSQL, and strict all-target Clippy for
+db, transcode and worker-lib.
 
 ## Encoding baseline
 

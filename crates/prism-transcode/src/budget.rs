@@ -108,6 +108,15 @@ impl TranscodePlan {
         self.limit.map(|cap| cap.0)
     }
 
+    pub(super) fn check_limit(self, current_limit: Option<BitrateLimit>) -> Result<()> {
+        if current_limit.is_some_and(|limit| !limit.allows(self.limit_bps())) {
+            return Err(PrismError::Forbidden(
+                "The bitrate limit changed. Reopen playback to use the new limit.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn check_segment(self, path: &Path, name: &str, bytes: u64) -> Result<()> {
         let Some(limit) = self.limit_bps().filter(|_| ffmpeg::is_segment(name)) else {
             return Ok(());

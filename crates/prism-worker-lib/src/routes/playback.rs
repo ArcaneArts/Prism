@@ -7,7 +7,9 @@ use chrono::{DateTime, Duration, SubsecRound, Utc};
 use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
 use prism_db::repos::{
-    catalog as catalog_repo, profiles::ProfileScope, sessions as sessions_repo,
+    catalog as catalog_repo,
+    playback::{PlaybackGrant, lock_playback},
+    profiles::ProfileScope,
     storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
@@ -16,8 +18,8 @@ use prism_protocol::{
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
-    BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeMode, decide_playback,
-    detect_hwaccel_backends,
+    BitrateLimit, MediaStreamProfile, PendingOpen, PlaybackDecision, TranscodeMode,
+    decide_playback, detect_hwaccel_backends,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -268,16 +270,24 @@ pub async fn create_playback_session(
         }
     };
     let scope = ProfileScope::new(auth.user.id, opened.profile_id);
-    let _session =
-        match sessions_repo::lock_active_profile(state.db.pool(), auth.session_id, scope).await {
-            Ok(session) => session,
-            Err(error) => {
-                if let Some(job) = pending {
-                    job.cancel().await;
-                }
-                return Err(error.into());
+    let _grant = match lock_playback(
+        state.db.pool(),
+        auth.session_id,
+        scope,
+        item.library_id,
+        primary_file,
+    )
+    .await
+    .and_then(|grant| check_delivery(grant, primary_file, pending.as_ref()))
+    {
+        Ok(grant) => grant,
+        Err(error) => {
+            if let Some(job) = pending {
+                job.cancel().await;
             }
-        };
+            return Err(error.into());
+        }
+    };
     if let Some(job) = pending {
         job.publish()?;
     }
@@ -348,7 +358,15 @@ pub(crate) fn check_original_bitrate(
     file: &catalog_repo::MediaFileJoinedRow,
     limit: Option<BitrateLimit>,
 ) -> prism_core::Result<()> {
-    if limit.is_some_and(|cap| !cap.allows(file.bitrate_bps))
+    check_original_rate(file, file.bitrate_bps, limit)
+}
+
+fn check_original_rate(
+    file: &catalog_repo::MediaFileJoinedRow,
+    bitrate_bps: Option<i64>,
+    limit: Option<BitrateLimit>,
+) -> prism_core::Result<()> {
+    if limit.is_some_and(|cap| !cap.allows(bitrate_bps))
         && is_playable_role(&file.role)
         && !prism_transcode::decision::is_reader_file(file.container.as_deref(), &file.filename)
     {
@@ -357,6 +375,19 @@ pub(crate) fn check_original_bitrate(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn check_delivery(
+    grant: PlaybackGrant,
+    file: &catalog_repo::MediaFileJoinedRow,
+    pending: Option<&PendingOpen>,
+) -> prism_core::Result<PlaybackGrant> {
+    let limit = grant.max_bitrate_bps.map(BitrateLimit::new).transpose()?;
+    match pending {
+        Some(job) => job.check_limit(limit)?,
+        None => check_original_rate(file, grant.file_bitrate_bps, limit)?,
+    }
+    Ok(grant)
 }
 
 async fn ensure_session_access(
@@ -411,8 +442,15 @@ pub async fn renew_playback_session(
     };
     let link = sign_s3_link(&state, s3, &file, None).await?;
     let scope = ProfileScope::new(auth.user.id, opened.profile_id);
-    let _session =
-        sessions_repo::lock_active_profile(state.db.pool(), auth.session_id, scope).await?;
+    let grant = lock_playback(
+        state.db.pool(),
+        auth.session_id,
+        scope,
+        opened.library_id,
+        &file,
+    )
+    .await?;
+    let _grant = check_delivery(grant, &file, None)?;
     state.live.renewed(session_id);
     Ok(Json(RenewedPlaybackDto {
         session_id,

@@ -44,9 +44,14 @@ type Control = watch::Sender<Activity>;
 pub struct PendingOpen {
     control: Control,
     output_dir: Option<PathBuf>,
+    plan: TranscodePlan,
 }
 
 impl PendingOpen {
+    pub fn check_limit(&self, limit: Option<BitrateLimit>) -> Result<()> {
+        self.plan.check_limit(limit)
+    }
+
     pub fn publish(mut self) -> Result<PathBuf> {
         if self.control.is_closed() || matches!(*self.control.borrow(), Activity::Stopped) {
             return Err(PrismError::Transcode(
@@ -119,6 +124,7 @@ impl TranscodeManager {
         let pending = PendingOpen {
             control: control.clone(),
             output_dir: Some(output_dir.clone()),
+            plan: req.plan,
         };
         {
             let mut sessions = self.sessions();
@@ -220,11 +226,7 @@ impl TranscodeManager {
             .get(&session_id)
             .cloned()
             .ok_or_else(missing)?;
-        if current_limit.is_some_and(|limit| !limit.allows(plan.limit_bps())) {
-            return Err(PrismError::Forbidden(
-                "The bitrate limit changed. Reopen playback to use the new limit.".into(),
-            ));
-        }
+        plan.check_limit(current_limit)?;
         let path = self.base_dir.join(session_id.to_string()).join(filename);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

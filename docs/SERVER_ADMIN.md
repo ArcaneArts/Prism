@@ -371,7 +371,9 @@ file is on S3 and plays on a Chromecast as it is. The receiver then calls
 `GET /api/v1/cast/direct/{token}`, which returns a presigned S3 URL and, for encrypted files,
 the file's key. The URL expires within two hours and no later than the link or sender's
 session. The worker rounds the expiry down to a whole second and returns `401` if less
-than a second of authorization remains. The receiver reads the bucket
+than a second of authorization remains. If a cast ends or a shorter deadline would make
+the signed URL outlive the cast, the worker returns `401` without the URL or key.
+The receiver reads the bucket
 itself and decrypts PrismCrypt in a service worker, range by range, so the worker sends no media
 bytes. If that fails, it downloads and decrypts the whole file instead. If it still can't play the
 file, it switches to the worker stream once. The sender's cast controls show which of these it's
@@ -468,12 +470,14 @@ pause or a book left open keeps working. The worker re-checks everything a new s
 - A signed-out session fails sign-in (401). Sessions unused for 12 hours are forgotten (404:
   start a new one). A renewal counts as use.
 
-The worker checks the requesting device again after preparing playback or signing a new
-link. If the device signed out or its profile was deleted during startup, the request
-returns `401`. Switching to a different profile returns `403` instead. Neither response
-includes a URL or a file key. Reopen the title on the current profile. Another signed-in
-device on the original profile can still renew an existing link. These checks cannot
-recall a presigned URL that a client already received.
+The worker checks the requesting device, library access, title rating, file attachment
+and bitrate again after signing a link or starting FFmpeg. A player that signed out or
+lost its profile gets `401`. Switching profiles, losing library access or exceeding a
+new limit returns `403`. A hidden title or detached source returns `404`. The worker
+withholds the URL and key and removes any unpublished HLS job. Reopen the title on the
+current profile to use the new limits. Another signed-in device on the original profile
+can still renew an existing link. These checks cannot recall a presigned URL that a
+client already received.
 
 **Worker HLS.** Each playlist, initialization file and segment requires a valid sign-in for
 the account and profile that started playback. The worker checks library access, the title's

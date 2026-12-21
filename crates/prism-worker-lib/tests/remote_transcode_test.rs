@@ -66,6 +66,12 @@ async fn seed(harness: &Harness, source: &Value, bytes: &[u8]) -> Uuid {
         .await
         .unwrap()
         .unwrap();
+    sqlx::query("INSERT INTO library_sources (library_id, source_id) VALUES ($1, $2)")
+        .bind(harness.library.id)
+        .bind(source.id)
+        .execute(pool)
+        .await
+        .unwrap();
     let ResolvedDriver::S3(driver) = state.resolve_source_driver(&source).await.unwrap() else {
         panic!("S3 source required")
     };

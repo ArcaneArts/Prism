@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use prism_core::{PrismError, Result};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
@@ -76,6 +76,32 @@ pub struct ContentRestrictions {
 }
 
 impl ContentRestrictions {
+    pub(super) fn account(rating: Option<String>, bitrate: Option<i64>) -> Self {
+        let rating = rating.filter(|value| !value.trim().is_empty());
+        Self {
+            allow_unrated: rating.is_none(),
+            max_content_rating: rating,
+            max_bitrate_bps: bitrate,
+            profile_id: None,
+        }
+    }
+
+    pub(super) fn apply_profile(
+        &mut self,
+        id: Uuid,
+        rating: Option<String>,
+        allow_unrated: bool,
+        bitrate: Option<i64>,
+    ) {
+        let rating = rating.filter(|value| !value.trim().is_empty());
+        if rating.is_some() {
+            self.allow_unrated &= allow_unrated;
+        }
+        self.max_content_rating = stricter_rating(self.max_content_rating.take(), rating);
+        self.max_bitrate_bps = lower_bitrate(self.max_bitrate_bps, bitrate);
+        self.profile_id = Some(id);
+    }
+
     pub fn unrestricted() -> Self {
         Self {
             allow_unrated: true,
@@ -347,13 +373,7 @@ pub async fn resolve_restrictions(
             .map_err(db_err("resolve_restrictions"))?;
     let (user_rating, user_bitrate) =
         user.ok_or_else(|| PrismError::NotFound(format!("user {user_id}")))?;
-    let user_rating = user_rating.filter(|r| !r.trim().is_empty());
-    let mut out = ContentRestrictions {
-        allow_unrated: user_rating.is_none(),
-        max_content_rating: user_rating,
-        max_bitrate_bps: user_bitrate,
-        profile_id: None,
-    };
+    let mut out = ContentRestrictions::account(user_rating, user_bitrate);
     if let Some(pid) = profile_id {
         let profile = get_profile(pool, pid)
             .await?
@@ -363,17 +383,12 @@ pub async fn resolve_restrictions(
                 "profile belongs to another user".into(),
             ));
         }
-        let profile_rating = profile.max_content_rating.filter(|r| !r.trim().is_empty());
-        if profile_rating.is_some() {
-            out.allow_unrated = if out.max_content_rating.is_some() {
-                out.allow_unrated && profile.allow_unrated
-            } else {
-                profile.allow_unrated
-            };
-        }
-        out.max_content_rating = stricter_rating(out.max_content_rating, profile_rating);
-        out.max_bitrate_bps = lower_bitrate(out.max_bitrate_bps, profile.max_bitrate_bps);
-        out.profile_id = Some(pid);
+        out.apply_profile(
+            pid,
+            profile.max_content_rating,
+            profile.allow_unrated,
+            profile.max_bitrate_bps,
+        );
     }
     Ok(out)
 }
@@ -381,7 +396,7 @@ pub async fn resolve_restrictions(
 /// Server-side check of one item against restrictions using the SQL rating function and the
 /// inherited (show → season → episode) effective rating.
 pub async fn item_allowed(
-    pool: &PgPool,
+    pool: impl PgExecutor<'_>,
     item_id: Uuid,
     restrictions: &ContentRestrictions,
 ) -> Result<bool> {

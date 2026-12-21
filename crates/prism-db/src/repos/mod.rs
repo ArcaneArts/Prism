@@ -8,6 +8,7 @@ pub mod launch;
 pub mod markers;
 pub mod offline;
 pub mod phase2;
+pub mod playback;
 pub mod playlists;
 pub mod profiles;
 pub mod reading;

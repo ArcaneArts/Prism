@@ -20,8 +20,8 @@ use axum::response::Response;
 use chrono::{Duration as ChronoDuration, Utc};
 use prism_core::{DriverKind, PrismError};
 use prism_db::repos::{
-    cast as cast_repo, catalog as catalog_repo, phase2 as phase2_repo, profiles as profiles_repo,
-    storage as storage_repo, users as users_repo,
+    cast as cast_repo, catalog as catalog_repo, phase2 as phase2_repo, playback::lock_playback,
+    profiles as profiles_repo, storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
     CastConfigResponse, CastDirectResponse, CastLinkResponse, CastReceiver, ClientCapabilitiesDto,
@@ -34,7 +34,7 @@ use crate::auth::{AdminUser, AuthUser};
 use crate::error::AppResult;
 use crate::routes::catalog::{ensure_item_allowed, guess_mime_from_filename, parse_range_header};
 use crate::routes::playback::{
-    check_original_bitrate, pick_playable_file, sign_s3_link, srt_to_vtt,
+    check_delivery, check_original_bitrate, pick_playable_file, sign_s3_link, srt_to_vtt,
 };
 use crate::state::{ResolvedDriver, WorkerState};
 
@@ -237,20 +237,22 @@ pub async fn create_link(
         ),
     };
 
-    let expires_at = match cast_repo::insert_cast_link(
-        pool,
-        link_id,
-        &token_hash,
-        scope,
-        auth.session_id,
-        item.id,
-        primary_file.id,
-        receiver_str(req.receiver),
-        direct,
-        expires_at,
-    )
-    .await
-    {
+    let publish = async {
+        let grant = lock_playback(pool, auth.session_id, scope, item.library_id, primary_file)
+            .await
+            .map_err(cast_error)?;
+        let grant = check_delivery(grant, primary_file, pending.as_ref())?;
+        cast_repo::insert_cast_link(
+            grant,
+            link_id,
+            &token_hash,
+            receiver_str(req.receiver),
+            direct,
+            expires_at,
+        )
+        .await
+    };
+    let expires_at = match publish.await {
         Ok(expiry) => expiry,
         Err(error) => {
             if let Some(job) = pending {
@@ -331,6 +333,15 @@ pub async fn direct(
         return Err(PrismError::NotFound("the cast file is no longer on S3".into()).into());
     };
     let signed = sign_s3_link(&state, s3, &file, Some(link.expires_at)).await?;
+    let scope = profiles_repo::ProfileScope::new(link.user_id, link.profile_id);
+    let mut grant = lock_playback(pool, link.session_id, scope, access.item.library_id, &file)
+        .await
+        .and_then(|grant| check_delivery(grant, &file, None))
+        .map_err(|error| match error {
+            PrismError::NotFound(_) => PrismError::Unauthorized("cast item unavailable".into()),
+            other => cast_error(other),
+        })?;
+    cast_repo::lock_direct_cast(&mut grant, link.id, signed.expires_at).await?;
     Ok(Json(CastDirectResponse {
         url: signed.url,
         content_type: guess_mime_from_filename(&file.filename).to_string(),
