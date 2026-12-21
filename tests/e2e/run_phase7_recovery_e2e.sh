@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
 import uuid
@@ -99,11 +100,16 @@ assert hashlib.sha256(source.read_bytes()).digest() == original
 print("[ok] old HLS removed and refused, fresh 440 Hz playback, source and unrelated paths unchanged")
 
 lock = root / "encoder.lock"
+limited = root / "limit-output"
 wrapper = root / "ffmpeg"
 wrapper.write_text(f"""#!{sys.executable}
 import fcntl, os, subprocess, sys
 binary = {shutil.which('ffmpeg')!r}
 args = sys.argv[1:]
+if 'hls' in args and os.path.exists({str(limited)!r}):
+    import resource, signal
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
 if 'libvpx-vp9' in args and 'hls' in args:
     parent = subprocess.check_output(['ps', '-ww', '-p', str(os.getppid()), '-o', 'command='])
     assert parent.strip().endswith(b'prism-worker --prism-supervise-hls')
@@ -116,6 +122,42 @@ os.execv(binary, [binary, *args])
 """)
 wrapper.chmod(0o700)
 paced = {**env, "PATH": f"{root}{os.pathsep}{env['PATH']}"}
+
+
+worker, log, base = start_worker(paced, data, root / "short.log")
+try:
+    api = Api(base, api.token)
+    limited.touch()
+    status, _, payload = api("POST", "/api/v1/playback/session", remux_request(item), raw=True)
+    limited.unlink()
+    if status == 200:
+        broken = json.loads(payload)
+        result = subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", api.base + broken["native_hls_url"],
+            "-f", "null", "-",
+        ], capture_output=True, timeout=15)
+        sizes = [segment.stat().st_size for segment in (scratch / broken["session_id"]).glob("*.m4s")]
+        raise AssertionError(f"published short HLS: HTTP 200, segment sizes={sizes}, decode exit={result.returncode}")
+    assert status == 500 and json.loads(payload)["code"] == "transcode_error", status
+    assert b"free space" in payload and bytes(root) not in payload and api.token.encode() not in payload
+    assert set(scratch.iterdir()) == {other, link}
+    replay = play(api, item)
+    directory = scratch / replay["session_id"]
+    segment = directory / "seg_00001.m4s"
+    with segment.open("r+b") as handle:
+        handle.truncate(segment.stat().st_size - 1)
+    native = replay["native_hls_url"].rsplit("/", 1)[0] + "/" + segment.name
+    status, _, payload = api("GET", native, raw=True)
+    assert status == 500 and json.loads(payload)["code"] == "transcode_error", status
+    assert bytes(root) not in payload and api.token.encode() not in payload
+    wait_until(lambda: not directory.exists(), 3, "damaged replay cleanup")
+    assert api("GET", replay["stream_url"], raw=True)[0] == 404
+    play(api, item)
+finally:
+    stop_worker(worker, log)
+assert worker.returncode == 0 and set(scratch.iterdir()) == {other, link}
+assert hashlib.sha256(source.read_bytes()).digest() == original
+print("[ok] short writes and one-byte replay damage refused; fresh 440 Hz playback without restart")
 
 
 def encoder_exited():
@@ -140,6 +182,15 @@ def encode(api):
 worker, log, base = start_worker(paced, data, root / "encoding.log")
 try:
     api = Api(base, api.token)
+    damaged = encode(api)
+    running = scratch / damaged["session_id"]
+    with (running / "init.mp4").open("r+b") as handle:
+        handle.truncate(16)
+    init = damaged["stream_url"].rsplit("/", 1)[0] + "/init.mp4"
+    status, _, payload = api("GET", init, raw=True)
+    assert status == 500 and json.loads(payload)["code"] == "transcode_error", status
+    assert encoder_exited() and not running.exists()
+    print("[ok] damaged initialization file rejected during live playback; encoder stopped")
     stopped = encode(api)
     api("DELETE", "/api/v1/transcode/" + stopped["session_id"])
     assert encoder_exited() and not (scratch / stopped["session_id"]).exists()

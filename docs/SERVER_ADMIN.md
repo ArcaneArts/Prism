@@ -693,9 +693,12 @@ the cap, the worker reports a transcode error rather than serving the oversized 
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job even if a player keeps polling.
-If FFmpeg reports damaged input or a finished playlist references a missing or empty
-segment, the worker discards the conversion. For an incomplete input, let the copy finish
-or restore the file before retrying. Completed segments stay available for seeking
+If FFmpeg reports damaged input, let the copy finish or restore the file before retrying.
+If you see **incomplete HLS output**, check free space, disk quotas and file size limits
+on the worker's transcode disk. A write can stop early even when FFmpeg reports success.
+The worker checks the initialization file and media fragments before serving them and
+discards the affected conversion. Fix the storage problem and reopen the title. You
+don't need to restart the worker. Completed segments stay available for seeking
 until the session stops, reaches its idle timeout or leaves the replay cache.
 After expiry, reopen the title to start a fresh session. Stopping a session or shutting
 down the worker releases the process and its temporary files, not the source media.

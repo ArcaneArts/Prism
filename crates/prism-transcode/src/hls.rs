@@ -3,9 +3,33 @@ use std::path::Path;
 
 use prism_core::{PrismError, Result};
 
+use crate::fmp4::Fragment;
 use crate::{TranscodeMode, TranscodePlan};
 
 pub(super) const INDEX: &str = "index.m3u8";
+
+#[derive(Clone, Copy)]
+pub(super) enum Asset {
+    Playlist,
+    Init,
+    Segment(Playlist),
+}
+
+impl Asset {
+    pub fn validate(self, bytes: &[u8], expected_size: u64) -> Result<()> {
+        match self {
+            Self::Playlist if !bytes.starts_with(b"#EXTM3U") => {
+                Err(PrismError::Transcode("invalid HLS playlist".into()))
+            }
+            Self::Playlist => Ok(()),
+            _ if bytes.len() as u64 != expected_size => Err(PrismError::Transcode(
+                "HLS fragment changed during playback".into(),
+            )),
+            Self::Init => Fragment::Init.check_bytes(bytes),
+            Self::Segment(_) => Fragment::Media.check_bytes(bytes),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Playlist {
@@ -46,22 +70,14 @@ impl Playlist {
             })
     }
 
-    fn playable_bytes(self, output: &Path, finished: bool) -> Option<u64> {
-        let text = fs::read_to_string(output.join(self.name)).ok()?;
-        let file_size = |name: &str| {
-            fs::metadata(output.join(name))
-                .ok()
-                .filter(|file| file.is_file() && file.len() > 0)
-                .map(|file| file.len())
-        };
+    fn segments(self, text: &str, finished: bool) -> Option<Vec<&str>> {
         if !text.starts_with("#EXTM3U")
             || !text.contains(&format!("#EXT-X-MAP:URI=\"{}\"", self.init))
             || text.trim_end().ends_with("#EXT-X-ENDLIST") != finished
         {
             return None;
         }
-        let mut bytes = file_size(self.init)?.checked_add(text.len() as u64)?;
-        let mut found_segment = false;
+        let mut segments = Vec::new();
         let mut lines = text.lines();
         while let Some(line) = lines.next() {
             let Some(value) = line.strip_prefix("#EXTINF:") else {
@@ -72,13 +88,12 @@ impl Playlist {
             };
             segment_duration(value)?;
             let name = lines.next().filter(|name| self.is_segment(name))?;
-            bytes = bytes.checked_add(file_size(name)?)?;
+            segments.push(name);
             if !finished {
-                return Some(bytes);
+                break;
             }
-            found_segment = true;
         }
-        found_segment.then_some(bytes)
+        (!segments.is_empty()).then_some(segments)
     }
 }
 
@@ -108,31 +123,37 @@ impl TranscodePlan {
         }
     }
 
-    pub(super) fn segment_playlist(self, name: &str) -> Result<Option<Playlist>> {
+    pub(super) fn asset(self, name: &str) -> Result<Asset> {
         if name == INDEX {
-            return Ok(None);
+            return Ok(Asset::Playlist);
         }
         for &playlist in self.playlists() {
-            if name == playlist.name || name == playlist.init {
-                return Ok(None);
+            if name == playlist.name {
+                return Ok(Asset::Playlist);
+            }
+            if name == playlist.init {
+                return Ok(Asset::Init);
             }
             if playlist.is_segment(name) {
-                return Ok(Some(playlist));
+                return Ok(Asset::Segment(playlist));
             }
         }
         Err(PrismError::InvalidPath("invalid HLS asset name".into()))
     }
 
-    pub(super) async fn playable_bytes(self, output: &Path, finished: bool) -> Option<u64> {
+    pub(super) async fn playable_bytes(self, output: &Path, finished: bool) -> Result<Option<u64>> {
         let output = output.to_owned();
         tokio::task::spawn_blocking(move || self.check_playlists(&output, finished))
             .await
-            .ok()?
+            .map_err(|_| PrismError::Transcode("HLS output check interrupted".into()))?
     }
 
-    fn check_playlists(self, output: &Path, finished: bool) -> Option<u64> {
-        let master_bytes = if self.adaptive() {
-            let master = fs::read_to_string(output.join(INDEX)).ok()?;
+    fn check_playlists(self, output: &Path, finished: bool) -> Result<Option<u64>> {
+        let mut bytes = 0u64;
+        if self.adaptive() {
+            let Ok(master) = fs::read_to_string(output.join(INDEX)) else {
+                return Ok(None);
+            };
             let variants = master
                 .lines()
                 .zip(master.lines().skip(1))
@@ -140,16 +161,23 @@ impl TranscodePlan {
             if !master.starts_with("#EXTM3U")
                 || !variants.eq(self.playlists().iter().map(|playlist| playlist.name))
             {
-                return None;
+                return Ok(None);
             }
-            master.len() as u64
-        } else {
-            0
-        };
-        self.playlists()
-            .iter()
-            .try_fold(master_bytes, |bytes, playlist| {
-                bytes.checked_add(playlist.playable_bytes(output, finished)?)
-            })
+            bytes = master.len() as u64;
+        }
+        for playlist in self.playlists() {
+            let Ok(text) = fs::read_to_string(output.join(playlist.name)) else {
+                return Ok(None);
+            };
+            let Some(segments) = playlist.segments(&text, finished) else {
+                return Ok(None);
+            };
+            bytes = bytes.saturating_add(text.len() as u64);
+            bytes = bytes.saturating_add(Fragment::Init.file_bytes(&output.join(playlist.init))?);
+            for name in segments {
+                bytes = bytes.saturating_add(Fragment::Media.file_bytes(&output.join(name))?);
+            }
+        }
+        Ok(Some(bytes))
     }
 }

@@ -12,6 +12,7 @@ use tokio::time::{sleep, sleep_until, Instant};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::hls::Asset;
 use crate::{ffmpeg, scratch};
 use crate::{BitrateLimit, TranscodePlan};
 
@@ -277,12 +278,12 @@ impl TranscodeManager {
         Ok(pending)
     }
 
-    pub async fn resolve_segment_path(
+    pub async fn read_asset(
         &self,
         session_id: Uuid,
         filename: &str,
         current_limit: Option<BitrateLimit>,
-    ) -> Result<PathBuf> {
+    ) -> Result<Vec<u8>> {
         let missing = || PrismError::NotFound("transcode session not found".into());
         let Job { control, plan, .. } = self
             .sessions()
@@ -291,7 +292,7 @@ impl TranscodeManager {
             .cloned()
             .ok_or_else(missing)?;
         plan.check_limit(current_limit)?;
-        let playlist = plan.segment_playlist(filename)?;
+        let asset = plan.asset(filename)?;
         let path = self.base_dir.join(session_id.to_string()).join(filename);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -299,10 +300,18 @@ impl TranscodeManager {
                 return Err(missing());
             }
             match fs::metadata(&path).await {
-                Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {
-                    if let Some(playlist) = playlist {
+                Ok(metadata) if metadata.is_file() => {
+                    if let Asset::Segment(playlist) = asset {
                         plan.check_segment(playlist, &path, filename, metadata.len())
                             .await?;
+                    }
+                    let bytes = fs::read(&path)
+                        .await
+                        .map_err(|_| PrismError::NotFound("HLS asset unavailable".into()))?;
+                    if let Err(error) = asset.validate(&bytes, metadata.len()) {
+                        control.send_replace(Activity::Stopped);
+                        control.closed().await;
+                        return Err(error);
                     }
                     let touched = control.send_if_modified(|activity| match activity {
                         Activity::Accessed(last) => {
@@ -311,7 +320,11 @@ impl TranscodeManager {
                         }
                         Activity::Stopped => false,
                     });
-                    return if touched { Ok(path) } else { Err(missing()) };
+                    return if touched && !control.is_closed() {
+                        Ok(bytes)
+                    } else {
+                        Err(missing())
+                    };
                 }
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(PrismError::Transcode(format!(

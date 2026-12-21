@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. Cycle 72 stopped a running encode on worker death on macOS. | Check packaged workers, Linux and Windows, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. Cycle 72 stopped a running encode on worker death on macOS. Cycle 74 caught silent short writes and damaged live and replay fragments. | Check packaged workers, Linux and Windows, clean EOF on truncated input, a full test volume, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location and idle cleanup. Cycle 73 verified replay eviction by measured size and last read. | Bound active scratch growth. Prove encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1552,6 +1552,30 @@ blocked settings reads. Both database modes now use 4096 MiB for out-of-range
 stored budgets. Invalid writes still fail. Strict all-target Clippy passed for
 core, protocol, db, transcode, worker-lib and worker. `pnpm typecheck`, `pnpm test`,
 `pnpm build` and repeat `pnpm generate:api` passed.
+
+## Cycle 74: reject short HLS writes even when FFmpeg succeeds
+
+On `29e63cd`, limiting only the encoder to 65,536 bytes per file produced
+HTTP 200 and three segments of exactly that size. FFmpeg 8.1.2 wrote a closed
+playlist without reporting a failure. Decoding it with `-xerror` exited 183.
+The worker now checks top-level fMP4 box lengths and required pairs at startup,
+at completion for every quality, and on the actual bytes sent to players and
+Cast. Disk checks seek past the payload. This catches incomplete writes, not
+every kind of damage inside a complete box or clean EOF on short input.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` returned `500 transcode_error`
+with storage advice for the same write limit. Cutting one byte from a replay
+segment and truncating a live initialization file also stopped the affected
+jobs without returning broken media. A fresh stream decoded 440 Hz without
+restart. Originals, unrelated paths and the cleanup audit passed. This used
+`RLIMIT_FSIZE` on macOS, not an actual full disk.
+
+Cycle 68's adaptive and seek commands decoded both Cast qualities, switched
+960 → 480 → 960 without stalls through 60.017 s, reached the paused 7.332 s
+frame in 0.61 s and closed all ten jobs. `cargo test --locked -p prism-transcode`
+passed 30 tests, including loss of a byte from a later segment before FFmpeg
+finished. The 30 Cycle 71 worker tests passed with isolated MinIO. Strict
+all-target Clippy passed for transcode, worker-lib and worker.
 
 ## Encoding baseline
 

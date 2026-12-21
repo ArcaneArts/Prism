@@ -209,11 +209,10 @@ async fn check_boundaries(
         assert!((elapsed - boundary).abs() < 0.05, "{playlist}");
         let name = format!("seg_{index:05}.m4s");
         assert!(playlist.lines().any(|line| line == name));
-        let asset = manager
-            .resolve_segment_path(session_id, &name, Some(BitrateLimit::new(limit).unwrap()))
+        let bytes = manager
+            .read_asset(session_id, &name, Some(BitrateLimit::new(limit).unwrap()))
             .await
             .unwrap();
-        let bytes = fs::read(asset).unwrap();
         fs::write(&part, [init.as_slice(), bytes.as_slice()].concat()).unwrap();
         let (start, end) = timeline(&part, "v:0");
         if let Some(last) = previous_end {
@@ -270,8 +269,8 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
             .unwrap();
         assert_eq!(job.stream_start_ms, 6_250);
         let dir = job.publish().unwrap();
-        let get = |name: &'static str| manager.resolve_segment_path(session_id, name, Some(limit));
-        let master = fs::read_to_string(get("index.m3u8").await.unwrap()).unwrap();
+        let get = |name: &'static str| manager.read_asset(session_id, name, Some(limit));
+        let master = String::from_utf8(get("index.m3u8").await.unwrap()).unwrap();
         assert_eq!(master.matches("#EXT-X-STREAM-INF:").count(), 2, "{master}");
         assert_eq!(master.matches(codec).count(), 2, "{master}");
         for size in ["960x540", "480x270"] {
@@ -285,7 +284,7 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
             "seg_main_00000.m4s",
             "seg_low_00000.m4s",
         ] {
-            assert!(get(asset).await.unwrap().is_file());
+            assert!(!get(asset).await.unwrap().is_empty());
         }
         for invalid in [
             "init.mp4",
@@ -320,11 +319,10 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
             let mut bits = 0;
             for index in 0..lengths.len() {
                 let name = format!("seg_{quality}_{index:05}.m4s");
-                let path = manager
-                    .resolve_segment_path(session_id, &name, Some(limit))
+                let bytes = manager
+                    .read_asset(session_id, &name, Some(limit))
                     .await
                     .unwrap();
-                let bytes = fs::read(path).unwrap();
                 bits += bytes.len() * 8;
                 fs::write(&part, [init.as_slice(), &bytes].concat()).unwrap();
                 decode(&part);
@@ -358,7 +356,7 @@ async fn adaptive_video_switches_at_matching_keyframes_after_a_seek() {
         }
         assert!(matches!(
             manager
-                .resolve_segment_path(
+                .read_asset(
                     session_id,
                     "low.m3u8",
                     Some(BitrateLimit::new(1_000_000).unwrap())
@@ -413,7 +411,7 @@ async fn vp9_starts_within_the_profile_limit_on_noisy_video() {
             eprintln!("VP9 {seconds}s segment {index}: {rate:.0} bps");
             assert!(rate <= 500_000.0, "{name}: {rate} bps");
             manager
-                .resolve_segment_path(session_id, &name, Some(limit))
+                .read_asset(session_id, &name, Some(limit))
                 .await
                 .unwrap();
         }
@@ -466,7 +464,7 @@ async fn check_audio_budget(codec: AudioCodec) {
     check_budget(&dir, &segments, 64_000);
     for index in 0..segments.len() {
         manager
-            .resolve_segment_path(session_id, &format!("seg_{index:05}.m4s"), None)
+            .read_asset(session_id, &format!("seg_{index:05}.m4s"), None)
             .await
             .unwrap();
     }
@@ -479,7 +477,7 @@ async fn check_audio_budget(codec: AudioCodec) {
     let oversize = "seg_00001.m4s";
     fs::write(dir.join(oversize), vec![0; 48_000]).unwrap();
     let failure = manager
-        .resolve_segment_path(session_id, oversize, None)
+        .read_asset(session_id, oversize, None)
         .await
         .unwrap_err();
     assert!(failure.to_string().contains("64000 bps"), "{failure}");

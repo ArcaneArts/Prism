@@ -79,13 +79,10 @@ async fn pressure_removes_only_the_least_recently_read_idle_replay() {
     elapse(40).await;
     assert!(first_dir.exists() && second_dir.exists() && third_dir.exists());
     manager
-        .resolve_segment_path(first, "seg_00000.m4s", None)
+        .read_asset(first, "seg_00000.m4s", None)
         .await
         .unwrap();
-    assert!(manager
-        .resolve_segment_path(second, "secret", None)
-        .await
-        .is_err());
+    assert!(manager.read_asset(second, "secret", None).await.is_err());
     elapse(21).await;
     removed(&second_dir).await;
     elapse(80).await;
@@ -119,11 +116,8 @@ async fn oversized_replay_stays_available_until_reads_stop() {
     assert!(bytes(&output) > MIB);
     for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
         elapse(50).await;
-        let path = manager
-            .resolve_segment_path(session, asset, None)
-            .await
-            .unwrap();
-        assert!(path.is_file());
+        let bytes = manager.read_asset(session, asset, None).await.unwrap();
+        assert_eq!(bytes, std::fs::read(output.join(asset)).unwrap());
     }
     elapse(61).await;
     removed(&output).await;

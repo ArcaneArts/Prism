@@ -567,14 +567,11 @@ pub async fn hls_asset(
     Path((token, filename)): Path<(String, String)>,
 ) -> AppResult<Response> {
     let CastAccess { link, item, limit } = resolve_valid_link(&state, &token).await?;
-    let path = state
+    let bytes = state
         .transcoder
-        .resolve_segment_path(link.id, &filename, limit)
+        .read_asset(link.id, &filename, limit)
         .await
         .map_err(cast_error)?;
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|e| PrismError::NotFound(format!("failed to read cast HLS asset: {e}")))?;
     let content_type = if filename.ends_with(".m3u8") {
         "application/vnd.apple.mpegurl"
     } else if filename.ends_with(".m4s") {

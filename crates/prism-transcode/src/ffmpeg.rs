@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 use tokio::time::{sleep, Instant};
 use tracing::info;
 
+use crate::fmp4::STORAGE_HINT;
 use crate::hls::INDEX;
 use crate::{
     AudioCodec, HwAccelBackend, TranscodeInput, TranscodeMode, TranscodePlan, TranscodeRequest,
@@ -272,7 +273,9 @@ async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
                 "Cannot start FFmpeg",
                 "check that FFmpeg is installed and executable",
             ),
-            ("No space left on device", "transcode storage is full"),
+            ("No space left on device", STORAGE_HINT),
+            ("File too large", STORAGE_HINT),
+            ("Disk quota exceeded", STORAGE_HINT),
             (
                 "Permission denied",
                 "check input and scratch directory permissions",
@@ -326,7 +329,7 @@ async fn monitor(
             _ = sleep(interval) => {}
         }
         if ready.is_some() {
-            if plan.playable_bytes(output, false).await.is_some() {
+            if plan.playable_bytes(output, false).await?.is_some() {
                 publish(ready)?;
             } else if started.elapsed() >= START_TIMEOUT {
                 return Err(PrismError::Transcode(
@@ -400,10 +403,10 @@ pub(super) async fn run(
             "FFmpeg exited with {status}: {hint}"
         )));
     }
-    let Some(bytes) = req.plan.playable_bytes(output, true).await else {
-        return Err(PrismError::Transcode(
-            "FFmpeg produced no complete playable HLS stream".into(),
-        ));
+    let Some(bytes) = req.plan.playable_bytes(output, true).await? else {
+        return Err(PrismError::Transcode(format!(
+            "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
+        )));
     };
     finished(bytes);
     publish(ready)?;

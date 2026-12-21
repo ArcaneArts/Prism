@@ -189,18 +189,29 @@ async fn incomplete_movie_cannot_publish_a_shorter_endlist() {
 
 #[tokio::test]
 async fn lost_segment_invalidates_a_finished_stream() {
+    damage_before_finish(|path| std::fs::remove_file(path).unwrap()).await;
+    damage_before_finish(|path| {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    })
+    .await;
+}
+
+async fn damage_before_finish(damage: impl FnOnce(&Path)) {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
     let (job, address, finish) = interrupted_input(dir.path()).await;
     let session = job.session_id;
     let output = manager.start_session(job).await.unwrap().publish().unwrap();
-    let second = manager
-        .resolve_segment_path(session, "seg_00001.m4s", None)
+    let second = output.join("seg_00001.m4s");
+    let bytes = manager
+        .read_asset(session, "seg_00001.m4s", None)
         .await
         .unwrap();
+    assert_eq!(bytes, std::fs::read(&second).unwrap());
     let index = std::fs::read_to_string(output.join("index.m3u8")).unwrap();
     assert!(index.contains("seg_00001.m4s") && !index.contains("#EXT-X-ENDLIST"));
-    std::fs::remove_file(second).unwrap();
+    damage(&second);
     finish.send(()).unwrap();
     assert_reaped(&manager, &output).await;
     assert_input_closed(address).await;
@@ -213,11 +224,9 @@ async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
     let (job, address, mut finish) = interrupted_input(dir.path()).await;
     let session = job.session_id;
     let output = manager.start_session(job).await.unwrap().publish().unwrap();
-    let index = manager
-        .resolve_segment_path(session, "index.m3u8", None)
-        .await
-        .unwrap();
-    let playlist = std::fs::read_to_string(&index).unwrap();
+    let read_index = || manager.read_asset(session, "index.m3u8", None);
+    let index = read_index().await.unwrap();
+    let playlist = std::str::from_utf8(&index).unwrap();
     assert!(playlist.contains("seg_00000.m4s") && !playlist.contains("#EXT-X-ENDLIST"));
     let started = tokio::time::Instant::now();
     for _ in 0..7 {
@@ -231,13 +240,8 @@ async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
             assert!(started.elapsed() >= Duration::from_secs(120));
             break;
         }
-        assert_eq!(
-            manager
-                .resolve_segment_path(session, "index.m3u8", None)
-                .await
-                .unwrap(),
-            index
-        );
+        let bytes = read_index().await.unwrap();
+        assert!(bytes.starts_with(&index));
     }
     assert_reaped(&manager, &output).await;
     assert_input_closed(address).await;
@@ -503,15 +507,14 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
         "index.m3u8.tmp",
         "secret",
     ] {
-        assert!(manager
-            .resolve_segment_path(session_id, invalid, None)
-            .await
-            .is_err());
+        assert!(manager.read_asset(session_id, invalid, None).await.is_err());
     }
-    let index = manager
-        .resolve_segment_path(session_id, "index.m3u8", None)
+    let index = output.join("index.m3u8");
+    let bytes = manager
+        .read_asset(session_id, "index.m3u8", None)
         .await
         .unwrap();
+    assert_eq!(bytes, std::fs::read(&index).unwrap());
     let probe = Command::new("ffprobe")
         .args([
             "-v",
@@ -566,17 +569,14 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(40)).await;
         tokio::time::resume();
-        assert!(manager
-            .resolve_segment_path(session_id, asset, None)
-            .await
-            .unwrap()
-            .is_file());
+        let bytes = manager.read_asset(session_id, asset, None).await.unwrap();
+        assert_eq!(bytes, std::fs::read(output.join(asset)).unwrap());
     }
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(40)).await;
     tokio::time::resume();
     assert!(manager
-        .resolve_segment_path(session_id, ".prism-hls", None)
+        .read_asset(session_id, ".prism-hls", None)
         .await
         .is_err());
     assert!(output.is_dir());
@@ -592,7 +592,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     .expect("untouched transcode should expire");
     assert!(source.is_file() && !output.exists());
     assert!(manager
-        .resolve_segment_path(session_id, "index.m3u8", None)
+        .read_asset(session_id, "index.m3u8", None)
         .await
         .is_err());
 }

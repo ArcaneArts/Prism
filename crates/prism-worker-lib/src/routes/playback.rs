@@ -549,13 +549,10 @@ async fn transcode_asset(
 ) -> AppResult<Response> {
     let session_id = opened.session_id;
     let limit = ensure_session_access(state, auth, opened).await?;
-    let path = state
+    let bytes = state
         .transcoder
-        .resolve_segment_path(session_id, filename, limit)
+        .read_asset(session_id, filename, limit)
         .await?;
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|e| PrismError::NotFound(format!("failed to read HLS asset: {e}")))?;
 
     let content_type = if filename.ends_with(".m3u8") {
         "application/vnd.apple.mpegurl"
