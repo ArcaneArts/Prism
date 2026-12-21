@@ -19,18 +19,20 @@ SESSION = "/api/v1/playback/session"
 DASHBOARD = "/api/v1/admin/dashboard/now-playing"
 
 
-def variable_movie(media):
+def variable_movie(media, *, native=False):
     folder = media / "Movies" / f"{FILM} (2024)"
     folder.mkdir(parents=True)
-    path = folder / f"{folder.name}.webm"
+    path = folder / f"{folder.name}.{'mp4' if native else 'webm'}"
+    codecs = (["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac"] if native else
+              ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-b:v", "0", "-crf", "31", "-c:a", "libopus"])
+    burst = "6,9.99" if native else "12,15.99"
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-        "testsrc2=size=640x360:rate=24:duration=24,drawbox=w=iw:h=ih:color=black:t=fill:enable='not(between(t,12,15.99))',"
+        f"testsrc2=size=640x360:rate=24:duration=24,drawbox=w=iw:h=ih:color=black:t=fill:enable='not(between(t,{burst}))',"
         "drawbox=w=80:h=80:color=red:t=fill:enable='between(t,7,8)'",
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=24",
         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=24",
-        "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libvpx-vp9", "-g", "48",
-        "-deadline", "realtime", "-cpu-used", "8", "-b:v", "0", "-crf", "31", "-c:a", "libopus", "-b:a", "48k",
+        "-map", "0:v", "-map", "1:a", "-map", "2:a", *codecs, "-g", "48", "-b:a", "48k",
         "-disposition:a:0", "default", "-disposition:a:1", "0", str(path),
     ], check=True)
     average = round(path.stat().st_size * 8 / 24)

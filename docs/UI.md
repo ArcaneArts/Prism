@@ -318,8 +318,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   when the playlist starts at an earlier keyframe.
 - At the end of a video, mpv holds the last frame. **Play** starts again from
   the beginning. To replay just a scene, seek to it first, then press **Play**.
-- If a copied video segment exceeds the bitrate limit, Watch in browsers using
-  hls.js tries once with video conversion. It keeps the position, soundtrack,
+- If a copied video segment exceeds the bitrate limit, Watch tries once with
+  video conversion in hls.js and native browser HLS. It keeps the position, soundtrack,
   captions, speed and pause state. A second refusal offers **Retry playback**.
 - During adaptive playback, hls.js switches quality if a segment exceeds the
   bitrate limit. If neither quality fits, Watch shows the limit and offers

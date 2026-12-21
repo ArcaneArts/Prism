@@ -1,0 +1,176 @@
+"""Recover the worker's conversion error when the native media element hides the HTTP response."""
+
+import sys
+
+sys.dont_write_bytecode = True
+
+from run_phase6_web_e2e import go
+from run_phase7_audio_e2e import (
+    Api, FILM, VIDEO, check_position, choose_captions, expect_captions, prepare, run_media_test, wait_until,
+)
+from run_phase7_bitrate_retry_e2e import DASHBOARD, LIMIT, SESSION, finished, segments, variable_movie, verify_rates
+from run_phase7_listen_e2e import SONGS, library, tracks
+from run_phase7_native_hls_e2e import decode, setup
+from run_phase7_seek_e2e import close_player, observe_jobs
+
+
+def diagnostics(page):
+    requests = []
+
+    def observe(request):
+        if request.resource_type == "xhr" and "/native/" in request.url:
+            assert "authorization" not in request.headers and "?" not in request.url
+            requests.append(request)
+
+    page.on("request", observe)
+    return requests
+
+
+def first_segment(ctx, viewer, job):
+    seconds, name = next(segments(finished(viewer, job)))
+    path = ctx["worker_log"].parent / "worker" / "transcode" / job["session_id"] / name
+    return path, round(path.stat().st_size * 8 / seconds)
+
+
+def watch(ctx, item_id):
+    api = ctx["api"]
+    browser, page, token, kids = setup(ctx)
+    api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": LIMIT})
+    viewer = Api(ctx["base"], token)
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    with page.expect_response("**" + SESSION) as direct:
+        page.get_by_test_id("detail-play-btn").click()
+    assert direct.value.json()["delivery"] == "worker_stream"
+    video = page.get_by_test_id(VIDEO)
+    wait_until(lambda: video.evaluate("media => media.readyState >= 2 && media.currentTime > 0.2"), 10, "direct video")
+    video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
+    check_position(video)
+    choose_captions(video, "fr")
+    expect_captions(video, "fr", "Français: Red", 7, 8)
+    sessions, stopped = observe_jobs(page)
+    requests = diagnostics(page)
+
+    def measure(route):
+        response = route.fetch()
+        _, peak = first_segment(ctx, viewer, response.json())
+        print(f"[copy] first fragment {peak} bps")
+        assert peak > LIMIT and not requests
+        route.fulfill(response=response)
+
+    page.route("**" + SESSION, measure, times=1)
+    track = page.get_by_role("combobox", name="Audio track", exact=True)
+    with page.expect_response("**" + SESSION) as first:
+        track.select_option("2")
+    copy = first.value.json()
+    print(f"[copy] {copy['stream_start_ms']} ms: {copy['decision_reason']}")
+    assert "remux" in copy["decision_reason"]
+    alert = page.get_by_role("alert")
+    wait_until(lambda: alert.count() or len(sessions) > 1, 20, "native error or replacement")
+    if alert.count():
+        print(f"[failed] Watch: {alert.first.inner_text()}, worker: {api('GET', DASHBOARD)[0].get('transcode_failure')}")
+    assert len(sessions) == 2 and not alert.count()
+    request = sessions[-1].request.post_data_json
+    assert request["item_id"] == item_id and request["media_file_id"] == copy["media_file_id"]
+    assert request["retry_capped_video"] and request["audio_stream_index"] == 2
+    assert abs(request["start_position_ms"] - 7330) < 120
+    job = sessions[-1].json()
+    print(f"[retry] {request['start_position_ms']} ms: {job['decision_reason']}")
+    assert "500 kbps" in job["decision_reason"] and job["stream_start_ms"] == request["start_position_ms"]
+    url = ctx["base"] + job["native_hls_url"]
+    wait_until(lambda: video.evaluate("(media, url) => media.src === url && media.readyState >= 2 && !media.seeking", url),
+               10, "native converted frame")
+    paused, rate, seconds, width = video.evaluate("media => [media.paused, media.playbackRate, media.currentTime, media.videoWidth]")
+    assert paused and rate == 1.25 and seconds < 0.12 and width > 0, (paused, rate, seconds, width)
+    expect_captions(video, "fr", "Français: Red", 0, 8 - job["stream_start_ms"] / 1000)
+    verify_rates(viewer, job)
+    tone = decode(url, 880)
+    video.evaluate("""media => {
+        media.events = [];
+        for (const event of ['play', 'playing', 'pause', 'waiting', 'error', 'ended', 'seeking', 'seeked']) {
+            media.addEventListener(event, () => media.events.push([event, media.currentTime]));
+        }
+        return media.play();
+    }""")
+
+    def resumed():
+        state = video.evaluate("""media => [media.error?.code, media.currentTime, media.videoWidth, media.paused,
+            media.playbackRate, media.readyState, media.duration, media.events]""")
+        assert not state[0] and state[1] > 3 and state[2] > 0, state
+        return state
+
+    print(f"[playing] {wait_until(resumed, 8, 'native playback past the burst')}")
+    assert len(requests) == 1 and requests[0].url == ctx["base"] + copy["native_hls_url"]
+    close_player(page, sessions, stopped, 2)
+    print(f"[ok] native Watch resumed with {width} px picture at 1.25x, FFmpeg decoded {tone} Hz")
+    browser.close()
+
+
+def listen(ctx, prepared):
+    api = ctx["api"]
+    browser, page, token, kids = setup(ctx)
+    api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": 128_000})
+    viewer = Api(ctx["base"], token)
+    go(page, "listen", "music")
+    page.get_by_test_id("browse-tile-songs").click()
+    sessions, stopped = observe_jobs(page)
+    requests = diagnostics(page)
+
+    def damage(route):
+        response = route.fetch()
+        path, rate = first_segment(ctx, viewer, response.json())
+        assert rate < 128_000
+        with path.open("r+b") as fragment:
+            fragment.truncate(path.stat().st_size - 1)
+        route.fulfill(response=response)
+
+    page.route("**" + SESSION, damage, times=1)
+    page.get_by_test_id(f"track-row-{SONGS[0][0]}").get_by_role("button", name="Add to queue").click()
+    subtitle = page.get_by_test_id("mini-player-subtitle")
+    subtitle.filter(has_text="transcode disk").wait_for(timeout=20_000)
+    rows = api("GET", DASHBOARD)
+    assert len(rows) == 1 and rows[0]["state"] == "failed"
+    assert subtitle.inner_text() == rows[0]["transcode_failure"] + " Press Play to retry."
+    assert len(requests) == len(sessions) == 1 and requests[0].url == ctx["base"] + sessions[0].json()["native_hls_url"]
+    audio = page.get_by_test_id("prism-audio-element")
+    assert audio.evaluate("media => media.paused && !media.hasAttribute('src')")
+    with page.expect_response("**" + SESSION) as retry:
+        page.get_by_test_id("mini-player-toggle").click()
+    assert retry.value.request.post_data_json["item_id"] == prepared[0][0]
+    wait_until(lambda: audio.evaluate("media => !media.error && media.currentTime > 0.3"), 10, "audio retry")
+    assert len(requests) == 1 and len(sessions) == 2
+    tone = decode(ctx["base"] + retry.value.json()["native_hls_url"], 440)
+    print(f"[ok] native Listen explained the damaged fragment, Play restored {tone} Hz")
+
+    pending = []
+
+    def hold_diagnostic(route):
+        if route.request.resource_type == "xhr":
+            pending.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/transcode/*/native/*/index.m3u8", hold_diagnostic)
+    page.route("**" + SESSION, damage, times=2)
+    with page.expect_request(lambda request: request.resource_type == "xhr" and "/native/" in request.url,
+                             timeout=20_000):
+        page.get_by_test_id("mini-player-scrub").press("End")
+    wait_until(lambda: "Press Play to retry." in subtitle.inner_text(), 5, "fallback message")
+    assert subtitle.inner_text() == "Couldn't play this audio stream. Press Play to retry.", subtitle.inner_text()
+    assert len(pending) == 1 and len(requests) == 2 and len(sessions) == 3
+    pending.pop().abort()
+    print("[ok] unresponsive error lookup returned to manual retry")
+    with page.expect_request(lambda request: request.resource_type == "xhr" and "/native/" in request.url,
+                             timeout=20_000) as held:
+        page.get_by_test_id("mini-player-toggle").click()
+    with page.expect_event("requestfailed", predicate=lambda request: request == held.value, timeout=2000), \
+            page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
+        page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+    pending.pop().abort()
+    assert len(sessions) == 4 and sorted(response.json()["session_id"] for response in sessions) == sorted(stopped)
+    print("[ok] Stop cancelled the error lookup and released the fourth conversion")
+    browser.close()
+
+
+if __name__ == "__main__":
+    run_media_test(lambda media: variable_movie(media, native=True), prepare, watch, webkit=True)
+    run_media_test(library, tracks, listen, webkit=True)

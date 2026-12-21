@@ -590,6 +590,9 @@ from access logs. The link cannot control playback or access other files.
 It expires after 12 hours at most. Stopping the conversion, signing out or
 switching profiles on that device ends access sooner. Start playback again
 to get a new link. Update the worker if the player reports a missing link.
+If native browser playback fails, Watch and Listen check that same link once
+for the worker's error. If the worker doesn't respond within three seconds,
+the player handles the browser error instead. Stop cancels the check.
 
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264
@@ -732,7 +735,7 @@ combined target is unknown. For each quality the worker checks bytes against seg
 counting a final fragment under two seconds with its predecessor. If the result exceeds
 the cap, the worker refuses the oversized segment. With one quality, it releases the
 slot and reports the failure in **Now playing**. If the worker was copying video,
-Watch in browsers using hls.js tries once more with video encoding under the current
+the Watch web player tries once more with video encoding under the current
 limit. With two qualities the worker returns HTTP 409 for an oversized segment
 so the player can switch to the other quality. If both published segments for
 the same interval exceed the limit, the worker stops the job and reports the

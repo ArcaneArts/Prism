@@ -15,12 +15,14 @@ interface WorkerHlsOptions {
   onNativeError: () => void;
 }
 
+const MAX_FAILURE_BYTES = 1024;
+
 function conversionFailure(request: unknown) {
   if (!(request instanceof XMLHttpRequest)) return null;
   const body: unknown = request.response;
-  if (body instanceof ArrayBuffer && body.byteLength > 1024) return null;
+  if (body instanceof ArrayBuffer && body.byteLength > MAX_FAILURE_BYTES) return null;
   const text = body instanceof ArrayBuffer ? new TextDecoder().decode(body) : body;
-  if (typeof text !== "string" || text.length > 1024) return null;
+  if (typeof text !== "string" || text.length > MAX_FAILURE_BYTES) return null;
   try {
     const error: unknown = JSON.parse(text);
     if (!error || typeof error !== "object" || !("code" in error)) return null;
@@ -59,9 +61,42 @@ export async function attachWorkerHls({
   const startMs = session.stream_start_ms ?? positionMs;
   const durationMs = session.duration_ms ?? 0;
   const targetMs = durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs;
+  const handleFailure = (status: number | undefined, request: unknown, fatal: boolean) => {
+    if (status === 404 || status === 500) {
+      const failure = conversionFailure(request);
+      if (failure && (failure.code !== "transcode_error" || status === 404 || fatal)) {
+        if (failure.code === "transcode_copy_over_limit" && retryCappedVideo?.()) return true;
+        fail(failure.message);
+        return true;
+      }
+    }
+    const message = streamFailure(status);
+    if (!message) return false;
+    fail(message);
+    return true;
+  };
   if (!HlsPlayer.isSupported()) {
-    media.addEventListener("error", onNativeError, { signal });
-    media.src = nativeHlsUrl(session);
+    const nativeUrl = nativeHlsUrl(session);
+    media.addEventListener("error", () => {
+      if (!media.error || media.error.code === MediaError.MEDIA_ERR_ABORTED) return;
+      const request = new XMLHttpRequest();
+      request.open("GET", nativeUrl);
+      const cancel = () => request.abort();
+      const timeout = window.setTimeout(cancel, 3000);
+      signal.addEventListener("abort", cancel, { once: true });
+      request.onprogress = (event) => {
+        if (event.loaded > MAX_FAILURE_BYTES) cancel();
+      };
+      request.onloadend = () => {
+        window.clearTimeout(timeout);
+        signal.removeEventListener("abort", cancel);
+        if (signal.aborted) return;
+        if (request.status === 401) return fail("This playback link expired.");
+        if (!handleFailure(request.status, request, true)) onNativeError();
+      };
+      request.send();
+    }, { once: true, signal });
+    media.src = nativeUrl;
     bindNativeHlsTimeline(media, { startMs, durationMs, targetMs, reopen, signal });
     return;
   }
@@ -78,20 +113,7 @@ export async function attachWorkerHls({
     generatedEndMs = details.live ? Math.round(details.edge * 1000) : Infinity;
   });
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
-    if (signal.aborted) return;
-    const status = data.response?.code;
-    if (status === 404 || status === 500) {
-      const failure = conversionFailure(data.networkDetails);
-      if (failure?.code === "transcode_copy_over_limit") {
-        if (retryCappedVideo?.()) return;
-        return fail(failure.message);
-      }
-      if (failure && (failure.code === "transcode_encode_over_limit" || status === 404 || data.fatal)) {
-        return fail(failure.message);
-      }
-    }
-    const message = streamFailure(status);
-    if (message) return fail(message);
+    if (signal.aborted || handleFailure(data.response?.code, data.networkDetails, data.fatal)) return;
     if (!data.fatal) return;
     if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
         data.details === HlsPlayer.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
