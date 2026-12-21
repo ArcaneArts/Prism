@@ -892,6 +892,50 @@ def section_casting(ctx):
         assert stopping.value.status == 204
         print(f"[ok] Encrypted movie: manual conversion resumed at 5.250 s, playing at {position:.3f} s, stopped ({reason})")
 
+        def receiver_decode(route):
+            status, movie = unauthed_get(route.request.url)
+            assert status == 200 and b"ftyp" in movie[:32]
+            webm = subprocess.run([
+                "ffmpeg", "-nostdin", "-v", "error", "-i", "pipe:0",
+                "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+                "-c:a", "libopus", "-f", "webm", "pipe:1",
+            ], input=movie, capture_output=True, check=True)
+            route.fulfill(body=webm.stdout, content_type="video/webm")
+
+        requests.clear()
+        cpage.get_by_test_id("detail-play-btn").click()
+        convert.wait_for(timeout=15_000)
+        video = cpage.get_by_test_id("prism-video-element")
+        cpage.route("**/api/v1/cast/stream/**", receiver_decode)
+        video.evaluate("video => window.__SET_AIRPLAY_WIRELESS__(video, true)")
+        cpage.wait_for_function("""() => document.querySelector('[data-testid="prism-video-element"]')?.readyState >= 2""", timeout=10_000)
+        link = video.evaluate("video => video.src")
+        assert "/api/v1/cast/stream/" in link
+        video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 8.625; }")
+        cpage.wait_for_function("""() => {
+            const video = document.querySelector('[data-testid="prism-video-element"]');
+            return !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - 8.625) < 0.02;
+        }""", timeout=10_000)
+        video.evaluate("video => window.__SET_AIRPLAY_WIRELESS__(video, false)")
+        cpage.unroute("**/api/v1/cast/stream/**", receiver_decode)
+        convert.wait_for(timeout=5000)
+        wait_until(lambda: unauthed_get(link, "bytes=0-15")[0] == 401, 5, "handback link revoked")
+        assert len(requests) == 1 and requests[0]["start_position_ms"] < 8000
+        with cpage.expect_response("**/api/v1/playback/session") as retry:
+            convert.click()
+        assert retry.value.status == 200
+        assert requests[1]["start_position_ms"] == 8625, requests[1]["start_position_ms"]
+        assert requests[1]["media_file_id"] == detail["files"][0]["id"]
+        cpage.wait_for_function("""() => {
+            const video = document.querySelector('[data-testid="prism-video-element"]');
+            return !video.seeking && video.readyState >= 2 && video.videoWidth === 320;
+        }""", timeout=15_000)
+        returned = video.evaluate("video => [video.currentTime, video.paused, video.playbackRate]")
+        assert abs(returned[0] - 8.625) < 0.05 and returned[1:] == [True, 1.25], returned
+        cpage.get_by_test_id("close-player-btn").click()
+        cpage.get_by_test_id("video-player-modal").wait_for(state="detached")
+        print(f"[ok] AirPlay video handback after local codec failure: worker conversion at {returned[0]:.3f} s, paused at 1.25x")
+
     def close_before_reply(route):
         response = route.fetch()
         assert unauthed_get(response.json()["url"], "bytes=0-15")[0] == 206

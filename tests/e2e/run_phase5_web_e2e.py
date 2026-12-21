@@ -693,6 +693,24 @@ def section_airplay(ctx):
     print("[ok] AirPlay disconnect during link creation: late URL went from 206 to 401 without changing the local track")
 
     page.get_by_test_id("prism-audio-element").evaluate("audio => audio.playbackRate = 1.25")
+
+    def disconnect_before_metadata(route):
+        assert page.get_by_test_id("prism-audio-element").evaluate("audio => audio.readyState") == 0
+        page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(false)")
+        route.abort()
+
+    page.route("**/api/v1/cast/stream/**", disconnect_before_metadata, times=1)
+    with page.expect_request("**/api/v1/cast/stream/**") as interrupted:
+        page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
+    page.wait_for_function("""original => {
+        const audio = document.querySelector('[data-testid="prism-audio-element"]');
+        return audio.src === original && !audio.seeking && audio.readyState >= 2;
+    }""", arg=original, timeout=10_000)
+    restored = page.get_by_test_id("prism-audio-element").evaluate("audio => [audio.currentTime, audio.paused, audio.playbackRate]")
+    assert restored[0] >= 12 and restored[1:] == [False, 1.25], restored
+    wait_until(lambda: unauthed_get(interrupted.value.url, "bytes=0-15")[0] == 401, 5, "interrupted AirPlay link revoked")
+    print(f"[ok] AirPlay disconnect before metadata: original track playing at {restored[0]:.1f}s and 1.25x")
+
     page.evaluate("() => window.__SET_AIRPLAY_WIRELESS__(true)")
     page.wait_for_function(f"() => document.querySelector('{audio}').src.includes('/api/v1/cast/stream/')", timeout=10_000)
     link1 = src()

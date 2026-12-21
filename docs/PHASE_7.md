@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 verified AirPlay and Chromecast setup cancellation with simulated events. Builds and fallback tests do not establish device playback. | Check AirPlay handback after decode failure. Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 verified AirPlay and Chromecast setup cancellation. Cycle 43 covered interrupted AirPlay and video handback after codec failure. These checks used simulated receivers. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. | Rerun `bash tests/e2e/run_phase6_acceptance.sh` on a compatible host, then chain it with Phase 7 checks. Audit cleanup, disk and the working tree. |
 
@@ -860,6 +860,27 @@ old previews in place only after rendering and staging both files.
   The short clip and simulated mpv checks also passed.
 - All 91 `prism-media` tests, crate Clippy with warnings denied and the worker's
   `identify_and_import_test` with isolated MinIO passed.
+
+## Cycle 43: keep the AirPlay receiver's last playback state
+
+On `139f136` a disconnect before metadata reset a playing track to zero, paused at
+1×. After a local decode failure, **Play through worker** requested 5.444 s even
+though the receiver had reached 8.625 s. During a swap the player now holds the
+intended position, speed and play state until metadata arrives. It uses the live
+element after that, including a deliberate rewind to zero.
+
+After building the web client and worker, run these with `python3 -Bu` in `tests/e2e`:
+
+- `PRISM_P4_ONLY=casting` with `run_phase4_web_e2e.py`: the test used FFmpeg to
+  decode the signed H.264 movie into VP9 for a simulated AirPlay target. Disconnect
+  revoked the link (401) without starting HLS. Choosing conversion opened the same
+  file at **8.625 s, paused at 1.25×**. Ordinary retry from 5.250 s still played.
+- `PRISM_P5_ONLY=airplay,cast_receiver` with `run_phase5_web_e2e.py`: interrupting
+  the signed audio request before metadata returned to the original track playing
+  at 12.5 s and 1.25×. The next track returned at 9.1 s. The simulated custom
+  Chromecast receiver still used two MinIO ranges and zero worker media bytes.
+- `pnpm typecheck` and `pnpm test` passed (251 Vitest, four desktop tests).
+  Physical receiver behavior remains unverified.
 
 ## Encoding baseline
 

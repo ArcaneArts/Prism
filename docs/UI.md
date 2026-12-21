@@ -269,6 +269,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   and the next track in the queue moves to the receiver too. Switching sources preserves speed
   and position. If you disconnect, change tracks or close the player while the worker is still
   creating a link, Prism revokes the late link without changing the new playback source.
+- Disconnecting before AirPlay loads keeps the previous position, speed and play state. If
+  this browser can't decode the original video, **Play through worker** uses the receiver's
+  last position, speed and pause state. Disconnecting alone doesn't start a conversion.
 - Now Playing details (title, artist, album, artwork, position, and the play, pause, skip and
   seek buttons) go to the browser's Media Session in browsers and the desktop app, and to the
   native Now Playing center in the phone apps. That's what an AirPlay receiver, Control Center

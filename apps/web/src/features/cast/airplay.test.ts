@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AirPlayLink, isLocalOnlyUrl, swapSource, type SwappableMedia } from "./airplay";
+import { AirPlayLink, isLocalOnlyUrl, playbackPoint, swapSource, type SwappableMedia } from "./airplay";
 
 describe("isLocalOnlyUrl", () => {
   it("flags blob: and loopback sources", () => {
@@ -23,7 +23,9 @@ function fakeMedia(readyState: number, paused: boolean) {
     plays: 0,
     play: vi.fn(async () => {
       el.plays += 1;
+      el.paused = false;
     }),
+    pause: vi.fn(() => { el.paused = true; }),
     addEventListener: (_t, fn) => listeners.push(fn),
     removeEventListener: (_type, fn) => {
       const index = listeners.indexOf(fn);
@@ -37,7 +39,7 @@ function fakeMedia(readyState: number, paused: boolean) {
 describe("swapSource", () => {
   it("waits for metadata before seeking, then resumes playing", () => {
     const el = fakeMedia(0, false);
-    swapSource(el, "http://w/api/v1/cast/stream/t", 42.5);
+    swapSource(el, "http://w/api/v1/cast/stream/t", { positionMs: 42_500, rate: 1.25, paused: false });
     expect(el.src).toBe("http://w/api/v1/cast/stream/t");
     expect(el.currentTime).toBe(0);
     el.playbackRate = 1;
@@ -49,14 +51,14 @@ describe("swapSource", () => {
 
   it("seeks at once when metadata is there, and stays paused when it was paused", () => {
     const el = fakeMedia(1, true);
-    swapSource(el, "blob:local", 7);
+    swapSource(el, "blob:local", { positionMs: 7000, rate: 1.25, paused: true });
     expect(el.currentTime).toBe(7);
     expect(el.plays).toBe(0);
   });
 
   it("doesn't seek or play a replacement track when the previous metadata arrives", () => {
     const media = fakeMedia(0, false);
-    swapSource(media, "http://w/api/v1/cast/stream/first", 11);
+    swapSource(media, "http://w/api/v1/cast/stream/first", { positionMs: 11_000, rate: 1, paused: false });
     media.src = "blob:second";
     media.fire();
     expect(media.currentTime).toBe(0);
@@ -65,12 +67,32 @@ describe("swapSource", () => {
 
   it("drops a pending seek even when the same source is opened again", () => {
     const media = fakeMedia(0, false);
-    const stop = swapSource(media, "blob:local", 8);
+    const stop = swapSource(media, "blob:local", { positionMs: 8000, rate: 1, paused: false });
     stop();
-    swapSource(media, "blob:local", 0);
+    swapSource(media, "blob:local", playbackPoint(media));
     media.fire();
     expect(media.currentTime).toBe(0);
     expect(media.plays).toBe(1);
+  });
+
+  it("keeps the in-flight seek, speed and playing state when a swap is reversed", () => {
+    const media = fakeMedia(0, true);
+    const original = { positionMs: 12_345, rate: 1.5, paused: false };
+    const stop = swapSource(media, "http://receiver", playbackPoint(media, original));
+    media.playbackRate = 1;
+    swapSource(media, "blob:old", stop());
+    media.fire();
+    expect(playbackPoint(media)).toEqual(original);
+    expect(media.plays).toBe(1);
+  });
+
+  it("uses the receiver's latest position even when it was rewound to zero", () => {
+    const media = fakeMedia(1, false);
+    const stop = swapSource(media, "http://receiver", { positionMs: 5250, rate: 1, paused: false });
+    media.currentTime = 0;
+    media.playbackRate = 1.25;
+    media.pause();
+    expect(stop()).toEqual({ positionMs: 0, rate: 1.25, paused: true });
   });
 });
 

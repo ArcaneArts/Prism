@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AudioRouteInfo } from "@prism/player";
 import { errorText, toast } from "@prism/ui";
 import { prismClient } from "../../lib/store";
-import { AirPlayLink, isLocalOnlyUrl, swapSource } from "./airplay";
+import { AirPlayLink, isLocalOnlyUrl, playbackPoint, swapSource, type PlaybackPoint } from "./airplay";
 import { hasWebKitAirPlay } from "./castSdk";
 
 export interface AirPlayController {
@@ -32,56 +32,60 @@ export function useAirPlay(opts: {
   itemId: string | null;
   mediaFileId?: string | null;
   audioStreamIndex?: number | null;
-  enabled?: boolean;
+  fallback?: PlaybackPoint;
+  onHandback?: (point: PlaybackPoint) => void;
 }): AirPlayController {
-  const { mediaEl, itemId, mediaFileId, audioStreamIndex, enabled = true } = opts;
+  const { mediaEl } = opts;
   const [webkitWireless, setWebkitWireless] = useState(false);
   const [route, setRoute] = useState<AudioRouteInfo | null>(null);
   const [link] = useState(() => new AirPlayLink(prismClient));
   const wirelessRef = useRef(false);
-  const stopSwap = useRef<(() => void) | null>(null);
-  const idsRef = useRef({ itemId, mediaFileId, audioStreamIndex });
-  idsRef.current = { itemId, mediaFileId, audioStreamIndex };
+  const stopSwap = useRef<ReturnType<typeof swapSource> | null>(null);
+  const options = useRef(opts);
+  options.current = opts;
   const platform = typeof window === "undefined" ? undefined : window.__PRISM_PLATFORM__;
-  const nativePicker = enabled && Boolean(platform?.showAudioRoutePicker);
+  const nativePicker = Boolean(platform?.showAudioRoutePicker);
 
   const releaseSource = useCallback(() => {
-    stopSwap.current?.();
+    const point = stopSwap.current?.();
     stopSwap.current = null;
     link.revoke();
+    return point;
   }, [link]);
 
   useEffect(() => {
-    const el = enabled ? mediaEl : null;
-    if (!el || !hasWebKitAirPlay(el)) {
+    if (!mediaEl || !hasWebKitAirPlay(mediaEl)) {
       setWebkitWireless(false);
       return;
     }
-    const wk = el;
+    const wk = mediaEl;
     const onChange = () => {
       const wireless = Boolean(wk.webkitCurrentPlaybackTargetIsWireless);
       if (wireless === wirelessRef.current) return;
       wirelessRef.current = wireless;
       setWebkitWireless(wireless);
-      const { itemId: id, mediaFileId: fileId } = idsRef.current;
+      const { itemId: id, mediaFileId: fileId, audioStreamIndex } = options.current;
       const current = wk.src || wk.currentSrc;
       if (wireless && id && isLocalOnlyUrl(current)) {
         void link
-          .sourceFor(id, fileId ?? null, current, idsRef.current.audioStreamIndex)
+          .sourceFor(id, fileId ?? null, current, audioStreamIndex)
           .then((url) => {
             if (link.localSourceFor(url) !== current) return;
-            if (idsRef.current.itemId !== id || (wk.src || wk.currentSrc) !== current) {
+            if (options.current.itemId !== id || (wk.src || wk.currentSrc) !== current) {
               link.revoke();
               return;
             }
-            stopSwap.current?.();
-            stopSwap.current = swapSource(wk, url, wk.currentTime);
+            const point = stopSwap.current?.() ?? playbackPoint(wk, options.current.fallback);
+            stopSwap.current = swapSource(wk, url, point);
           })
           .catch((err) => toast(errorText(err), "error"));
       } else if (!wireless) {
         const local = link.localSourceFor(current);
-        releaseSource();
-        if (local) stopSwap.current = swapSource(wk, local, wk.currentTime);
+        const point = releaseSource() ?? playbackPoint(wk);
+        if (local) {
+          options.current.onHandback?.(point);
+          stopSwap.current = swapSource(wk, local, point);
+        }
       }
     };
     wk.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", onChange);
@@ -90,11 +94,11 @@ export function useAirPlay(opts: {
       releaseSource();
       wirelessRef.current = false;
     };
-  }, [mediaEl, enabled, link, releaseSource]);
+  }, [mediaEl, link, releaseSource]);
 
   // The iOS shell reports where audio goes, including AirPlay picked from Control Center.
   useEffect(() => {
-    if (!enabled || !platform?.onAudioRouteChange) return;
+    if (!platform?.onAudioRouteChange) return;
     let live = true;
     void platform.getAudioRoute?.().then((r) => live && setRoute(r)).catch(() => {});
     const off = platform.onAudioRouteChange((r) => setRoute(r));
@@ -102,7 +106,7 @@ export function useAirPlay(opts: {
       live = false;
       off();
     };
-  }, [enabled, platform]);
+  }, [platform]);
 
   const trigger = useCallback(() => {
     if (platform?.showAudioRoutePicker) {
@@ -120,11 +124,11 @@ export function useAirPlay(opts: {
   const sourceFor = useCallback(async (id: string, fileId: string | null, localUrl: string) => {
     releaseSource();
     if (!wirelessRef.current) return localUrl;
-    return link.sourceFor(id, fileId, localUrl, idsRef.current.audioStreamIndex);
+    return link.sourceFor(id, fileId, localUrl, options.current.audioStreamIndex);
   }, [link, releaseSource]);
 
   return {
-    supported: nativePicker || (enabled && hasWebKitAirPlay(mediaEl)),
+    supported: nativePicker || hasWebKitAirPlay(mediaEl),
     active: webkitWireless || Boolean(route?.airplay),
     routeName: route?.airplay ? route.name : null,
     trigger,

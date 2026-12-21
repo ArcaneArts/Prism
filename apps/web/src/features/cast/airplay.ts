@@ -23,29 +23,43 @@ export interface SwappableMedia {
   readyState: number;
   paused: boolean;
   play(): Promise<void>;
+  pause(): void;
   addEventListener(type: "loadedmetadata", fn: () => void, opts?: { once?: boolean }): void;
   removeEventListener(type: "loadedmetadata", fn: () => void): void;
 }
 
-/**
- * Points `el` at `url` and puts it back at `resumeSec`, playing again if it was playing. The seek
- * waits for metadata: setting `currentTime` on an element that hasn't loaded is dropped by some
- * engines (WebKit on AirPlay among them).
- */
-export function swapSource(el: SwappableMedia, url: string, resumeSec: number): () => void {
-  const wasPlaying = !el.paused;
-  const rate = el.playbackRate;
+export interface PlaybackPoint {
+  positionMs: number;
+  rate: number;
+  paused: boolean;
+}
+
+export function playbackPoint(el: SwappableMedia, fallback?: PlaybackPoint): PlaybackPoint {
+  if (el.readyState === 0 && fallback) {
+    const { positionMs, rate, paused } = fallback;
+    return { positionMs, rate, paused };
+  }
+  return { positionMs: Math.round(el.currentTime * 1000), rate: el.playbackRate, paused: el.paused };
+}
+
+export function swapSource(el: SwappableMedia, url: string, point: PlaybackPoint): () => PlaybackPoint {
   el.src = url;
   const assigned = el.src;
+  let pending = true;
   const resume = () => {
     if (el.src !== assigned) return;
-    if (resumeSec > 0) el.currentTime = resumeSec;
-    el.playbackRate = rate;
-    if (wasPlaying) void el.play().catch(() => {});
+    pending = false;
+    if (point.positionMs > 0) el.currentTime = point.positionMs / 1000;
+    el.playbackRate = point.rate;
+    if (point.paused) el.pause();
+    else void el.play().catch(() => {});
   };
   if (el.readyState >= 1) resume();
   else el.addEventListener("loadedmetadata", resume, { once: true });
-  return () => el.removeEventListener("loadedmetadata", resume);
+  return () => {
+    el.removeEventListener("loadedmetadata", resume);
+    return pending && el.src === assigned ? point : playbackPoint(el);
+  };
 }
 
 export interface CastLinkApi {

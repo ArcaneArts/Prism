@@ -18,7 +18,7 @@ import { prismClient, useAuthStore } from "../lib/store";
 import { useWatchParty } from "../lib/useWatchParty";
 import { WatchPartyPanel } from "./WatchPartyPanel";
 import { AutoSkipToggles, SkipMarkerOverlay, usePlaybackPreferences } from "./SkipMarkerOverlay";
-import { CastActiveBar, CastButtons, useCasting } from "../features/cast";
+import { CastActiveBar, CastButtons, useAirPlay, useCasting } from "../features/cast";
 import { useVideoMediaSession } from "../features/cast/useVideoMediaSession";
 import { MpvFallbackNotice, MpvStage } from "./MpvStage";
 import { TrickplayScrubBar, useTrickplayCues } from "./TrickplayPreview";
@@ -149,11 +149,20 @@ export function VideoPlayerModal({
     if (video && video.readyState >= 1) return Math.floor(video.currentTime * 1000);
     return workerRetry?.positionMs ?? selection.positionMs;
   };
-  const casting = useCasting({
+  const castSource = {
     itemId,
     mediaFileId: selection.fileId ?? session?.media_file_id ?? null,
     audioStreamIndex: selection.audioIndex,
     mediaEl: videoEl,
+  };
+  const airplay = useAirPlay({
+    ...castSource,
+    fallback: workerRetry ?? selection,
+    onHandback: (point) => setWorkerRetry((retry) => retry && { ...retry, ...point }),
+  });
+  const casting = useCasting({
+    ...castSource,
+    airplay,
     getLocalPositionMs: () => currentMs(),
     onHandbackPositionMs: (posMs) => {
       setWorkerRetry((retry) => retry && { ...retry, positionMs: posMs });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorText, toast } from "@prism/ui";
 import { prismClient } from "../../lib/store";
-import { useAirPlay, type AirPlayController } from "./useAirPlay";
+import type { AirPlayController } from "./useAirPlay";
 import {
   ensureCastFramework,
   type CastContext,
@@ -66,10 +66,9 @@ export function useCasting(opts: {
   mediaEl: HTMLMediaElement | null;
   getLocalPositionMs: () => number;
   onHandbackPositionMs?: (posMs: number) => void;
-  /** An AirPlay controller that outlives this component (Listen's player engine owns one). */
-  airplay?: AirPlayController;
+  airplay: AirPlayController;
 }) {
-  const { itemId, mediaFileId, audioStreamIndex, mediaEl, getLocalPositionMs, onHandbackPositionMs } = opts;
+  const { itemId, mediaFileId, audioStreamIndex, mediaEl, getLocalPositionMs, onHandbackPositionMs, airplay } = opts;
   const getLocalPosRef = useRef(getLocalPositionMs);
   getLocalPosRef.current = getLocalPositionMs;
   const onHandbackRef = useRef(onHandbackPositionMs);
@@ -102,9 +101,6 @@ export function useCasting(opts: {
     },
     [itemId, audioStreamIndex],
   );
-
-  const ownAirplay = useAirPlay({ mediaEl, itemId, mediaFileId, audioStreamIndex, enabled: !opts.airplay });
-  const airplay = opts.airplay ?? ownAirplay;
 
   const teardownCast = useCallback((handback: boolean) => {
     const lifetime = castLifetime.current;
