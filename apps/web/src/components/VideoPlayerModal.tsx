@@ -200,7 +200,6 @@ export function VideoPlayerModal({
     let failed = false;
     let hls: Hls | null = null;
     const playback = new AbortController();
-    const renewalFailed = (message: string) => setStatusMsg(`Couldn't renew the stream link: ${message}`);
     let streamStartMs = 0;
     let knownDurationMs: number | null = null;
     let mpv: PlayerEngine | null = null;
@@ -230,6 +229,7 @@ export function VideoPlayerModal({
       setError(message || "Playback failed.");
       setStatusMsg("Playback stopped");
     };
+    const renewalFailed = (message: string) => fail(`Couldn't renew the stream link: ${message}`);
     const retryFormat = () => {
       if (cancelled || failed || selection.retryCaps || owner !== progressOwner()) return false;
       if (typeof window.MediaSource?.isTypeSupported !== "function") return false;
@@ -340,7 +340,10 @@ export function VideoPlayerModal({
             keepLinkFresh({
               session: res,
               signal: playback.signal,
-              onFailed: renewalFailed,
+              onFailed: (message) => {
+                resume = { ...resume, positionMs: mpvClockRef.current.positionMs, paused };
+                renewalFailed(message);
+              },
               apply: async (renewed) => {
                 const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
                 const next = renewed.decryption && resolve

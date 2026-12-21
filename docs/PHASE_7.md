@@ -11,7 +11,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent segments, seek sync and bitrate enforcement. Cycles 31–33 covered audio selection, rewind and midstream retry. Cycles 36–38 verified VP9/Opus recovery in Chromium without H.264/AAC, including a kids cap. | Test native timelines, language preferences, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
-| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycle 47 verified Next and pause during raw S3 renewal. | Test denied and interrupted renewals and native recovery. Measure peak memory and relay traffic independently. |
+| Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
@@ -960,6 +960,23 @@ The film passed the first 20 s expiry and stayed paused at 26.16 s and 1.25×
 through a second renewal. The original link returned `403`. Vitest also covers
 cancellation while the renewal request is in flight. The Phase 5 browser checks
 `airplay,mpv_sidecars,s3_fallback,s3_ranges` passed with simulated native bridges.
+
+## Cycle 48: stop denied renewals and recover from outages
+
+After a failed renewal the player used the old deadline, already in the past.
+In `pnpm --filter @prism/web exec vitest run src/lib/linkRenewal.test.ts`, each
+HTTP 400/401/403/404 case made 102 requests in 100 ms of simulated time plus one
+foreground event. Each now makes one. Temporary failures get at most three more
+attempts, spaced 1, 2 and 4 seconds apart. Closing playback cancels the timer.
+
+`PRISM_P6_ONLY=link_renewal python3 -Bu tests/e2e/run_phase6_web_e2e.py` exercises
+the rebuilt worker, Chromium and MinIO. An injected 503 retried after 1.04 s
+without moving a paused film at 26.06 s and 1.25×. Removing the member's grant
+produced one 403 per player and detached both sources. After restoring access,
+Retry playback reopened the paused film at 9.25 s and 1.25×. Play resumed the
+song at 23.61 s after its last reading of 23.38 s. Both requested fresh sessions.
+All 12 `launch_and_renew_test` cases passed with MinIO. Real mpv recovery remains
+untested.
 
 ## Encoding baseline
 

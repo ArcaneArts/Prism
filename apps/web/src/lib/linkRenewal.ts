@@ -1,5 +1,5 @@
-import type { PlaybackSessionResponse, RenewedPlaybackDto } from "@prism/api-client";
-import { linkNeedsRenewal, msUntilRenewal, renewingFetch, type ExpiringLink } from "@prism/player";
+import { PrismApiError, type PlaybackSessionResponse, type RenewedPlaybackDto } from "@prism/api-client";
+import { MIN_RENEW_MARGIN_MS, renewAt, renewingFetch } from "@prism/player";
 import { errorText } from "@prism/ui";
 import { prismClient } from "./store";
 
@@ -13,6 +13,13 @@ interface RenewableLink {
   apply: (renewed: RenewedPlaybackDto) => Promise<void>;
 }
 
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+
+function retryable(error: unknown): boolean {
+  if (error instanceof PrismApiError) return error.status === 408 || error.status === 429 || error.status >= 500;
+  return error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+}
+
 /**
  * Keeps a signed S3 link working for as long as it plays: renewed a little before it expires,
  * and, when the timer couldn't run (a long pause, a sleeping laptop, a hidden tab), before
@@ -21,53 +28,75 @@ interface RenewableLink {
  */
 export function keepLinkFresh({ session, signal, media, apply, onFailed }: RenewableLink) {
   if (!session.expires_at || signal.aborted) return;
-  let expiry: ExpiringLink = { expiresAt: session.expires_at, issuedAt: Date.now() };
+  let dueAt = renewAt({ expiresAt: session.expires_at, issuedAt: Date.now() });
   let timer: number | undefined;
-  let inflight: Promise<boolean> | null = null;
+  let state: "scheduled" | "renewing" | "backoff" | "failed" = "scheduled";
+  let retries = 0;
+  let resume = false;
 
-  const schedule = () => {
+  const schedule = (delay: number) => {
     window.clearTimeout(timer);
-    const ms = msUntilRenewal(expiry, Date.now());
-    if (ms !== null) timer = window.setTimeout(() => void renew(), ms);
+    timer = window.setTimeout(() => void renew(), delay);
   };
-  const renew = (): Promise<boolean> => {
-    inflight ??= (async () => {
-      try {
-        const renewed = await prismClient.renewPlaybackSession(session.session_id);
-        if (signal.aborted) return false;
-        // Fresh before the swap, so the swap's own play doesn't ask again.
-        expiry = { expiresAt: renewed.expires_at, issuedAt: Date.now() };
-        await apply(renewed);
-        return !signal.aborted;
-      } catch (err) {
-        if (!signal.aborted) onFailed(errorText(err));
-        return false;
-      } finally {
-        inflight = null;
-        if (!signal.aborted) schedule();
+  const renew = async () => {
+    if (signal.aborted || state === "renewing" || state === "failed") return;
+    window.clearTimeout(timer);
+    state = "renewing";
+    let renewed: RenewedPlaybackDto;
+    try {
+      renewed = await prismClient.renewPlaybackSession(session.session_id);
+    } catch (error) {
+      if (signal.aborted) return;
+      const delay = RETRY_DELAYS_MS[retries];
+      if (delay !== undefined && retryable(error)) {
+        retries++;
+        state = "backoff";
+        schedule(delay);
+        return;
       }
-    })();
-    return inflight;
+      state = "failed";
+      onFailed(errorText(error));
+      return;
+    }
+    if (signal.aborted) return;
+    const issuedAt = Date.now();
+    const next = renewAt({ expiresAt: renewed.expires_at, issuedAt });
+    dueAt = next === null ? null : Math.max(next, issuedAt + MIN_RENEW_MARGIN_MS);
+    try {
+      await apply(renewed);
+    } catch (error) {
+      state = "failed";
+      if (!signal.aborted) onFailed(errorText(error));
+      return;
+    }
+    if (signal.aborted) return;
+    state = "scheduled";
+    retries = 0;
+    if (dueAt !== null) schedule(dueAt - Date.now());
+    if (resume && media) {
+      resume = false;
+      void media.play().catch(() => undefined);
+    }
   };
-  const due = () => linkNeedsRenewal(expiry, Date.now());
+  const due = () => dueAt !== null && Date.now() >= dueAt;
+  const wake = () => {
+    if (state === "scheduled" && due()) void renew();
+  };
 
   // Playing on after the link ran out: hold playback until the new one is in.
   media?.addEventListener("play", () => {
-    if (!due()) return;
+    if (state === "failed" || !due()) return;
+    resume = true;
     media.pause();
-    void renew().then((ok) => {
-      if (ok && !signal.aborted) void media.play().catch(() => undefined);
-    });
+    wake();
   }, { signal });
-  media?.addEventListener("error", () => {
-    if (due()) void renew();
-  }, { signal });
+  media?.addEventListener("error", wake, { signal });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && due()) void renew();
+    if (document.visibilityState === "visible") wake();
   }, { signal });
 
   signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
-  schedule();
+  if (dueAt !== null) schedule(dueAt - Date.now());
 }
 
 /**

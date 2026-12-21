@@ -36,8 +36,9 @@ screenshots for review.
     same state from the worker. With "Open where I left off" turned off, a reload opens nothing.
   * link_renewal: Docker MinIO behind a plain S3 source and a worker handing out 20 s links. A film
     played straight from MinIO renews its link before it runs out and keeps playing past it, while
-    the first link is refused by then. The next renewal keeps it paused. Changing songs during
-    a stalled renewal starts the next song at the beginning, at normal speed.
+    the first link is refused by then. The next renewal recovers from a temporary outage while
+    paused. Changing songs during a stalled renewal starts the next song at the beginning, at
+    normal speed. Withdrawing library access stops both players until a fresh authorized retry.
   * scrubbing: the audio bar, Now Playing and the video player's bar scrub by mouse drag, finger
     drag and tap (phone width, touch events) and keys, seeking once on release; the video bar shows
     trickplay frames while dragging and ticks the intro.
@@ -1215,6 +1216,74 @@ def next_during_renewal(ctx, host, title):
         bctx.close()
 
 
+def denied_renewal(ctx, library_id, title, host):
+    api = ctx["api"]
+    member = api("POST", "/api/v1/admin/users", {
+        "username": "renewal-member", "display_name": "Listener", "password": ADMIN_PASSWORD,
+        "is_admin": False, "content_rating_limit": None, "max_bitrate_bps": None,
+    })
+    grants = f"/api/v1/admin/users/{member['id']}/permissions"
+    allowed = {"permissions": [{
+        "library_id": library_id, "access_level": "read", "can_delete": False, "can_download": False,
+    }]}
+    api("PUT", grants, allowed)
+    bctx, page, _ = sign_in(ctx, "renew-member", username=member["username"])
+    try:
+        renewals, sessions = [], []
+
+        def observe(response):
+            if response.url.endswith("/renew"):
+                renewals.append(response.status)
+            if response.url.endswith("/playback/session"):
+                sessions.append(response.status)
+
+        page.on("response", observe)
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        page.get_by_test_id(f"track-row-{title}").get_by_role("button", name=f"Play {title}").click()
+        play_until(page, "prism-audio-element", 0.5)
+        sound = page.get_by_test_id("prism-audio-element")
+        sound.evaluate("""audio => {
+            audio.addEventListener('timeupdate', () => {
+                if (audio.currentTime > 0) audio.dataset.lastPlayingTime = String(audio.currentTime);
+            });
+            audio.currentTime = 8.25;
+        }""")
+        play_until(page, "prism-audio-element", 8.5)
+        go(page, "watch", "movies")
+        page.get_by_test_id(f"media-card-{RENEW_FILM}").first.click(position={"x": 20, "y": 20})
+        page.get_by_test_id("detail-play-btn").click()
+        play_until(page, "prism-video-element", 0.5)
+        video = page.get_by_test_id("prism-video-element")
+        video.evaluate("video => { video.pause(); video.currentTime = 9.25; video.playbackRate = 1.25; }")
+        page.wait_for_function("video => !video.seeking && video.readyState >= 2", arg=video.element_handle())
+        api("PUT", grants, {"permissions": []})
+        alert = page.get_by_test_id("video-player-modal").get_by_role("alert")
+        alert.wait_for(timeout=(LINK_TTL_SECS + 5) * 1000)
+        assert "renew" in alert.inner_text() and video.count() == 0
+        page.wait_for_function("audio => audio.paused && !audio.hasAttribute('src')", arg=sound.element_handle())
+        assert "renew" in page.get_by_test_id("mini-player-subtitle").inner_text()
+        last_heard = float(sound.get_attribute("data-last-playing-time"))
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(1250)
+        assert renewals == [403, 403] and sessions == [200, 200], (renewals[:8], sessions[:8])
+
+        api("PUT", grants, allowed)
+        page.get_by_role("button", name="Retry playback").click()
+        restored = reopened_at(page, "prism-video-element")
+        assert restored["paused"] and abs(restored["t"] - 9.25) < 0.1 and host in restored["src"]
+        assert video.evaluate("video => video.playbackRate") == 1.25
+        page.get_by_test_id("close-player-btn").click()
+        page.get_by_test_id("mini-player-toggle").click()
+        heard = play_until(page, "prism-audio-element", 0.25)
+        assert abs(heard - last_heard) < 1 and host in media_state(page, "prism-audio-element")["src"], (last_heard, heard)
+        assert "renew" not in page.get_by_test_id("mini-player-subtitle").inner_text()
+        assert sessions == [200, 200, 200, 200], sessions[:8]
+        print(f"  denial: one 403 per player, fresh sessions restored paused video at 9.25s and audio at {heard:.2f}s after {last_heard:.2f}s")
+    finally:
+        bctx.close()
+
+
 def section_link_renewal(ctx):
     api = ctx["api"]
     port = pick_free_port()
@@ -1240,7 +1309,7 @@ def section_link_renewal(ctx):
             "s3_filename_mode": "plaintext", "root_path_or_prefix": "media", "access_mode": "read_only",
             "watch_enabled": False,
         })
-        api("POST", "/api/v1/admin/libraries", {
+        library = api("POST", "/api/v1/admin/libraries", {
             "name": "Phase 6 S3", "content_type": "mixed", "description": None,
             "default_upload_source_id": None, "default_upload_subpath": None,
             "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [], "exclude_globs": [], "allow_uploads": False}],
@@ -1267,17 +1336,29 @@ def section_link_renewal(ctx):
         print(f"  {len(renewals)} renewal(s); played to {played:.1f}s on {LINK_TTL_SECS}s links, the first link now refused")
         player = page.get_by_test_id("prism-video-element")
         paused_at = player.evaluate("video => { video.pause(); video.playbackRate = 1.25; return video.currentTime; }")
+        attempts = []
+
+        def outage(route):
+            attempts.append(time.monotonic())
+            if len(attempts) == 1:
+                route.fulfill(status=503, json={"message": "Temporary outage"})
+            else:
+                route.continue_()
+
+        page.route("**/api/v1/playback/session/*/renew", outage)
         wait_until(lambda: (state := media_state(page, "prism-video-element")) and state["src"] != now["src"],
                    LINK_TTL_SECS + 5, "the paused film to load its next link")
         page.wait_for_timeout(750)
         after = media_state(page, "prism-video-element")
+        assert renewals[-2:] == [503, 200] and len(attempts) == 2 and attempts[1] - attempts[0] >= 0.95, renewals[:8]
         assert not after["error"] and host in after["src"] and renewals[-1] == 200
         assert after["paused"] and abs(after["t"] - paused_at) < 0.1, f"paused film moved: {paused_at:.2f}s to {after['t']:.2f}s"
         assert player.evaluate("video => video.playbackRate") == 1.25
         player.evaluate("video => video.play()")
         play_until(page, "prism-video-element", paused_at + 0.5)
-        print(f"  the next renewal kept the film paused at {paused_at:.2f}s at 1.25x")
+        print(f"  the next renewal retried after {attempts[1]-attempts[0]:.2f}s and kept the film paused at {paused_at:.2f}s at 1.25x")
         bctx.close()
+        denied_renewal(ctx, library["id"], title, host)
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
 

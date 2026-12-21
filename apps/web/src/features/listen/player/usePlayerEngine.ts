@@ -98,6 +98,8 @@ export function usePlayerEngine() {
   const [deliveryLabel, setDeliveryLabel] = useState<string>("");
   const [loudness, setLoudness] = useState<LoudnessDto | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const needsRetry = useRef(false);
   const [skippingSilence, setSkippingSilence] = useState(false);
   const normalizerRef = useRef<AudioNormalizer | null>(null);
   const skipperRef = useRef<SilenceSkipper>(new SilenceSkipper());
@@ -128,6 +130,22 @@ export function usePlayerEngine() {
     let cancelled = false;
     const playback = new AbortController();
     const owner = progressOwner();
+    needsRetry.current = false;
+    const fail = (message: string) => {
+      if (cancelled) return;
+      playback.abort();
+      releaseSource();
+      loadedItemRef.current = null;
+      needsRetry.current = true;
+      const audio = audioRef.current;
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      }
+      setPlaying(false);
+      setErrorMsg(message);
+    };
 
     async function loadAudio() {
       if (!currentItem) return;
@@ -202,7 +220,7 @@ export function usePlayerEngine() {
             session: sess,
             signal: playback.signal,
             media: audio,
-            onFailed: (message) => setErrorMsg(`Couldn't renew the stream link: ${message}`),
+            onFailed: (message) => fail(`Couldn't renew the stream link: ${message}`),
             apply: async (renewed) => {
               const local = await source.renew(renewed);
               if (cancelled) return;
@@ -228,9 +246,7 @@ export function usePlayerEngine() {
         }
         publishNowPlaying(currentItem, true, detail.summary.duration_ms ?? currentItem.durationMs);
       } catch (err) {
-        if (!cancelled) {
-          setErrorMsg(err instanceof Error && err.message ? err.message : "Audio playback failed");
-        }
+        fail(err instanceof Error && err.message ? err.message : "Audio playback failed");
       }
     }
 
@@ -241,7 +257,7 @@ export function usePlayerEngine() {
       releaseSource();
       playback.abort();
     };
-  }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource]);
+  }, [currentItem?.id, activeChapterFileId, accessToken, workerId, sourceFor, releaseSource, loadAttempt, setPlaying]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {
@@ -258,6 +274,11 @@ export function usePlayerEngine() {
     if (isPlaying) {
       // Resumed here, in the tap that started it; the load plays the element once its source is in.
       normalizerRef.current?.resume();
+      if (needsRetry.current) {
+        useAudioStore.setState({ resumeAtMs: useAudioStore.getState().positionMs });
+        setLoadAttempt((attempt) => attempt + 1);
+        return;
+      }
       if (loadedItemRef.current !== currentItem.id) return;
       audio.play().catch(() => {});
     } else {
@@ -352,6 +373,7 @@ export function usePlayerEngine() {
 
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
     onTimeUpdate: (e) => {
+      if (loadedItemRef.current !== currentItem?.id) return;
       const fileMs = Math.floor(e.currentTarget.currentTime * 1000);
       const playingFileId = activeChapterFileId ?? sessionFileIdRef.current;
       const ch = playingFileId ? chapters.find((c) => c.media_file_id === playingFileId) : null;

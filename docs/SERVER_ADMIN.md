@@ -523,6 +523,14 @@ and play or pause state. Changing the song, chapter or video cancels the old
 session's renewal. Next starts a new song at zero, even while the previous
 song's replacement link is loading. Restoring the queue on launch is separate.
 
+For signed links loaded directly by the web player or desktop mpv, a network
+failure, timeout, HTTP 408, 429 or 5xx gets up to three more renewal attempts,
+after 1, 2 and 4 seconds. Bringing the tab to the foreground doesn't bypass the
+delay. If the worker refuses access, the retries run out or the player can't
+apply the new link, playback stops. After resolving the problem, use **Retry
+playback** in Watch or **Play** in Listen. Prism requests a new session at the
+last position. The worker checks access again before issuing a link.
+
 **Seek previews.** Unlike posters, the JPEG sprite and WebVTT timeline contain or point
 to frames from the video. `GET /api/v1/artifacts/{id}` requires sign-in for both (401).
 The worker returns 404 unless the current account and profile can see a title linked to

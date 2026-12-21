@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrismApiError } from "@prism/api-client";
 import { keepLinkFresh } from "./linkRenewal";
 import { prismClient } from "./store";
 
@@ -38,5 +39,81 @@ describe("direct link lifetime", () => {
     expect(apply).not.toHaveBeenCalled();
     expect(onFailed).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([400, 401, 403, 404])("stops on HTTP %i even after the tab wakes", async (status) => {
+    const playback = new AbortController();
+    const apply = vi.fn();
+    const onFailed = vi.fn();
+    renew.mockRejectedValue(new PrismApiError(status, "no_session", "Reopen this title"));
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    await vi.advanceTimersByTimeAsync(17_100);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(apply).not.toHaveBeenCalled();
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith("Reopen this title");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("spaces retries across wake events and schedules the next fresh link after recovery", async () => {
+    const playback = new AbortController();
+    const apply = vi.fn();
+    const onFailed = vi.fn();
+    renew.mockRejectedValueOnce(new TypeError("offline"))
+      .mockRejectedValueOnce(new PrismApiError(503, "unavailable", "Try again"))
+      .mockImplementation(async () => ({ ...link(), stream_url: "new-song-link" }));
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed });
+    await vi.advanceTimersByTimeAsync(17_999);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(renew).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(renew).toHaveBeenCalledTimes(2);
+    expect(apply).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(onFailed).not.toHaveBeenCalled();
+    playback.abort();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops after three delayed retries during an outage", async () => {
+    const playback = new AbortController();
+    const onFailed = vi.fn();
+    renew.mockRejectedValue(new PrismApiError(503, "unavailable", "Try again"));
+    keepLinkFresh({ session: link(), signal: playback.signal, apply: vi.fn(), onFailed });
+    await vi.advanceTimersByTimeAsync(23_999);
+    expect(renew).toHaveBeenCalledTimes(3);
+    expect(onFailed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(renew).toHaveBeenCalledTimes(4);
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith("Try again");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels the retry when playback closes during backoff", async () => {
+    const playback = new AbortController();
+    const onFailed = vi.fn();
+    renew.mockRejectedValue(new PrismApiError(429, "busy", "Try later"));
+    keepLinkFresh({ session: link(), signal: playback.signal, apply: vi.fn(), onFailed });
+    await vi.advanceTimersByTimeAsync(17_500);
+    playback.abort();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("does not spin when a fresh link is already due by the device clock", async () => {
+    const playback = new AbortController();
+    const apply = vi.fn();
+    renew.mockImplementation(async () => ({ ...link(), expires_at: new Date().toISOString(), stream_url: "fresh" }));
+    keepLinkFresh({ session: link(), signal: playback.signal, apply, onFailed: vi.fn() });
+    await vi.advanceTimersByTimeAsync(19_999);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    playback.abort();
   });
 });
