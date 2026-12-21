@@ -7,7 +7,7 @@ use prism_core::DriverKind;
 use prism_protocol::ClientCapabilitiesDto;
 use prism_transcode::{
     decide_playback, AudioCodec, BitrateLimit, MediaStreamProfile, PlaybackAudio, PlaybackDecision,
-    TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest,
+    TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest, VideoCodec,
 };
 use tokio::time::{sleep, timeout};
 
@@ -244,6 +244,57 @@ async fn vp9_opus_clients_get_decodable_segments_within_the_cap() {
     check_boundaries("24", 48_000, 0, 300_000, ("vp9", "opus")).await;
     check_boundaries("24000/1001", 44_100, 6_250, 300_000, ("vp9", "opus")).await;
     check_boundaries("24", 48_000, 0, 64_000, ("vp9", "opus")).await;
+}
+
+#[tokio::test]
+async fn vp9_starts_within_the_profile_limit_on_noisy_video() {
+    let scratch = tempfile::tempdir().unwrap();
+    let input = scratch.path().join("noise.webm");
+    output(
+        Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=640x360:rate=24,noise=alls=60:allf=t")
+            .args(["-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000"])
+            .args(["-t", "12", "-c:v", "libvpx-vp9", "-b:v", "2M"])
+            .args(["-minrate", "2M", "-maxrate", "2M", "-deadline", "realtime"])
+            .args(["-cpu-used", "8", "-g", "24"])
+            .args(["-c:a", "libopus", "-b:a", "48k"])
+            .arg(&input),
+    );
+    let manager = TranscodeManager::new(scratch.path().into());
+    let limit = BitrateLimit::new(500_000).unwrap();
+    for seconds in [4, 2] {
+        let session_id = prism_core::new_id();
+        let mut request = TranscodeRequest {
+            session_id,
+            settings: Default::default(),
+            input: TranscodeInput::Local(input.clone()),
+            plan: TranscodePlan::video(Some(limit), VideoCodec::Vp9, AudioCodec::Opus),
+            start_position_ms: None,
+        };
+        request.settings.hls_segment_duration_secs = seconds;
+        let dir = manager
+            .start_session(request)
+            .await
+            .unwrap()
+            .publish()
+            .unwrap();
+        let playlist = finished_playlist(&dir).await;
+        let lengths = durations(&playlist);
+        assert_eq!(lengths.len(), (12 / seconds) as usize);
+        for (index, duration) in lengths.iter().enumerate() {
+            let name = format!("seg_{index:05}.m4s");
+            let rate = fs::metadata(dir.join(&name)).unwrap().len() as f64 * 8.0 / duration;
+            eprintln!("VP9 {seconds}s segment {index}: {rate:.0} bps");
+            assert!(rate <= 500_000.0, "{name}: {rate} bps");
+            manager
+                .resolve_segment_path(session_id, &name, Some(limit))
+                .await
+                .unwrap();
+        }
+        decode(&dir.join("index.m3u8"));
+        manager.stop_session(session_id).await;
+    }
 }
 
 #[tokio::test]

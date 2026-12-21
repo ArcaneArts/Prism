@@ -140,6 +140,7 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                     VideoCodec::H264 => peak_bps,
                     VideoCodec::Vp9 => {
                         cmd.arg("-minrate:v").arg(video_bps.to_string());
+                        cmd.args(["-max-intra-rate", "300", "-undershoot-pct", "100"]);
                         video_bps
                     }
                 };

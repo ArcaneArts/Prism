@@ -741,6 +741,20 @@ the conversion. Browser recovery after the first failed attempt remains open.
   copied H.264 and encoded VP9. The copied first video packet matched the original.
   `cargo clippy --locked -p prism-transcode --all-targets -- -D warnings` passed.
 
+## Cycle 37: keep noisy VP9 starts within the profile limit
+
+At `fd55d9c`, the worker rejected the first segment of the Phase 3 kids-profile
+fixture when converting it to VP9 and Opus. The first four seconds measured
+562,144 bps against a 500,000 bps cap. Later segments fit. For capped VP9 the
+worker now limits keyframe bursts and lets libvpx undershoot its target.
+The segment size check and the picture dimensions are unchanged.
+
+`cargo test --locked -p prism-transcode --test encoding vp9_starts -- --nocapture`
+generates 12 s of noisy 640×360 VP9 at 24 fps with Opus. The three four-second
+segments peaked at 430,136 bps. Six two-second segments peaked at 480,644 bps.
+The manager served every segment and FFmpeg decoded both playlists. All 17
+transcode tests, scoped formatting and strict all-target Clippy passed.
+
 ## Encoding baseline
 
 At `a431607`, a 24 s `testsrc2` clip (640×360 at 24 fps, sine audio) using the full-video
