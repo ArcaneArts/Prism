@@ -955,11 +955,19 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         entries.iter().map(|e| e.position).collect::<Vec<_>>(),
         vec![0, 1, 2]
     );
-    playlists::reorder_entries(pool, pl.id, &[entries[2].id, entries[0].id, entries[1].id])
-        .await
-        .unwrap();
+    let viewer = profiles::ContentRestrictions::unrestricted();
+    let libraries = [f.lib1];
+    playlists::reorder_entries(
+        pool,
+        pl.id,
+        &[entries[2].id, entries[0].id, entries[1].id],
+        &libraries,
+        &viewer,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
-        playlists::reorder_entries(pool, pl.id, &[entries[0].id]).await,
+        playlists::reorder_entries(pool, pl.id, &[entries[0].id], &libraries, &viewer).await,
         Err(PrismError::BadRequest(_))
     ));
     let listed = playlists::list_entries(pool, pl.id).await.unwrap();
@@ -967,7 +975,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         listed.iter().map(|e| e.id).collect::<Vec<_>>(),
         vec![entries[2].id, entries[0].id, entries[1].id]
     );
-    playlists::remove_entry(pool, pl.id, entries[1].id)
+    playlists::remove_entry(pool, pl.id, entries[1].id, &libraries, &viewer)
         .await
         .unwrap();
     assert_eq!(playlists::list_entries(pool, pl.id).await.unwrap().len(), 2);

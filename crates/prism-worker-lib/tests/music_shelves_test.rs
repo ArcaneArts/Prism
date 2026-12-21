@@ -8,10 +8,11 @@ use std::time::Duration;
 use common::{write_mp3, Harness};
 use prism_protocol::{
     ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, ListenHomeResponse,
-    MediaItemSummaryDto, PlaylistDetailResponse,
+    MediaItemSummaryDto, PlaylistDetailResponse, PlaylistDto,
 };
 use reqwest::StatusCode;
 use serde_json::json;
+use uuid::Uuid;
 
 fn tagged(dir: &std::path::Path, file: &str, artist: &str, album: &str, title: &str, n: &str) {
     let genre = if artist.trim().eq_ignore_ascii_case("neon fields") {
@@ -227,4 +228,146 @@ async fn music_home_lists_artists_and_recently_used_playlists() {
         .unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
     h.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn playlist_totals_artwork_and_edits_follow_the_active_profile() {
+    let media = tempfile::tempdir().unwrap();
+    for title in ["Amber", "Blue", "Coral"] {
+        tagged(
+            media.path(),
+            &format!("{title}.mp3"),
+            "Drift",
+            title,
+            title,
+            "1",
+        );
+    }
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let tracks = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let tracks: Vec<MediaItemSummaryDto> =
+                worker.get("/api/v1/listen/items?kind=track").await;
+            if tracks.len() == 3 && tracks.iter().all(|track| track.parent_id.is_some()) {
+                break tracks;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let pool = worker.worker.state.db.pool();
+    let mut posters = Vec::new();
+    for (item, rating) in [
+        (tracks[0].id, "G"),
+        (tracks[1].id, "R"),
+        (tracks[2].parent_id.unwrap(), "R"),
+    ] {
+        let poster = Uuid::new_v4();
+        sqlx::query("INSERT INTO content_artifacts (id, content_fingerprint, artifact_kind, mime_type, cache_path)
+                     VALUES ($1, $1::uuid::text, 'poster', 'image/png', 'fixture')")
+            .bind(poster).execute(pool).await.unwrap();
+        sqlx::query(
+            "UPDATE media_items SET poster_artifact_id = $2, content_rating = $3 WHERE id = $1",
+        )
+        .bind(item)
+        .bind(poster)
+        .bind(rating)
+        .execute(pool)
+        .await
+        .unwrap();
+        posters.push(poster);
+    }
+    sqlx::query("UPDATE media_items SET content_rating = 'G' WHERE id = $1")
+        .bind(tracks[2].id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let created: PlaylistDetailResponse = serde_json::from_value(worker.post("/api/v1/playlists", json!({
+        "name":"Colors", "kind":"manual", "item_ids":[tracks[0].id, tracks[1].id, tracks[2].id, tracks[0].id]
+    })).await).unwrap();
+    let route = format!("/api/v1/playlists/{}", created.playlist.id);
+    let ids: Vec<_> = created
+        .entries
+        .iter()
+        .map(|entry| entry.entry_id.unwrap())
+        .collect();
+    let full: ListenHomeResponse = worker.get("/api/v1/listen/home").await;
+    assert_eq!(full.recent_playlists[0].cover_artifact_ids, posters);
+    let kids = worker
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name":"Kids", "is_kids":true, "max_content_rating":"PG", "allow_unrated":true}),
+        )
+        .await;
+    worker
+        .post(
+            "/api/v1/me/profiles/select",
+            json!({"profile_id":kids["id"]}),
+        )
+        .await;
+    let home: ListenHomeResponse = worker.get("/api/v1/listen/home").await;
+    let shelf = &home.recent_playlists[0];
+    let playlists: Vec<PlaylistDto> = worker.get("/api/v1/playlists").await;
+    let detail: PlaylistDetailResponse = worker.get(&route).await;
+    assert_eq!(detail.entries.len(), 3);
+    let duration = 2 * tracks[0].duration_ms.unwrap() + tracks[2].duration_ms.unwrap();
+    let order = worker
+        .http
+        .put(format!("{}{route}/order", worker.base))
+        .bearer_auth(&worker.token)
+        .json(&json!({"entry_ids":[ids[2], ids[3], ids[0]]}))
+        .send()
+        .await
+        .unwrap();
+    let stale = worker
+        .http
+        .put(format!("{}{route}/order", worker.base))
+        .bearer_auth(&worker.token)
+        .json(&json!({"entry_ids":ids}))
+        .send()
+        .await
+        .unwrap();
+    let remove = worker
+        .http
+        .delete(format!("{}{route}/items/{}", worker.base, ids[1]))
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap();
+    worker
+        .post(
+            "/api/v1/me/profiles/select",
+            json!({"profile_id":null, "password":"admin-password"}),
+        )
+        .await;
+    let restored: PlaylistDetailResponse = worker.get(&route).await;
+    worker.worker.shutdown().await;
+    assert_eq!(shelf.cover_artifact_ids, posters[..1]);
+    assert_eq!(order.status(), StatusCode::OK);
+    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(remove.status(), StatusCode::NOT_FOUND);
+    for playlist in [&shelf.playlist, &playlists[0], &detail.playlist] {
+        assert_eq!(
+            (playlist.item_count, playlist.total_duration_ms),
+            (3, duration)
+        );
+    }
+    assert_eq!(
+        detail
+            .entries
+            .iter()
+            .map(|entry| entry.position)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(
+        restored
+            .entries
+            .iter()
+            .map(|entry| entry.entry_id.unwrap())
+            .collect::<Vec<_>>(),
+        [ids[2], ids[1], ids[3], ids[0]]
+    );
 }

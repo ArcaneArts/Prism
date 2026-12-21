@@ -189,6 +189,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   `DELETE /api/v1/me/sessions/{id}`, `GET /api/v1/me/activity`.
 - A sub-profile sees only its own history and stats; devices and password are the main
   profile's.
+- Sharing a playlist doesn't grant library access. Counts, duration and the cover mosaic
+  reflect what the current profile can see. Editors can remove and reorder those entries.
+  Hidden entries keep their places. If access changes while editing, reload the playlist
+  before trying again.
 - Progress, ratings and each title's speed and skip silence belong to the profile, so every
   profile has its own Continue Watching, resume points and ratings. The main profile kept what the
   account had before profiles had their own. Admin and account settings stay on the user.

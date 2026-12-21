@@ -238,12 +238,15 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
         })))
         .await;
     // Bob may read the library; Dave gets no library at all.
-    let st = api
-        .status(Method::PUT, &a, &format!("/api/v1/admin/users/{}/permissions", user_ids[0]), Some(json!({"permissions": [
-            {"library_id": lib["id"], "access_level": "read", "can_delete": false, "can_download": false}
-        ]})))
-        .await;
-    assert!((200..300).contains(&st), "set permissions: {st}");
+    let permissions = format!("/api/v1/admin/users/{}/permissions", user_ids[0]);
+    let read = json!({"permissions": [
+        {"library_id": lib["id"], "access_level": "read", "can_delete": false, "can_download": false}
+    ]});
+    assert_eq!(
+        api.status(Method::PUT, &a, &permissions, Some(read.clone()))
+            .await,
+        204
+    );
 
     let tracks = wait_for("both tones scanned", 30, || async {
         let home: ListenHomeResponse = api.ok(Method::GET, &a, "/api/v1/listen/home", None).await;
@@ -410,6 +413,11 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
         .ok(Method::GET, &d, &format!("/api/v1/playlists/{pid}"), None)
         .await;
     assert!(as_dave.entries.is_empty() && !as_dave.playlist.can_edit);
+    assert_eq!(as_dave.playlist.item_count, 0);
+    assert_eq!(as_dave.playlist.total_duration_ms, 0);
+    let public: Vec<PlaylistDto> = api.ok(Method::GET, &d, "/api/v1/playlists", None).await;
+    let public = public.iter().find(|playlist| playlist.id == pid).unwrap();
+    assert_eq!((public.item_count, public.total_duration_ms), (0, 0));
     assert_eq!(
         api.status(
             Method::POST,
@@ -424,6 +432,60 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
     assert!(lists
         .iter()
         .any(|p| p.id == pid && p.can_edit && !p.is_owner));
+
+    assert_eq!(
+        api.status(
+            Method::PUT,
+            &a,
+            &permissions,
+            Some(json!({"permissions":[]}))
+        )
+        .await,
+        204
+    );
+    let restricted: ListenHomeResponse = api.ok(Method::GET, &b, "/api/v1/listen/home", None).await;
+    let shelf = &restricted.recent_playlists[0];
+    assert_eq!(shelf.playlist.id, pid);
+    assert_eq!(
+        (shelf.playlist.item_count, shelf.playlist.total_duration_ms),
+        (0, 0)
+    );
+    assert!(shelf.cover_artifact_ids.is_empty());
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &b,
+            &format!("/api/v1/playlists/{pid}/items/{}", order[0]),
+            None
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        api.status(
+            Method::PUT,
+            &b,
+            &format!("/api/v1/playlists/{pid}/order"),
+            Some(json!({"entry_ids":order}))
+        )
+        .await,
+        400
+    );
+    assert_eq!(
+        api.status(Method::PUT, &a, &permissions, Some(read)).await,
+        204
+    );
+    let restored: PlaylistDetailResponse = api
+        .ok(Method::GET, &b, &format!("/api/v1/playlists/{pid}"), None)
+        .await;
+    assert_eq!(
+        restored
+            .entries
+            .iter()
+            .map(|entry| entry.entry_id.unwrap())
+            .collect::<Vec<_>>(),
+        order
+    );
 
     // ---- Smart playlists (rules evaluated in Postgres, per viewer) + ratings ----
     let _: serde_json::Value = api
@@ -454,6 +516,17 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
         vec![quiet]
     );
     assert!(smart.entries[0].entry_id.is_none());
+    let home: ListenHomeResponse = api.ok(Method::GET, &b, "/api/v1/listen/home", None).await;
+    let favorite = home
+        .recent_playlists
+        .iter()
+        .find(|shelf| shelf.playlist.id == smart.playlist.id)
+        .unwrap();
+    assert_eq!(favorite.playlist.item_count, 1);
+    assert_eq!(
+        favorite.playlist.total_duration_ms,
+        smart.entries[0].item.duration_ms.unwrap()
+    );
     let preview_alice: Vec<serde_json::Value> = api
         .ok(
             Method::POST,

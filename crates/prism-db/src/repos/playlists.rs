@@ -6,7 +6,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
-use super::profiles::ProfileScope;
+use super::profiles::{rating_predicate, ContentRestrictions, ProfileScope};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct PlaylistRow {
@@ -286,45 +286,83 @@ pub async fn append_items(
     Ok(out)
 }
 
-pub async fn remove_entry(pool: &PgPool, playlist_id: Uuid, entry_id: Uuid) -> Result<()> {
-    let res = sqlx::query("DELETE FROM playlist_items WHERE playlist_id = $1 AND id = $2")
-        .bind(playlist_id)
-        .bind(entry_id)
-        .execute(pool)
-        .await
-        .map_err(db_err("remove_entry"))?;
+pub async fn remove_entry(
+    pool: &PgPool,
+    playlist_id: Uuid,
+    entry_id: Uuid,
+    libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> Result<()> {
+    let (rank, unrated) = restrictions.sql_binds();
+    let res = sqlx::query(&format!(
+        "DELETE FROM playlist_items pi USING media_items item
+         WHERE pi.playlist_id = $1 AND pi.id = $2 AND item.id = pi.item_id
+           AND item.library_id = ANY($3) AND {}",
+        rating_predicate("item.id", 4)
+    ))
+    .bind(playlist_id)
+    .bind(entry_id)
+    .bind(libraries)
+    .bind(rank)
+    .bind(unrated)
+    .execute(pool)
+    .await
+    .map_err(db_err("remove_entry"))?;
     if res.rows_affected() == 0 {
         return Err(PrismError::NotFound(format!("playlist entry {entry_id}")));
     }
     Ok(())
 }
 
-/// Rewrites positions to match `entry_ids` order. Every current entry must be listed exactly once.
-pub async fn reorder_entries(pool: &PgPool, playlist_id: Uuid, entry_ids: &[Uuid]) -> Result<()> {
+/// Reorder the viewer's entries within their existing slots, leaving hidden entries in place.
+pub async fn reorder_entries(
+    pool: &PgPool,
+    playlist_id: Uuid,
+    entry_ids: &[Uuid],
+    libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> Result<()> {
     let mut tx = pool.begin().await.map_err(db_err("reorder_entries"))?;
-    let mut current: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM playlist_items WHERE playlist_id = $1 FOR UPDATE")
-            .bind(playlist_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db_err("reorder_entries"))?;
+    sqlx::query("SELECT id FROM playlists WHERE id = $1 FOR UPDATE")
+        .bind(playlist_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err("reorder_entries"))?;
+    let (rank, unrated) = restrictions.sql_binds();
+    let slots: Vec<(Uuid, i32)> = sqlx::query_as(&format!(
+        "SELECT pi.id, pi.position FROM playlist_items pi JOIN media_items item ON item.id = pi.item_id
+         WHERE pi.playlist_id = $1 AND item.library_id = ANY($2) AND {}
+         ORDER BY pi.position, pi.added_at FOR UPDATE OF pi",
+        rating_predicate("item.id", 3)
+    ))
+    .bind(playlist_id)
+    .bind(libraries)
+    .bind(rank)
+    .bind(unrated)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err("reorder_entries"))?;
+    let mut current: Vec<_> = slots.iter().map(|(id, _)| *id).collect();
     let mut wanted = entry_ids.to_vec();
     current.sort();
     wanted.sort();
     if current != wanted {
         return Err(PrismError::BadRequest(
-            "reorder must list every playlist entry exactly once".into(),
+            "reorder must list every visible playlist entry exactly once".into(),
         ));
     }
-    for (pos, id) in entry_ids.iter().enumerate() {
-        sqlx::query("UPDATE playlist_items SET position = $3 WHERE playlist_id = $1 AND id = $2")
-            .bind(playlist_id)
-            .bind(id)
-            .bind(pos as i32)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err("reorder_entries"))?;
-    }
+    let positions: Vec<_> = slots.into_iter().map(|(_, position)| position).collect();
+    sqlx::query(
+        "UPDATE playlist_items pi SET position = slot.position
+         FROM UNNEST($2::uuid[], $3::int[]) AS slot(id, position)
+         WHERE pi.playlist_id = $1 AND pi.id = slot.id AND pi.position <> slot.position",
+    )
+    .bind(playlist_id)
+    .bind(entry_ids)
+    .bind(positions)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err("reorder_entries"))?;
     sqlx::query("UPDATE playlists SET updated_at = NOW() WHERE id = $1")
         .bind(playlist_id)
         .execute(&mut *tx)
@@ -657,14 +695,50 @@ pub async fn count_plays_since(
     .map_err(db_err("count_plays_since"))
 }
 
-/// Item count and total duration of a manual playlist.
-pub async fn manual_totals(pool: &PgPool, playlist_id: Uuid) -> Result<(i64, i64)> {
-    sqlx::query_as(
-        "SELECT COUNT(*)::BIGINT, COALESCE(SUM(i.duration_ms), 0)::BIGINT
-         FROM playlist_items pi JOIN media_items i ON i.id = pi.item_id WHERE pi.playlist_id = $1",
-    )
-    .bind(playlist_id)
+pub enum PlaylistItems<'items> {
+    Manual(Uuid),
+    Smart(&'items [Uuid]),
+}
+
+pub async fn playlist_summary(
+    pool: &PgPool,
+    items: PlaylistItems<'_>,
+    libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
+) -> Result<(i64, i64, Vec<Uuid>)> {
+    let (rank, unrated) = restrictions.sql_binds();
+    let entries = match items {
+        PlaylistItems::Manual(_) => {
+            "SELECT item_id, position FROM playlist_items WHERE playlist_id = $1"
+        }
+        PlaylistItems::Smart(_) => "SELECT * FROM UNNEST($1::uuid[]) WITH ORDINALITY",
+    };
+    let sql = format!(
+        "WITH visible AS (
+             SELECT entry.position, item.duration_ms,
+                    COALESCE(item.poster_artifact_id, parent.poster_artifact_id) AS cover
+             FROM ({entries}) entry(item_id, position)
+             JOIN media_items item ON item.id = entry.item_id
+             LEFT JOIN media_items parent ON parent.id = item.parent_id
+               AND parent.library_id = ANY($2) AND {parent_allowed}
+             WHERE item.library_id = ANY($2) AND {item_allowed}
+         )
+         SELECT COUNT(*), COALESCE(SUM(duration_ms), 0)::bigint,
+                ARRAY(SELECT cover FROM visible WHERE cover IS NOT NULL
+                      GROUP BY cover ORDER BY MIN(position) LIMIT 4)
+         FROM visible",
+        parent_allowed = rating_predicate("parent.id", 3),
+        item_allowed = rating_predicate("item.id", 3),
+    );
+    let query = sqlx::query_as(&sql);
+    match items {
+        PlaylistItems::Manual(playlist_id) => query.bind(playlist_id),
+        PlaylistItems::Smart(ids) => query.bind(ids),
+    }
+    .bind(libraries)
+    .bind(rank)
+    .bind(unrated)
     .fetch_one(pool)
     .await
-    .map_err(db_err("manual_totals"))
+    .map_err(db_err("playlist_summary"))
 }

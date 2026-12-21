@@ -8,7 +8,7 @@ use axum::Json;
 use chrono::{Duration, Utc};
 use prism_core::smart::{SmartRuleGroup, SmartSort, MAX_SMART_LIMIT};
 use prism_core::PrismError;
-use prism_db::repos::playlists::{self as pl_repo, PlaylistAccess, PlaylistRow};
+use prism_db::repos::playlists::{self as pl_repo, PlaylistAccess, PlaylistItems, PlaylistRow};
 use prism_db::repos::profiles::{self as profiles_repo, ContentRestrictions, ProfileScope};
 use prism_db::repos::{
     catalog as catalog_repo, markers as markers_repo, phase2 as phase2_repo, smart as smart_repo,
@@ -18,9 +18,9 @@ use prism_protocol::{
     AddPlaylistItemsRequest, CreatePlaylistRequest, ItemRatingDto, ListeningStatsResponse,
     LoudnessDto, MediaItemSummaryDto, PlayHistoryEntryDto, PlaybackPreferencesDto,
     PlaylistCollaboratorDto, PlaylistDetailResponse, PlaylistDto, PlaylistEntryDto, PlaylistKind,
-    PlaylistVisibility, ReorderPlaylistRequest, ServerEvent, SetCollaboratorRequest,
-    SetItemRatingRequest, SmartPlaylistPreviewRequest, TopEntryDto, UpdatePlaylistRequest,
-    UpdateUserItemPrefsRequest, UserItemPrefsDto,
+    PlaylistShelfDto, PlaylistVisibility, ReorderPlaylistRequest, ServerEvent,
+    SetCollaboratorRequest, SetItemRatingRequest, SmartPlaylistPreviewRequest, TopEntryDto,
+    UpdatePlaylistRequest, UpdateUserItemPrefsRequest, UserItemPrefsDto,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -134,11 +134,38 @@ pub(crate) async fn smart_item_ids(
     .await?)
 }
 
-pub(crate) async fn playlist_dto(
+pub(crate) async fn playlist_preview(
     state: &WorkerState,
     viewer: &Viewer,
     row: &PlaylistRow,
     access: PlaylistAccess,
+) -> AppResult<PlaylistShelfDto> {
+    let smart_ids;
+    let items = if row.kind == "smart" {
+        smart_ids = smart_item_ids(state, viewer, row).await?;
+        PlaylistItems::Smart(&smart_ids)
+    } else {
+        PlaylistItems::Manual(row.id)
+    };
+    let (count, duration, covers) = pl_repo::playlist_summary(
+        state.db.pool(),
+        items,
+        &viewer.libraries,
+        &viewer.restrictions,
+    )
+    .await?;
+    Ok(PlaylistShelfDto {
+        playlist: playlist_dto(state, row, access, count, duration).await?,
+        cover_artifact_ids: row.cover_artifact_id.map_or(covers, |cover| vec![cover]),
+    })
+}
+
+async fn playlist_dto(
+    state: &WorkerState,
+    row: &PlaylistRow,
+    access: PlaylistAccess,
+    item_count: i64,
+    total_duration_ms: i64,
 ) -> AppResult<PlaylistDto> {
     let owner = users_repo::get_user_by_id(state.db.pool(), row.owner_user_id).await?;
     let collaborators = pl_repo::list_collaborators(state.db.pool(), row.id)
@@ -155,19 +182,6 @@ pub(crate) async fn playlist_dto(
         PlaylistKind::Smart
     } else {
         PlaylistKind::Manual
-    };
-    let (item_count, total_duration_ms) = if kind == PlaylistKind::Smart {
-        let ids = smart_item_ids(state, viewer, row).await?;
-        let dur: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(duration_ms), 0)::BIGINT FROM media_items WHERE id = ANY($1)",
-        )
-        .bind(&ids)
-        .fetch_one(state.db.pool())
-        .await
-        .map_err(|e| PrismError::Database(format!("smart totals: {e}")))?;
-        (ids.len() as i64, dur)
-    } else {
-        pl_repo::manual_totals(state.db.pool(), row.id).await?
     };
     Ok(PlaylistDto {
         id: row.id,
@@ -222,8 +236,7 @@ async fn detail(
     row: &PlaylistRow,
     access: PlaylistAccess,
 ) -> AppResult<PlaylistDetailResponse> {
-    let playlist = playlist_dto(state, viewer, row, access).await?;
-    let entries = if row.kind == "smart" {
+    let entries: Vec<PlaylistEntryDto> = if row.kind == "smart" {
         let ids = smart_item_ids(state, viewer, row).await?;
         summaries(state, viewer, &ids)
             .await?
@@ -249,14 +262,20 @@ async fn detail(
         let summaries = enrich_summaries(state, viewer.scope, &items).await?;
         rows.into_iter()
             .zip(summaries)
-            .map(|(e, item)| PlaylistEntryDto {
-                entry_id: Some(e.id),
-                position: e.position,
+            .enumerate()
+            .map(|(position, (entry, item))| PlaylistEntryDto {
+                entry_id: Some(entry.id),
+                position: position as i32,
                 item,
-                added_by_user_id: e.added_by_user_id,
+                added_by_user_id: entry.added_by_user_id,
             })
             .collect()
     };
+    let duration = entries
+        .iter()
+        .filter_map(|entry| entry.item.duration_ms)
+        .sum();
+    let playlist = playlist_dto(state, row, access, entries.len() as i64, duration).await?;
     Ok(PlaylistDetailResponse { playlist, entries })
 }
 
@@ -311,7 +330,13 @@ pub async fn list_playlists(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let access = pl_repo::playlist_access(state.db.pool(), row.id, auth.user.id).await?;
-        out.push(playlist_dto(&state, &viewer, &row, access).await?);
+        if access.can_view() {
+            out.push(
+                playlist_preview(&state, &viewer, &row, access)
+                    .await?
+                    .playlist,
+            );
+        }
     }
     Ok(Json(out))
 }
@@ -511,9 +536,16 @@ pub async fn remove_playlist_entry(
     if !access.can_edit() {
         return Err(PrismError::Forbidden("you cannot edit this playlist".into()).into());
     }
-    pl_repo::remove_entry(state.db.pool(), playlist_id, entry_id).await?;
-    state.emit(ServerEvent::PlaylistChanged { playlist_id });
     let viewer = Viewer::load(&state, &auth).await?;
+    pl_repo::remove_entry(
+        state.db.pool(),
+        playlist_id,
+        entry_id,
+        &viewer.libraries,
+        &viewer.restrictions,
+    )
+    .await?;
+    state.emit(ServerEvent::PlaylistChanged { playlist_id });
     Ok(Json(detail(&state, &viewer, &row, access).await?))
 }
 
@@ -527,9 +559,16 @@ pub async fn reorder_playlist(
     if !access.can_edit() {
         return Err(PrismError::Forbidden("you cannot edit this playlist".into()).into());
     }
-    pl_repo::reorder_entries(state.db.pool(), playlist_id, &req.entry_ids).await?;
-    state.emit(ServerEvent::PlaylistChanged { playlist_id });
     let viewer = Viewer::load(&state, &auth).await?;
+    pl_repo::reorder_entries(
+        state.db.pool(),
+        playlist_id,
+        &req.entry_ids,
+        &viewer.libraries,
+        &viewer.restrictions,
+    )
+    .await?;
+    state.emit(ServerEvent::PlaylistChanged { playlist_id });
     Ok(Json(detail(&state, &viewer, &row, access).await?))
 }
 

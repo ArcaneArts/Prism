@@ -17,7 +17,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. | Test search, sync, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
-| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycle 27 verified song selection and counts after attachment and profile changes. | Check shared playlist totals and covers. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
+| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. | Reproduce intermittent Watch Together drift and check listening stats after access changes. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Builds and fallback tests do not establish device playback. | Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
@@ -525,6 +525,29 @@ Postgres and external Postgres 16, as did strict DB and worker library Clippy.
 p50/p95 in ms: Listen home 181/225 before and 146/186 after, artists 75/97 and
 47/60, tracks 140/215 and 68/77. The seed has no fingerprints. These runs check
 ordinary browsing, not the cost of a library full of duplicates.
+
+## Cycle 28: share a playlist without exposing hidden entries
+
+At `38e7853`, a collaborator without library access saw a count of three instead
+of zero. Kids saw three covers instead of one, including art from a restricted
+album. A reorder of just the visible entries failed with 400, while a stale
+reorder and deletion of a hidden entry both succeeded.
+
+Listen, the playlist list and detail now agree on counts and duration, including
+repeated songs. A visible-only reorder keeps hidden entries in their original
+slots. The same stale requests now return 400 and 404. Restoring library access
+and switching back to the main profile confirmed the original entries survived.
+
+`cargo test --locked -p prism-worker-lib --test music_shelves_test --test
+playlists_loudness_test` covers Kids, collaborators and smart playlists. All 67
+focused worker tests passed with disposable MinIO, as did `prism-db` integration
+tests on managed and external Postgres 16 and strict DB and worker library Clippy.
+
+The first Phase 3 web run stopped before playlists: the throttled viewer lagged
+by 929 ms after the barrier. An isolated rerun passed all checks, including
+reorder, sharing, collaborative removal and smart playlist results. Startup
+spread was 87 ms on that run. The 73.9 MiB fixture set was removed. The first
+failure still needs a deterministic reproduction.
 
 ## Encoding baseline
 

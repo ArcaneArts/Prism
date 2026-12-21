@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::routes::catalog::enrich_summaries;
-use crate::routes::playlists::{in_order, playlist_dto, smart_item_ids, Viewer};
+use crate::routes::playlists::{in_order, playlist_preview, Viewer};
 use crate::state::WorkerState;
 
 /// Artists the shelf shows at most.
@@ -112,31 +112,6 @@ pub(crate) async fn artists(
     )
 }
 
-/// Up to four distinct covers of these items, in order: their own art, else their album's.
-async fn covers_of(state: &WorkerState, item_ids: &[Uuid]) -> AppResult<Vec<Uuid>> {
-    let arts: Vec<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT COALESCE(i.poster_artifact_id, p.poster_artifact_id)
-         FROM UNNEST($1::uuid[]) WITH ORDINALITY u(id, ord)
-         JOIN media_items i ON i.id = u.id
-         LEFT JOIN media_items p ON p.id = i.parent_id
-         ORDER BY u.ord",
-    )
-    .bind(item_ids)
-    .fetch_all(state.db.pool())
-    .await
-    .map_err(|e| PrismError::Database(format!("playlist covers: {e}")))?;
-    let mut out: Vec<Uuid> = Vec::new();
-    for art in arts.into_iter().flatten() {
-        if !out.contains(&art) {
-            out.push(art);
-        }
-        if out.len() == 4 {
-            break;
-        }
-    }
-    Ok(out)
-}
-
 /// The caller's playlists and the ones they collaborate on or played, most recently played or
 /// changed first.
 pub(crate) async fn recent_playlists(
@@ -171,24 +146,7 @@ pub(crate) async fn recent_playlists(
         let Some(row) = pl_repo::get_playlist(pool, id).await? else {
             continue;
         };
-        let playlist = playlist_dto(state, &viewer, &row, access).await?;
-        let mut covers: Vec<Uuid> = row.cover_artifact_id.into_iter().collect();
-        if covers.is_empty() {
-            let items: Vec<Uuid> = if row.kind == "smart" {
-                smart_item_ids(state, &viewer, &row).await?
-            } else {
-                pl_repo::list_entries(pool, row.id)
-                    .await?
-                    .into_iter()
-                    .map(|e| e.item_id)
-                    .collect()
-            };
-            covers = covers_of(state, &items).await?;
-        }
-        out.push(PlaylistShelfDto {
-            playlist,
-            cover_artifact_ids: covers,
-        });
+        out.push(playlist_preview(state, &viewer, &row, access).await?);
     }
     Ok(out)
 }
