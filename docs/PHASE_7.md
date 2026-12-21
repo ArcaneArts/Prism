@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, clean EOF on truncated input, a full test volume, capped hardware rates, HDR and failure reporting after startup. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR and failure reporting after startup. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1686,6 +1686,38 @@ populated migration, both PostgreSQL modes and `audio_selection_test` with
 encrypted MinIO. The mixed stream preserved the video packets when uncapped.
 The 160 kbps case converted video too. Cycle 76's Clippy, API regeneration and
 pnpm checks passed.
+
+## Cycle 79: don't save a truncated MP4 as a finished replay
+
+On `ac0e67b`, FFmpeg 8.1.2 with `-xerror` exited successfully and closed a
+16 s HLS playlist for a 24 s fast-start MP4 cut exactly at packet 161, byte
+162,032 of 241,750. Prism kept the replay. It also served `#EXT-X-ENDLIST`
+before the final checks finished. Both regressions failed in `lifecycle`.
+
+The worker now withholds that tag until the job passes its completion checks.
+For inputs starting with `ftyp`, it rejects a declared `mdat` extending past
+the available bytes. After FFmpeg succeeds, it reads at most 256 local box
+headers, seeking over payloads. S3 uses the plaintext ranges already in memory,
+keeping up to 16 header bytes between reads. A missing header, a size of zero
+or a duration mismatch alone isn't proof. Damage within a complete payload and
+other containers can still go undetected.
+
+`cargo test --locked -p prism-transcode` passed 35 tests. With managed Postgres
+and disposable MinIO, `cargo test --locked -p prism-worker-lib --test remote_transcode_test -- --nocapture`
+rejected a seek to 14 s on disk, raw S3 and encrypted S3 when the copy
+contained only 559,610 of 840,564 bytes.
+Each returned a redacted `transcode_error`, left no scratch files and decoded
+the exact 22 s frame of the intact file. The 90 s seeks read 1,588,376 raw and
+1,624,374 encrypted bytes of a 16,868,267 byte movie through the first playlist.
+All 34 focused worker tests and strict all-target Clippy for the worker, worker
+library and transcode crate passed.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` passed with external Postgres,
+including shutdown, crash cleanup, short writes and idle expiry at 60.24 s.
+`python3 -Bu tests/e2e/run_phase7_adaptive_e2e.py` decoded both Cast qualities
+and switched 960 → 480 → 960 in Chromium without stalls through 60.017 s.
+`python3 -Bu tests/e2e/run_phase7_seek_e2e.py` reached 7.332 s in 0.60 s and
+closed all ten single and adaptive jobs.
 
 ## Encoding baseline
 

@@ -461,6 +461,15 @@ pub(super) async fn run(
         }
         encoder = fallback;
     }
+    if let TranscodeInput::Local(path) = &req.input {
+        let path = path.clone();
+        tokio::select! {
+            _ = &mut stop => return Ok(()),
+            result = tokio::task::spawn_blocking(move || crate::Mp4Input::check_local(&path)) => {
+                result.map_err(|_| PrismError::Transcode("media input check interrupted".into()))??;
+            }
+        }
+    }
     drop(req.input);
     let Some(bytes) = req.plan.playable_bytes(output, true).await? else {
         return Err(PrismError::Transcode(format!(

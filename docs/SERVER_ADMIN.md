@@ -729,7 +729,12 @@ the cap, the worker reports a transcode error rather than serving the oversized 
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job even if a player keeps polling.
-If FFmpeg reports damaged input, let the copy finish or restore the file before retrying.
+If you see **incomplete or damaged media input**, let the copy finish or restore the
+source file, rescan the source and reopen the title. An MP4 can stop at a whole
+frame without FFmpeg reporting an error. If the MP4 header declares more media
+bytes than are available, the worker discards the conversion instead of saving
+a shorter replay. This check doesn't detect every kind of damage.
+
 If you see **incomplete HLS output**, check free space, disk quotas and file size limits
 on the worker's transcode disk. A write can stop early even when FFmpeg reports success.
 The worker checks the initialization file and media fragments before serving them and

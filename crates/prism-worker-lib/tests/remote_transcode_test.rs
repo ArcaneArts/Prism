@@ -59,35 +59,41 @@ impl Reads {
     }
 }
 
-async fn seed(harness: &Harness, source: &Value, bytes: &[u8]) -> Uuid {
+async fn s3_sources(harness: &Harness, endpoint: &str) -> (Value, Value) {
+    let encrypted =
+        common::unattached_minio_source(harness, endpoint, "prism-range", "private").await;
+    let raw = harness.post("/api/v1/admin/sources", json!({
+        "name": "Raw S3", "driver_kind": "s3", "storage_connection_id": encrypted["storage_connection_id"],
+        "encrypt_s3": false, "root_path_or_prefix": "raw", "access_mode": "read_write", "watch_enabled": false
+    })).await;
+    (raw, encrypted)
+}
+
+async fn seed(harness: &Harness, source: &Value, name: &str, bytes: &[u8]) -> Uuid {
     let state = &harness.worker.state;
     let pool = state.db.pool();
     let source = storage::get_source(pool, serde_json::from_value(source["id"].clone()).unwrap())
         .await
         .unwrap()
         .unwrap();
-    sqlx::query("INSERT INTO library_sources (library_id, source_id) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO library_sources (library_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
         .bind(harness.library.id)
         .bind(source.id)
         .execute(pool)
         .await
         .unwrap();
-    let ResolvedDriver::S3(driver) = state.resolve_source_driver(&source).await.unwrap() else {
-        panic!("S3 source required")
-    };
-    let name = "film.mkv";
     let path = RelPath::parse(name).unwrap();
     let key = PrismCryptFileKey::generate(PRISM_CRYPT_DEFAULT_CHUNK_SIZE).unwrap();
-    let meta = if source.encrypt_s3 {
-        EncryptedS3Driver::new(driver)
+    let meta = match state.resolve_source_driver(&source).await.unwrap() {
+        ResolvedDriver::Local(driver) => driver.stat(&path).await.unwrap(),
+        ResolvedDriver::S3(driver) if source.encrypt_s3 => EncryptedS3Driver::new(driver)
             .put_encrypted_bytes(&path, &key, bytes)
             .await
-            .unwrap()
-    } else {
-        driver
+            .unwrap(),
+        ResolvedDriver::S3(driver) => driver
             .put_bytes(&path, bytes.to_vec().into())
             .await
-            .unwrap()
+            .unwrap(),
     };
     let (object, _) = catalog::upsert_discovered_object(
         pool,
@@ -117,25 +123,32 @@ async fn seed(harness: &Harness, source: &Value, bytes: &[u8]) -> Uuid {
     let (item, file) = catalog::ensure_pending_item_for_object(pool, harness.library.id, &object)
         .await
         .unwrap();
-    sqlx::query(
-        "UPDATE media_files SET container = 'matroska', video_codec = 'h264' WHERE id = $1",
-    )
-    .bind(file)
-    .execute(pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE media_files SET container = $2, video_codec = 'h264' WHERE id = $1")
+        .bind(file)
+        .bind(if name.ends_with(".mp4") {
+            "mp4"
+        } else {
+            "matroska"
+        })
+        .execute(pool)
+        .await
+        .unwrap();
     item
+}
+
+fn playback_request(item: Uuid, container: &str, seek: u64) -> Value {
+    json!({
+        "item_id": item, "start_position_ms": seek,
+        "capabilities": {"containers": [container], "audio_codecs": ["aac"],
+            "video_codecs": ["h264"], "supports_s3_direct_decrypt": true}
+    })
 }
 
 async fn open(harness: &Harness, item: Uuid, container: &str, seek: u64) -> Value {
     harness
         .post(
             "/api/v1/playback/session",
-            json!({
-                "item_id": item, "start_position_ms": seek,
-                "capabilities": {"containers": [container], "audio_codecs": ["aac"],
-                    "video_codecs": ["h264"], "supports_s3_direct_decrypt": true}
-            }),
+            playback_request(item, container, seek),
         )
         .await
 }
@@ -194,15 +207,10 @@ async fn raw_and_encrypted_hls_seek_without_staging_or_downloading_the_movie() {
     let bytes = std::fs::read(&movie).unwrap();
     let size = bytes.len() as u64;
     let harness = Harness::start(media.path(), None).await;
-    let encrypted =
-        common::unattached_minio_source(&harness, &endpoint, "prism-range", "private").await;
+    let (raw, encrypted) = s3_sources(&harness, &endpoint).await;
     let connection = &encrypted["storage_connection_id"];
-    let raw = harness.post("/api/v1/admin/sources", json!({
-        "name": "Raw S3", "driver_kind": "s3", "storage_connection_id": connection,
-        "encrypt_s3": false, "root_path_or_prefix": "raw", "access_mode": "read_write", "watch_enabled": false
-    })).await;
-    let raw_id = seed(&harness, &raw, &bytes).await;
-    let encrypted_id = seed(&harness, &encrypted, &bytes).await;
+    let raw_id = seed(&harness, &raw, "film.mkv", &bytes).await;
+    let encrypted_id = seed(&harness, &encrypted, "film.mkv", &bytes).await;
     let reads = Reads::default();
     let (proxy, task) = reads.proxy(endpoint.clone()).await;
     sqlx::query("UPDATE storage_connections SET endpoint_url = $1, presign_public_endpoint_url = $2 WHERE id = $3")
@@ -343,5 +351,111 @@ async fn raw_and_encrypted_hls_seek_without_staging_or_downloading_the_movie() {
     }
     task.abort();
     let _ = task.await;
+    harness.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packet_boundary_eof_fails_without_poisoning_a_later_seek() {
+    let media = tempfile::tempdir().unwrap();
+    let harness = Harness::start(media.path(), None).await;
+    let movie = media.path().join("whole.mp4");
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=480x270:rate=10:duration=24",
+            "-c:v",
+            "libx264",
+            "-g",
+            "20",
+            "-bf",
+            "0",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(&movie)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=pos",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&movie)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let offset: usize = String::from_utf8(probe.stdout)
+        .unwrap()
+        .lines()
+        .nth(160)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let bytes = std::fs::read(&movie).unwrap();
+    let partial = &bytes[..offset];
+    let short = media.path().join("unfinished.mp4");
+    std::fs::write(&short, partial).unwrap();
+    let mut sources = vec![("disk", json!({"id": harness.source.id}))];
+    if let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") {
+        let (raw, encrypted) = s3_sources(&harness, &endpoint).await;
+        sources.extend([("raw", raw), ("encrypted", encrypted)]);
+    } else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: only testing local MP4 damage");
+    }
+    let expected = first_frame(&movie, 22);
+    for (label, source) in sources {
+        let broken = seed(&harness, &source, "unfinished.mp4", partial).await;
+        let response = harness
+            .http
+            .post(format!("{}/api/v1/playback/session", harness.base))
+            .bearer_auth(&harness.token)
+            .json(&playback_request(broken, "mkv", 14_000))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let error: Value = response.json().await.unwrap();
+        assert_eq!(status, 500, "{label}");
+        assert_eq!(error["code"], "transcode_error");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("damaged media input") && !message.contains("unfinished.mp4"));
+        let scratch = &harness.worker.state.transcode_dir;
+        assert_eq!(std::fs::read_dir(scratch).unwrap().count(), 0);
+        let good = seed(&harness, &source, "whole.mp4", &bytes).await;
+        let session = open(&harness, good, "mkv", 22_000).await;
+        assert_eq!(session["delivery"], "worker_hls");
+        let id = session["session_id"].as_str().unwrap();
+        let index = scratch.join(id).join("index.m3u8");
+        assert!(
+            first_frame(&index, 0) == expected,
+            "{label}: wrong recovered frame"
+        );
+        harness
+            .http
+            .delete(format!("{}/api/v1/transcode/{id}", harness.base))
+            .bearer_auth(&harness.token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert!(!index.exists());
+        eprintln!(
+            "{label}: refused {offset}/{} bytes, decoded the frame at 22 s",
+            bytes.len()
+        );
+    }
+    assert_eq!(std::fs::read(short).unwrap(), partial);
+    assert_eq!(std::fs::read(movie).unwrap(), bytes);
     harness.worker.shutdown().await;
 }

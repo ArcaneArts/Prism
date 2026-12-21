@@ -308,13 +308,22 @@ impl TranscodeManager {
                         plan.check_segment(playlist, &path, filename, metadata.len())
                             .await?;
                     }
-                    let bytes = fs::read(&path)
+                    let mut bytes = fs::read(&path)
                         .await
                         .map_err(|_| PrismError::NotFound("HLS asset unavailable".into()))?;
                     if let Err(error) = asset.validate(&bytes, metadata.len()) {
                         control.send_replace(Activity::Stopped);
                         control.closed().await;
                         return Err(error);
+                    }
+                    if matches!(asset, Asset::Playlist) {
+                        if let Some(open) = bytes.trim_ascii_end().strip_suffix(b"#EXT-X-ENDLIST") {
+                            let sessions = self.sessions();
+                            let job = sessions.jobs.get(&session_id).ok_or_else(missing)?;
+                            if job.replay_bytes.is_none() {
+                                bytes.truncate(open.len());
+                            }
+                        }
                     }
                     let touched = control.send_if_modified(|activity| match activity {
                         Activity::Accessed(last) => {

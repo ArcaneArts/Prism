@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -16,7 +16,7 @@ use prism_crypto::{generate_opaque_token, plaintext_size_for_ciphertext};
 use prism_db::repos::catalog::MediaFileJoinedRow;
 use prism_storage::encrypted_s3::EncryptedS3Reader;
 use prism_storage::{EncryptedS3Driver, S3Driver, StorageDriver};
-use prism_transcode::{PendingOpen, TranscodeInput, TranscodePlan, TranscodeRequest};
+use prism_transcode::{Mp4Input, PendingOpen, TranscodeInput, TranscodePlan, TranscodeRequest};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -76,7 +76,7 @@ async fn open(
     let path = RelPath::parse(&file.storage_key)?;
     let driver = match driver {
         ResolvedDriver::Local(local) => {
-            return Ok(TranscodeInput::Local(local.resolve_existing(&path)?))
+            return Ok(TranscodeInput::Local(local.resolve_existing(&path)?));
         }
         ResolvedDriver::S3(driver) => driver,
     };
@@ -108,6 +108,7 @@ async fn loopback(remote: RemoteFile, size: u64) -> Result<TranscodeInput> {
         path,
         size,
         remote,
+        mp4: Mutex::new(Mp4Input::new(size)),
         failed,
     });
     let serve = async move {
@@ -118,7 +119,7 @@ async fn loopback(remote: RemoteFile, size: u64) -> Result<TranscodeInput> {
             .header_read_timeout(Duration::from_secs(5));
         loop {
             tokio::select! {
-                Some(reason) = failures.recv() => return Err(PrismError::Transcode(reason)),
+                Some(error) = failures.recv() => return Err(error),
                 Some(_) = connections.next() => {},
                 accepted = listener.accept(), if connections.len() < CONNECTIONS => {
                     let (socket, _) = accepted.map_err(listener_error)?;
@@ -141,10 +142,27 @@ struct Input {
     path: String,
     size: u64,
     remote: RemoteFile,
-    failed: mpsc::Sender<String>,
+    mp4: Mutex<Mp4Input>,
+    failed: mpsc::Sender<PrismError>,
 }
 
 impl Input {
+    async fn read(&self, range: Range<u64>) -> Result<Bytes> {
+        let start = range.start;
+        let bytes = self.remote.read(range).await.map_err(|error| {
+            let reason = match error {
+                PrismError::Crypto(_) => "encrypted media authentication failed",
+                _ => "remote media range read failed",
+            };
+            PrismError::Transcode(reason.into())
+        })?;
+        self.mp4
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .observe(start, &bytes)?;
+        Ok(bytes)
+    }
+
     fn response<Payload>(self: &Arc<Self>, request: Request<Payload>) -> Response {
         if request.uri().path() != self.path
             || !matches!(*request.method(), Method::GET | Method::HEAD)
@@ -189,13 +207,9 @@ impl Input {
                         return Ok(None);
                     }
                     let next = offset.saturating_add(WINDOW - offset % WINDOW).min(end);
-                    let bytes = input.remote.read(offset..next).await.map_err(|error| {
-                        let reason = match error {
-                            PrismError::Crypto(_) => "encrypted media authentication failed",
-                            _ => "remote media range read failed",
-                        };
-                        let _ = input.failed.try_send(reason.to_owned());
-                        std::io::Error::other(reason)
+                    let bytes = input.read(offset..next).await.map_err(|error| {
+                        let _ = input.failed.try_send(error);
+                        std::io::Error::other("remote media unavailable")
                     })?;
                     Ok::<_, std::io::Error>(Some((bytes, (input, next))))
                 },

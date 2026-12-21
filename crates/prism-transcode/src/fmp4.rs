@@ -6,6 +6,7 @@ use prism_core::{PrismError, Result};
 
 pub(super) const STORAGE_HINT: &str =
     "check free space and file size limits on the worker's transcode disk";
+const LOCAL_HEADER_LIMIT: usize = 256;
 
 #[derive(Clone, Copy)]
 pub(super) enum Fragment {
@@ -15,6 +16,112 @@ pub(super) enum Fragment {
 
 fn incomplete() -> PrismError {
     PrismError::Transcode(format!("incomplete HLS output; {STORAGE_HINT}"))
+}
+
+struct BoxHeader {
+    kind: [u8; 4],
+    size: u64,
+    header_size: u64,
+}
+
+impl BoxHeader {
+    fn read(mut input: impl Read, remaining: u64) -> Option<Self> {
+        let mut bytes = [0; 8];
+        input.read_exact(&mut bytes).ok()?;
+        let (size, header_size) = match u32::from_be_bytes(bytes[..4].try_into().unwrap()) {
+            0 => (remaining, 8),
+            1 => {
+                let mut extended = [0; 8];
+                input.read_exact(&mut extended).ok()?;
+                (u64::from_be_bytes(extended), 16)
+            }
+            size => (u64::from(size), 8),
+        };
+        Some(Self {
+            kind: bytes[4..].try_into().unwrap(),
+            size,
+            header_size,
+        })
+    }
+}
+
+pub struct Mp4Input {
+    length: u64,
+    next: Option<u64>,
+    header: Vec<u8>,
+}
+
+impl Mp4Input {
+    pub fn new(length: u64) -> Self {
+        Self {
+            length,
+            next: Some(0),
+            header: Vec::new(),
+        }
+    }
+
+    pub fn observe(&mut self, start: u64, bytes: &[u8]) -> Result<()> {
+        while let Some(offset) = self.next {
+            let remaining = self.length - offset;
+            let capacity = remaining.min(16) as usize - self.header.len();
+            let wanted = offset + self.header.len() as u64;
+            let Some(chunk) = wanted
+                .checked_sub(start)
+                .and_then(|index| bytes.get(usize::try_from(index).ok()?..))
+            else {
+                break;
+            };
+            let count = chunk.len().min(capacity);
+            self.header.extend_from_slice(&chunk[..count]);
+            let Some(header) = BoxHeader::read(&self.header[..], remaining) else {
+                break;
+            };
+            self.header.clear();
+            self.advance(offset, header)?;
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, offset: u64, header: BoxHeader) -> Result<()> {
+        let remaining = self.length - offset;
+        if offset == 0 && &header.kind != b"ftyp" {
+            self.next = None;
+        } else if &header.kind == b"mdat" && header.size > remaining {
+            return Err(PrismError::Transcode(
+                "incomplete or damaged media input; finish copying or restore the MP4 file".into(),
+            ));
+        } else {
+            self.next = (header.size >= header.header_size && header.size < remaining)
+                .then(|| offset + header.size);
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_local(path: &Path) -> Result<()> {
+        if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+            return Ok(());
+        }
+        let Ok(mut file) = File::open(path) else {
+            return Ok(());
+        };
+        let Ok(meta) = file.metadata() else {
+            return Ok(());
+        };
+        let mut input = Self::new(meta.len());
+        for _ in 0..LOCAL_HEADER_LIMIT {
+            let Some(offset) = input.next else {
+                break;
+            };
+            if file.seek(SeekFrom::Start(offset)).is_err() {
+                break;
+            }
+            let Some(header) = BoxHeader::read(&mut file, input.length - offset) else {
+                break;
+            };
+            input.advance(offset, header)?;
+        }
+        Ok(())
+    }
 }
 
 impl Fragment {
@@ -37,21 +144,15 @@ impl Fragment {
             input
                 .seek(SeekFrom::Start(offset))
                 .map_err(|_| incomplete())?;
-            let mut header = [0; 8];
-            input.read_exact(&mut header).map_err(|_| incomplete())?;
-            let (size, header_size) = match u32::from_be_bytes(header[..4].try_into().unwrap()) {
-                0 => (length - offset, 8),
-                1 => {
-                    let mut extended = [0; 8];
-                    input.read_exact(&mut extended).map_err(|_| incomplete())?;
-                    (u64::from_be_bytes(extended), 16)
-                }
-                size => (u64::from(size), 8),
-            };
+            let BoxHeader {
+                kind,
+                size,
+                header_size,
+            } = BoxHeader::read(&mut input, length - offset).ok_or_else(incomplete)?;
             if size < header_size || size > length - offset {
                 return Err(incomplete());
             }
-            match (self, &header[4..]) {
+            match (self, &kind) {
                 (Self::Init, b"ftyp") | (Self::Media, b"moof") => {
                     if pending || size == header_size {
                         return Err(incomplete());
@@ -78,10 +179,52 @@ impl Fragment {
 
 #[cfg(test)]
 mod tests {
-    use super::Fragment;
+    use super::{Fragment, Mp4Input};
 
     const INIT: &[u8] = b"\0\0\0\x0cftypiso5\0\0\0\x0cmoovdata";
     const SEGMENT: &[u8] = b"\0\0\0\x08styp\0\0\0\x0cmoofdata\0\0\0\x0cmdataaaa";
+
+    #[test]
+    fn input_detects_only_declared_media_past_eof_across_ranges() {
+        let extended = b"\0\0\0\x01mdat\0\0\0\0\0\0\0\x14data";
+        for media in [extended.as_slice(), b"\0\0\0\x0cmdataaaa"] {
+            let bytes = [INIT, b"\0\0\0\x08free", media].concat();
+            for end in [bytes.len() - 1, bytes.len()] {
+                for split in 0..=end {
+                    let mut input = Mp4Input::new(end as u64);
+                    let result = input
+                        .observe(0, &bytes[..split])
+                        .and_then(|_| input.observe(split as u64, &bytes[split..end]));
+                    assert_eq!(
+                        result.is_ok(),
+                        end == bytes.len(),
+                        "split={split}, end={end}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn input_skips_payloads_and_does_not_infer_damage_from_unknown_lengths() {
+        for bytes in [
+            [INIT, b"\0\0\0\0mdatdata"].concat(),
+            [INIT, b"\0\0\0\x10mdat\0\0\0\x20mdat"].concat(),
+            [INIT, b"\0\0\0\x20free"].concat(),
+            [INIT, b"\0\0\0\x01mdat\0"].concat(),
+            [SEGMENT, b"\0\0\0\x20mdat"].concat(),
+        ] {
+            Mp4Input::new(bytes.len() as u64)
+                .observe(0, &bytes)
+                .unwrap();
+        }
+        let mut input = Mp4Input::new(1_048_600);
+        input
+            .observe(0, b"\0\0\0\x10ftypisom0000\0\x10\0\0moov")
+            .unwrap();
+        input.observe(524_288, b"\0\0\0\x20mdat").unwrap();
+        assert!(input.observe(1_048_592, b"\0\0\0\x20mdat").is_err());
+    }
 
     #[test]
     fn accepts_extra_boxes_multiple_fragments_and_large_or_final_sizes() {

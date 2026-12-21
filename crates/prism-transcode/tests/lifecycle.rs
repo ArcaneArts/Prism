@@ -146,30 +146,25 @@ async fn assert_reaped(manager: &TranscodeManager, output: &Path) {
 #[tokio::test]
 async fn incomplete_movie_cannot_publish_a_shorter_endlist() {
     let dir = tempfile::tempdir().unwrap();
-    let manager = TranscodeManager::new(dir.path().into());
     let source = faststart_movie(dir.path());
     let probe = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "packet=pos",
-            "-of",
-            "csv=p=0",
-        ])
+        .args(["-v", "error", "-show_entries", "packet=pos"])
+        .args(["-of", "csv=p=0"])
         .arg(&source)
         .output()
         .unwrap();
     assert!(probe.status.success());
-    let offset = String::from_utf8(probe.stdout)
-        .unwrap()
-        .lines()
-        .nth(160)
-        .unwrap()
-        .parse::<usize>()
-        .unwrap();
+    let positions = String::from_utf8(probe.stdout).unwrap();
+    let offset: usize = positions.lines().nth(160).unwrap().parse().unwrap();
     let original = std::fs::read(source).unwrap();
-    let partial = &original[..offset - 1];
+    for end in [offset - 1, offset] {
+        assert_incomplete_input(&original[..end]).await;
+    }
+}
+
+async fn assert_incomplete_input(partial: &[u8]) {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
     let path = dir.path().join("unfinished.mp4");
     std::fs::write(&path, partial).unwrap();
     let mut job = request(TranscodeInput::Local(path.clone()));
@@ -209,8 +204,15 @@ async fn damage_before_finish(damage: impl FnOnce(&Path)) {
         .await
         .unwrap();
     assert_eq!(bytes, std::fs::read(&second).unwrap());
-    let index = std::fs::read_to_string(output.join("index.m3u8")).unwrap();
+    let playlist = output.join("index.m3u8");
+    let index = std::fs::read_to_string(&playlist).unwrap();
     assert!(index.contains("seg_00001.m4s") && !index.contains("#EXT-X-ENDLIST"));
+    std::fs::write(playlist, format!("{index}#EXT-X-ENDLIST\n")).unwrap();
+    let growing = manager
+        .read_asset(session, "index.m3u8", None)
+        .await
+        .unwrap();
+    assert_eq!(growing, index.as_bytes());
     damage(&second);
     finish.send(()).unwrap();
     assert_reaped(&manager, &output).await;
