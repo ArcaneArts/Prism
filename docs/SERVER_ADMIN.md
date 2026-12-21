@@ -659,23 +659,28 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   a successful read. This can end a paused or buffered session before its idle timeout.
   This is not a disk quota: running conversions and recently read files can use more
   space. The next conversion applies a changed budget to the whole replay cache.
+- H.264 encoder: **Automatic** (default) tries VideoToolbox on macOS for video
+  without a bitrate limit. Choose **Software only** to use `libx264` from the
+  start, for example if hardware encoding stalls. This doesn't change how the
+  worker copies video or converts audio.
 
 `GET /api/v1/admin/settings/transcode` returns the effective values. `PUT` takes both
 `max_concurrent_transcodes` and `hls_segment_duration_secs` as integers, plus optional
-`idle_timeout_minutes` and `temp_cache_max_mb` (MiB). Omitting either optional field
-or sending `null` keeps its current value. An out-of-range cache size stored before
-this control existed uses the default. New invalid values are rejected.
-Reset defaults (`DELETE`) removes all four overrides from the worker database.
+`idle_timeout_minutes`, `temp_cache_max_mb` (MiB) and `hw_accel_preference`
+(`auto` or `software`). Omitting an optional field or sending `null` keeps its
+current value. On upgrade, an out-of-range cache size uses the default. An absent
+encoder setting means Automatic. Unrecognized stored encoder names continue to
+use software. New invalid values are rejected.
+Reset defaults (`DELETE`) removes all five overrides from the worker database.
 There are no environment overrides for these settings. Existing sessions keep the
-timeout they started with, even after a reset.
+timeout and encoder they started with, even after a reset.
 
 For conversions the worker prefers H.264 and AAC. A client that lists VP9 but not H.264
 gets VP9 video. A client that lists Opus but not AAC gets Opus audio. These alternatives
 need FFmpeg with `libvpx-vp9` and `libopus`, respectively. If only the audio needs
 conversion and the bitrate limit permits it, the worker copies the original video.
 
-For uncapped H.264 video conversions on macOS, the worker tries the Mac's
-VideoToolbox encoder. If it fails or produces no playable segment in 15 seconds,
+If VideoToolbox fails to start or produces no playable segment in 15 seconds,
 the worker clears partial output and tries `libx264` once in the same slot.
 The retry keeps the seek position and soundtrack. It does not replace an
 already playing stream or retry a known storage or input failure. Capped H.264

@@ -12,7 +12,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycle 75 verified uncapped H.264 on VideoToolbox, software recovery and dashboard reporting. | Check packaged workers, Linux and Windows, clean EOF on truncated input, a full test volume, capped hardware rates, NVENC, QSV, VAAPI, AMF, HDR and failure reporting after startup. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
-| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location and idle cleanup. Cycle 73 verified replay eviction by measured size and last read. | Bound active scratch growth. Prove encoder, bandwidth, provider, network, scan and offline settings under load. |
+| Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
@@ -1605,6 +1605,28 @@ adaptive and seek runs passed, including 60.017 s without stalls and ten jobs
 stopped. All 30 transcode and 30 focused worker tests, strict Clippy for the
 same three crates, `pnpm typecheck`, `pnpm test` and `pnpm build` passed.
 Two `pnpm generate:api` runs gave identical changes.
+
+## Cycle 76: choose automatic or software H.264
+
+On `8178eb1` the Admin dialog had no encoder control. With the Cycle 75
+commands on local storage and MinIO, Playwright selected Software only and
+observed one `libx264` process with no hardware attempt. Resetting while the
+playlist was still growing left that session intact. FFmpeg decoded five
+fragments per quality with the selected 440 Hz track after a 6.25 s seek.
+The next uncapped session tried VideoToolbox again. The dashboard reported
+software only as distinct from software fallback.
+
+`python3 -Bu tests/e2e/run_phase7_web_e2e.py` covered reload, retries, cancel,
+keyboard, touch, reset and exact saves against three simulated older APIs. Reviewed
+the row and dialog at 390/820/1280/1920 in both themes. The first desktop layout
+hid the encoder hint below the fold. The dialog now uses the available height.
+`bash tests/e2e/run_phase7_recovery_e2e.sh` passed with a 60.15 s idle expiry
+and clean audit. The 30 transcode and 30 focused worker tests passed, including
+`transcode_settings_test` for restart, permissions, legacy writes and invalid
+input. Both `db_integration` modes preserved an unknown stored encoder on an
+older client's save. Strict Clippy passed for core, protocol, DB, transcode,
+worker and worker-lib. Two API generations agreed. `pnpm typecheck`, `pnpm test`
+and `pnpm build` passed, followed by the web checks again after the layout fix.
 
 ## Encoding baseline
 

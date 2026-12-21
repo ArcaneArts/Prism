@@ -6,11 +6,22 @@ import { queryKeys, useTranscodeSettings } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { DialogFooter, useSubmit } from "../shared";
 
+const encoders = [
+  { value: "auto", label: "Automatic" },
+  { value: "software", label: "Software only" },
+] satisfies { value: TranscodeSettingsDto["hw_accel_preference"]; label: string }[];
+
+function encoderChoice(value: string) {
+  return encoders.find((choice) => choice.value === value);
+}
+
 function summary(settings: TranscodeSettingsDto) {
   const limit = settings.max_concurrent_transcodes;
   const parts = [`${limit} ${limit === 1 ? "slot" : "slots"}`, `${settings.hls_segment_duration_secs}s segments`];
   if (settings.idle_timeout_minutes != null) parts.push(`${settings.idle_timeout_minutes}\u00a0min idle`);
   if (settings.temp_cache_max_mb != null) parts.push(`${settings.temp_cache_max_mb}\u00a0MiB cache`);
+  const encoder = encoderChoice(settings.hw_accel_preference);
+  if (encoder) parts.push(`H.264: ${encoder.label}`);
   return parts.join(" · ");
 }
 
@@ -52,6 +63,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
   const [seconds, setSeconds] = useState(initial.hls_segment_duration_secs);
   const [idleMinutes, setIdleMinutes] = useState(initial.idle_timeout_minutes?.toString());
   const [cacheMiB, setCacheMiB] = useState(initial.temp_cache_max_mb?.toString());
+  const [encoder, setEncoder] = useState(encoderChoice(initial.hw_accel_preference));
   const { busy, error, submit } = useSubmit(async (action: "save" | "reset") => {
     const saved = action === "reset"
       ? await prismClient.resetTranscodeSettings()
@@ -60,6 +72,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           hls_segment_duration_secs: seconds,
           idle_timeout_minutes: idleMinutes == null ? undefined : Number(idleMinutes),
           temp_cache_max_mb: cacheMiB == null ? undefined : Number(cacheMiB),
+          hw_accel_preference: encoder?.value,
         });
     cache.setQueryData(queryKeys.admin.transcode(), saved);
     toast(`New streams: ${summary(saved)}`);
@@ -70,6 +83,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
     <Dialog
       open
       title="Transcoding"
+      bodyClassName="sm:max-h-none"
       onClose={close}
       onSubmit={() => void submit("save")}
       error={error}
@@ -132,6 +146,13 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           onChange={(event) => setCacheMiB(event.target.value)}
           data-testid="transcode-cache"
         />
+      </Field>}
+      {encoder && <Field label="H.264 encoder" hint="Automatic tries hardware on a Mac for video without a bitrate limit. Otherwise, or if startup fails, it uses software.">
+        <Select value={encoder.value} disabled={busy} onChange={(event) => setEncoder(encoderChoice(event.target.value))}>
+          {encoders.map(({ value, label }) => (
+            <option key={value} value={value}>{label}{value === "auto" ? " (default)" : ""}</option>
+          ))}
+        </Select>
       </Field>}
     </Dialog>
   );

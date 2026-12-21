@@ -28,6 +28,7 @@ from run_phase7_web_e2e import capture
 VT = "h264_videotoolbox"
 CPU = "libx264"
 SESSION = "/api/v1/playback/session"
+SETTINGS = "/api/v1/admin/settings/transcode"
 
 
 def install_wrapper(root):
@@ -62,6 +63,9 @@ if ('-f', 'hls') in zip(args, args[1:]):
             args[start:start] = ['-readrate', '2']
     elif mode == 'missing':
         assert [file.name for file in Path.cwd().iterdir()] == ['.prism-hls']
+    elif mode == 'software':
+        start = args.index('-i')
+        args[start:start] = ['-readrate', '2']
 os.execv(binary, [binary, *args])
 """)
     wrapper.chmod(0o700)
@@ -113,7 +117,8 @@ def exercise(ctx, item, root, require_vt):
     request = {"item_id": item, "audio_stream_index": 1, "start_position_ms": 6250,
                "capabilities": {"containers": ["mp4"], "audio_codecs": ["aac"], "video_codecs": ["h264"],
                                 "supports_s3_direct_decrypt": False}}
-    api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 4})
+    limits = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 4}
+    api("PUT", SETTINGS, limits)
 
     def attempts():
         return (root / "attempts").read_text().splitlines()
@@ -150,15 +155,34 @@ def exercise(ctx, item, root, require_vt):
     hardware = attempts() == [VT]
     verify(automatic, attempts())
     finish(automatic)
+    browser, page, _ = sign_in(ctx, "encoder")
+    go(page, "admin", "settings")
+    edit = page.get_by_test_id("admin-edit-transcode")
+    edit.click()
+    dialog = page.get_by_test_id("transcode-dialog")
+    encoder = dialog.get_by_role("combobox", name="H.264 encoder")
+    expect(encoder).to_have_value("auto")
+    encoder.select_option("software")
+    dialog.get_by_role("button", name="Save").click()
+    expect(dialog).to_be_hidden()
+    assert api("GET", SETTINGS)["hw_accel_preference"] == "software"
+    software = start("software")
+    edit.click()
+    dialog.get_by_role("button", name="Reset defaults").click()
+    expect(dialog).to_be_hidden()
+    assert api("PUT", SETTINGS, limits)["hw_accel_preference"] == "auto"
+    status, _, playlist = api("GET", urljoin(software["stream_url"], "main.m3u8"), raw=True)
+    assert status == 200 and b"#EXT-X-ENDLIST" not in playlist
+    verify(software, [CPU])
+    finish(software)
+    print("[ok] Admin selected libx264, then reset during encoding without interrupting playback")
     if sys.platform == "darwin":
         fallback = start("missing")
         verify(fallback, [VT, CPU])
-        browser, page, _ = sign_in(ctx, "encoder")
         go(page, "admin", "dashboard")
         row = page.get_by_test_id(f"now-playing-{FILM}")
         expect(row).to_contain_text(fallback["decision_reason"])
         capture(page, row, "encoder")
-        browser.close()
         finish(fallback)
         (root / "mode").write_text("storage")
         (root / "attempts").write_text("")
@@ -175,6 +199,7 @@ def exercise(ctx, item, root, require_vt):
             wait_until(lambda: not list(scratch.iterdir()), 5, "interrupted encoder cleanup")
             assert attempts() == [VT] and api("GET", live["stream_url"], raw=True)[0] == 404
             print("[ok] no retry after publication or storage failure")
+    browser.close()
     request["capabilities"]["max_bitrate_bps"] = 2_000_000
     capped = start("capped")
     verify(capped, [CPU])

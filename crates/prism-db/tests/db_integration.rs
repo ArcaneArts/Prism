@@ -2,7 +2,7 @@ use prism_core::smart::{
     SmartField, SmartMatch, SmartOperator, SmartRange, SmartRule, SmartRuleGroup, SmartSort,
     SmartValue,
 };
-use prism_core::{rating, DetectedKind, PrismError};
+use prism_core::{rating, DetectedKind, EncoderPreference, PrismError};
 use prism_core::{
     AccessMode, ClientTab, ContentType, DriverKind, IdentificationState, ItemKind, JobType,
     LibraryAccessLevel, Platform, S3FilenameMode,
@@ -44,6 +44,7 @@ async fn run_full_db_suite(db: &PrismDb) {
             .unwrap();
         let loaded = worker::transcode_settings(pool).await.unwrap();
         assert_eq!(loaded.temp_cache_max_mb, 4096);
+        assert_eq!(loaded.hw_accel_preference, EncoderPreference::Auto);
         let mut update = prism_core::TranscodeSettingsUpdate::from(&loaded);
         update.temp_cache_max_mb = None;
         let saved = worker::update_transcode_settings(pool, Some(update))
@@ -51,6 +52,25 @@ async fn run_full_db_suite(db: &PrismDb) {
             .unwrap();
         assert_eq!(saved.temp_cache_max_mb, 4096);
     }
+    sqlx::query("UPDATE worker_config SET transcode_settings = $1 WHERE id = 1")
+        .bind(serde_json::json!({"hw_accel_preference": "legacy-encoder"}))
+        .execute(pool)
+        .await
+        .unwrap();
+    let legacy = worker::transcode_settings(pool).await.unwrap();
+    assert_eq!(legacy.hw_accel_preference, EncoderPreference::Software);
+    let mut older_client = prism_core::TranscodeSettingsUpdate::from(&legacy);
+    older_client.hw_accel_preference = None;
+    worker::update_transcode_settings(pool, Some(older_client))
+        .await
+        .unwrap();
+    let stored: String = sqlx::query_scalar(
+        "SELECT transcode_settings->>'hw_accel_preference' FROM worker_config WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, "legacy-encoder");
     sqlx::query("UPDATE worker_config SET transcode_settings = $1 WHERE id = 1")
         .bind(serde_json::json!({
             "hls_segment_duration_secs": 3, "temp_cache_max_mb": 512, "hw_accel_preference": "software"
@@ -63,6 +83,7 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(settings.hls_segment_duration_secs, 3);
     assert_eq!(settings.idle_timeout_minutes, 15);
     assert_eq!(settings.temp_cache_max_mb, 512);
+    assert_eq!(settings.hw_accel_preference, EncoderPreference::Software);
     settings.max_concurrent_transcodes = 5;
     settings.idle_timeout_minutes = 30;
     worker::update_transcode_settings(pool, Some((&settings).into()))
@@ -72,12 +93,13 @@ async fn run_full_db_suite(db: &PrismDb) {
     assert_eq!(saved.max_concurrent_transcodes, 5);
     assert_eq!(saved.idle_timeout_minutes, 30);
     assert_eq!(saved.temp_cache_max_mb, 512);
+    assert_eq!(saved.hw_accel_preference, EncoderPreference::Software);
     let reset = worker::update_transcode_settings(pool, None).await.unwrap();
     assert_eq!(reset.max_concurrent_transcodes, 2);
     assert_eq!(reset.hls_segment_duration_secs, 4);
     assert_eq!(reset.idle_timeout_minutes, 15);
     assert_eq!(reset.temp_cache_max_mb, 4096);
-    assert_eq!(reset.hw_accel_preference, "software");
+    assert_eq!(reset.hw_accel_preference, EncoderPreference::Auto);
 
     // 2. Multi-user auth & RBAC
     let admin_hash = hash_password("admin-pass-123").unwrap();

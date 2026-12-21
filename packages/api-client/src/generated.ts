@@ -771,6 +771,8 @@ export interface components {
             /** Format: uuid */
             profile_id?: string | null;
         };
+        /** @enum {string} */
+        EncoderPreference: "auto" | "software";
         FeatureSettingsDto: {
             /** @description Never echoed back by the API (see `acoustid_key_configured`). */
             acoustid_api_key?: string | null;
@@ -1970,6 +1972,7 @@ export interface components {
         TranscodeSettingsDto: {
             /** Format: int32 */
             hls_segment_duration_secs: number;
+            hw_accel_preference: components["schemas"]["EncoderPreference"];
             /** Format: int32 */
             idle_timeout_minutes: number;
             /** Format: int32 */
@@ -1980,6 +1983,7 @@ export interface components {
         TranscodeSettingsUpdate: {
             /** Format: int32 */
             hls_segment_duration_secs: number;
+            hw_accel_preference?: null | components["schemas"]["EncoderPreference"];
             /** Format: int32 */
             idle_timeout_minutes?: number | null;
             /** Format: int32 */

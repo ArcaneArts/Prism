@@ -6,7 +6,8 @@ pub mod smart;
 pub mod types;
 
 pub use config::{
-    RelayLinkConfig, TranscodeSettings, TranscodeSettingsUpdate, WorkerRuntimeConfig,
+    EncoderPreference, RelayLinkConfig, TranscodeSettings, TranscodeSettingsUpdate,
+    WorkerRuntimeConfig,
 };
 pub use error::{PrismError, Result};
 pub use path::RelPath;

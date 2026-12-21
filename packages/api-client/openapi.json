@@ -2651,6 +2651,13 @@
           }
         }
       },
+      "EncoderPreference": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "software"
+        ]
+      },
       "FeatureSettingsDto": {
         "type": "object",
         "required": [
@@ -6734,6 +6741,7 @@
       "TranscodeSettingsDto": {
         "type": "object",
         "required": [
+          "hw_accel_preference",
           "max_concurrent_transcodes",
           "hls_segment_duration_secs",
           "idle_timeout_minutes",
@@ -6745,6 +6753,9 @@
             "format": "int32",
             "maximum": 8,
             "minimum": 2
+          },
+          "hw_accel_preference": {
+            "$ref": "#/components/schemas/EncoderPreference"
           },
           "idle_timeout_minutes": {
             "type": "integer",
@@ -6779,6 +6790,16 @@
             "format": "int32",
             "maximum": 8,
             "minimum": 2
+          },
+          "hw_accel_preference": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EncoderPreference"
+              }
+            ]
           },
           "idle_timeout_minutes": {
             "type": [

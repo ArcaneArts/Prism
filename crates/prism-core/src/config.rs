@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::{de::IntoDeserializer, Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,10 +67,27 @@ pub struct RelayLinkConfig {
     pub worker_secret: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EncoderPreference {
+    Auto,
+    Software,
+}
+
+fn stored_encoder<'de, Decoder: serde::Deserializer<'de>>(
+    decoder: Decoder,
+) -> Result<EncoderPreference, Decoder::Error> {
+    let value = String::deserialize(decoder)?;
+    let parsed: Result<EncoderPreference, Decoder::Error> =
+        EncoderPreference::deserialize(value.into_deserializer());
+    Ok(parsed.unwrap_or(EncoderPreference::Software))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct TranscodeSettings {
-    pub hw_accel_preference: String,
+    #[serde(deserialize_with = "stored_encoder")]
+    pub hw_accel_preference: EncoderPreference,
     pub max_concurrent_transcodes: u32,
     pub hls_segment_duration_secs: u32,
     pub idle_timeout_minutes: u32,
@@ -104,6 +121,8 @@ pub struct TranscodeSettingsUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 1, maximum = 1048576)]
     pub temp_cache_max_mb: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hw_accel_preference: Option<EncoderPreference>,
 }
 
 impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
@@ -113,6 +132,7 @@ impl From<&TranscodeSettings> for TranscodeSettingsUpdate {
             hls_segment_duration_secs: settings.hls_segment_duration_secs,
             idle_timeout_minutes: Some(settings.idle_timeout_minutes),
             temp_cache_max_mb: Some(settings.temp_cache_max_mb),
+            hw_accel_preference: Some(settings.hw_accel_preference),
         }
     }
 }
@@ -152,7 +172,7 @@ impl TranscodeSettingsUpdate {
 impl Default for TranscodeSettings {
     fn default() -> Self {
         Self {
-            hw_accel_preference: "auto".to_string(),
+            hw_accel_preference: EncoderPreference::Auto,
             max_concurrent_transcodes: 2,
             hls_segment_duration_secs: 4,
             idle_timeout_minutes: 15,

@@ -45,7 +45,7 @@ impl Encoder {
             VideoCodec::Vp9 => Self::Vp9,
             VideoCodec::H264
                 if cfg!(target_os = "macos")
-                    && req.settings.hw_accel_preference == "auto"
+                    && req.settings.hw_accel_preference == prism_core::EncoderPreference::Auto
                     && req.plan.limit_bps().is_none() =>
             {
                 Self::VideoToolbox

@@ -10,6 +10,7 @@ use crate::state::WorkerState;
 
 fn response(settings: TranscodeSettings) -> Json<TranscodeSettingsDto> {
     Json(TranscodeSettingsDto {
+        hw_accel_preference: settings.hw_accel_preference,
         max_concurrent_transcodes: settings.max_concurrent_transcodes,
         hls_segment_duration_secs: settings.hls_segment_duration_secs,
         idle_timeout_minutes: settings.idle_timeout_minutes,
