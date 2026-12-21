@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -14,7 +15,9 @@ sys.dont_write_bytecode = True
 from run_phase7_audio_e2e import (
     FILM, VIDEO, attach_meter, check_position, hear, make_movie, run_movie_test, sign_in, wait_until,
 )
-from run_phase7_seek_e2e import observe_jobs
+from run_phase7_adaptive_e2e import movie
+from run_phase7_native_hls_e2e import Api, capped_profile, decode
+from run_phase7_seek_e2e import close_player, observe_jobs
 
 DESKTOP = Path(__file__).resolve().parents[2] / "apps/desktop/src-tauri"
 SESSION = "**/api/v1/playback/session"
@@ -84,13 +87,14 @@ def native_engine(base):
         assert process.returncode == 0, process.returncode
 
 
-def desktop(ctx, send):
+def desktop(ctx, send, *, capped=False):
     browser, page, token = sign_in(ctx, "mpv")
+    kids = capped_profile(ctx["api"], token) if capped else None
     page.expose_function("nativeCommand", send)
     page.add_init_script(ADAPTER)
     page.reload(wait_until="networkidle")
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
-    return browser, page, token
+    return browser, page, token, kids
 
 
 def recovery(ctx, item_id):
@@ -117,7 +121,7 @@ def recovery(ctx, item_id):
         return send(command)
 
     with native_engine(ctx["base"]) as send:
-        browser, page, token = desktop(ctx, invoke)
+        browser, page, token, _ = desktop(ctx, invoke)
         sessions, stopped = observe_jobs(page)
         play = page.get_by_test_id("detail-play-btn")
         play.click()
@@ -174,5 +178,156 @@ def recovery(ctx, item_id):
         browser.close()
 
 
+@contextmanager
+def observe_segments(receiver):
+    segments = []
+
+    class Assets(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if not self.path.startswith("/api/v1/transcode/") or "/native/" not in self.path:
+                self.send_error(404)
+                return
+            status, headers, data = receiver("GET", self.path, raw=True)
+            if self.path.endswith(".m4s"):
+                segments.append(self.path.rsplit("/", 1)[1])
+            self.send_response(status)
+            self.send_header("Content-Type", headers.get("content-type", "application/octet-stream"))
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", segments
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def conversion(ctx, item_id):
+    api = ctx["api"]
+    receiver = Api(api.base)
+    loads = []
+    positions = []
+    stop_before_open = False
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            assert command["url"].startswith(api.base + "/api/v1/transcode/")
+            path = command["url"][len(api.base):]
+            if stop_before_open:
+                job = path.split("/")[4]
+                assert api("DELETE", f"/api/v1/transcode/{job}", token=token, raw=True)[0] == 204
+            if not loads:
+                variant = path.replace("index.m3u8", "main.m3u8")
+
+                def growing():
+                    manifest = receiver("GET", variant, raw=True)[2]
+                    return manifest if manifest.count(b"#EXTINF") >= 6 else None
+
+                assert b"#EXT-X-ENDLIST" not in wait_until(growing, 25, "six segments", 0.1)
+            loads.append(command["startPositionMs"] or 0)
+            command = {**command, "url": proxy + path}
+            positions.clear()
+        result = send(command)
+        positions.extend(event["position_ms"] for event in result["events"] if event["kind"] == "position")
+        return result
+
+    with observe_segments(receiver) as (proxy, segments), native_engine(proxy) as send:
+        browser, page, token, kids = desktop(ctx, invoke, capped=True)
+        sessions, stopped = observe_jobs(page)
+        page.get_by_test_id("detail-play-btn").click()
+        stage = page.get_by_test_id("mpv-stage")
+        stage.wait_for(timeout=30_000)
+        toggle = page.get_by_test_id("mpv-play-toggle")
+        timeline = page.get_by_test_id("mpv-seek")
+        track = page.get_by_role("combobox", name="Audio track", exact=True)
+        rate = page.get_by_test_id("mpv-rate-select")
+
+        def position():
+            return int(stage.get_attribute("data-position-ms", timeout=1000))
+
+        wait_until(lambda: position() > 250, 12, "converted playback")
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused")
+        print(f"[mpv] first={positions[0]} ms, asset={segments[0]}, duration={stage.get_attribute('data-duration-ms')} ms, "
+              f"audio pickers: worker={track.count()}, native={page.get_by_test_id('mpv-audio-select').count()}")
+        assert 0 <= positions[0] < 500 and position() < 1500
+        assert segments[0].endswith("_00000.m4s"), segments[:4]
+        assert timeline.get_attribute("aria-valuemax") == "60"
+        assert track.input_value() == "2" and not page.get_by_test_id("mpv-audio-select").count()
+        rate.select_option("1.25")
+        wait_until(lambda: rate.input_value() == "1.25", 5, "rate")
+        target = position() + 30_000
+        with page.expect_response(SESSION, timeout=12_000) as replacement:
+            timeline.press("Shift+ArrowRight")
+        session = replacement.value.json()
+        assert abs(session["stream_start_ms"] - target) < 100
+        wait_until(lambda: abs(position() - target) < 120 and len(loads) == 2 and positions, 12, "paused far seek")
+        assert loads[-1] == 0 and positions[0] < 120, (loads, positions[:4])
+        assert toggle.get_attribute("aria-label") == "Play" and rate.input_value() == "1.25"
+        print(f"[ok] mpv seek to {position()} ms, native clock starts at {positions[0]} ms")
+        toggle.click()
+        wait_until(lambda: position() > target + 200, 8, "play after paused seek")
+        with page.expect_response(SESSION, timeout=12_000) as rewind:
+            timeline.press("Home")
+        assert rewind.value.json()["stream_start_ms"] == 0
+        wait_until(lambda: 200 < position() < 1500 and len(loads) == 3 and positions, 12, "playing rewind", 0.05)
+        assert toggle.get_attribute("aria-label") == "Pause" and rate.input_value() == "1.25"
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused again")
+        box = timeline.bounding_box()
+        with page.expect_response(SESSION, timeout=12_000):
+            timeline.click(position={"x": box["width"] * 29 / 60, "y": box["height"] / 2})
+        wait_until(lambda: abs(position() - 29000) < 120 and len(loads) == 4 and positions, 12, "seek after rewind")
+        target = position()
+        print(f"[ok] playing rewind to start, then paused seek to {target} ms")
+        api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
+        with page.expect_response(SESSION, timeout=25_000) as alternate:
+            track.select_option("1")
+        assert alternate.value.ok, alternate.value.status
+        session = alternate.value.json()
+        start = session["stream_start_ms"]
+        assert "remux" in session["decision_reason"] and 0 < start < target - 1000
+        wait_until(lambda: abs(position() - target) < 120 and len(loads) == 5 and positions, 15, "paused remux")
+        assert abs(loads[-1] + start - target) < 100 and abs(positions[-1] - loads[-1]) < 120, (loads, positions[:4])
+        assert toggle.get_attribute("aria-label") == "Play" and rate.input_value() == "1.25"
+        assert track.input_value() == "1" and timeline.get_attribute("aria-valuemax") == "60"
+        hz = decode(api.base + session["native_hls_url"], 440)
+        print(f"[ok] remux {start} + {positions[-1]} ms, soundtrack {hz} Hz")
+        for key, desired in [("ArrowLeft", target - 5000), ("ArrowRight", target)]:
+            timeline.press(key)
+            wait_until(lambda: abs(position() - desired) < 120 and positions and abs(start + positions[-1] - desired) < 120,
+                       8, f"{key} within the remux")
+        assert len(loads) == 5 and len(sessions) == 5, (loads, len(sessions))
+        close_player(page, sessions, stopped, 5)
+
+        def saved():
+            progress = api("GET", f"/api/v1/items/{item_id}", token=token)["summary"].get("progress") or {}
+            if progress.get("selected_audio_stream") == 1 and abs(progress["position_ms"] - target) < 120:
+                return progress
+
+        progress = wait_until(saved, 8, "mpv saved file position")
+        assert progress["playback_rate"] == 1.25 and abs(progress["percent_complete"] - target / 60000) < 0.01
+        print(f"[ok] mpv saved {progress['position_ms']} ms at 1.25x; all {len(stopped)} jobs released")
+        api("PUT", f"/api/v1/me/profiles/{kids['id']}", kids)
+        stop_before_open = True
+        with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
+            page.get_by_test_id("detail-play-btn").click()
+        page.get_by_role("button", name="Retry playback").wait_for(timeout=10_000)
+        assert "mpv playback error" in page.get_by_role("alert").inner_text()
+        assert len(loads) == len(sessions) == 6 and not page.get_by_test_id("mpv-stage").count()
+        page.get_by_test_id("close-player-btn").click()
+        print("[ok] stopped conversion showed Retry without starting another job")
+        browser.close()
+
+
 if __name__ == "__main__":
     run_movie_test(make_movie, recovery)
+    run_movie_test(movie, conversion, pace_hls=True)

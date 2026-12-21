@@ -305,7 +305,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   title, codec and channels. Track numbers distinguish otherwise identical choices.
 - Changing audio keeps the version, position, speed and pause state. Changing versions
   uses the new file's default audio. Choose tracks before casting or joining a room.
-  The mpv player has its own track controls.
+  For direct playback, mpv has its own track controls. During conversion, use
+  **Audio track** in the header to change the soundtrack, just as in HTML5.
 - After a stream stops, **Retry playback** opens the same version and soundtrack at
   the last playable position, keeping the speed and pause state. The header still
   shows how the worker delivered the video. Casting and Watch together return when
@@ -318,6 +319,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   player sheet uses `tone="clear"`, `html.prism-native-video` clears the page behind it, and
   `MpvStage` floats a blurred control bar (play/pause, time, seek, audio, subtitles, speed,
   volume) over the picture.
+- When the worker converts a video, the time and scrubber refer to the whole file.
+  Seeking outside the available part opens a new conversion at the chosen position
+  without changing speed or starting a paused video.
 - Sidecar `.srt` / `.vtt` / `.ass` files reach mpv as subtitle tracks (`mpv_load`'s `subtitles`),
   named like the HTML5 `<track>` labels ("English", "French (Forced)"). The `<video>` element gets
   only SRT and WebVTT. If mpv can't read one, a small dismissible notice sits above the control

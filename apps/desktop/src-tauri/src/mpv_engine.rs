@@ -384,6 +384,7 @@ impl MpvEngine {
             let _ = handle.set_opt_str("input-default-bindings", "no");
             let _ = handle.set_opt_str("input-vo-keyboard", "no");
             let _ = handle.set_opt_str("idle", "yes");
+            handle.set_opt_str("demuxer-lavf-o", "live_start_index=0")?;
             match target {
                 MpvRenderTarget::Headless => {
                     handle.set_opt_str("vo", "null")?;

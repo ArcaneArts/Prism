@@ -36,18 +36,22 @@ def decode(url, frequency):
     return hz
 
 
-def setup(ctx):
-    api = ctx["api"]
-    browser, page, token = sign_in(ctx, "native-hls")
-    page.add_init_script("""for (const name of ['MediaSource', 'ManagedMediaSource', 'WebKitMediaSource']) {
-        Object.defineProperty(window, name, { value: undefined });
-    }""")
+def capped_profile(api, token):
     api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
     kids = api("POST", "/api/v1/me/profiles", {
         "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
         "max_bitrate_bps": 2_000_000, "pin": None,
     })
     api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"], "pin": None}, token=token)
+    return kids
+
+
+def setup(ctx):
+    browser, page, token = sign_in(ctx, "native-hls")
+    page.add_init_script("""for (const name of ['MediaSource', 'ManagedMediaSource', 'WebKitMediaSource']) {
+        Object.defineProperty(window, name, { value: undefined });
+    }""")
+    kids = capped_profile(ctx["api"], token)
     page.reload(wait_until="networkidle")
     return browser, page, token, kids
 

@@ -135,30 +135,56 @@ export function mapNativeMpvEvent(payload: NativeMpvEventPayload): PlayerEngineE
   }
 }
 
-export function createMpvPlayerEngine(bridge: NativeMpvBridge): PlayerEngine {
+interface MpvHlsTimeline {
+  readonly startMs: number;
+  readonly durationMs: number | null;
+  readonly reopen: (positionMs: number) => void;
+}
+
+export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimeline): PlayerEngine {
   const listeners = new Set<(event: PlayerEngineEvent) => void>();
   const latest = new Map<PlayerEngineEvent["kind"], PlayerEngineEvent>();
+  let lastSeekableMs = -1;
+  const fileTime = (ms: number) => Math.max(0, Math.min(Math.round(ms), hls?.durationMs || Infinity));
   const publish = (event: PlayerEngineEvent) => {
     if (event.kind === "position") latest.delete("eof");
     latest.delete(event.kind);
     latest.set(event.kind, event);
     for (const listener of listeners) listener(event);
   };
-  const unsubscribeBridge = bridge.subscribe((raw) => publish(mapNativeMpvEvent(raw)));
+  const unsubscribeBridge = bridge.subscribe((raw) => {
+    if (hls && raw.kind === "position") {
+      lastSeekableMs = Math.max(lastSeekableMs, raw.position_ms);
+      publish({ kind: "position", positionMs: fileTime(hls.startMs + raw.position_ms) });
+    } else if (hls && raw.kind === "duration") {
+      lastSeekableMs = Math.max(lastSeekableMs, raw.duration_ms - 1);
+    } else {
+      publish(mapNativeMpvEvent(raw));
+    }
+  });
 
   return {
     kind: "mpv",
     async load(opts) {
       latest.clear();
+      lastSeekableMs = -1;
+      if (hls?.durationMs) publish({ kind: "duration", durationMs: hls.durationMs });
+      const localMs = fileTime(opts.startPositionMs) - (hls?.startMs ?? 0);
       await bridge.load({
         url: opts.url,
-        startPositionMs: opts.startPositionMs > 0 ? opts.startPositionMs : undefined,
+        startPositionMs: localMs > 0 ? localMs : undefined,
         subtitles: opts.subtitles,
       });
     },
     play: () => bridge.play(),
     pause: () => bridge.pause(),
-    seek: (positionMs) => bridge.seek(Math.max(0, Math.round(positionMs))),
+    async seek(positionMs) {
+      const target = fileTime(positionMs);
+      if (!hls) return bridge.seek(target);
+      const localMs = target - hls.startMs;
+      if (localMs < 0 || localMs > lastSeekableMs) return hls.reopen(target);
+      await bridge.seek(localMs).catch(() => hls.reopen(target));
+    },
     async setAudioTrack(trackId) {
       const updated = await bridge.setAudioTrack(trackId);
       if (updated) publish({ kind: "tracks", tracks: mapNativeMpvTracks(updated) });
@@ -235,8 +261,9 @@ export type MpvStartResult =
 export async function startMpvEngine(
   bridge: NativeMpvBridge,
   opts: PlayerEngineLoadOptions,
+  hls?: MpvHlsTimeline,
 ): Promise<MpvStartResult> {
-  const engine = createMpvPlayerEngine(bridge);
+  const engine = createMpvPlayerEngine(bridge, hls);
   try {
     await engine.load(opts);
     return { ok: true, engine };

@@ -17,10 +17,12 @@ function trackLabel(t: PlayerTrack): string {
  */
 export function MpvStage({
   engine,
+  converted,
   trickplayCues = [],
   marks = [],
 }: {
   engine: PlayerEngine;
+  converted: boolean;
   trickplayCues?: readonly TrickplayCue[];
   /** Intro and credits, ticked on the bar. */
   marks?: readonly ScrubMark[];
@@ -140,7 +142,7 @@ export function MpvStage({
             data-testid="mpv-seek"
           />
         </div>
-        {audio.length > 1 && (
+        {!converted && audio.length > 1 && (
           <Select
             compact
             aria-label="Audio"

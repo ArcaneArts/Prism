@@ -152,6 +152,70 @@ describe("startMpvEngine", () => {
     expect(log).toEqual([]);
   });
 
+  it("maps mpv time from a copied keyframe and reopens beyond the known playlist", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const load = vi.fn<NativeMpvBridge["load"]>();
+    const seek = vi.fn<NativeMpvBridge["seek"]>().mockResolvedValue(undefined);
+    const reopen = vi.fn();
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(load, []),
+      seek,
+      subscribe: (listener) => {
+        emit = listener;
+        return vi.fn();
+      },
+    }, { startMs: 20834, durationMs: 60000, reopen });
+    await engine.load({ url: "remux", startPositionMs: 30328 });
+    expect(load).toHaveBeenCalledWith(expect.objectContaining({ startPositionMs: 9494 }));
+    emit({ kind: "duration", duration_ms: 10417 });
+    emit({ kind: "position", position_ms: 9494 });
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
+    expect(events).toEqual([{ kind: "duration", durationMs: 60000 }, { kind: "position", positionMs: 30328 }]);
+    await engine.seek(25328);
+    expect(seek).toHaveBeenCalledWith(4494);
+    expect(reopen).not.toHaveBeenCalled();
+    await engine.seek(0);
+    await engine.seek(31251);
+    await engine.seek(70000);
+    expect(seek).toHaveBeenCalledTimes(1);
+    expect(reopen.mock.calls).toEqual([[0], [31251], [60000]]);
+    seek.mockRejectedValueOnce(new Error("not seekable"));
+    await engine.seek(21500);
+    expect(reopen).toHaveBeenLastCalledWith(21500);
+    emit({ kind: "position", position_ms: 39200 });
+    expect(events.at(-1)).toEqual({ kind: "position", positionMs: 60000 });
+    await engine.destroy();
+  });
+
+  it("can return to the last paused frame without treating a growing playlist as a finished file", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const seek = vi.fn<NativeMpvBridge["seek"]>().mockResolvedValue(undefined);
+    const reopen = vi.fn();
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []),
+      seek,
+      subscribe: (listener) => {
+        emit = listener;
+        return vi.fn();
+      },
+    }, { startMs: 20834, durationMs: null, reopen });
+    await engine.load({ url: "growing", startPositionMs: 29000 });
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
+    emit({ kind: "position", position_ms: 8166 });
+    await engine.seek(24000);
+    emit({ kind: "position", position_ms: 3166 });
+    await engine.seek(29000);
+    expect(seek.mock.calls).toEqual([[3166], [8166]]);
+    expect(reopen).not.toHaveBeenCalled();
+    emit({ kind: "duration", duration_ms: 10000 });
+    expect(events.map((event) => event.kind)).toEqual(["position", "position"]);
+    await engine.seek(30834);
+    expect(reopen.mock.calls).toEqual([[30834]]);
+    await engine.destroy();
+  });
+
   it("replays early state and fatal errors only for the current load", async () => {
     let emit: (event: NativeMpvEventPayload) => void = () => {};
     const bridge = bridgeWith(async ({ url }) => {

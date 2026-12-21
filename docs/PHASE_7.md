@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycle 54 verified native WebKit file time and progress. | Test mpv and Apple TV timelines, language preferences, codec/profile, channels, subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. | Test Apple TV timing, language preferences, codec/profile, channels, subtitle offsets and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1157,6 +1157,29 @@ conversion waits for **Retry playback** instead of silently replacing a stopped 
   nor physical audio output (`vo=null`, `ao=null`).
 - Desktop Clippy, player and web typechecks, 204 unit tests, Phase 4 `engine`,
   Phase 5 `mpv_sidecars` and Phase 7 `audio` passed. Next: native mpv HLS timing.
+
+## Cycle 56: seek and change soundtracks in mpv conversions
+
+On `3f17276`, mpv reported position zero but requested segment 3 first when
+six two-second segments were available. It showed 5,973 ms for a one-minute
+movie and offered the adaptive variants as soundtracks. mpv now starts at
+segment 0. The player adds the conversion offset to the native clock, uses
+the file runtime for progress and asks the worker for the selected soundtrack.
+It never treats the length of a growing playlist as the full runtime.
+
+- Repeat Cycle 55's `run_phase7_mpv_e2e.py` with the updated bridge and worker.
+  A loopback observer recorded `seg_main_00000.m4s` first. The scrubber showed
+  60 s. A paused jump reached 30,521 ms with native time zero. Home rewound
+  during play. After a paused jump to 29 s, switching to track 1 preserved
+  1.25× speed and mapped 20,834 ms of keyframe offset plus 8,166 ms of mpv
+  time. FFmpeg decoded 440 Hz from that playlist. Seeking to 24 s and back to
+  the last paused frame reused the job. The worker saved 29,000 ms with the
+  right percentage and track. All five jobs closed with one slot. Stopping a
+  sixth job before mpv opened it showed Retry without another conversion.
+- Desktop Clippy, real and stand-in `mpv_headless`, player and web typechecks,
+  206 unit tests, web and worker builds, Phase 4 `engine`, Phase 5 `mpv_sidecars`
+  and Phase 7 native WebKit passed. This still uses null video and audio output.
+  Next: check the actual Tauri video surface.
 
 ## Encoding baseline
 

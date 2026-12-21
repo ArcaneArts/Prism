@@ -323,7 +323,13 @@ export function VideoPlayerModal({
               title: sub.label,
               lang: sub.language,
             })),
-          });
+          }, delivery === "worker_hls" ? {
+            startMs: res.stream_start_ms ?? effectiveStartMs,
+            durationMs: res.duration_ms ?? null,
+            reopen: (positionMs) => {
+              if (!cancelled && !failed && owner === progressOwner()) setSelection({ ...resume, positionMs });
+            },
+          } : undefined);
           if (cancelled) {
             if (started.ok) void started.engine.destroy();
             return;
@@ -588,7 +594,8 @@ export function VideoPlayerModal({
           )}
           {!partyRoom && !casting.castState.active && !casting.airplayActive && (
             <VideoTrackControls versions={versions} fileId={selection.fileId ?? session?.media_file_id ?? null}
-              audioIndex={selection.audioIndex} native={wantMpv} disabled={casting.castState.busy || partyBusy}
+              audioIndex={selection.audioIndex} native={wantMpv && session?.delivery !== "worker_hls"}
+              disabled={casting.castState.busy || partyBusy}
               onSelect={selectTrack} />
           )}
           {!error && !workerRetry && !partyRoom && session && !mpvEngine && (
@@ -652,7 +659,7 @@ export function VideoPlayerModal({
             </Button>
           </div>
         ) : mpvEngine ? (
-          <MpvStage engine={mpvEngine} trickplayCues={trickplayCues} marks={scrubMarks} />
+          <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} trickplayCues={trickplayCues} marks={scrubMarks} />
         ) : (
           <video
             ref={setVideoNode}
