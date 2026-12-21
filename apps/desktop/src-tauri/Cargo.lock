@@ -4585,6 +4585,7 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "symphonia",
+ "tempfile",
  "tokio",
  "tracing",
  "unicode-normalization",
