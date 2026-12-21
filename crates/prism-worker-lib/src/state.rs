@@ -107,7 +107,9 @@ impl WorkerState {
             inbox_rx,
             events.clone(),
         ));
-        let transcoder = Arc::new(TranscodeManager::new(transcode_dir.clone()));
+        let transcoder = Arc::new(
+            TranscodeManager::for_worker(transcode_dir.clone(), identity.worker_id()).await,
+        );
         let metrics = crate::metrics::Metrics::new();
 
         Ok(Self {

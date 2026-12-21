@@ -3,6 +3,7 @@ pub mod decision;
 mod ffmpeg;
 mod hls;
 pub mod hwaccel;
+mod scratch;
 pub mod session;
 
 pub use budget::{AudioCodec, BitrateLimit, TranscodeMode, TranscodePlan, VideoCodec};

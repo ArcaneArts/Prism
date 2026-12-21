@@ -19,7 +19,7 @@ use crate::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STALL_TIMEOUT: Duration = Duration::from_secs(120);
-const FIRST_PACKET: &str = "first-video.framecrc";
+pub(super) const FIRST_PACKET: &str = "first-video.framecrc";
 const REMOTE_FORMATS: &str = concat!(
     "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,asf,flv,ogg,mp3,flac,wav,",
     "aac,ac3,eac3,dts,truehd,aiff,ape,wv,musepack,musepack8,dsf,caf,amr,h264,hevc,av1,obu,ivf"

@@ -12,7 +12,7 @@ use tokio::time::{sleep, sleep_until, Instant};
 use tracing::warn;
 use uuid::Uuid;
 
-use crate::ffmpeg;
+use crate::{ffmpeg, scratch};
 use crate::{BitrateLimit, TranscodePlan};
 
 pub enum TranscodeInput {
@@ -93,6 +93,7 @@ struct Sessions {
 #[derive(Clone)]
 pub struct TranscodeManager {
     base_dir: PathBuf,
+    worker_id: Option<Arc<str>>,
     sessions: Arc<Mutex<Sessions>>,
     idle_timeout: Duration,
 }
@@ -101,8 +102,20 @@ impl TranscodeManager {
     pub fn new(base_dir: PathBuf) -> Self {
         Self {
             base_dir,
+            worker_id: None,
             sessions: Arc::default(),
             idle_timeout: Duration::from_secs(15 * 60),
+        }
+    }
+
+    pub async fn for_worker(base_dir: PathBuf, worker_id: &str) -> Self {
+        let owner = Arc::<str>::from(worker_id);
+        if let Err(error) = scratch::recover(base_dir.clone(), owner.clone()).await {
+            warn!(%error, "unable to scan for abandoned HLS output");
+        }
+        Self {
+            worker_id: Some(owner),
+            ..Self::new(base_dir)
         }
     }
 
@@ -158,11 +171,12 @@ impl TranscodeManager {
 
         let sessions = Arc::downgrade(&self.sessions);
         let idle_timeout = self.idle_timeout;
+        let worker_id = self.worker_id.clone();
         let directory = output_dir;
         tokio::spawn(async move {
             let mut ready = Some(ready);
-            let result = match fs::create_dir(&directory).await {
-                Ok(()) => {
+            let result = match scratch::create(directory.clone(), worker_id, session_id).await {
+                Ok(_lease) => {
                     let result = ffmpeg::run(
                         req,
                         &directory,

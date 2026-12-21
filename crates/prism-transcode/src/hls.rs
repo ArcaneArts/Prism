@@ -30,6 +30,13 @@ const LOW: Playlist = Playlist {
     prefix: "seg_low_",
 };
 
+pub(super) fn is_output(name: &str) -> bool {
+    let name = name.strip_suffix(".tmp").unwrap_or(name);
+    [SINGLE, MAIN, LOW]
+        .iter()
+        .any(|playlist| name == playlist.name || name == playlist.init || playlist.is_segment(name))
+}
+
 impl Playlist {
     pub fn is_segment(self, name: &str) -> bool {
         name.strip_prefix(self.prefix)

@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+source tests/e2e/acceptance_fixtures.sh
+build_acceptance_worker
+start_postgres
+
+PYTHONPATH=tests/e2e python3 -Bu - "$PG_PORT" <<'PY'
+import hashlib
+import os
+import signal
+import sys
+import uuid
+from pathlib import Path
+
+from run_phase7_adaptive_e2e import movie
+from run_phase7_audio_e2e import Api, add_library, prepare, start_worker, stop_worker, wait_until
+from run_phase7_native_hls_e2e import decode
+
+root = Path(os.environ["PRISM_TEST_DATA_DIR"])
+data = root / "worker"
+media = root / "media"
+scratch = data / "transcode"
+source = movie(media, duration=12, gop=48, size="320x180")
+original = hashlib.sha256(source.read_bytes()).digest()
+env = {key: value for key, value in os.environ.items() if not key.startswith("PRISM_")}
+env["DATABASE_URL"] = f"postgres://prism:prismpass@127.0.0.1:{int(sys.argv[1])}/prism"
+for service in ("TMDB", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE",
+                "LRCLIB", "DEEZER", "ITUNES", "TVMAZE"):
+    env[f"PRISM_{service}_API_BASE_URL"] = "http://127.0.0.1:9"
+
+
+def play(api, item):
+    job = api("POST", "/api/v1/playback/session", {
+        "item_id": item, "audio_stream_index": 1,
+        "capabilities": {"containers": ["mkv"], "audio_codecs": ["aac"], "video_codecs": ["h264"],
+                         "supports_s3_direct_decrypt": False},
+    })
+    assert job["delivery"] == "worker_hls", job["delivery"]
+    wait_until(lambda: b"#EXT-X-ENDLIST" in api("GET", job["stream_url"], raw=True)[2], 15, "finished HLS")
+    decode(api.base + job["native_hls_url"], 440)
+    return job
+
+
+worker, log, base = start_worker(env, data, root / "first.log")
+try:
+    api = Api(base)
+    add_library(api, media)
+    item = prepare(api)
+    job = play(api, item)
+    abandoned = scratch / job["session_id"]
+    assert abandoned.stat().st_mode & 0o777 == 0o700
+    assert (abandoned / ".prism-hls").is_file()
+    marker_url = job["stream_url"].rsplit("/", 1)[0] + "/.prism-hls"
+    assert api("GET", marker_url, raw=True)[0] == 400
+    segments = list(abandoned.glob("*.m4s"))
+    assert len(segments) >= 2
+    size = sum(segment.stat().st_size for segment in segments)
+    peer, peer_log, _ = start_worker(env, data, root / "overlap.log")
+    try:
+        decode(api.base + job["native_hls_url"], 440)
+        print("[ok] overlapping startup left the live replay playable")
+    finally:
+        stop_worker(peer, peer_log)
+    assert peer.returncode == 0
+    worker.kill()
+    assert worker.wait(timeout=10) == -signal.SIGKILL
+finally:
+    stop_worker(worker, log)
+
+assert abandoned.is_dir()
+print(f"[crash] {len(segments)} abandoned segments, {size} bytes")
+other = scratch / str(uuid.uuid4())
+other.mkdir()
+(other / "index.m3u8").write_bytes(b"unowned")
+link = scratch / str(uuid.uuid4())
+link.symlink_to(media, target_is_directory=True)
+worker, log, base = start_worker(env, data, root / "restart.log")
+try:
+    api = Api(base, api.token)
+    assert not abandoned.exists(), "private HLS files survived restart"
+    assert (other / "index.m3u8").read_bytes() == b"unowned" and link.is_symlink()
+    assert api("GET", job["stream_url"], raw=True)[0] == 404
+    fresh = play(api, item)
+    assert fresh["session_id"] != job["session_id"]
+finally:
+    stop_worker(worker, log)
+
+assert worker.returncode == 0 and set(scratch.iterdir()) == {other, link}
+assert hashlib.sha256(source.read_bytes()).digest() == original
+print("[ok] old HLS removed and refused, fresh 440 Hz playback, source and unrelated paths unchanged")
+PY

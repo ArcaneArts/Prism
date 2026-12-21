@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycle 68 verified mid-packet damage, a missing segment and stalled input. | Check clean EOF on truncated input, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. | Check crashes during encoding, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1438,6 +1438,27 @@ all-target Clippy passed for both crates. `python3 -Bu tests/e2e/run_phase7_adap
 decoded both Cast qualities and switched 960 → 480 → 960 in Chromium with no
 stalls through 60.017 s. `python3 -Bu tests/e2e/run_phase7_seek_e2e.py` landed
 at 7.332 s in 0.84 s and closed all ten single and adaptive jobs.
+
+## Cycle 69: remove abandoned HLS replays on restart
+
+On `16fd68e`, killing the worker after a 12 s remux left three private segments
+totaling 1,045,359 bytes after restart. Each new session now holds an exclusive
+lock on a marker matching the worker and session. Startup removes only recognized
+files inside an abandoned, matching directory. Recovery skips links, moved or
+mixed directories, live leases and other workers' output.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` passed twice with disposable external
+Postgres. A second worker started against the same data without interrupting
+440 Hz replay. The session directory was mode 0700 and the marker request returned
+400. After SIGKILL and restart the directory was gone, the old playlist returned
+404 and a new stream decoded at 440 Hz. The original hash and unrelated files
+were unchanged. Both audits passed at 1,192 KiB before cleanup. The crash occurred
+after FFmpeg finished, not during a running encode.
+
+`cargo test --locked -p prism-transcode` passed 25 tests, including repeated
+recovery with interrupted writes. The same 29 worker tests as Cycle 68 passed
+with managed Postgres and disposable MinIO. Strict all-target Clippy passed for
+both crates.
 
 ## Encoding baseline
 

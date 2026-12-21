@@ -686,6 +686,13 @@ until the session stops or goes 15 minutes without a successful asset read.
 After expiry, reopen the title to start a fresh session. Stopping a session or shutting
 down the worker releases the process and its temporary files, not the source media.
 
+After a crash, reopen the title. On startup the worker removes abandoned HLS files
+that it can identify as its own. It leaves live sessions, unmarked folders from
+older versions and folders with unexpected files alone. Keep the `transcode`
+folder private and use a local filesystem that supports file locks. If the worker
+can't mark or lock a session, playback can continue but automatic crash cleanup
+isn't available for that session.
+
 **Resume on launch.** The apps keep what they showed and had open for each profile on each device:
 the mode, section and pages, the audio bar's queue and spot, and the video or book in front. It
 is saved in the browser or app and, every 15 s while it changes (and as the app closes), on the
