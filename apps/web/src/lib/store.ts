@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { PrismClient, type AuthResponse, type UserDto } from "@prism/api-client";
-import { clearCachedFileKeys, type PlatformAdapter } from "@prism/player";
+import type { PlatformAdapter } from "@prism/player";
 
 declare global {
   interface Window {
@@ -54,6 +54,17 @@ interface AuthState extends PersistedSession {
   clearAuth: () => void;
 }
 
+function clearLegacyFileKeys(): void {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("prism_file_key:")) localStorage.removeItem(key);
+    }
+  } catch {
+    return;
+  }
+}
+
+clearLegacyFileKeys();
 const initial = loadPersisted();
 
 export const useAuthStore = create<AuthState>((set, get) => ({
@@ -88,7 +99,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ user });
   },
   clearAuth: () => {
-    clearCachedFileKeys();
+    clearLegacyFileKeys();
     // Desktop/Mobile: wipe decrypted offline vault, lock-screen state and secure storage.
     void window.__PRISM_PLATFORM__?.onLogout?.().catch(() => {});
     const next: PersistedSession = {

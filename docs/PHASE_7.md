@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. | Test search, sync, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys from the shared client. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -695,6 +695,30 @@ read-only member. It changes the origin header on real bucket responses.
   closing during transfer each produced only the initial session.
 - The browser still buffers the entire encrypted object on the direct path.
   These checks don't measure a relay, native decryptor or raw S3 failure.
+
+## Cycle 35: keep file keys out of browser storage
+
+At `650598b`, encrypted EPUB and PDF reads left one then two file keys in
+`localStorage`. Reload kept both and two seeded legacy entries. CBZ and the
+desktop mpv bridge also wrote keys. No path read them back. The shared client
+now uses the session's key directly and removes old entries at launch and
+sign-out. Offline sync still authorizes each download separately.
+
+After rebuilding the embedded worker, run `python3 -Bu` with the following
+scripts under `tests/e2e/`. The MinIO containers for these tests now use unique
+names and loopback ports, with cleanup by the returned container ID.
+
+- `run_phase2_web_e2e.py`: zero entries after EPUB, PDF, reload and sign-out.
+  Reload kept the account and an unrelated setting. The encrypted MP4 and
+  FLAC still matched their original SHA-256 hashes. The test reads the blob
+  on `loadstart`, before Chromium releases unsupported H.264 on decode error.
+- `run_phase4_web_e2e.py`: encrypted CBZ ranged reads, offline download and
+  revocation passed. `PRISM_P4_ONLY=engine` passed with the mock mpv bridge
+  and working HTML5 fallback. The full run stopped at the AirPlay button;
+  `PRISM_P4_ONLY=tv` stopped at Skip Intro focus. Both use H.264/AAC in
+  Chromium without those decoders. Keep both checks open for playback recovery.
+- `PRISM_P5_ONLY=s3_fallback` with `run_phase5_web_e2e.py` passed all eight
+  paths. `pnpm typecheck` and `pnpm test` passed (241 Vitest, 4 desktop).
 
 ## Encoding baseline
 

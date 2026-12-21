@@ -116,33 +116,5 @@ export interface PlatformAdapter {
   onLogout?(): Promise<void>;
 }
 
-const KEY_CACHE_PREFIX = "prism_file_key:";
-
-export function cacheFileDecryptionKey(
-  workerId: string,
-  params: S3DecryptionParamsDto
-): void {
-  try {
-    localStorage.setItem(
-      `${KEY_CACHE_PREFIX}${workerId}:${params.source_object_id}`,
-      JSON.stringify(params)
-    );
-  } catch {
-    // ignore quota errors
-  }
-}
-
-export function clearCachedFileKeys(): void {
-  try {
-    const toRemove: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (k?.startsWith(KEY_CACHE_PREFIX)) toRemove.push(k);
-    }
-    toRemove.forEach((k) => localStorage.removeItem(k));
-  } catch {
-    // ignore
-  }
-}
 export * from "./epubCfi";
 export * from "./annotationsMarkdown";

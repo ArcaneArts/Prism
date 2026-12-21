@@ -66,6 +66,20 @@ def pick_free_port() -> int:
         return s.getsockname()[1]
 
 
+def start_minio(tmp_dir, port):
+    return subprocess.check_output([
+        "docker", "run", "-d", "--name", f"prism-test-minio-{tmp_dir.name}", "-p", f"127.0.0.1:{port}:9000",
+        "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
+        "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
+    ], text=True).strip()
+
+
+def stored_file_keys(page):
+    return page.evaluate("""() => Object.keys(localStorage).filter(name =>
+        name.startsWith('prism_file_key:') || localStorage.getItem(name)?.includes('"file_key_b64"')
+    ).length""")
+
+
 def start_mock_providers(port: int):
     """Unified local mock HTTP server for TMDB (movies + TV) + MusicBrainz + CoverArtArchive + OpenLibrary."""
     base = f"http://127.0.0.1:{port}"
@@ -302,7 +316,7 @@ def main():
     minio_port = pick_free_port()
     worker_port = pick_free_port()
     mock_port = pick_free_port()
-    container_name = "prism-test-minio-p2e2e"
+    minio_id = None
 
     mock_srv = start_mock_providers(mock_port)
     worker_proc = None
@@ -324,14 +338,7 @@ def main():
         assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
         # 2. Boot ephemeral Docker MinIO
-        subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run([
-            "docker", "run", "-d", "--name", container_name,
-            "-p", f"{minio_port}:9000",
-            "-e", "MINIO_ROOT_USER=prismminio",
-            "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
-            "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
-        ], check=True, stdout=subprocess.DEVNULL)
+        minio_id = start_minio(tmp_dir, minio_port)
 
         for _ in range(50):
             try:
@@ -396,13 +403,13 @@ def main():
 
             def on_request(req):
                 if f"127.0.0.1:{minio_port}" in req.url:
-                    minio_requests.append((req.method, req.url, req.headers.get("range", "")))
+                    minio_requests.append((req.method, urllib.parse.urlsplit(req.url).path, req.headers.get("range", "")))
                 # Every worker endpoint that can carry media bytes (direct stream + HLS transcode).
                 if (
                     f"127.0.0.1:{worker_port}/api/v1/stream/" in req.url
                     or f"127.0.0.1:{worker_port}/api/v1/transcode/" in req.url
                 ):
-                    worker_stream_requests.append(req.url)
+                    worker_stream_requests.append(urllib.parse.urlsplit(req.url).path)
 
             page.on("request", on_request)
             page.on("console", lambda msg: print(f"[browser:{msg.type}] {msg.text}") if msg.type in ("error", "warning") else None)
@@ -610,17 +617,22 @@ def main():
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
             print("[ok] Unified Import All identified & uploaded encrypted FLAC/MP4/EPUB + manually matched PDF (Dune) to MinIO")
 
-            def blob_sha256(testid):
-                """SHA-256 of the WebCrypto-decrypted blob currently attached to a media element."""
-                return page.evaluate(
-                    """async (testid) => {
-                        const el = document.querySelector(`[data-testid="${testid}"]`);
-                        const buf = await (await fetch(el.src)).arrayBuffer();
-                        const digest = await crypto.subtle.digest("SHA-256", buf);
-                        return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-                    }""",
-                    testid,
-                )
+            def observe_blob(testid):
+                """Read the attached blob before an unsupported codec causes the player to release it."""
+                page.evaluate("""testid => {
+                    window.mediaDigest = null;
+                    document.addEventListener('loadstart', function capture({target}) {
+                        if (target.dataset?.testid !== testid || !target.src.startsWith('blob:')) return;
+                        document.removeEventListener('loadstart', capture, true);
+                        window.mediaDigest = fetch(target.src).then(response => response.arrayBuffer())
+                            .then(bytes => crypto.subtle.digest('SHA-256', bytes))
+                            .then(hash => Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''));
+                    }, true);
+                }""", testid)
+
+            def blob_sha256():
+                page.wait_for_function("() => Boolean(window.mediaDigest)", timeout=15_000)
+                return page.evaluate("() => window.mediaDigest")
 
             def expect_direct_minio(label):
                 gets = [r for r in minio_requests if r[0] == "GET"]
@@ -634,22 +646,13 @@ def main():
             go(page, "watch", "home")
             page.get_by_test_id("media-card-Elephants Dream").wait_for(timeout=10_000)
             page.get_by_test_id("media-card-Elephants Dream").click(position={"x": 12, "y": 12})
+            observe_blob("prism-video-element")
             page.get_by_test_id("detail-play-btn").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
-            try:
-                page.wait_for_function(
-                    "() => (document.querySelector('[data-testid=\"prism-video-element\"]')?.src || '').startsWith('blob:')",
-                    timeout=15_000,
-                )
-            except Exception:
-                print("[debug] video modal:", page.get_by_test_id("video-player-modal").inner_text()[:400])
-                print("[debug] video src:", page.evaluate("() => document.querySelector('[data-testid=\"prism-video-element\"]')?.src"))
-                print("[debug] minio:", minio_requests[:5], "worker:", worker_stream_requests[:5])
-                raise
+            got = blob_sha256()
             badge = page.get_by_test_id("playback-delivery-badge").inner_text()
             assert "Direct Encrypted S3" in badge, f"video: expected Direct Encrypted S3 badge, got {badge}"
             # Bundled headless Chromium ships without H.264, so prove the decrypt bit-exact instead of decoding.
-            got = blob_sha256("prism-video-element")
             want = hashlib.sha256((upload_dir / "Elephants Dream (2006).mp4").read_bytes()).hexdigest()
             assert got == want, f"video: decrypted blob sha256 {got} != source {want}"
             n = expect_direct_minio("video")
@@ -662,6 +665,7 @@ def main():
             go(page, "listen", "music")
             page.get_by_test_id("nav-listen").click()
             page.get_by_test_id("track-row-Encrypted Nocturne").wait_for(timeout=10_000)
+            observe_blob("prism-audio-element")
             page.get_by_test_id("track-row-Encrypted Nocturne").locator("button").first.click()
             page.wait_for_function(
                 "() => document.querySelector('[data-testid=\"mini-player-title\"]')?.innerText.includes('Encrypted Nocturne')",
@@ -672,7 +676,7 @@ def main():
                 " return !!a && a.src.startsWith('blob:') && a.readyState >= 1; }",
                 timeout=15_000,
             )
-            got = blob_sha256("prism-audio-element")
+            got = blob_sha256()
             want = hashlib.sha256((upload_dir / "03 - Encrypted Nocturne.flac").read_bytes()).hexdigest()
             assert got == want, f"audio: decrypted blob sha256 {got} != source {want}"
             page.get_by_test_id("mini-player-expand").click()
@@ -697,6 +701,7 @@ def main():
             badge = page.get_by_test_id("epub-delivery-badge").inner_text()
             assert "Encrypted" in badge, f"epub: expected encrypted direct S3 badge, got {badge}"
             n = expect_direct_minio("epub")
+            key_counts = {"epub": stored_file_keys(page)}
             page.get_by_test_id("close-epub-btn").click()
             print(f"[ok] Encrypted S3 EPUB decrypted in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
 
@@ -723,7 +728,25 @@ def main():
             page.get_by_test_id("pdf-next-btn").click()
             page.get_by_text("Page 2 of 3").wait_for(timeout=8000)
             page.get_by_test_id("close-pdf-btn").click()
+            key_counts["pdf"] = stored_file_keys(page)
             print(f"[ok] Encrypted S3 PDF rendered via progressive pdf.js Range directly from MinIO ({len(minio_requests)} direct MinIO reqs, 0 worker media bytes!)")
+
+            page.evaluate("""() => {
+                localStorage.setItem('prism_file_key:old-worker:one', 'old');
+                localStorage.setItem('prism_file_key:other-worker:two', 'old');
+                localStorage.setItem('prism_file_key_setting', 'keep');
+            }""")
+            page.reload(wait_until="networkidle")
+            page.get_by_test_id("profile-switcher-btn").wait_for(timeout=10_000)
+            assert page.evaluate("() => localStorage.getItem('prism_file_key_setting') === 'keep'")
+            key_counts["upgrade"] = stored_file_keys(page)
+            page.evaluate("() => localStorage.setItem('prism_file_key:other-tab:one', 'old')")
+            page.get_by_test_id("profile-switcher-btn").click()
+            page.get_by_test_id("sign-out-btn").click()
+            page.get_by_test_id("auth-username").wait_for(timeout=10_000)
+            key_counts["signout"] = stored_file_keys(page)
+            assert not any(key_counts.values()), key_counts
+            print("[ok] No stored file keys after reads, upgrade or sign-out; upgrade preserved login and unrelated settings")
 
             browser.close()
 
@@ -747,7 +770,8 @@ def main():
             except subprocess.TimeoutExpired:
                 worker_proc.kill()
         mock_srv.shutdown()
-        subprocess.run(["docker", "rm", "-f", "-v", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if minio_id:
+            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
         shutil.rmtree(tmp_dir, ignore_errors=True)
         print("[cleanup] Phase 2 E2E worker, MinIO, and temp fixtures cleaned up")
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { cacheFileDecryptionKey, decryptAllWebCrypto, parseEpubArchive, type ParsedEpubBook } from "@prism/player";
+import { decryptAllWebCrypto, parseEpubArchive, type ParsedEpubBook } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { saveProgress } from "../../../../lib/progressSync";
@@ -9,7 +9,6 @@ import { saveProgress } from "../../../../lib/progressSync";
 async function fetchEpubBytes(
   sess: Awaited<ReturnType<typeof prismClient.createPlaybackSession>>,
   accessToken: string | null,
-  workerId: string | null,
 ): Promise<Uint8Array> {
   if (sess.delivery !== "s3_direct") {
     const url = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
@@ -22,7 +21,6 @@ async function fetchEpubBytes(
     if (!r.ok) throw new Error(`Direct S3 EPUB fetch failed (${r.status})`);
     return new Uint8Array(await r.arrayBuffer());
   }
-  if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
   const platform = window.__PRISM_PLATFORM__;
   if (platform?.resolveEncryptedStreamUrl) {
     const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/epub+zip");
@@ -76,7 +74,7 @@ export function useEpubBook(book: MediaItemSummaryDto) {
         });
         if (cancelled) return;
         setDelivery(sess.delivery === "s3_direct" ? (sess.decryption ? "Direct Encrypted S3" : "Direct S3") : "Worker Stream");
-        const bytes = await fetchEpubBytes(sess, accessToken, workerId);
+        const bytes = await fetchEpubBytes(sess, accessToken);
         if (cancelled) return;
         const unpacked = parseEpubArchive(bytes);
         setParsed(unpacked);

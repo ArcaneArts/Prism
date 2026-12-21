@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { cacheFileDecryptionKey, EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource } from "@prism/player";
+import { EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { pdfjsLib, PrismPdfRangeTransport } from "./pdfjs";
@@ -41,7 +41,6 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
         let task: pdfjsLib.PDFDocumentLoadingTask;
         let rangeReader: EncryptedS3RangeReader | null = null;
         if (sess.delivery === "s3_direct" && sess.decryption) {
-          if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
           setDelivery("Direct Encrypted S3 (Progressive Range)");
           const platform = window.__PRISM_PLATFORM__;
           if (platform?.resolveEncryptedStreamUrl) {

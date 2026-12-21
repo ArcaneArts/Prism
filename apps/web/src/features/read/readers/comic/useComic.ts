@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComicManifestResponse, MediaItemSummaryDto } from "@prism/api-client";
 import {
-  cacheFileDecryptionKey,
   EncryptedS3RangeReader,
   encryptedRangeSource,
   httpRangeSource,
@@ -60,7 +59,6 @@ export function useComic(book: MediaItemSummaryDto) {
           if (cancelled) return;
           let src: RangeSource;
           if (sess.delivery === "s3_direct" && sess.decryption) {
-            if (workerId) cacheFileDecryptionKey(workerId, sess.decryption);
             setDelivery("Direct Encrypted S3 (Ranged Zip)");
             const platform = window.__PRISM_PLATFORM__;
             if (platform?.resolveEncryptedStreamUrl) {

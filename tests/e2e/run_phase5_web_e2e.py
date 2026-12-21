@@ -69,7 +69,7 @@ os.environ.setdefault("PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS", "1")
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, plain_start  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stored_file_keys  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
 
@@ -1335,7 +1335,7 @@ def section_s3_fallback(ctx):
             assert served >= 64, served
         else:
             assert not streams and served == 0, (streams, served)
-        assert not page.evaluate("() => Object.keys(localStorage).some(key => key.startsWith('prism_file_key:'))")
+        assert stored_file_keys(page) == 0
         print(f"[ok] {item['title']} {mode}: sessions {[status for status, _ in sessions]}, worker media bytes {served}")
         page.close()
 
@@ -1384,11 +1384,7 @@ def main():
         video_upload, track_uploads = make_media(media_dir, upload_dir)
 
         minio_port = pick_free_port()
-        minio_id = subprocess.check_output([
-            "docker", "run", "-d", "--name", f"prism-test-minio-{tmp_dir.name}", "-p", f"127.0.0.1:{minio_port}:9000",
-            "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
-            "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
-        ], text=True).strip()
+        minio_id = start_minio(tmp_dir, minio_port)
         wait_until(
             lambda: sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", BUCKET, "prismminio", "prismminiosecret") or True,
             60, "MinIO to accept the bucket", interval_s=0.5,

@@ -5,7 +5,6 @@ import type { PlaybackSessionResponse, WatchPartyRoomDto } from "@prism/api-clie
 import {
   HTML5_CAPABILITIES,
   MPV_CAPABILITIES,
-  cacheFileDecryptionKey,
   findNextEpisode,
   startMpvEngine,
   type PlayerEngine,
@@ -251,7 +250,6 @@ export function VideoPlayerModal({
         if (useMpv) {
           let url: string;
           if (res.delivery === "s3_direct" && res.decryption) {
-            if (workerId) cacheFileDecryptionKey(workerId, res.decryption);
             const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
             if (!resolve) {
               setMpvError("This build has no local decryptor for mpv to read encrypted S3 through.");

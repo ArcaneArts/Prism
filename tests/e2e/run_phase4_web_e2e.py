@@ -41,11 +41,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from run_phase2_web_e2e import pick_free_port, sigv4_put_bucket_and_cors, plain_start  # noqa: E402
+from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stored_file_keys  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 ADMIN_PASSWORD = "prism-p4-pass-123"
-MINIO_CONTAINER = "prism-test-minio-p4e2e"
 BUCKET = "prism-p4-e2e-bucket"
 
 
@@ -427,6 +426,7 @@ def section_comics(ctx):
     assert ranged, f"expected ranged GETs to MinIO, got {rec['minio']}"
     assert rec["worker_media"] == [], f"expected 0 worker media requests, got {rec['worker_media']}"
     shot(ctx, enc, "comic-encrypted")
+    assert stored_file_keys(enc) == 0, "encrypted CBZ left a file key in localStorage"
     enc_ctx.close()
     print(f"[ok] Encrypted S3 CBZ (Import All) read from MinIO by range ({len(ranged)} ranged GETs, 0 worker media requests)")
 
@@ -935,6 +935,7 @@ def section_engine(ctx):
     assert len(loads) == 1 and loads[0][1]["url"] == f"http://127.0.0.1:47999/stream/{loopback[0][1]}", loads
     assert page.evaluate("() => document.documentElement.classList.contains('prism-native-video')")
     assert page.get_by_test_id("prism-video-element").count() == 0
+    assert stored_file_keys(page) == 0, "mpv playback left a file key in localStorage"
 
     page.evaluate("() => { __MPV_EMIT__({ kind: 'duration', duration_ms: 12000 }); __MPV_EMIT__({ kind: 'tracks', tracks: __MPV_TRACKS__(2, null) }); __MPV_EMIT__({ kind: 'position', position_ms: 4000 }); __MPV_EMIT__({ kind: 'paused', paused: false }); }")
     page.wait_for_function("() => document.querySelector('[data-testid=\"mpv-time\"]')?.textContent === '0:04 / 0:12'", timeout=5_000)
@@ -1103,18 +1104,14 @@ def main():
     upload_dir.mkdir(parents=True)
     worker_log = tmp_dir / "worker.log"
     worker_proc = None
+    minio_id = None
     log_fh = None
     ok = False
     try:
         comic_upload, video_upload = make_media(media_dir, upload_dir)
 
         minio_port = pick_free_port()
-        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run([
-            "docker", "run", "-d", "--name", MINIO_CONTAINER, "-p", f"{minio_port}:9000",
-            "-e", "MINIO_ROOT_USER=prismminio", "-e", "MINIO_ROOT_PASSWORD=prismminiosecret",
-            "cgr.dev/chainguard/minio:latest", "server", "/tmp/minio-data",
-        ], check=True, stdout=subprocess.DEVNULL)
+        minio_id = start_minio(tmp_dir, minio_port)
         # MinIO answers health checks a moment before its S3 API takes requests (503).
         wait_until(
             lambda: sigv4_put_bucket_and_cors(f"127.0.0.1:{minio_port}", BUCKET, "prismminio", "prismminiosecret") or True,
@@ -1205,7 +1202,8 @@ def main():
                 worker_proc.kill()
         if log_fh:
             log_fh.close()
-        subprocess.run(["docker", "rm", "-f", "-v", MINIO_CONTAINER], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if minio_id:
+            subprocess.run(["docker", "rm", "-f", "-v", minio_id], check=True, stdout=subprocess.DEVNULL)
         if not ok and worker_log.exists():
             print("[debug] worker log tail:\n" + worker_log.read_bytes()[-6000:].decode(errors="replace"))
         shutil.rmtree(tmp_dir, ignore_errors=True)
