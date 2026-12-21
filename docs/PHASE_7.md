@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. | Check crashes during encoding, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: Cycles 2 and 20 verified startup, exit, idle cleanup and capacity. Cycles 68–69 covered damaged packets, missing segments, stalls and crash recovery of finished replays. Cycle 72 stopped a running encode on worker death on macOS. | Check packaged workers, Linux and Windows, clean EOF on truncated input, disk limits, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. Cycles 70–71 verified scratch location, precedence, recovery and per-session idle cleanup. | Prove scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1503,6 +1503,29 @@ transcode tests, 30 worker tests (Cycle 70 suites plus the new legacy PUT case)
 and both `db_integration` modes passed with isolated fixtures. Strict Clippy
 passed for core, protocol, db, transcode and worker-lib. `pnpm typecheck`,
 `pnpm test`, `pnpm build` and repeat `pnpm generate:api` passed.
+
+## Cycle 72: stop FFmpeg when the worker dies
+
+On `1169f28`, killing the worker after the first VP9 segment left FFmpeg
+running for 7.27 s. It wrote two more segments. The standalone and desktop
+binaries now run a headless helper for each HLS conversion. A private pipe
+carries the arguments and signals worker loss. The helper stops and waits for
+FFmpeg. Its own command line contains no input path or loopback link.
+
+`bash tests/e2e/run_phase7_recovery_e2e.sh` on macOS with external Postgres
+measured 0.03 s from SIGKILL to release of a lock held by the paced encoder.
+Only one segment existed. Restart removed it, refused the old URL and decoded
+440 Hz. DELETE and SIGTERM also released running encoders. An empty worker
+`PATH` produced a redacted 500 with an FFmpeg installation hint and no output.
+`bash tests/e2e/test_acceptance_fixtures.sh` detected a helper by its working
+directory. Cleanup audits passed. The debug desktop binary's helper stopped a
+30 s sine conversion on pipe close and returned success for a finished 0.4 s
+clip. This doesn't prove packaged app or other OS behavior.
+
+All 25 transcode, 30 worker (Cycle 71) and two `desktop_smoke` tests passed,
+as did strict all-target Clippy for transcode, worker-lib, worker and desktop.
+Cycle 68's adaptive and seek commands switched 960 → 480 → 960 without stalls
+through 60.017 s, decoded the paused 7.332 s frame in 0.60 s and closed ten jobs.
 
 ## Encoding baseline
 

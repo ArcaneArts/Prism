@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use prism_core::{PrismError, Result};
@@ -66,9 +66,8 @@ pub(super) async fn keyframe_start_ms(output: &Path, requested_ms: i64) -> i64 {
     }
 }
 
-fn command(req: &TranscodeRequest, output: &Path) -> Result<Command> {
+fn command(req: &TranscodeRequest) -> Result<Command> {
     let mut cmd = Command::new("ffmpeg");
-    cmd.current_dir(output).env_remove("FFREPORT");
     cmd.args([
         "-y",
         "-nostdin",
@@ -92,10 +91,12 @@ fn command(req: &TranscodeRequest, output: &Path) -> Result<Command> {
             cmd.args(["-protocol_whitelist", "file", "-i"]).arg(input);
         }
         TranscodeInput::Loopback { url, .. } => {
-            cmd.env_remove("http_proxy")
-                .env_remove("HTTP_PROXY")
-                .args(["-protocol_whitelist", "http,tcp"])
-                .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
+            cmd.args(["-protocol_whitelist", "http,tcp"]).args([
+                "-format_whitelist",
+                REMOTE_FORMATS,
+                "-i",
+                url,
+            ]);
         }
     }
     if req.plan.adaptive() {
@@ -220,10 +221,6 @@ fn command(req: &TranscodeRequest, output: &Path) -> Result<Command> {
             ])
             .arg(FIRST_PACKET);
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
     Ok(cmd)
 }
 
@@ -271,6 +268,10 @@ async fn diagnostics(mut stderr: ChildStderr) -> &'static str {
         }
         let text = String::from_utf8_lossy(&buffer[..count]);
         for (message, hint) in [
+            (
+                "Cannot start FFmpeg",
+                "check that FFmpeg is installed and executable",
+            ),
             ("No space left on device", "transcode storage is full"),
             (
                 "Permission denied",
@@ -368,9 +369,10 @@ pub(super) async fn run(
     finished: impl FnOnce(),
 ) -> Result<()> {
     info!(session_id = %req.session_id, plan = ?req.plan, "starting FFmpeg fMP4 HLS session");
-    let mut child = command(&req, output)?
-        .spawn()
-        .map_err(|error| PrismError::Transcode(format!("failed to spawn ffmpeg: {error}")))?;
+    let mut child = crate::supervisor::spawn(command(&req)?, output)
+        .await
+        .map_err(|error| PrismError::Transcode(format!("failed to start HLS process: {error}")))?;
+    let worker_connection = child.stdin.take();
     let drain = tokio::spawn(diagnostics(
         child.stderr.take().expect("piped FFmpeg stderr"),
     ));
@@ -381,8 +383,12 @@ pub(super) async fn run(
         error = input_failure(req.input) => Some(Err(error)),
         result = monitor(&mut child, output, req.plan, ready) => Some(result),
     };
+    let supervised = worker_connection.is_some();
+    drop(worker_connection);
     if !matches!(result, Some(Ok(_))) {
-        let _ = child.start_kill();
+        if !supervised {
+            let _ = child.start_kill();
+        }
         let _ = child.wait().await;
     }
     let hint = drain.await.unwrap_or("unable to read FFmpeg diagnostics");

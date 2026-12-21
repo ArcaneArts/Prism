@@ -14,6 +14,20 @@ done
 postgres="$(head -1 "$TEST_DATA_DIR/worker/pgdata/postmaster.pid")"
 expected="$(printf '%s\n' "$worker" "$postgres" | sort -n)"
 [[ "$(fixture_processes | sort -n)" == "$expected" ]]
+binary="$PWD/target/debug/prism-worker"
+mkfifo "$TEST_DATA_DIR/control"
+(cd "$TEST_DATA_DIR" && exec "$binary" --prism-supervise-hls < control) &
+helper=$!
+exec 3>"$TEST_DATA_DIR/control"
+for _ in {1..50}; do
+  if fixture_processes | grep -qx "$helper"; then break; fi
+  sleep 0.1
+done
+[[ "$(fixture_processes | sort -n)" == "$(printf '%s\n' "$worker" "$postgres" "$helper" | sort -n)" ]]
+exec 3>&-
+result=0
+wait "$helper" || result=$?
+[[ "$result" == 1 && "$(fixture_processes | sort -n)" == "$expected" ]]
 (cd "$TEST_DATA_DIR" && exec ffmpeg -v error -nostdin -re -f lavfi -i sine -t 30 -f null -) &
 encoder=$!
 for _ in {1..50}; do

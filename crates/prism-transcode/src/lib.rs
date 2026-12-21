@@ -5,8 +5,10 @@ mod hls;
 pub mod hwaccel;
 mod scratch;
 pub mod session;
+mod supervisor;
 
 pub use budget::{AudioCodec, BitrateLimit, TranscodeMode, TranscodePlan, VideoCodec};
 pub use decision::{decide_playback, MediaStreamProfile, PlaybackAudio, PlaybackDecision};
 pub use hwaccel::{detect_hwaccel_backends, HwAccelBackend};
 pub use session::{PendingOpen, TranscodeInput, TranscodeManager, TranscodeRequest};
+pub use supervisor::init_hls_supervisor;

@@ -28,7 +28,9 @@ fixture_processes() {
   local pid cwd
   ps -axww -o pid=,command= | awk -v root="$TEST_DATA_DIR/" '
     index($0, root) && $2 ~ /(^|\/)(prism-worker|prism-relay|postgres|ffmpeg|ffprobe)$/ {print $1; next}
-    $2 ~ /(^|\/)ffmpeg$/ {print "cwd:" $1}' | while read -r pid; do
+    $2 ~ /(^|\/)ffmpeg$/ || ($2 ~ /(^|\/)(prism-worker|prism-desktop)$/ && $3 == "--prism-supervise-hls") {
+      print "cwd:" $1
+    }' | while read -r pid; do
       if [[ "$pid" != cwd:* ]]; then echo "$pid"; continue; fi
       pid="${pid#cwd:}"
       if [[ -d /proc ]]; then

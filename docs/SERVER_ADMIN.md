@@ -705,6 +705,11 @@ report an error instead of writing to another disk. Fix the path or permissions
 and retry playback. The worker attempts to create the directory again on each
 new conversion.
 
+During a conversion you may see a second worker or desktop process alongside
+FFmpeg. It stops FFmpeg if the worker crashes. It doesn't start another server
+or open a window. If Prism can't start FFmpeg, check that the worker's account
+can run `ffmpeg` on its `PATH`, then reopen the title.
+
 After a crash, reopen the title. On startup the worker removes abandoned HLS files
 that it can identify as its own. It leaves live sessions, unmarked folders from
 older versions and folders with unexpected files alone. Use a local filesystem

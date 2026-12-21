@@ -4644,6 +4644,7 @@ dependencies = [
  "prism-core",
  "prism-protocol",
  "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "uuid",

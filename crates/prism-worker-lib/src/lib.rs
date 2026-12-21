@@ -31,6 +31,8 @@ mod transcode_input;
 pub mod watch_party;
 pub mod worker_loop;
 
+pub use prism_transcode::init_hls_supervisor;
+
 use std::net::SocketAddr;
 
 use axum::routing::{delete, get, head, patch, post, put};

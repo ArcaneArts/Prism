@@ -6,9 +6,11 @@ build_acceptance_worker
 start_postgres
 
 PYTHONPATH=tests/e2e python3 -Bu - "$PG_PORT" <<'PY'
+import fcntl
 import hashlib
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -95,6 +97,89 @@ finally:
 assert worker.returncode == 0 and set(scratch.iterdir()) == {other, link}
 assert hashlib.sha256(source.read_bytes()).digest() == original
 print("[ok] old HLS removed and refused, fresh 440 Hz playback, source and unrelated paths unchanged")
+
+lock = root / "encoder.lock"
+wrapper = root / "ffmpeg"
+wrapper.write_text(f"""#!{sys.executable}
+import fcntl, os, subprocess, sys
+binary = {shutil.which('ffmpeg')!r}
+args = sys.argv[1:]
+if 'libvpx-vp9' in args and 'hls' in args:
+    parent = subprocess.check_output(['ps', '-ww', '-p', str(os.getppid()), '-o', 'command='])
+    assert parent.strip().endswith(b'prism-worker --prism-supervise-hls')
+    lease = open({str(lock)!r}, 'wb')
+    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.set_inheritable(lease.fileno(), True)
+    index = args.index('-i')
+    args[index:index] = ['-readrate', '1']
+os.execv(binary, [binary, *args])
+""")
+wrapper.chmod(0o700)
+paced = {**env, "PATH": f"{root}{os.pathsep}{env['PATH']}"}
+
+
+def encoder_exited():
+    with lock.open("rb") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+
+def encode(api):
+    request = remux_request(item)
+    request["capabilities"]["video_codecs"] = ["vp9"]
+    job = api("POST", "/api/v1/playback/session", request)
+    assert job["delivery"] == "worker_hls" and not encoder_exited()
+    playlist = api("GET", job["stream_url"], raw=True)[2]
+    assert b"seg_00000.m4s" in playlist and b"#EXT-X-ENDLIST" not in playlist
+    return job
+
+
+worker, log, base = start_worker(paced, data, root / "encoding.log")
+try:
+    api = Api(base, api.token)
+    stopped = encode(api)
+    api("DELETE", "/api/v1/transcode/" + stopped["session_id"])
+    assert encoder_exited() and not (scratch / stopped["session_id"]).exists()
+    interrupted = encode(api)
+    partial = scratch / interrupted["session_id"]
+    start = time.monotonic()
+    worker.kill()
+    assert worker.wait(timeout=10) == -signal.SIGKILL
+    wait_until(encoder_exited, 20, "FFmpeg exit after worker SIGKILL", 0.02)
+    elapsed = time.monotonic() - start
+    print(f"[crash] VP9 encoder released its lock in {elapsed:.2f}s; segments={len(list(partial.glob('*.m4s')))}")
+    assert elapsed < 2 and not (partial / "seg_00001.m4s").exists(), "FFmpeg continued encoding after worker death"
+finally:
+    stop_worker(worker, log)
+
+worker, log, base = start_worker(paced, data, root / "after-encoding.log")
+try:
+    api = Api(base, api.token)
+    assert not partial.exists() and api("GET", interrupted["stream_url"], raw=True)[0] == 404
+    play(api, item)
+    encode(api)
+finally:
+    stop_worker(worker, log)
+assert worker.returncode == 0 and encoder_exited() and set(scratch.iterdir()) == {other, link}
+print("[ok] explicit stop, SIGKILL and SIGTERM released FFmpeg, restart cleaned up and decoded 440 Hz")
+
+empty = root / "empty"
+empty.mkdir()
+worker, log, base = start_worker({**env, "PATH": str(empty)}, data, root / "missing.log")
+try:
+    api = Api(base, api.token)
+    status, _, payload = api("POST", "/api/v1/playback/session", remux_request(item), raw=True)
+    assert status == 500 and json.loads(payload)["code"] == "transcode_error"
+    assert b"FFmpeg is installed and executable" in payload
+    assert bytes(root) not in payload and api.token.encode() not in payload
+    assert set(scratch.iterdir()) == {other, link}
+finally:
+    stop_worker(worker, log)
+assert worker.returncode == 0
+print("[ok] missing FFmpeg reported an actionable error without paths, tokens or abandoned output")
 
 blocked = root / "scratch volume"
 blocked.write_bytes(b"unrelated file")
