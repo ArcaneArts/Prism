@@ -307,6 +307,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   uses the new file's default audio. Choose tracks before casting or joining a room.
   For direct playback, mpv has its own track controls. During conversion, use
   **Audio track** in the header to change the soundtrack, just as in HTML5.
+- Choose SRT or WebVTT subtitles in the browser's video controls. On the same
+  version, changing audio, seeking into a new conversion or retrying playback
+  keeps the selected subtitle file or **Off**. Cues follow the movie clock even
+  when the playlist starts at an earlier keyframe.
 - At the end of a video, mpv holds the last frame. **Play** starts again from
   the beginning. To replay just a scene, seek to it first, then press **Play**.
 - After a stream stops, **Retry playback** opens the same version and soundtrack at
@@ -336,8 +340,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   bar with mpv's message, and playback goes on.
 - If libmpv won't load or direct playback fails, Watch switches to HTML5 once.
   `MpvFallbackNotice` shows the original error and can be dismissed. The switch
-  keeps the version, last position, speed, pause state and selected soundtrack
-  when mpv reports its file stream index. If a running conversion fails, use
+  keeps the version, last position, speed, pause state, SRT or WebVTT selection
+  and selected soundtrack when mpv reports its file stream index. If a running conversion fails, use
   **Retry playback** to request a new session with HTML5.
 - When an item has trickplay sprites (`trickplay_vtt_artifact_id`), both the HTML5 player
   (`TrickplayScrubBar`) and `MpvStage` display cropped `160×90` sprite frames and timestamps above

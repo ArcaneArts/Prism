@@ -13,7 +13,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from run_phase7_audio_e2e import (
-    FILM, VIDEO, attach_meter, check_position, hear, make_movie, run_movie_test, sign_in, wait_until,
+    FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie,
+    run_movie_test, sign_in, wait_until,
 )
 from run_phase7_adaptive_e2e import movie
 from run_phase7_native_hls_e2e import Api, capped_profile, decode
@@ -172,6 +173,10 @@ def recovery(ctx, item_id):
         audio = page.get_by_test_id("mpv-audio-select")
         audio.select_option("2")
         wait_until(lambda: audio.input_value() == "2", 5, "native commentary selected")
+        subtitles = page.get_by_test_id("mpv-subtitle-select")
+        french = subtitles.locator("option").filter(has_text="French").get_attribute("value")
+        subtitles.select_option(french)
+        wait_until(lambda: subtitles.input_value() == french, 5, "French subtitles in mpv")
         scrub = page.get_by_test_id("mpv-seek")
         box = scrub.bounding_box()
         scrub.click(position={"x": box["width"] * 22.5 / 24, "y": box["height"] / 2})
@@ -198,6 +203,7 @@ def recovery(ctx, item_id):
         assert request["audio_stream_index"] == 2 and abs(request["start_position_ms"] - 7330) < 120
         assert replacement.value.json()["delivery"] == "worker_hls"
         position = check_position(video)
+        expect_captions(video, "fr", "Français: Red", 7, 8)
         attach_meter(video)
         video.evaluate("video => video.play()")
         tone = hear(video, 880)
@@ -242,10 +248,7 @@ def observe_segments(receiver):
 
 
 def subtitled_movie(media):
-    clip = movie(media)
-    clip.with_suffix(".en.srt").write_text("1\n00:00:27,000 --> 00:00:32,000\nEnglish\n")
-    clip.with_suffix(".fr.vtt").write_text("WEBVTT\n\n00:00:27.000 --> 00:00:32.000\nFrançais\n")
-    return clip
+    return add_subtitles(movie(media))
 
 
 def conversion(ctx, item_id):
@@ -422,6 +425,6 @@ def replay_conversion(ctx, item_id):
 
 
 if __name__ == "__main__":
-    run_movie_test(make_movie, recovery)
+    run_movie_test(make_subtitled_movie, recovery)
     run_movie_test(subtitled_movie, conversion, pace_hls=True)
     run_movie_test(movie, replay_conversion, pace_hls=True)

@@ -38,6 +38,53 @@ def make_movie(media):
     return path
 
 
+def add_subtitles(clip):
+    cues = [(0, 2, "Opening"), (7, 8, "Red"), (27, 32, "Middle"), (54, 57, "Ending")]
+    for suffix, lang in [(".en.default.srt", "English"), (".fr.vtt", "Français")]:
+        contents = "WEBVTT\n\n" if suffix.endswith("vtt") else ""
+        for index, (start, end, name) in enumerate(cues, 1):
+            times = f"00:00:{start:02}.000 --> 00:00:{end:02}.000"
+            if suffix.endswith("srt"):
+                times = times.replace(".", ",")
+            contents += f"{index}\n{times}\n{lang}: {name}\n\n"
+        clip.with_suffix(suffix).write_text(contents, encoding="utf-8")
+    return clip
+
+
+def make_subtitled_movie(media):
+    return add_subtitles(make_movie(media))
+
+
+def choose_captions(video, language):
+    video.evaluate("""(video, lang) => {
+        const tracks = [...video.querySelectorAll('track')];
+        if (tracks.length !== 2) throw Error('Expected two subtitle files');
+        for (const node of tracks) node.track.mode = node.srclang === lang ? 'showing' : 'disabled';
+    }""", language)
+
+
+def expect_captions(video, language, text, start=None, end=None):
+    def matched():
+        count, showing = video.evaluate("""video => {
+            const nodes = [...video.querySelectorAll('track')];
+            return [nodes.length, [...video.textTracks].filter(track => track.mode === 'showing')
+                .map(track => [track.language, [...(track.activeCues || [])].map(cue =>
+                    [cue.text, cue.startTime, cue.endTime]), nodes.find(node => node.track === track)?.readyState])];
+        }""")
+        assert count == 2, count
+        expected = [] if language is None else [language]
+        assert [track[0] for track in showing] == expected, showing
+        assert all(track[2] == 2 for track in showing), showing
+        cues = showing[0][1] if showing else []
+        assert [cue[0] for cue in cues] == ([text] if text else []), showing
+        if text:
+            assert abs(cues[0][1] - start) < 0.01 and abs(cues[0][2] - end) < 0.01, showing
+        return True
+
+    wait_until(matched, 3, f"active subtitle: {language} {text}", 0.05)
+    print(f"[ok] {language or 'Off'}: {text or 'no active cue'} at {video.evaluate('video => video.currentTime'):.3f} s")
+
+
 def add_library(api, media):
     auth = api("POST", "/api/v1/auth/bootstrap", {
         "setup_token": None, "username": "admin", "display_name": "Admin",
@@ -182,6 +229,7 @@ def check_recovery(api, page, video, track):
     assert request["media_file_id"] == session["media_file_id"] and request["audio_stream_index"] == 2
     assert abs(request["start_position_ms"] - 7330) < 120, request["start_position_ms"]
     check_position(video)
+    expect_captions(video, "fr", "Français: Red", 7, 8)
     print("[ok] stopped HLS after seeking from 5.25 to 7.33 s, retry restored track 2 at 7.33 s")
     fragment = take_request(page, held)
     video.evaluate("video => video.play()")
@@ -214,6 +262,7 @@ def check_recovery(api, page, video, track):
         retry.tap()
     assert direct.value.request.post_data_json["audio_stream_index"] == 1
     check_position(video)
+    expect_captions(video, "fr", "Français: Red", 7, 8)
     print("[ok] corrupt direct response, retry restored the original track and frame")
 
 
@@ -259,6 +308,7 @@ def check_incompatible_hls(page, video, track):
         retry.press("Enter")
     assert replacement.value.request.post_data_json == second
     position = check_position(video)
+    expect_captions(video, "fr", "Français: Red", 7, 8)
     assert track.input_value() == "2"
     print(f"[ok] Two incompatible HLS sessions stopped. Manual retry kept track 2 paused at {position:.3f} s, 1.25x")
     track.select_option("1")
@@ -276,6 +326,7 @@ def section_audio(ctx, item_id):
     original = hear(video, 440)
     video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
     before = check_position(video)
+    expect_captions(video, "en", "English: Red", 7, 8)
     print(f"[ok] original {original} Hz, paused at {before:.3f} s")
     track = page.get_by_role("combobox", name="Audio track", exact=True)
     track.wait_for(timeout=5000)
@@ -338,6 +389,8 @@ def section_audio(ctx, item_id):
     track.wait_for()
     video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 7.33; }")
     check_position(video)
+    choose_captions(video, "fr")
+    expect_captions(video, "fr", "Français: Red", 7, 8)
     endpoint = "**/api/v1/playback/session"
     page.route(endpoint, lambda route: route.fulfill(status=503, json={"message": "Busy"}), times=1)
     track.select_option("2")
@@ -345,6 +398,7 @@ def section_audio(ctx, item_id):
         page.get_by_role("button", name="Retry playback").tap()
     assert retry.value.request.post_data_json["audio_stream_index"] == 2
     check_position(video)
+    expect_captions(video, "fr", "Français: Red", 7, 8)
     track.select_option("1")
     badge.filter(has_text="Worker Direct Play").wait_for()
     check_position(video)
@@ -422,4 +476,4 @@ def run_movie_test(make_fixture, exercise, *, pace_hls=False):
 
 
 if __name__ == "__main__":
-    run_movie_test(make_movie, section_audio)
+    run_movie_test(make_subtitled_movie, section_audio)

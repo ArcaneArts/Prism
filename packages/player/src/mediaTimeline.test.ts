@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bindNativeHlsTimeline, mediaDurationMs, mediaPositionMs, seekMediaMs } from "./mediaTimeline";
+import { bindNativeHlsTimeline, mediaDurationMs, mediaPositionMs, mediaStartMs, seekMediaMs } from "./mediaTimeline";
 
 function conversion() {
   const controller = new AbortController();
@@ -24,6 +24,7 @@ function conversion() {
 describe("native HLS file clock", () => {
   it("lands after a copied keyframe once and keeps the file duration when the playlist ends", () => {
     const { media } = conversion();
+    expect(mediaStartMs(media)).toBe(6000);
     expect(mediaPositionMs(media)).toBe(7330);
     expect(mediaDurationMs(media)).toBe(24000);
     media.dispatchEvent(new Event("canplay"));
@@ -55,6 +56,7 @@ describe("native HLS file clock", () => {
     const { media, requests, controller } = conversion();
     media.dispatchEvent(new Event("canplay"));
     media.src = "receiver.mp4";
+    expect(mediaStartMs(media)).toBe(0);
     seekMediaMs(media, 13500);
     expect(media.currentTime).toBe(13.5);
     expect(mediaPositionMs(media)).toBe(13500);
@@ -63,6 +65,7 @@ describe("native HLS file clock", () => {
     seekMediaMs(media, 13500);
     expect(media.currentTime).toBe(7.5);
     controller.abort();
+    expect(mediaStartMs(media)).toBe(0);
     media.duration = 12;
     expect(mediaPositionMs(media)).toBe(7500);
     expect(mediaDurationMs(media)).toBe(12000);

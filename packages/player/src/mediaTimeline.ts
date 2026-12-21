@@ -15,6 +15,10 @@ function nativeTimeline(media: MediaClock) {
   return timeline?.src === media.src ? timeline : undefined;
 }
 
+export function mediaStartMs(media: MediaClock): number {
+  return nativeTimeline(media)?.startMs ?? 0;
+}
+
 export function mediaPositionMs(media: MediaClock): number {
   const timeline = nativeTimeline(media);
   return timeline?.pendingMs ?? (timeline?.startMs ?? 0) + media.currentTime * 1000;

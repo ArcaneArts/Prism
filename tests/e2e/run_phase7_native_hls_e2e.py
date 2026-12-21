@@ -10,13 +10,15 @@ sys.dont_write_bytecode = True
 
 from run_phase6_web_e2e import go, wait_until
 from run_phase7_adaptive_e2e import movie
-from run_phase7_audio_e2e import Api, FILM, VIDEO, prepare, run_media_test, sign_in
+from run_phase7_audio_e2e import (
+    Api, FILM, VIDEO, add_subtitles, choose_captions, expect_captions, prepare, run_media_test, sign_in,
+)
 from run_phase7_listen_e2e import SESSION, SONGS, library, tracks
 from run_phase7_seek_e2e import close_player, observe_jobs
 
 
 def media(folder):
-    movie(folder)
+    add_subtitles(movie(folder))
     library(folder)
 
 
@@ -191,6 +193,8 @@ def timing(ctx, prepared):
     first = state(video)
     assert delayed_start and supplied_without_previews, (delayed_start, supplied_without_previews)
     assert first[0] < 1.5 and first[6] > 0, first
+    choose_captions(video, "fr")
+    expect_captions(video, "fr", "Français: Opening", 0, 2)
     print(f"[ok] six segments available at startup, playing at {first[0]:.3f} s")
     timeline = page.get_by_test_id("trickplay-scrub")
     assert timeline.get_attribute("aria-valuemax") == "60"
@@ -198,12 +202,17 @@ def timing(ctx, prepared):
     wait_until(lambda: state(video)[0] < 0.1 and not state(video)[4], 5, "in-range rewind")
     assert len(sessions) == 1
     jump(video, timeline, "End", 60, True)
+    expect_captions(video, "fr", None)
     jump(video, timeline, "ArrowLeft", 55, True)
+    expect_captions(video, "fr", "Français: Ending", 0, 2)
     jump(video, timeline, "Home", 0, True)
+    expect_captions(video, "fr", "Français: Opening", 0, 2)
+    choose_captions(video, "en")
     video.evaluate("video => video.play()")
     jump(video, timeline, "Shift+ArrowRight", 30, False)
     video.evaluate("video => video.pause()")
     position = sessions[-1].json()["stream_start_ms"] + round(state(video)[0] * 1000)
+    expect_captions(video, "en", "English: Middle", 0, 32 - sessions[-1].json()["stream_start_ms"] / 1000)
     api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
     with page.expect_response(SESSION, timeout=20_000) as alternate:
         page.get_by_role("combobox", name="Audio track", exact=True).select_option("1")
@@ -218,6 +227,9 @@ def timing(ctx, prepared):
     current = state(video)
     assert current[1] and current[2] == 1.25 and timeline.get_attribute("aria-valuemax") == "60"
     assert abs(int(timeline.get_attribute("aria-valuenow")) - position / 1000) < 1
+    expect_captions(video, "en", "English: Middle", 27 - start / 1000, 32 - start / 1000)
+    choose_captions(video, "fr")
+    expect_captions(video, "fr", "Français: Middle", 27 - start / 1000, 32 - start / 1000)
     print(f"[ok] soundtrack switch: {start} ms keyframe + {current[0]:.3f} s, full timeline without previews")
     close_player(page, sessions, stopped, 6)
 

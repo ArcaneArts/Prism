@@ -30,12 +30,13 @@ import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
 import { attachWorkerHls, nativeHlsUrl } from "../lib/workerHls";
+import { attachVideoSubtitles, selectedSidecar, subtitleUrl } from "../lib/videoSubtitles";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
   fileId: string | null;
   audioIndex: number | null;
-  sidecarId?: string;
+  sidecarId?: string | null;
   positionMs: number;
   paused: boolean;
   rate: number;
@@ -43,7 +44,7 @@ interface PlaybackSelection {
 }
 
 type PlaybackDetails = Pick<PlaybackSessionResponse,
-  "media_file_id" | "delivery" | "decision_reason" | "markers" | "subtitles"
+  "media_file_id" | "delivery" | "decision_reason" | "markers"
 > & { encrypted: boolean };
 
 interface VideoPlayerModalProps {
@@ -178,7 +179,7 @@ export function VideoPlayerModal({
     setSelection({
       fileId,
       audioIndex,
-      sidecarId: fileId === point.fileId ? point.sidecarId : undefined,
+      sidecarId: fileId === (session?.media_file_id ?? point.fileId) ? selectedSidecar(video, point.sidecarId) : undefined,
       positionMs: currentMs(),
       paused: loaded ? video.paused : point.paused,
       rate: loaded ? video.playbackRate : point.rate,
@@ -220,7 +221,7 @@ export function VideoPlayerModal({
       rememberFrame();
       failed = true;
       setWorkerRetry(null);
-      setSelection(resume);
+      setSelection({ ...resume, sidecarId: selectedSidecar(element, resume.sidecarId) });
       setError(message || "Playback failed.");
       setStatusMsg("Playback stopped");
     };
@@ -240,7 +241,7 @@ export function VideoPlayerModal({
       const retryCaps = compatibleHlsRetry((type) => MediaSource.isTypeSupported(type));
       if (!retryCaps) return false;
       failed = true;
-      const retry = { ...resume, retryCaps };
+      const retry = { ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), retryCaps };
       if (directS3 && !initialPartyRef.current) {
         setWorkerRetry(retry);
         setStatusMsg("Unsupported format");
@@ -255,8 +256,8 @@ export function VideoPlayerModal({
       element.error.message.includes("NO_SUPPORTED_STREAMS");
     const onRenewableError = () => {
       if (!unsupportedStreams()) return;
-      playback.abort();
       onMediaError();
+      playback.abort();
     };
     const onMediaError = () => {
       if (!element?.error || element.error.code === MediaError.MEDIA_ERR_ABORTED) return;
@@ -269,6 +270,7 @@ export function VideoPlayerModal({
       if (!element || cancelled || failed) return;
       setSelection({
         ...resume,
+        sidecarId: selectedSidecar(element, resume.sidecarId),
         positionMs,
         paused: element.paused,
         rate: element.playbackRate,
@@ -294,7 +296,7 @@ export function VideoPlayerModal({
         const res = source.session;
         const { media_file_id, delivery, decision_reason, markers, subtitles } = res;
         directS3 = delivery === "s3_direct";
-        setSession({ media_file_id, delivery, decision_reason, markers, subtitles, encrypted: Boolean(res.decryption) });
+        setSession({ media_file_id, delivery, decision_reason, markers, encrypted: Boolean(res.decryption) });
 
         if (useMpv) {
           let url: string;
@@ -318,7 +320,7 @@ export function VideoPlayerModal({
           const sidecars = () => res.subtitles.map((sub) => ({
             id: sub.id,
             selected: sub.id === resume.sidecarId,
-            url: `${prismClient.absoluteUrl(sub.url)}${sub.url.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken ?? "")}`,
+            url: subtitleUrl(sub, accessToken),
             title: sub.label,
             lang: sub.language,
           }));
@@ -365,7 +367,7 @@ export function VideoPlayerModal({
             if (event.kind === "tracks") {
               if (event.tracks.some((track) => track.sidecarId != null)) {
                 const subtitle = event.tracks.find((track) => track.trackType === "sub" && track.selected);
-                resume = { ...resume, sidecarId: subtitle?.sidecarId };
+                resume = { ...resume, sidecarId: subtitle?.sidecarId ?? null };
               }
               const audio = event.tracks.find((track) => track.trackType === "audio" && track.selected);
               if (delivery !== "worker_hls" && audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
@@ -442,6 +444,9 @@ export function VideoPlayerModal({
           if (cancelled) return;
           setStatusMsg("Playing (Worker HLS)");
         }
+        attachVideoSubtitles(video, subtitles, {
+          accessToken, selectedId: resume.sidecarId, signal: playback.signal,
+        });
       } catch (err) {
         fail(err instanceof Error ? err.message : "Playback failed");
       }
@@ -682,19 +687,7 @@ export function VideoPlayerModal({
             playsInline
             className={casting.castState.active || (workerRetry && !casting.airplayActive) ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
             data-testid="prism-video-element"
-          >
-            {/* Browsers read WebVTT (SRT is converted by the worker); ASS stays with mpv. */}
-            {session?.subtitles.filter((sub) => sub.format === "srt" || sub.format === "vtt").map((sub) => (
-              <track
-                key={sub.id}
-                kind="subtitles"
-                label={sub.label}
-                srcLang={sub.language ?? "en"}
-                src={`${prismClient.absoluteUrl(sub.url)}${sub.url.includes("?") ? "&" : "?"}token=${encodeURIComponent(accessToken ?? "")}`}
-                default={sub.is_default}
-              />
-            ))}
-          </video>
+          />
         )}
         {workerRetry && !casting.castState.active && !casting.airplayActive && (
           <div className="max-w-sm text-center text-sm text-zinc-200">

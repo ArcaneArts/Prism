@@ -6,7 +6,8 @@ import time
 sys.dont_write_bytecode = True
 
 from run_phase7_audio_e2e import (
-    FILM, VIDEO, attach_meter, check_position, hear, make_movie, run_movie_test, sign_in, take_request, wait_until,
+    FILM, VIDEO, attach_meter, check_position, choose_captions, expect_captions, hear,
+    make_subtitled_movie, run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import DURATION, movie
 
@@ -45,6 +46,8 @@ def seek(ctx, item_id):
     hear(video, 440)
     video.evaluate("video => { video.pause(); video.playbackRate = 1.25; video.currentTime = 0.5; }")
     check_position(video, 0.5)
+    choose_captions(video, "fr")
+    expect_captions(video, "fr", "Français: Opening", 0, 2)
     track = page.get_by_role("combobox", name="Audio track", exact=True)
     timeline = page.get_by_test_id("trickplay-scrub")
     timeline.wait_for()
@@ -63,6 +66,7 @@ def seek(ctx, item_id):
     print(f"[seek] {playlist.count('#EXTINF:')} segments, {video.evaluate('video => video.duration')} s player, "
           f"{timeline.get_attribute('aria-valuemax')} s scrubber, {session['duration_ms']} ms film")
     check_position(video, 0.5)
+    expect_captions(video, "fr", "Français: Opening", 0, 2)
     assert timeline.get_attribute("aria-valuemax") == "24"
     video.evaluate("video => { video.currentTime = 1.25; }")
     check_position(video, 1.25)
@@ -81,6 +85,8 @@ def seek(ctx, item_id):
     assert request["audio_stream_index"] == 2 and request["media_file_id"] == session["media_file_id"]
     assert abs(request["start_position_ms"] - 7330) < 100 and replacement.value.ok
     landed = check_position(video)
+    expect_captions(video, "fr", "Français: Red", 7, 8)
+    choose_captions(video, None)
     print(f"[ok] paused far seek decoded the red frame at {landed:.3f} s in {time.monotonic() - begin:.2f} s")
 
     page.route(endpoint, lambda route: held.append(route), times=1)
@@ -96,12 +102,14 @@ def seek(ctx, item_id):
         pending.fulfill(response=late)
     assert latest.value.ok and latest.value.request.post_data_json["audio_stream_index"] == 2
     check_position(video, 22.33)
+    expect_captions(video, None, None)
     assert late.json()["session_id"] in stopped and track.input_value() == "2"
     print("[ok] rapid keyboard seeks passed a late response, reached 22.33 s, track 2 paused at 1.25x")
     with page.expect_response(endpoint) as rewind:
         timeline.press("Home")
     assert not rewind.value.request.post_data_json["start_position_ms"] and rewind.value.ok
     check_position(video, 0)
+    expect_captions(video, None, None)
     video.evaluate("video => video.play()")
     hear(video, 880)
     with page.expect_response(endpoint) as far:
@@ -171,5 +179,5 @@ def seek_adaptive(ctx, item_id):
 
 
 if __name__ == "__main__":
-    run_movie_test(make_movie, seek, pace_hls=True)
+    run_movie_test(make_subtitled_movie, seek, pace_hls=True)
     run_movie_test(movie, seek_adaptive, pace_hls=True)

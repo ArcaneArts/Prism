@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. | Test Apple TV timing, language preferences, codec/profile, channels, subtitle offsets and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–60 verified subtitle timing, selection and fallback. | Test short mpv seeks, Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. | Test early delivery failure and native recovery. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1247,6 +1247,29 @@ notifications. Before the fix, replay advanced to 292 ms while still showing Pla
   both `mpv_headless` modes, 209 player/web tests, typechecks, both builds,
   Phase 4 `engine` and Phase 5 `mpv_sidecars` passed. Next: browser cue timing
   and selection on seek, soundtrack change and fallback.
+
+## Cycle 60: keep browser subtitles on movie time
+
+On `a0212e8`, WebKit lost French on a far seek. Selecting it again at 55 s
+showed the opening line. Chromium reverted to English after a soundtrack
+change and after mpv fell back to HTML5. Watch now carries the subtitle file
+ID or Off across sessions for the same version. It restores the choice at
+`canplay`, after the browser picks its defaults. A load that fails before
+then can't overwrite the choice. Only native HLS needs cue times shifted:
+the browser clock starts at the playlist's first frame, not the file's.
+
+- Build the embedded worker and mpv bridge as in Cycle 55. Run
+  `python3 tests/e2e/run_phase7_native_hls_e2e.py`. WebKit had no active cue
+  at 60 s, the ending at 55 s and the opening after Home. At 30,341 ms both
+  converted SRT and newly selected WebVTT showed the middle line on the
+  remux (20,834 + 9,507 ms). All ten conversions closed with one slot.
+- Run `run_phase7_seek_e2e.py`, `run_phase7_audio_e2e.py` and
+  `run_phase7_mpv_e2e.py` in the same directory. Chromium kept French on the
+  7.332 s red frame through a seek and real mpv fallback (879 Hz, 1.25×).
+  Off survived rapid seeks and rewind. The default English cue appeared on
+  first play. French survived a stopped job, corrupt direct input and two
+  incompatible formats on retry. Phase 4 `engine`, Phase 5 `mpv_sidecars`,
+  both typechecks and 209 player/web tests passed. Next: short fMP4 seeks.
 
 ## Encoding baseline
 
