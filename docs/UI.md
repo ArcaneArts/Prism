@@ -319,7 +319,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
 - When an item has trickplay sprites (`trickplay_vtt_artifact_id`), both the HTML5 player
   (`TrickplayScrubBar`) and `MpvStage` display cropped `160×90` sprite frames and timestamps above
-  the timeline while hovering or dragging. Both timelines use the shared `Scrubber`. The player
+  the timeline while hovering or dragging. For local video the worker spreads up to 25 frames
+  across the full runtime. Both timelines use the shared `Scrubber`. The player
   fetches both artifacts with the viewer's credentials, uses a temporary object URL for the
   image and releases it on close or profile change. A missing preview doesn't stop playback.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`

@@ -174,6 +174,20 @@ def shot(ctx, page, name, reveal=None, phone=True):
     page.wait_for_timeout(300)
 
 
+def make_long_movie(media_dir):
+    folder = media_dir / "Movies" / "Chromatic Voyage (2024)"
+    folder.mkdir(parents=True)
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error",
+        "-f", "lavfi", "-i", "color=red:size=96x54:rate=1:duration=2400",
+        "-f", "lavfi", "-i", "color=lime:size=96x54:rate=1:duration=2400",
+        "-f", "lavfi", "-i", "color=blue:size=96x54:rate=1:duration=2400",
+        "-filter_complex", "concat=n=3:v=1:a=0", "-c:v", "libvpx-vp9", "-g", "10",
+        "-deadline", "realtime", "-cpu-used", "8", "-threads", "1",
+        str(folder / "Chromatic Voyage (2024) {tmdb-77712}.webm"),
+    ], check=True)
+
+
 def movie_by_title(api, title):
     return next((m for m in api("GET", "/api/v1/watch/movies")["items"] if m["title"] == title), None)
 
@@ -1262,6 +1276,45 @@ def section_search_and_trickplay(ctx):
     page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
     print(f"[ok] Trickplay seek-bar previews: early={xywh_early}, late={xywh_late}, click sought to {cur['t']:.1f}s/{cur['d']:.1f}s; private JPEG decoded and released, video plays without denied preview")
 
+    long_movie = wait_until(lambda: movie_by_title(api, "Chromatic Voyage"), 60, "two-hour movie")
+    wait_until(lambda: api("GET", f"/api/v1/items/{long_movie['id']}").get("trickplay_vtt_artifact_id"), 60, "two-hour previews")
+    go(page, "watch", "movies")
+    page.get_by_test_id("media-card-Chromatic Voyage").click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-play-btn").click()
+    scrub.wait_for(timeout=15_000)
+    page.wait_for_function("""() => document.querySelector('[data-testid="prism-video-element"]')?.duration === 7200""")
+    box = scrub.bounding_box()
+    target = (box["x"] + box["width"] * 0.98, box["y"] + box["height"] / 2)
+    page.mouse.move(*target)
+    preview.wait_for(timeout=5000)
+    sprite_url = decoded_preview_url(page)
+    assert preview.get_attribute("data-xywh") == "640,360,160,90"
+    preview_rgb = preview.evaluate("""async (node, url) => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const crop = node.dataset.xywh.split(',').map(Number);
+        const context = document.createElement('canvas').getContext('2d');
+        context.drawImage(image, ...crop, 0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    }""", sprite_url)
+    assert preview_rgb[2] > 210, f"last preview must show the blue closing scene, got {preview_rgb}"
+    page.mouse.click(*target)
+    page.wait_for_function("""() => {
+        const video = document.querySelector('[data-testid="prism-video-element"]');
+        return video && !video.seeking && video.readyState >= 2 && Math.abs(video.currentTime - 7056) < 15;
+    }""", timeout=10_000)
+    frame_rgb = video.evaluate("""video => {
+        const context = document.createElement('canvas').getContext('2d');
+        context.drawImage(video, 0, 0, 1, 1);
+        return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    }""")
+    assert frame_rgb[2] > 210, frame_rgb
+    page.get_by_test_id("close-player-btn").click()
+    page.get_by_test_id("video-player-modal").wait_for(state="detached", timeout=5000)
+    assert_preview_released(page, sprite_url)
+    print(f"[ok] Two-hour movie at 98%: preview {preview_rgb}, decoded frame {frame_rgb}")
+
 
 def section_up_next_and_audiobook_prefs(ctx):
     """Up Next episode countdown + per-book speed and skip-silence persistence."""
@@ -1546,6 +1599,8 @@ def main():
     ok = False
     try:
         video_upload, track_uploads = make_media(media_dir, upload_dir)
+        if not only or "search_and_trickplay" in only:
+            make_long_movie(media_dir)
 
         minio_port = pick_free_port()
         minio_id = start_minio(tmp_dir, minio_port)

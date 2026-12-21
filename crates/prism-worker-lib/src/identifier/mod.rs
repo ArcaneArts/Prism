@@ -319,7 +319,6 @@ async fn probe_and_identify_inner(
         }
     }
 
-    // Scrub thumbnails read the whole video, so they are made after the file is named.
     let trickplay = || async {
         if obj.detected_kind != "video" {
             return;

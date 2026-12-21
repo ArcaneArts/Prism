@@ -22,6 +22,7 @@ rusty-chromaprint = "0.3"
 serde.workspace = true
 serde_json.workspace = true
 symphonia = { version = "0.5", features = ["all"] }
+tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 unicode-normalization = "0.1"
@@ -32,4 +33,3 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 axum.workspace = true
 # Writes a CB7 for the comic tests (no 7z encoder in the fixture script).
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress", "util"] }
-tempfile.workspace = true

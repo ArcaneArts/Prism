@@ -17,7 +17,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore storage, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
-| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
+| Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 verified AirPlay and Chromecast setup cancellation with simulated events. Builds and fallback tests do not establish device playback. | Check AirPlay handback after decode failure. Verify native room drift under 300 ms, PIN fallback, background transfers, actual libmpv output, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. | Inspect both themes at 390/820/1280/1920 px, touch, focus and reduced motion. Run `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
@@ -839,6 +839,27 @@ listens for disconnect before requesting a link and releases each resource on te
 - `PRISM_P4_ONLY=casting python3 tests/e2e/run_phase4_web_e2e.py` passed signed
   video and audio, progress sync, disconnect and the local codec retry from 5.250 s.
 - `pnpm typecheck`, `pnpm test` (249 Vitest, four desktop) and web and worker builds passed.
+
+## Cycle 42: preview the whole movie
+
+On `105cccd` the last cue for a two-hour movie ended at 4:10. Hovering at 98%
+showed the red opening, and a 2.2 s clip ended with an empty tile. The worker now
+spreads at most 25 frames across the runtime, down to a single frame for short
+clips. Beyond 125 s it seeks to each sample in turn instead of decoding the
+entire film. The raw samples total at most 540,000 bytes. A new probe replaces
+old previews in place only after rendering and staging both files.
+
+- `cargo test --locked -p prism-media --test trickplay_test` decoded synthetic
+  H.264 previews at 0.2, 2.2, 29.125, 125.125 and 7200 seconds. All 25 movie
+  cues were contiguous, the last covered 1:55:12 to 2:00:00 and each tile showed
+  its expected scene. A missing source left both previous files intact.
+- After `cargo build --locked --bin prism-worker`, run
+  `PRISM_P5_ONLY=mpv_sidecars,search_and_trickplay python3 tests/e2e/run_phase5_web_e2e.py`.
+  On a scanned two-hour VP9 WebM, Chromium's last preview changed from RGB
+  (254, 0, 0) to (0, 0, 254). Clicking at 98% decoded (0, 0, 255) near 1:57:36.
+  The short clip and simulated mpv checks also passed.
+- All 91 `prism-media` tests, crate Clippy with warnings denied and the worker's
+  `identify_and_import_test` with isolated MinIO passed.
 
 ## Encoding baseline
 
