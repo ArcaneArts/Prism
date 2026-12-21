@@ -133,9 +133,9 @@ export function VideoPlayerModal({
   const [mpvEngine, setMpvEngine] = useState<PlayerEngine | null>(null);
   const mpvEngineRef = useRef<PlayerEngine | null>(null);
   mpvEngineRef.current = mpvEngine;
-  const mpvClockRef = useRef({ positionMs: 0, durationMs: 0 });
+  const mpvPointRef = useRef(selection);
   const currentMs = () => {
-    if (mpvEngineRef.current) return mpvClockRef.current.positionMs;
+    if (mpvEngineRef.current) return mpvPointRef.current.positionMs;
     const video = videoRef.current;
     if (video && video.readyState >= 1) return Math.floor(mediaPositionMs(video));
     return workerRetry?.positionMs ?? selection.positionMs;
@@ -172,13 +172,14 @@ export function VideoPlayerModal({
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
   const selectTrack = (fileId: string | null, audioIndex: number | null) => {
     const video = videoRef.current;
-    const loaded = mpvEngine || (video && video.readyState >= 1);
+    const point = mpvEngine ? mpvPointRef.current : selection;
+    const loaded = video && video.readyState >= 1;
     setSelection({
       fileId,
       audioIndex,
       positionMs: currentMs(),
-      paused: loaded ? (video?.paused ?? paused) : selection.paused,
-      rate: loaded ? (video?.playbackRate ?? 1) : selection.rate,
+      paused: loaded ? video.paused : point.paused,
+      rate: loaded ? video.playbackRate : point.rate,
       retryCaps: fileId === selection.fileId ? selection.retryCaps : undefined,
     });
     setWorkerRetry(null);
@@ -222,6 +223,15 @@ export function VideoPlayerModal({
       setStatusMsg("Playback stopped");
     };
     const renewalFailed = (message: string) => fail(`Couldn't renew the stream link: ${message}`);
+    const useBrowser = (message: string) => {
+      if (cancelled || failed || owner !== progressOwner()) return;
+      failed = true;
+      setMpvError(message);
+      setMpvEngine(null);
+      setSelection(resume);
+      setSession(null);
+      setStatusMsg("Switching to HTML5…");
+    };
     const retryFormat = () => {
       if (cancelled || failed || selection.retryCaps || owner !== progressOwner()) return false;
       if (typeof window.MediaSource?.isTypeSupported !== "function") return false;
@@ -289,7 +299,7 @@ export function VideoPlayerModal({
           if (res.delivery === "s3_direct" && res.decryption) {
             const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
             if (!resolve) {
-              setMpvError("This build has no local decryptor for mpv to read encrypted S3 through.");
+              useBrowser("This build has no local decryptor for mpv to read encrypted S3 through.");
               return;
             }
             // The desktop loopback decryptor: mpv reads plain bytes from 127.0.0.1.
@@ -319,45 +329,59 @@ export function VideoPlayerModal({
             return;
           }
           if (!started.ok) {
-            setMpvError(started.error);
+            useBrowser(started.error);
             return;
           }
           mpv = started.engine;
           const engine = started.engine;
-          if (selection.paused) void engine.pause();
-          mpvClockRef.current = { positionMs: effectiveStartMs, durationMs: 0 };
+          mpvPointRef.current = resume;
+          engine.subscribe((event) => {
+            if (cancelled || failed) return;
+            if (event.kind === "playbackError") {
+              if (delivery === "worker_hls") {
+                setMpvError(event.message);
+                fail(event.message);
+              } else {
+                useBrowser(event.message);
+              }
+              return;
+            }
+            if (event.kind === "position") resume = { ...resume, positionMs: event.positionMs };
+            if (event.kind === "duration") knownDurationMs = event.durationMs;
+            if (event.kind === "paused") resume = { ...resume, paused: event.paused };
+            if (event.kind === "rate") resume = { ...resume, rate: event.rate };
+            if (event.kind === "tracks" && delivery !== "worker_hls") {
+              const audio = event.tracks.find((track) => track.trackType === "audio" && track.selected);
+              if (audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
+            }
+            mpvPointRef.current = resume;
+          });
+          if (failed) return;
+          if (selection.paused) await engine.pause();
+          if (cancelled || failed) return;
+          await engine.setRate(selection.rate);
+          if (cancelled || failed) return;
           if (res.delivery === "s3_direct") {
-            let paused = selection.paused;
-            engine.subscribe((evt) => {
-              if (evt.kind === "paused") paused = evt.paused;
-            });
             keepLinkFresh({
               session: res,
               signal: playback.signal,
-              onFailed: (message) => {
-                resume = { ...resume, positionMs: mpvClockRef.current.positionMs, paused };
-                renewalFailed(message);
-              },
+              onFailed: renewalFailed,
               apply: async (renewed) => {
                 const resolve = window.__PRISM_PLATFORM__?.resolveEncryptedStreamUrl;
                 const next = renewed.decryption && resolve
                   ? await resolve(renewed.stream_url, renewed.decryption, "video/mp4")
                   : renewed.stream_url;
                 playback.signal.throwIfAborted();
-                const wasPaused = paused;
+                const wasPaused = resume.paused;
                 await engine.load({
                   url: next,
-                  startPositionMs: mpvClockRef.current.positionMs,
+                  startPositionMs: resume.positionMs,
                   decryption: renewed.decryption,
                 });
                 if (wasPaused && !playback.signal.aborted) await engine.pause();
               },
             });
           }
-          mpv.subscribe((evt) => {
-            if (evt.kind === "position") mpvClockRef.current.positionMs = evt.positionMs;
-            if (evt.kind === "duration") mpvClockRef.current.durationMs = evt.durationMs;
-          });
           setMpvEngine(mpv);
           setStatusMsg("Playing with mpv");
           return;
@@ -413,10 +437,10 @@ export function VideoPlayerModal({
       let pct: number;
       let rate = 1;
       if (mpv) {
-        const { positionMs, durationMs } = mpvClockRef.current;
-        if (!durationMs) return;
-        posMs = positionMs;
-        pct = Math.min(1, positionMs / durationMs);
+        if (!knownDurationMs) return;
+        posMs = resume.positionMs;
+        pct = Math.min(1, posMs / knownDurationMs);
+        rate = resume.rate;
       } else {
         const video = element;
         if (!video || video.error || video.readyState < 1 || video.seeking) return;
@@ -431,7 +455,7 @@ export function VideoPlayerModal({
         percent_complete: pct,
         playback_rate: rate,
         completed: pct >= 0.92,
-        selected_audio_stream: selection.audioIndex,
+        selected_audio_stream: resume.audioIndex,
         selected_subtitle_stream: null,
       });
     };

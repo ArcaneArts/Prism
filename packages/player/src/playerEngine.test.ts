@@ -58,7 +58,7 @@ describe("createMpvPlayerEngine", () => {
         calls.push(["audio", trackId]);
         return [
           { id: 1, track_type: "video", title: null, lang: null, codec: "hevc", selected: true },
-          { id: 2, track_type: "audio", title: "Stereo", lang: "jpn", codec: "aac", selected: trackId === 2 },
+          { id: 2, source_index: 3, track_type: "audio", title: "Stereo", lang: "jpn", codec: "aac", selected: trackId === 2 },
         ];
       },
       async setSubtitleTrack(trackId) {
@@ -116,7 +116,7 @@ describe("createMpvPlayerEngine", () => {
         kind: "tracks",
         tracks: [
           { id: 1, trackType: "video", title: null, lang: null, codec: "hevc", selected: true },
-          { id: 2, trackType: "audio", title: "Stereo", lang: "jpn", codec: "aac", selected: true },
+          { id: 2, sourceIndex: 3, trackType: "audio", title: "Stereo", lang: "jpn", codec: "aac", selected: true },
         ],
       },
       {
@@ -125,6 +125,7 @@ describe("createMpvPlayerEngine", () => {
           { id: 3, trackType: "sub", title: "English", lang: "eng", codec: "subrip", selected: true },
         ],
       },
+      { kind: "rate", rate: 1.5 },
       { kind: "eof" },
     ]);
   });
@@ -149,6 +150,38 @@ describe("startMpvEngine", () => {
     const res = await startMpvEngine(bridgeWith(async () => undefined, log), { url: "http://x", startPositionMs: 0 });
     expect(res.ok).toBe(true);
     expect(log).toEqual([]);
+  });
+
+  it("replays early state and fatal errors only for the current load", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const bridge = bridgeWith(async ({ url }) => {
+      if (url !== "first") return;
+      emit({ kind: "duration", duration_ms: 24000 });
+      emit({ kind: "position", position_ms: 1000 });
+      emit({ kind: "position", position_ms: 1250 });
+      emit({ kind: "error", message: "missing subtitle" });
+      emit({ kind: "playback_error", message: "loading failed" });
+    }, []);
+    bridge.subscribe = (listener) => {
+      emit = listener;
+      return vi.fn();
+    };
+    const engine = createMpvPlayerEngine(bridge);
+    await engine.load({ url: "first", startPositionMs: 0 });
+    const events: PlayerEngineEvent[] = [];
+    const unsubscribe = engine.subscribe((event) => events.push(event));
+    expect(events).toEqual([
+      { kind: "duration", durationMs: 24000 },
+      { kind: "position", positionMs: 1250 },
+      { kind: "error", message: "missing subtitle" },
+      { kind: "playbackError", message: "loading failed" },
+    ]);
+    unsubscribe();
+    await engine.load({ url: "next", startPositionMs: 0 });
+    const next = vi.fn();
+    engine.subscribe(next);
+    expect(next).not.toHaveBeenCalled();
+    await engine.destroy();
   });
 
   it("hands back the loader's own message and tears down when the load fails", async () => {

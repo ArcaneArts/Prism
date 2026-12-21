@@ -322,8 +322,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   named like the HTML5 `<track>` labels ("English", "French (Forced)"). The `<video>` element gets
   only SRT and WebVTT. If mpv can't read one, a small dismissible notice sits above the control
   bar with mpv's message, and playback goes on.
-- When libmpv won't load, `MpvFallbackNotice` sits at the top of the stage with the loader's own
-  message in monospace and the movie plays with HTML5 underneath. It can be dismissed.
+- If libmpv won't load or direct playback fails, Watch switches to HTML5 once.
+  `MpvFallbackNotice` shows the original error and can be dismissed. The switch
+  keeps the version, last position, speed, pause state and selected soundtrack
+  when mpv reports its file stream index. If a running conversion fails, use
+  **Retry playback** to request a new session with HTML5.
 - When an item has trickplay sprites (`trickplay_vtt_artifact_id`), both the HTML5 player
   (`TrickplayScrubBar`) and `MpvStage` display cropped `160×90` sprite frames and timestamps above
   the timeline while hovering or dragging. For local video the worker spreads up to 25 frames

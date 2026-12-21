@@ -51,6 +51,9 @@ export function MpvStage({
           case "paused":
             setPaused(evt.paused);
             break;
+          case "rate":
+            setRate(evt.rate);
+            break;
           case "buffering":
             setBuffering(evt.buffering);
             break;
@@ -175,11 +178,7 @@ export function MpvStage({
           aria-label="Speed"
           className="w-auto"
           value={String(rate)}
-          onChange={(e) => {
-            const next = Number(e.target.value);
-            setRate(next);
-            void engine.setRate(next);
-          }}
+          onChange={(event) => void engine.setRate(Number(event.target.value))}
           data-testid="mpv-rate-select"
         >
           {RATES.map((r) => (
@@ -220,7 +219,7 @@ export function MpvFallbackNotice({ error, onDismiss }: { error: string; onDismi
       data-testid="mpv-fallback-notice"
     >
       <div className="min-w-0 flex-1">
-        <p className="font-medium">mpv didn't start, so this is playing with HTML5.</p>
+        <p className="font-medium">mpv couldn't play this video. Switched to HTML5.</p>
         <p className="mt-1 select-text break-words font-mono text-xs text-white/70" data-testid="mpv-fallback-error">
           {error}
         </p>

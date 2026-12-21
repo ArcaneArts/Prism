@@ -112,9 +112,9 @@ fn generate_video_fixtures(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
             "-map",
             "1:a:0",
             "-map",
-            "2:a:0",
-            "-map",
             "3:s:0",
+            "-map",
+            "2:a:0",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -179,14 +179,41 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
         ev_sink.lock().unwrap().push(evt);
     }) {
         Ok(engine) => {
+            let missing = tmp.path().join("missing.mkv");
+            engine.load(missing.to_str().unwrap(), None).unwrap();
+            let failure = wait_for_event(
+                &events,
+                Duration::from_secs(5),
+                |event| matches!(event, MpvEvent::PlaybackError { message } if message.contains("mpv playback error")),
+            );
+            assert!(
+                failure.is_some(),
+                "fatal load event: {:?}",
+                events.lock().unwrap()
+            );
+            let sidecar = tmp.path().join("external.vtt");
+            std::fs::write(
+                &sidecar,
+                "WEBVTT\n\n00:00:00.000 --> 00:00:01.900\nExternal\n",
+            )
+            .unwrap();
             for (label, path, expect_subs) in [
                 ("hevc", &hevc, false),
                 ("av1", &av1, false),
                 ("mkv", &mkv, true),
             ] {
                 events.lock().unwrap().clear();
+                let subtitles = if expect_subs {
+                    vec![MpvSidecar {
+                        url: sidecar.to_str().unwrap().into(),
+                        title: Some("External".into()),
+                        lang: Some("fr".into()),
+                    }]
+                } else {
+                    Vec::new()
+                };
                 engine
-                    .load(path.to_str().unwrap(), None)
+                    .load_with_subtitles(path.to_str().unwrap(), Some(500), subtitles)
                     .unwrap_or_else(|e| panic!("{label}: load failed: {e}"));
 
                 let dur = wait_for_event(
@@ -205,25 +232,90 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     tracks_evt.is_some(),
                     "{label}: expected video + audio tracks"
                 );
+                let first_position = wait_for_event(&events, Duration::from_secs(5), |event| {
+                    matches!(event, MpvEvent::Position { .. })
+                });
+                assert!(
+                    matches!(
+                        first_position,
+                        Some(MpvEvent::Position {
+                            position_ms: 450..=900
+                        })
+                    ),
+                    "{label}: expected playback from 500 ms, got {first_position:?}"
+                );
+                engine.pause().unwrap();
                 if expect_subs {
+                    assert!(wait_for_event(&events, Duration::from_secs(5), |event| {
+                        matches!(event, MpvEvent::Tracks { tracks } if tracks.iter().any(|track| track.title.as_deref() == Some("External")))
+                    }).is_some(), "missing WebVTT sidecar: {:?}", engine.tracks());
                     let tracks = engine.tracks();
-                    assert!(
-                        tracks.iter().any(|t| t.track_type == "sub"),
-                        "mkv: expected subtitle track in {tracks:?}"
+                    assert_eq!(
+                        tracks
+                            .iter()
+                            .filter(|track| track.track_type == "sub")
+                            .count(),
+                        2
                     );
+                    let external = tracks
+                        .iter()
+                        .find(|track| track.title.as_deref() == Some("External"))
+                        .unwrap();
+                    assert!(!external.selected);
+                    let selected = engine.set_subtitle_track(Some(external.id)).unwrap();
+                    assert!(selected.iter().any(|track| track.track_type == "sub"
+                        && track.id == external.id
+                        && track.selected));
+                    let second = tracks
+                        .iter()
+                        .find(|track| {
+                            track.track_type == "audio" && track.lang.as_deref() == Some("jpn")
+                        })
+                        .unwrap();
+                    let selected = engine.set_audio_track(Some(second.id)).unwrap();
+                    let audio = selected
+                        .iter()
+                        .find(|track| track.track_type == "audio" && track.selected)
+                        .unwrap();
+                    assert_eq!(audio.id, second.id);
+                    assert_eq!(audio.id, 2);
+                    assert_eq!(audio.source_index, Some(3));
+                    engine.set_rate(1.25).unwrap();
+                    engine.set_volume(70.0).unwrap();
                 }
 
+                events.lock().unwrap().clear();
                 engine.seek(1_200).expect("seek should succeed");
+                assert!(
+                    wait_for_event(&events, Duration::from_secs(5), |event| {
+                        matches!(
+                            event,
+                            MpvEvent::Position {
+                                position_ms: 1150..=1250
+                            }
+                        )
+                    })
+                    .is_some(),
+                    "{label}: paused seek: {:?}",
+                    events.lock().unwrap()
+                );
+                engine.play().unwrap();
                 let eof = wait_for_event(&events, Duration::from_secs(15), |e| {
                     matches!(e, MpvEvent::Eof)
                 });
                 assert!(eof.is_some(), "{label}: expected EOF with vo=null/ao=null");
             }
             engine.shutdown();
-            eprintln!("mpv_headless: real libmpv played HEVC, AV1 and MKV (duration, tracks, seek, EOF)");
+            eprintln!(
+                "mpv_headless: real libmpv reported a missing file, played HEVC, AV1 and MKV from 500 ms to EOF, switched audio and sidecar, and sought while paused"
+            );
         }
         Err(err) => {
             eprintln!("mpv_headless: libmpv did not load; real loader error: {err}");
+            assert!(
+                std::env::var_os("PRISM_LIBMPV_PATH").is_none(),
+                "explicit libmpv must decode the fixtures"
+            );
             // When libmpv is not installed on the build host, MpvEngine must surface the real OS
             // dynamic-linker error directly rather than a synthetic pre-flight gate.
             assert!(

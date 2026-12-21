@@ -4,6 +4,7 @@ export type PlayerEngineKind = "html5" | "mpv";
 
 export interface PlayerTrack {
   readonly id: number;
+  readonly sourceIndex?: number;
   readonly trackType: "video" | "audio" | "sub";
   readonly title: string | null;
   readonly lang: string | null;
@@ -17,11 +18,14 @@ export type PlayerEngineEvent =
   | { readonly kind: "tracks"; readonly tracks: readonly PlayerTrack[] }
   | { readonly kind: "buffering"; readonly buffering: boolean }
   | { readonly kind: "paused"; readonly paused: boolean }
+  | { readonly kind: "rate"; readonly rate: number }
   | { readonly kind: "eof" }
+  | { readonly kind: "playbackError"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
 export interface NativeMpvTrackPayload {
   readonly id: number;
+  readonly source_index?: number | null;
   readonly track_type: string;
   readonly title: string | null;
   readonly lang: string | null;
@@ -36,6 +40,7 @@ export type NativeMpvEventPayload =
   | { readonly kind: "buffering"; readonly buffering: boolean }
   | { readonly kind: "paused"; readonly paused: boolean }
   | { readonly kind: "eof" }
+  | { readonly kind: "playback_error"; readonly message: string }
   | { readonly kind: "error"; readonly message: string };
 
 /** A sidecar subtitle file for mpv to add once the video is open. */
@@ -94,6 +99,7 @@ export function mapNativeMpvTracks(raw: readonly NativeMpvTrackPayload[]): Playe
     if (!trackType) continue;
     out.push({
       id: t.id,
+      ...(t.source_index != null && { sourceIndex: t.source_index }),
       trackType,
       title: t.title,
       lang: t.lang,
@@ -118,6 +124,8 @@ export function mapNativeMpvEvent(payload: NativeMpvEventPayload): PlayerEngineE
       return { kind: "paused", paused: payload.paused };
     case "eof":
       return { kind: "eof" };
+    case "playback_error":
+      return { kind: "playbackError", message: payload.message };
     case "error":
       return { kind: "error", message: payload.message };
     default: {
@@ -129,14 +137,19 @@ export function mapNativeMpvEvent(payload: NativeMpvEventPayload): PlayerEngineE
 
 export function createMpvPlayerEngine(bridge: NativeMpvBridge): PlayerEngine {
   const listeners = new Set<(event: PlayerEngineEvent) => void>();
-  const unsubscribeBridge = bridge.subscribe((raw) => {
-    const mapped = mapNativeMpvEvent(raw);
-    for (const fn of listeners) fn(mapped);
-  });
+  const latest = new Map<PlayerEngineEvent["kind"], PlayerEngineEvent>();
+  const publish = (event: PlayerEngineEvent) => {
+    if (event.kind === "position") latest.delete("eof");
+    latest.delete(event.kind);
+    latest.set(event.kind, event);
+    for (const listener of listeners) listener(event);
+  };
+  const unsubscribeBridge = bridge.subscribe((raw) => publish(mapNativeMpvEvent(raw)));
 
   return {
     kind: "mpv",
     async load(opts) {
+      latest.clear();
       await bridge.load({
         url: opts.url,
         startPositionMs: opts.startPositionMs > 0 ? opts.startPositionMs : undefined,
@@ -148,22 +161,20 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge): PlayerEngine {
     seek: (positionMs) => bridge.seek(Math.max(0, Math.round(positionMs))),
     async setAudioTrack(trackId) {
       const updated = await bridge.setAudioTrack(trackId);
-      if (Array.isArray(updated)) {
-        const evt: PlayerEngineEvent = { kind: "tracks", tracks: mapNativeMpvTracks(updated) };
-        for (const fn of listeners) fn(evt);
-      }
+      if (updated) publish({ kind: "tracks", tracks: mapNativeMpvTracks(updated) });
     },
     async setSubtitleTrack(trackId) {
       const updated = await bridge.setSubtitleTrack(trackId);
-      if (Array.isArray(updated)) {
-        const evt: PlayerEngineEvent = { kind: "tracks", tracks: mapNativeMpvTracks(updated) };
-        for (const fn of listeners) fn(evt);
-      }
+      if (updated) publish({ kind: "tracks", tracks: mapNativeMpvTracks(updated) });
     },
     setVolume: (volume) => bridge.setVolume(Math.max(0, Math.min(1, volume)) * 100),
-    setRate: (rate) => bridge.setRate(rate),
+    async setRate(rate) {
+      await bridge.setRate(rate);
+      publish({ kind: "rate", rate });
+    },
     subscribe(listener) {
       listeners.add(listener);
+      for (const event of latest.values()) listener(event);
       return () => {
         listeners.delete(listener);
       };
@@ -171,6 +182,7 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge): PlayerEngine {
     async destroy() {
       unsubscribeBridge();
       listeners.clear();
+      latest.clear();
       await bridge.stop().catch(() => undefined);
     },
   };

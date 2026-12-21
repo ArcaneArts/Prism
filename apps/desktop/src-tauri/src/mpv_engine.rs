@@ -63,6 +63,7 @@ struct MpvRawEventEndFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MpvTrackDto {
     pub id: i64,
+    pub source_index: Option<i32>,
     pub track_type: String,
     pub title: Option<String>,
     pub lang: Option<String>,
@@ -87,6 +88,7 @@ pub enum MpvEvent {
     Buffering { buffering: bool },
     Paused { paused: bool },
     Eof,
+    PlaybackError { message: String },
     Error { message: String },
 }
 
@@ -259,8 +261,13 @@ impl MpvHandle {
             let selected = self
                 .get_prop_str(&format!("track-list/{idx}/selected"))
                 .is_some_and(|s| s == "yes" || s == "true" || s == "1");
+            let source_index = self
+                .get_prop_i64(&format!("track-list/{idx}/ff-index"))
+                .and_then(|index| i32::try_from(index).ok())
+                .filter(|index| *index >= 0);
             tracks.push(MpvTrackDto {
                 id,
+                source_index,
                 track_type,
                 title,
                 lang,
@@ -571,7 +578,7 @@ fn event_loop(
                     if end.reason == MPV_END_FILE_REASON_EOF {
                         callback(MpvEvent::Eof);
                     } else if end.reason == MPV_END_FILE_REASON_ERROR {
-                        callback(MpvEvent::Error {
+                        callback(MpvEvent::PlaybackError {
                             message: handle.err_msg(end.error, "mpv playback error"),
                         });
                     }

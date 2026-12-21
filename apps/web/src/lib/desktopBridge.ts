@@ -138,6 +138,7 @@ function isNativeMpvTrack(val: unknown): val is NativeMpvTrackPayload {
   return (
     isRecord(val) &&
     typeof val.id === "number" &&
+    (val.source_index == null || (typeof val.source_index === "number" && Number.isInteger(val.source_index) && val.source_index >= 0)) &&
     typeof val.track_type === "string" &&
     (val.title === null || typeof val.title === "string") &&
     (val.lang === null || typeof val.lang === "string") &&
@@ -162,6 +163,7 @@ function isNativeMpvEventPayload(val: unknown): val is NativeMpvEventPayload {
     case "eof":
       return true;
     case "error":
+    case "playback_error":
       return typeof val.message === "string";
     default:
       return false;
