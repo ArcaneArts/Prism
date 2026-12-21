@@ -972,12 +972,13 @@ pub struct NowPlayingDto {
     pub position_ms: i64,
     pub duration_ms: Option<i64>,
     pub percent_complete: f32,
-    /// `playing`, or `paused` when heartbeats have gone quiet.
+    /// `playing`, `paused` after quiet heartbeats, or `failed` after a conversion error.
     pub state: String,
     /// `direct` (from the worker), `s3_direct` (straight from object storage), `transcode`, or
     /// `unknown` when the client didn't open a playback session.
     pub delivery: String,
     pub decision_reason: Option<String>,
+    pub transcode_failure: Option<String>,
     /// For a transcode: `remux`, `audio` or `video`.
     pub transcode_mode: Option<String>,
     /// The transcode's target, else the file's own bitrate.

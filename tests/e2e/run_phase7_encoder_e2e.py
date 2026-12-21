@@ -250,6 +250,13 @@ def exercise(ctx, item, root, required):
             os.kill(int((root / "pid").read_text()), signal.SIGKILL)
             wait_until(lambda: not list(scratch.iterdir()), 5, "interrupted encoder cleanup")
             assert attempts() == [VT] and api("GET", live["stream_url"], raw=True)[0] == 404
+            streams = api("GET", "/api/v1/admin/dashboard/now-playing")
+            assert len(streams) == 1 and streams[0]["id"] == live["session_id"]
+            assert streams[0]["state"] == "failed" and not streams[0].get("transcode_session_id")
+            assert streams[0]["decision_reason"] == live["decision_reason"]
+            assert streams[0]["transcode_failure"].startswith("Conversion stopped:")
+            assert str(root) not in streams[0]["transcode_failure"]
+            assert not streams[0].get("last_heartbeat_at")
             print("[ok] no retry after publication or storage failure")
     browser.close()
     api("PUT", SETTINGS, {**limits, "hw_accel_preference": "prefer_nvenc"})

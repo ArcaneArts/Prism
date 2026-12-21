@@ -127,10 +127,21 @@ pub async fn now_playing(
         .into_iter()
         .collect();
     let mut live: Vec<Live> = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<_> = beats.iter().map(|&(user, item, _)| (user, item)).collect();
+    let mut latest = state.live.latest_by_title(|session| {
+        seen.contains(&(session.user_id, session.item_id)) || session.failure().is_some()
+    });
     for (user_id, item_id, at) in beats {
-        seen.insert((user_id, item_id));
-        let opened = state.live.latest_for(user_id, item_id);
+        let key = (user_id, item_id);
+        if latest
+            .get(&key)
+            .and_then(|session| session.failure())
+            .is_some()
+        {
+            seen.remove(&key);
+            continue;
+        }
+        let opened = latest.remove(&key);
         let transcoding = opened
             .as_ref()
             .is_some_and(|o| alive.contains_key(&o.session_id));
@@ -142,19 +153,37 @@ pub async fn now_playing(
             transcoding,
         });
     }
-    for o in state.live.transcodes() {
-        let Some(idle) = alive.get(&o.session_id) else {
-            continue;
-        };
-        if idle.as_secs() as i64 > LIVE_SECS || !seen.insert((o.user_id, o.item_id)) {
+    let mut active: Vec<_> = alive
+        .into_iter()
+        .filter(|(_, idle)| idle.as_secs() <= LIVE_SECS as u64)
+        .filter_map(|(id, idle)| Some((state.live.live_session(id)?, idle)))
+        .collect();
+    active.sort_by_key(|(session, _)| std::cmp::Reverse(session.opened_at));
+    for (session, idle) in active {
+        if session.failure().is_some() || !seen.insert((session.user_id, session.item_id)) {
             continue;
         }
         live.push(Live {
-            user_id: o.user_id,
-            item_id: o.item_id,
-            last: now - Duration::from_std(*idle).unwrap_or_default(),
-            opened: Some(o),
+            user_id: session.user_id,
+            item_id: session.item_id,
+            last: now - Duration::from_std(idle).unwrap_or_default(),
             transcoding: true,
+            opened: Some(session),
+        });
+    }
+    for ((user_id, item_id), session) in latest {
+        let Some((_, elapsed)) = session.failure() else {
+            continue;
+        };
+        if elapsed.as_secs() > LIVE_SECS as u64 || seen.contains(&(user_id, item_id)) {
+            continue;
+        }
+        live.push(Live {
+            user_id,
+            item_id,
+            last: now - Duration::from_std(elapsed).unwrap_or_default(),
+            transcoding: false,
+            opened: Some(session),
         });
     }
 
@@ -168,7 +197,14 @@ pub async fn now_playing(
             continue;
         };
         let progress = catalog_repo::latest_progress_any_profile(pool, l.user_id, l.item_id).await?;
-        let beat = state.live.last_heartbeat(l.user_id, l.item_id);
+        let beat = state
+            .live
+            .last_heartbeat(l.user_id, l.item_id)
+            .filter(|beat| {
+                l.opened
+                    .as_ref()
+                    .is_none_or(|session| session.auth_session_id == beat.auth_session_id)
+            });
         let auth_session = beat
             .map(|b| b.auth_session_id)
             .or(l.opened.as_ref().map(|o| o.auth_session_id));
@@ -189,6 +225,7 @@ pub async fn now_playing(
             None => None,
         };
         let o = l.opened.as_ref();
+        let failure = o.and_then(|opened| opened.failure());
         out.push(NowPlayingDto {
             id: o
                 .map(|o| o.session_id.to_string())
@@ -201,13 +238,16 @@ pub async fn now_playing(
             position_ms: progress.as_ref().map_or(0, |p| p.position_ms),
             duration_ms: row.duration_ms,
             percent_complete: progress.as_ref().map_or(0.0, |p| p.percent_complete),
-            state: if (now - l.last).num_seconds() > PAUSED_AFTER_SECS {
+            state: if failure.is_some() {
+                "failed".into()
+            } else if (now - l.last).num_seconds() > PAUSED_AFTER_SECS {
                 "paused".into()
             } else {
                 "playing".into()
             },
             delivery: o.map_or("unknown", |o| o.delivery).to_string(),
             decision_reason: o.map(|opened| opened.decision_reason.clone()),
+            transcode_failure: failure.map(|(message, _)| message.to_owned()),
             transcode_mode: o.and_then(|o| o.transcode_mode).map(str::to_string),
             bitrate_bps: o.and_then(|o| o.bitrate_bps),
             via_relay: beat
@@ -216,7 +256,7 @@ pub async fn now_playing(
                 .unwrap_or(false),
             started_at: o.map_or(l.last, |o| o.opened_at),
             last_heartbeat_at: beat.map(|b| b.at),
-            transcode_session_id: if l.transcoding {
+            transcode_session_id: if l.transcoding && failure.is_none() {
                 o.map(|o| o.session_id)
             } else {
                 None

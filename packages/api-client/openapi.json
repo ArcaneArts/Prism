@@ -4289,7 +4289,13 @@
           },
           "state": {
             "type": "string",
-            "description": "`playing`, or `paused` when heartbeats have gone quiet."
+            "description": "`playing`, `paused` after quiet heartbeats, or `failed` after a conversion error."
+          },
+          "transcode_failure": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "transcode_mode": {
             "type": [

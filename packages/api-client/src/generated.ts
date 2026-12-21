@@ -1235,8 +1235,9 @@ export interface components {
             profile_name?: string | null;
             /** Format: date-time */
             started_at: string;
-            /** @description `playing`, or `paused` when heartbeats have gone quiet. */
+            /** @description `playing`, `paused` after quiet heartbeats, or `failed` after a conversion error. */
             state: string;
+            transcode_failure?: string | null;
             /** @description For a transcode: `remux`, `audio` or `video`. */
             transcode_mode?: string | null;
             /**

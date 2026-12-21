@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycle 80 recovered missing H.264 picture or AAC sound during direct play. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and HDR. |
-| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR and failure reporting after startup. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycle 81 verified post-start failure reporting and Watch retry. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, over-limit segments and native failure messages. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion limits and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. | Bound active scratch growth. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
@@ -1747,6 +1747,32 @@ unchanged repeats passed. `PRISM_P5_ONLY=airplay,s3_fallback,s3_ranges
 python3 -Bu tests/e2e/run_phase5_web_e2e.py` measured zero worker media
 bytes for direct encrypted Watch and Listen. `pnpm typecheck`, `pnpm test`
 and `pnpm build` passed.
+
+## Cycle 81: explain an interrupted conversion
+
+On `8db5ed0`, removing a played segment during a growing remux made Watch say
+“This stream ended.” Admin still said **Playing** after the worker deleted the
+incomplete output. A published session now retains a short failure reason, not
+the job or its files. An authorized HLS request can read that reason after
+cleanup. An ordinary stop or idle expiry doesn't count as a conversion failure.
+
+`python3 -Bu tests/e2e/run_phase7_interrupted_e2e.py` reproduced the failure
+in Chromium. Watch and Admin agreed on the transcode disk error. The failed
+row had no Stop button. Enter retried in the only conversion slot at 7,330 ms
+with the same red frame, French captions, 1.25× speed and second track (879 Hz).
+The new session replaced the failed row. A different account got 404 and the
+viewer got 403 on both links after revocation, without the failure text. Checked
+both screens at 390, 820, 1280 and 1920 px in both themes. Native links returned
+the same error body, but this doesn't prove native players display it.
+
+`run_phase7_encoder_e2e.py --require-videotoolbox` verified a killed encoder
+before the first heartbeat. `bash tests/e2e/run_phase7_recovery_e2e.sh` verified
+that a second damaged replay didn't hide or stop the healthy one. The Phase 7
+audio script, 35 transcode tests, 52 worker library tests, `dashboard_test`,
+13 `launch_and_renew_test` cases with MinIO, focused strict Clippy, API
+regeneration, `pnpm typecheck`, `pnpm test` and `pnpm build` passed. A stall
+test caught an early session removal before cleanup. After the fix it passed
+three repeats and the full transcode suite.
 
 ## Encoding baseline
 

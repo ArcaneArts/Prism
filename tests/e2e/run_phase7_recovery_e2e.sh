@@ -141,6 +141,7 @@ try:
     assert status == 500 and json.loads(payload)["code"] == "transcode_error", status
     assert b"free space" in payload and bytes(root) not in payload and api.token.encode() not in payload
     assert set(scratch.iterdir()) == {other, link}
+    previous = play(api, item)
     replay = play(api, item)
     directory = scratch / replay["session_id"]
     segment = directory / "seg_00001.m4s"
@@ -152,6 +153,15 @@ try:
     assert bytes(root) not in payload and api.token.encode() not in payload
     wait_until(lambda: not directory.exists(), 3, "damaged replay cleanup")
     assert api("GET", replay["stream_url"], raw=True)[0] == 404
+    dashboard = "/api/v1/admin/dashboard/now-playing"
+    rows = api("GET", dashboard)
+    assert len(rows) == 1 and rows[0]["transcode_session_id"] == previous["session_id"]
+    assert not rows[0].get("transcode_failure") and rows[0]["state"] == "playing"
+    decode(api.base + previous["native_hls_url"], 440)
+    api("DELETE", "/api/v1/transcode/" + previous["session_id"])
+    rows = api("GET", dashboard)
+    assert len(rows) == 1 and rows[0]["id"] == replay["session_id"] and rows[0]["state"] == "failed"
+    assert rows[0]["transcode_failure"] == json.loads(payload)["message"] and b"transcode disk" in payload
     play(api, item)
 finally:
     stop_worker(worker, log)

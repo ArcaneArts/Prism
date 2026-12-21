@@ -2,7 +2,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
@@ -13,7 +13,7 @@ use prism_db::repos::{
     storage as storage_repo, users as users_repo,
 };
 use prism_protocol::{
-    CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto,
+    ApiErrorResponse, CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto,
     S3DecryptionParamsDto, SubtitleTrackDto,
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
@@ -336,6 +336,7 @@ pub async fn create_playback_session(
         }
     };
     if let Some(job) = pending {
+        opened.transcode_status = Some(job.status.clone());
         job.publish()?;
     }
     state.live.opened(opened);
@@ -376,6 +377,7 @@ fn playback_record(
         media_file_id: file.id,
         delivery,
         transcode_mode,
+        transcode_status: None,
         bitrate_bps,
         via_relay: auth.via_relay,
         opened_at: Utc::now(),
@@ -557,10 +559,26 @@ async fn transcode_asset(
 ) -> AppResult<Response> {
     let session_id = opened.session_id;
     let limit = ensure_session_access(state, auth, opened).await?;
-    let bytes = state
+    let result = state
         .transcoder
         .read_asset(session_id, filename, limit)
-        .await?;
+        .await;
+    if let (Err(error @ (PrismError::NotFound(_) | PrismError::Transcode(_))), Some((message, _))) =
+        (&result, opened.failure())
+    {
+        let status = StatusCode::from_u16(error.http_status_code())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return Ok((
+            status,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(ApiErrorResponse {
+                code: "transcode_error".into(),
+                message: message.to_owned(),
+            }),
+        )
+            .into_response());
+    }
+    let bytes = result?;
 
     let content_type = if filename.ends_with(".m3u8") {
         "application/vnd.apple.mpegurl"

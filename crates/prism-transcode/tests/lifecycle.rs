@@ -197,7 +197,10 @@ async fn damage_before_finish(damage: impl FnOnce(&Path)) {
     let manager = TranscodeManager::new(dir.path().into());
     let (job, address, finish) = interrupted_input(dir.path()).await;
     let session = job.session_id;
-    let output = manager.start_session(job).await.unwrap().publish().unwrap();
+    let pending = manager.start_session(job).await.unwrap();
+    let status = pending.status.clone();
+    let output = pending.publish().unwrap();
+    assert!(status.failure().is_none());
     let second = output.join("seg_00001.m4s");
     let bytes = manager
         .read_asset(session, "seg_00001.m4s", None)
@@ -216,6 +219,11 @@ async fn damage_before_finish(damage: impl FnOnce(&Path)) {
     damage(&second);
     finish.send(()).unwrap();
     assert_reaped(&manager, &output).await;
+    let (message, _) = status.failure().unwrap();
+    assert!(message.contains("transcode disk"), "{message}");
+    assert!(!message.contains("private-token"));
+    manager.stop_session(session).await;
+    assert_eq!(status.failure().unwrap().0, message);
     assert_input_closed(address).await;
 }
 
@@ -225,7 +233,9 @@ async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
     let manager = TranscodeManager::new(dir.path().into());
     let (job, address, mut finish) = interrupted_input(dir.path()).await;
     let session = job.session_id;
-    let output = manager.start_session(job).await.unwrap().publish().unwrap();
+    let pending = manager.start_session(job).await.unwrap();
+    let status = pending.status.clone();
+    let output = pending.publish().unwrap();
     let read_index = || manager.read_asset(session, "index.m3u8", None);
     let index = read_index().await.unwrap();
     let playlist = std::str::from_utf8(&index).unwrap();
@@ -247,6 +257,7 @@ async fn stalled_input_releases_the_running_encoder_despite_playlist_reads() {
     }
     assert_reaped(&manager, &output).await;
     assert_input_closed(address).await;
+    assert!(status.failure().unwrap().0.contains("no new segments"));
     assert!(finish.is_closed());
 }
 
@@ -494,7 +505,9 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
     let source = clip(dir.path());
     let job = request(TranscodeInput::Local(source.clone()));
     let session_id = job.session_id;
-    let output = manager.start_session(job).await.unwrap().publish().unwrap();
+    let pending = manager.start_session(job).await.unwrap();
+    let status = pending.status.clone();
+    let output = pending.publish().unwrap();
     let (mut duplicate, address, mut connected) = blocked_remote().await;
     duplicate.session_id = session_id;
     assert!(manager.start_session(duplicate).await.is_err());
@@ -554,6 +567,7 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
     );
     manager.stop_session(session_id).await;
     manager.stop_session(session_id).await;
+    assert!(status.failure().is_none());
     assert!(source.is_file() && !output.exists());
     assert!(manager.active_sessions().await.is_empty());
 }

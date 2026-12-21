@@ -175,6 +175,8 @@ const MODE: Record<string, string> = { remux: "remux", audio: "audio", video: "v
 function NowPlaying() {
   const qc = useQueryClient();
   const streams = useNowPlaying().data;
+  const failures = streams?.filter((stream) => stream.state === "failed").length ?? 0;
+  const active = (streams?.length ?? 0) - failures;
   const [stopping, setStopping] = useState<string | null>(null);
   const stop = async (s: NowPlayingDto) => {
     if (!s.transcode_session_id) return;
@@ -192,7 +194,7 @@ function NowPlaying() {
 
   return (
     <section className="space-y-3" data-testid="now-playing">
-      <SectionHeader title={streams?.length ? `Now playing · ${streams.length}` : "Now playing"} />
+      <SectionHeader title={streams?.length ? `Now playing · ${active}${failures ? ` · ${failures} failed` : ""}` : "Now playing"} />
       {!streams ? (
         <Skeleton className="h-20" />
       ) : streams.length === 0 ? (
@@ -216,6 +218,7 @@ function NowPlaying() {
                   <>
                     <span className="truncate">{s.item.title}</span>
                     {s.state === "paused" && <Badge variant="secondary">Paused</Badge>}
+                    {s.state === "failed" && <Badge variant="warning">Failed</Badge>}
                     {s.via_relay && <Badge variant="secondary">Relay</Badge>}
                   </>
                 }
@@ -230,6 +233,7 @@ function NowPlaying() {
                     <span className="block whitespace-normal [overflow-wrap:anywhere]">
                       {how}
                       {s.decision_reason && <span className="block">{s.decision_reason}</span>}
+                      {s.transcode_failure && <span className="block text-foreground">{s.transcode_failure}</span>}
                     </span>
                     <span className="flex items-center gap-2">
                       <ProgressBar value={s.percent_complete} className="h-1 flex-1" />

@@ -14,11 +14,29 @@ interface WorkerHlsOptions {
   onNativeError: () => void;
 }
 
-function streamFailure(status?: number) {
+function conversionFailure(request: unknown) {
+  if (!(request instanceof XMLHttpRequest)) return null;
+  const body: unknown = request.response;
+  if (body instanceof ArrayBuffer && body.byteLength > 1024) return null;
+  const text = body instanceof ArrayBuffer ? new TextDecoder().decode(body) : body;
+  if (typeof text !== "string" || text.length > 1024) return null;
+  try {
+    const error: unknown = JSON.parse(text);
+    if (!error || typeof error !== "object" || !("code" in error) || error.code !== "transcode_error") return null;
+    if ("message" in error && typeof error.message === "string" && error.message.trim()) {
+      return error.message;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function streamFailure(status: number | undefined, request: unknown) {
   switch (status) {
     case 401: return "Your sign-in expired. Sign in again.";
     case 403: return "You no longer have access to this stream.";
-    case 404:
+    case 404: return conversionFailure(request) ?? "This stream ended.";
     case 410: return "This stream ended.";
     default: return null;
   }
@@ -58,9 +76,13 @@ export async function attachWorkerHls({
   });
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
     if (signal.aborted) return;
-    const message = streamFailure(data.response?.code);
+    const message = streamFailure(data.response?.code, data.networkDetails);
     if (message) return fail(message);
     if (!data.fatal) return;
+    if (data.response?.code === 500) {
+      const reason = conversionFailure(data.networkDetails);
+      if (reason) return fail(reason);
+    }
     if (data.details === HlsPlayer.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
         data.details === HlsPlayer.ErrorDetails.BUFFER_INCOMPATIBLE_CODECS_ERROR ||
         data.details === HlsPlayer.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {

@@ -241,6 +241,9 @@ server.
   - Live transcodes from `TranscodeManager`, joined to the playback decision recorded when the
     session opened (`LivePlayback` in `dashboard.rs`): direct, S3 direct or transcode (remux,
     audio or video), the bitrate, the device, and whether the request came through the relay.
+  - If a conversion fails after playback opens, **Failed** shows the reason for up to two
+    minutes, even before the first heartbeat. It doesn't count as active. A new session or
+    another active conversion for the same person and title takes precedence.
   - `POST /api/v1/admin/dashboard/streams/{session_id}/stop` ends a live transcode (404 when it
     isn't live). Direct plays have no server session to stop.
 - **Traffic accounting.**
@@ -731,6 +734,11 @@ the cap, the worker reports a transcode error rather than serving the oversized 
 
 The worker waits up to 15 seconds for a playable first segment. If FFmpeg then stops
 adding segments for two minutes, the worker ends the job even if a player keeps polling.
+For a failure after startup, check **Now playing** for the encoder and **Conversion
+stopped** message. The worker releases the slot and removes the temporary files.
+After correcting the problem, choose **Retry playback** in Watch. A normal stop or
+idle timeout shows no failure message on the dashboard.
+
 If you see **incomplete or damaged media input**, let the copy finish or restore the
 source file, rescan the source and reopen the title. An MP4 can stop at a whole
 frame without FFmpeg reporting an error. If the MP4 header declares more media

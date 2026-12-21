@@ -426,7 +426,9 @@ How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
     plays and health.
   - A Now playing row shows delivery and bitrate below the device. When a session is
     available, its playback reason wraps below that, including the video encoder and
-    any startup fallback. A heartbeat alone doesn't identify the encoder.
+    any startup fallback. A heartbeat alone doesn't identify the encoder. A failed
+    conversion keeps that context and shows the failure below it for up to two
+    minutes. Count failures separately and don't offer Stop on a failed row.
   - Charts are inline SVG (`ColumnChart`): one axis, stacked columns at most 24 px wide with 4 px
     rounded tops and a 2 px gap between stacked parts, hairline gridlines, a tooltip on hover or
     keyboard focus, a legend when there are two series, and a screen-reader table. Colors come

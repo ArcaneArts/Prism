@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
 use prism_core::{PrismError, Result, TranscodeSettings};
@@ -41,6 +41,22 @@ enum Activity {
 type Control = watch::Sender<Activity>;
 const REPLAY_GRACE: Duration = Duration::from_secs(60);
 
+#[derive(Debug, Clone, Default)]
+pub struct TranscodeStatus(Arc<OnceLock<(Instant, String)>>);
+
+impl TranscodeStatus {
+    fn fail(&self, hint: &'static str) {
+        self.0
+            .get_or_init(|| (Instant::now(), format!("Conversion stopped: {hint}.")));
+    }
+
+    pub fn failure(&self) -> Option<(&str, Duration)> {
+        self.0
+            .get()
+            .map(|(at, message)| (message.as_str(), at.elapsed()))
+    }
+}
+
 #[must_use = "dropping an unpublished transcode stops the job and removes its output"]
 #[derive(Debug)]
 pub struct PendingOpen {
@@ -49,6 +65,7 @@ pub struct PendingOpen {
     plan: TranscodePlan,
     pub stream_start_ms: i64,
     pub video_encoder: Option<String>,
+    pub status: TranscodeStatus,
 }
 
 impl PendingOpen {
@@ -57,6 +74,9 @@ impl PendingOpen {
     }
 
     pub fn publish(mut self) -> Result<PathBuf> {
+        if let Some((message, _)) = self.status.failure() {
+            return Err(PrismError::Transcode(message.to_owned()));
+        }
         if self.control.is_closed() || matches!(*self.control.borrow(), Activity::Stopped) {
             return Err(PrismError::Transcode(
                 "session stopped during startup".into(),
@@ -83,6 +103,7 @@ impl Drop for PendingOpen {
 #[derive(Clone)]
 struct Job {
     control: Control,
+    status: TranscodeStatus,
     plan: TranscodePlan,
     replay_bytes: Option<u64>,
 }
@@ -171,8 +192,10 @@ impl TranscodeManager {
         let (control, mut activity) = watch::channel(Activity::Accessed(Instant::now()));
         let (ready, started) = oneshot::channel();
         let keyframe_seek = ffmpeg::seeks_to_keyframe(&req);
+        let status = TranscodeStatus::default();
         let mut pending = PendingOpen {
             control: control.clone(),
+            status: status.clone(),
             output_dir: Some(output_dir.clone()),
             plan: req.plan,
             stream_start_ms: req.start_position_ms.unwrap_or_default().max(0),
@@ -208,6 +231,7 @@ impl TranscodeManager {
                 session_id,
                 Job {
                     control,
+                    status: status.clone(),
                     plan: req.plan,
                     replay_bytes: None,
                 },
@@ -238,7 +262,13 @@ impl TranscodeManager {
                             }
                         },
                     )
-                    .await;
+                    .await
+                    .map_err(|failure| {
+                        if ready.is_none() && !matches!(*activity.borrow(), Activity::Stopped) {
+                            status.fail(failure.hint);
+                        }
+                        failure.error
+                    });
                     if let Err(error) = fs::remove_dir_all(&directory).await {
                         warn!(%session_id, %error, "failed to remove transcode output");
                     }
@@ -288,7 +318,12 @@ impl TranscodeManager {
         current_limit: Option<BitrateLimit>,
     ) -> Result<Vec<u8>> {
         let missing = || PrismError::NotFound("transcode session not found".into());
-        let Job { control, plan, .. } = self
+        let Job {
+            control,
+            plan,
+            status,
+            ..
+        } = self
             .sessions()
             .jobs
             .get(&session_id)
@@ -299,6 +334,10 @@ impl TranscodeManager {
         let path = self.base_dir.join(session_id.to_string()).join(filename);
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
+            if status.failure().is_some() {
+                control.closed().await;
+                return Err(missing());
+            }
             if matches!(*control.borrow(), Activity::Stopped) || control.is_closed() {
                 return Err(missing());
             }
@@ -312,6 +351,7 @@ impl TranscodeManager {
                         .await
                         .map_err(|_| PrismError::NotFound("HLS asset unavailable".into()))?;
                     if let Err(error) = asset.validate(&bytes, metadata.len()) {
+                        status.fail(crate::fmp4::STORAGE_HINT);
                         control.send_replace(Activity::Stopped);
                         control.closed().await;
                         return Err(error);
@@ -332,7 +372,7 @@ impl TranscodeManager {
                         }
                         Activity::Stopped => false,
                     });
-                    return if touched && !control.is_closed() {
+                    return if touched && !control.is_closed() && status.failure().is_none() {
                         Ok(bytes)
                     } else {
                         Err(missing())

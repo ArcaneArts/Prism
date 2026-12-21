@@ -236,6 +236,7 @@ pub struct OpenedPlayback {
     pub delivery: &'static str,
     pub decision_reason: String,
     pub transcode_mode: Option<&'static str>,
+    pub(crate) transcode_status: Option<prism_transcode::session::TranscodeStatus>,
     pub bitrate_bps: Option<i64>,
     pub via_relay: bool,
     pub opened_at: DateTime<Utc>,
@@ -243,6 +244,10 @@ pub struct OpenedPlayback {
 }
 
 impl OpenedPlayback {
+    pub(crate) fn failure(&self) -> Option<(&str, Duration)> {
+        self.transcode_status.as_ref()?.failure()
+    }
+
     fn last_used(&self) -> DateTime<Utc> {
         self.renewed_at
             .map_or(self.opened_at, |r| r.max(self.opened_at))
@@ -375,6 +380,29 @@ impl LivePlayback {
     pub fn last_heartbeat(&self, user_id: Uuid, item_id: Uuid) -> Option<Heartbeat> {
         let beats = self.heartbeats.lock().unwrap_or_else(|e| e.into_inner());
         beats.get(&(user_id, item_id)).copied()
+    }
+
+    pub(crate) fn latest_by_title(
+        &self,
+        include: impl Fn(&OpenedPlayback) -> bool,
+    ) -> HashMap<(Uuid, Uuid), OpenedPlayback> {
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut latest = HashMap::new();
+        for session in opened.values() {
+            let key = (session.user_id, session.item_id);
+            let current = latest.entry(key).or_insert(session);
+            if session.opened_at > current.opened_at {
+                *current = session;
+            }
+        }
+        latest
+            .into_iter()
+            .filter(|(_, session)| include(session))
+            .map(|(key, session)| (key, session.clone()))
+            .collect()
     }
 
     /// Sessions opened as transcodes, newest first.

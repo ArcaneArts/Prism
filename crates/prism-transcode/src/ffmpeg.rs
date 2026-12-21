@@ -337,6 +337,8 @@ fn publish(ready: &mut Ready, encoder: Encoder) -> Result<()> {
 enum End {
     Stopped,
     StartupTimeout,
+    Stalled,
+    InputFailed(PrismError),
     Exited(ExitStatus),
 }
 
@@ -376,9 +378,7 @@ async fn monitor(
                 *bytes = size;
                 *advanced = Instant::now();
             } else if advanced.elapsed() >= STALL_TIMEOUT {
-                return Err(PrismError::Transcode(
-                    "FFmpeg stopped producing HLS segments".into(),
-                ));
+                return Ok(End::Stalled);
             }
         }
     }
@@ -412,7 +412,7 @@ async fn attempt(
     let result = tokio::select! {
         biased;
         _ = stop => Ok(End::Stopped),
-        error = input_failure(&mut req.input) => Err(error),
+        error = input_failure(&mut req.input) => Ok(End::InputFailed(error)),
         result = monitor(&mut child, output, req.plan, encoder, ready) => result,
     };
     let supervised = worker_connection.is_some();
@@ -429,19 +429,45 @@ async fn attempt(
     Ok((result?, diagnosis))
 }
 
+pub(super) struct RunFailure {
+    pub error: PrismError,
+    pub hint: &'static str,
+}
+
+impl From<PrismError> for RunFailure {
+    fn from(error: PrismError) -> Self {
+        Self {
+            error,
+            hint: "check the worker log for the conversion error",
+        }
+    }
+}
+
 pub(super) async fn run(
     mut req: TranscodeRequest,
     output: &Path,
     ready: &mut Ready,
     stop: impl Future<Output = ()>,
     finished: impl FnOnce(u64),
-) -> Result<()> {
+) -> std::result::Result<(), RunFailure> {
     tokio::pin!(stop);
     let mut encoder = Encoder::select(req.plan, req.settings.hw_accel_preference);
     loop {
         let (end, diagnosis) = attempt(&mut req, encoder, output, ready, &mut stop).await?;
         let failure = match end {
             End::Stopped => return Ok(()),
+            End::Stalled => {
+                return Err(RunFailure {
+                    error: PrismError::Transcode("FFmpeg stopped producing HLS segments".into()),
+                    hint: "FFmpeg produced no new segments for two minutes",
+                });
+            }
+            End::InputFailed(error) => {
+                return Err(RunFailure {
+                    error,
+                    hint: "the worker could not read the remote media",
+                });
+            }
             End::Exited(status) if status.success() => break,
             End::Exited(status) => format!("FFmpeg exited with {status}: {}", diagnosis.hint()),
             End::StartupTimeout => "timed out waiting for the first HLS segment".into(),
@@ -449,7 +475,10 @@ pub(super) async fn run(
         let Some(fallback) = encoder.fallback().filter(|_| {
             ready.is_some() && matches!(diagnosis, Diagnostic::Encoder | Diagnostic::Unknown)
         }) else {
-            return Err(PrismError::Transcode(failure));
+            return Err(RunFailure {
+                error: PrismError::Transcode(failure),
+                hint: diagnosis.hint(),
+            });
         };
         tracing::warn!(session_id = %req.session_id, ?encoder, %failure, "retrying hardware startup with libx264");
         tokio::select! {
@@ -466,15 +495,24 @@ pub(super) async fn run(
         tokio::select! {
             _ = &mut stop => return Ok(()),
             result = tokio::task::spawn_blocking(move || crate::Mp4Input::check_local(&path)) => {
-                result.map_err(|_| PrismError::Transcode("media input check interrupted".into()))??;
+                result.map_err(|_| PrismError::Transcode("media input check interrupted".into()))?
+                    .map_err(|error| RunFailure { error, hint: "finish copying or restore the damaged MP4 file" })?;
             }
         }
     }
     drop(req.input);
-    let Some(bytes) = req.plan.playable_bytes(output, true).await? else {
-        return Err(PrismError::Transcode(format!(
-            "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
-        )));
+    let bytes = match req.plan.playable_bytes(output, true).await {
+        Ok(Some(bytes)) => bytes,
+        result => {
+            return Err(RunFailure {
+                error: result.err().unwrap_or_else(|| {
+                    PrismError::Transcode(format!(
+                        "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
+                    ))
+                }),
+                hint: STORAGE_HINT,
+            });
+        }
     };
     finished(bytes);
     publish(ready, encoder)?;
