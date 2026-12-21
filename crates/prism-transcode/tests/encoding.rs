@@ -140,6 +140,8 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64
             start_position_ms: Some(start_ms),
         })
         .await
+        .unwrap()
+        .publish()
         .unwrap();
     let playlist = finished_playlist(&dir).await;
     let durations = durations(&playlist);
@@ -223,6 +225,8 @@ async fn capped_audio_includes_fmp4_overhead() {
             start_position_ms: None,
         })
         .await
+        .unwrap()
+        .publish()
         .unwrap();
     let playlist = finished_playlist(&dir).await;
     let segments = durations(&playlist);

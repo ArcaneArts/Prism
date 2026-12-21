@@ -6,7 +6,10 @@ use axum::response::Response;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
 use prism_crypto::PrismCryptFileKey;
-use prism_db::repos::{catalog as catalog_repo, storage as storage_repo, users as users_repo};
+use prism_db::repos::{
+    catalog as catalog_repo, profiles::ProfileScope, sessions as sessions_repo,
+    storage as storage_repo, users as users_repo,
+};
 use prism_protocol::{
     CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto,
     S3DecryptionParamsDto, SubtitleTrackDto,
@@ -203,6 +206,7 @@ pub async fn create_playback_session(
 
     let driver = state.resolve_source_driver(&source).await?;
 
+    let mut pending = None;
     let response = match decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
@@ -237,15 +241,17 @@ pub async fn create_playback_session(
             markers,
         },
         PlaybackDecision::WorkerHls { plan, reason } => {
-            crate::transcode_input::start(
-                &state,
-                primary_file,
-                driver,
-                session_id,
-                plan,
-                req.start_position_ms,
-            )
-            .await?;
+            pending = Some(
+                crate::transcode_input::start(
+                    &state,
+                    primary_file,
+                    driver,
+                    session_id,
+                    plan,
+                    req.start_position_ms,
+                )
+                .await?,
+            );
 
             PlaybackSessionResponse {
                 session_id,
@@ -261,6 +267,20 @@ pub async fn create_playback_session(
             }
         }
     };
+    let scope = ProfileScope::new(auth.user.id, opened.profile_id);
+    let _session =
+        match sessions_repo::lock_active_profile(state.db.pool(), auth.session_id, scope).await {
+            Ok(session) => session,
+            Err(error) => {
+                if let Some(job) = pending {
+                    job.cancel().await;
+                }
+                return Err(error.into());
+            }
+        };
+    if let Some(job) = pending {
+        job.publish()?;
+    }
     state.live.opened(opened);
     Ok(Json(response))
 }
@@ -390,6 +410,9 @@ pub async fn renew_playback_session(
         return Err(PrismError::BadRequest("the session's file is no longer on S3".into()).into());
     };
     let link = sign_s3_link(&state, s3, &file, None).await?;
+    let scope = ProfileScope::new(auth.user.id, opened.profile_id);
+    let _session =
+        sessions_repo::lock_active_profile(state.db.pool(), auth.session_id, scope).await?;
     state.live.renewed(session_id);
     Ok(Json(RenewedPlaybackDto {
         session_id,

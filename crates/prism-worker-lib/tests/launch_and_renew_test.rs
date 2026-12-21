@@ -18,6 +18,7 @@ use prism_crypto::{decrypt_all, PrismCryptFileKey};
 use prism_protocol::{AuthResponse, PlaybackSessionResponse, RenewedPlaybackDto};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use tower::ServiceExt;
 
 async fn call(
     h: &Harness,
@@ -304,15 +305,200 @@ async fn open_with_container(
         Method::POST,
         token,
         "/api/v1/playback/session",
-        Some(
-            json!({"item_id": item, "media_file_id": null, "start_position_ms": null,
-                    "audio_stream_index": null, "subtitle_stream_index": null,
-                    "capabilities": {"video_codecs": ["h264"], "audio_codecs": ["aac"],
-                                     "containers": [container], "supports_s3_direct_decrypt": true,
-                                     "max_bitrate_bps": null}}),
-        ),
+        Some(playback_request(item, container)),
     )
     .await
+}
+
+fn playback_request(item: &str, container: &str) -> Value {
+    json!({"item_id": item, "media_file_id": null, "start_position_ms": null,
+           "audio_stream_index": null, "subtitle_stream_index": null,
+           "capabilities": {"video_codecs": ["h264"], "audio_codecs": ["aac"],
+                            "containers": [container], "supports_s3_direct_decrypt": true,
+                            "max_bitrate_bps": null}})
+}
+
+async fn wait_for_blocked_query(pool: &sqlx::PgPool, blocker: i32, query: &str) {
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+         WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE $2)",
+    )
+    .bind(blocker)
+    .bind(query)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn during_playback_start(
+    worker: &Harness,
+    lock: &str,
+    query: &str,
+    playback: impl std::future::Future<Output = (StatusCode, Value)>,
+    change: impl std::future::Future<Output = (StatusCode, Value)>,
+) -> (StatusCode, Value) {
+    let pool = worker.worker.state.db.pool();
+    let mut barrier = pool.begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *barrier).await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    let change_access = async {
+        wait_for_blocked_query(pool, blocker, query).await;
+        let (status, _) = change.await;
+        assert!(status.is_success(), "access change returned {status}");
+        barrier.commit().await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(playback, change_access).0
+    })
+    .await
+    .expect("playback and access change must overlap")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_during_playback_start_reaps_ready_hls_before_unlock() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    let mut barrier = pool.begin().await.unwrap();
+    let blocker = sqlx::query_scalar("SELECT pg_backend_pid() FROM sessions FOR UPDATE")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    let request = axum::http::Request::post("/api/v1/playback/session")
+        .header("Authorization", format!("Bearer {}", worker.token))
+        .header("Content-Type", "application/json")
+        .body(axum::body::Body::from(
+            playback_request(&item, "mkv").to_string(),
+        ))
+        .unwrap();
+    let open = prism_worker_lib::build_router(state.clone()).oneshot(request);
+    tokio::select! {
+        _ = open => panic!("playback returned before the pending session change"),
+        _ = async {
+            wait_for_blocked_query(pool, blocker, "%FOR SHARE%").await;
+            let jobs = state.transcoder.active_sessions().await;
+            assert_eq!(jobs.len(), 1);
+            let output = state.transcode_dir.join(jobs[0].0.to_string());
+            assert!(output.join("index.m3u8").is_file());
+            assert!(state.live.transcodes().is_empty());
+        } => {},
+        _ = tokio::time::sleep(Duration::from_secs(20)) => panic!("playback did not reach publication"),
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !state.transcoder.active_sessions().await.is_empty()
+            || std::fs::read_dir(&state.transcode_dir)
+                .unwrap()
+                .next()
+                .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a cancelled handler should remove unpublished HLS output");
+    assert!(state.live.transcodes().is_empty());
+    barrier.rollback().await.unwrap();
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_a_profile_during_playback_start_leaves_no_stream() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let (kid, profile) = kids_session(&worker, true).await;
+    let path = format!("/api/v1/me/profiles/{}", profile["id"].as_str().unwrap());
+    let (status, body) = during_playback_start(
+        &worker,
+        "LOCK TABLE media_files IN ACCESS EXCLUSIVE MODE",
+        "%FROM media_files mf%WHERE mf.item_id = $1%",
+        open_with_container(&worker, &kid, &item, "mkv"),
+        call(&worker, Method::DELETE, &worker.token, &path, None),
+    )
+    .await;
+    let state = &worker.worker.state;
+    let jobs = state.transcoder.active_sessions().await.len();
+    let live = state.live.transcodes().len();
+    let dirs = std::fs::read_dir(&state.transcode_dir).unwrap().count();
+    worker.worker.shutdown().await;
+    assert_eq!(
+        (status, jobs, live, dirs),
+        (StatusCode::UNAUTHORIZED, 0, 0, 0)
+    );
+    assert!(body.get("stream_url").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switching_or_signing_out_during_playback_start_withholds_s3_keys() {
+    let Ok(minio) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping the S3 playback race");
+        return;
+    };
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let source = common::encrypted_minio_source(&worker, &minio, "prism-open", "movies").await;
+    let fixture = tempfile::tempdir().unwrap();
+    let name = "Orbit Run (2024).mp4";
+    let path = fixture.path().join(name);
+    make_clip(&path);
+    common::upload_encrypted(&worker, &source["id"], name, &std::fs::read(path).unwrap()).await;
+    let item = wait_filed(&worker, "Orbit Run").await;
+    let (kid, profile) = kids_session(&worker, true).await;
+    let tablet = login(&worker, "admin", "admin-password", "second-tablet").await;
+    let lock = "LOCK TABLE file_encryption_keys IN ACCESS EXCLUSIVE MODE";
+    let query = "%FROM file_encryption_keys%WHERE source_object_id = $1%";
+    let switched = during_playback_start(
+        &worker,
+        lock,
+        query,
+        open_session(&worker, &tablet, &item),
+        call(
+            &worker,
+            Method::POST,
+            &tablet,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": profile["id"]})),
+        ),
+    )
+    .await;
+    let (status, opened) = open_session(&worker, &kid, &item).await;
+    assert_eq!(status, StatusCode::OK);
+    let session = opened["session_id"].as_str().unwrap();
+    assert_eq!(renew(&worker, &tablet, session).await.0, StatusCode::OK);
+    let live = &worker.worker.state.live;
+    let session_id = session.parse().unwrap();
+    let last_renewal = live.live_session(session_id).unwrap().renewed_at;
+    let revoked = during_playback_start(
+        &worker,
+        lock,
+        query,
+        renew(&worker, &tablet, session),
+        call(&worker, Method::POST, &tablet, "/api/v1/auth/logout", None),
+    )
+    .await;
+    let renewed = live.live_session(session_id).unwrap().renewed_at;
+    assert_eq!(renew(&worker, &kid, session).await.0, StatusCode::OK);
+    worker.worker.shutdown().await;
+    assert_eq!(
+        (switched.0, revoked.0),
+        (StatusCode::FORBIDDEN, StatusCode::UNAUTHORIZED)
+    );
+    for (_, body) in [switched, revoked] {
+        assert!(body.get("stream_url").is_none() && body.get("decryption").is_none());
+    }
+    assert_eq!(last_renewal, renewed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

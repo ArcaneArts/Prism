@@ -16,7 +16,7 @@ use prism_crypto::{generate_opaque_token, plaintext_size_for_ciphertext};
 use prism_db::repos::catalog::MediaFileJoinedRow;
 use prism_storage::encrypted_s3::EncryptedS3Reader;
 use prism_storage::{EncryptedS3Driver, S3Driver, StorageDriver};
-use prism_transcode::{TranscodeInput, TranscodePlan, TranscodeRequest};
+use prism_transcode::{PendingOpen, TranscodeInput, TranscodePlan, TranscodeRequest};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -53,7 +53,7 @@ pub(crate) async fn start(
     session_id: uuid::Uuid,
     plan: TranscodePlan,
     start_position_ms: Option<i64>,
-) -> Result<()> {
+) -> Result<PendingOpen> {
     let input = open(state, file, driver).await?;
     let settings = prism_db::repos::worker::transcode_settings(state.db.pool()).await?;
     state
@@ -65,8 +65,7 @@ pub(crate) async fn start(
             plan,
             start_position_ms,
         })
-        .await?;
-    Ok(())
+        .await
 }
 
 async fn open(

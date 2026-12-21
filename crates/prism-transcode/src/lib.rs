@@ -7,4 +7,4 @@ pub mod session;
 pub use budget::{BitrateLimit, TranscodeMode, TranscodePlan};
 pub use decision::{decide_playback, MediaStreamProfile, PlaybackDecision};
 pub use hwaccel::{detect_hwaccel_backends, HwAccelBackend};
-pub use session::{TranscodeInput, TranscodeManager, TranscodeRequest};
+pub use session::{PendingOpen, TranscodeInput, TranscodeManager, TranscodeRequest};

@@ -468,6 +468,13 @@ pause or a book left open keeps working. The worker re-checks everything a new s
 - A signed-out session fails sign-in (401). Sessions unused for 12 hours are forgotten (404:
   start a new one). A renewal counts as use.
 
+The worker checks the requesting device again after preparing playback or signing a new
+link. If the device signed out or its profile was deleted during startup, the request
+returns `401`. Switching to a different profile returns `403` instead. Neither response
+includes a URL or a file key. Reopen the title on the current profile. Another signed-in
+device on the original profile can still renew an existing link. These checks cannot
+recall a presigned URL that a client already received.
+
 **Worker HLS.** Each playlist, initialization file and segment requires a valid sign-in for
 the account and profile that started playback. The worker checks library access, the title's
 current rating and the file's membership again on each request. A successful read counts as

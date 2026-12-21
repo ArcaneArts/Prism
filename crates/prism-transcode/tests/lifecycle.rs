@@ -128,7 +128,12 @@ async fn simultaneous_starts_reserve_one_slot_until_stop_or_failure() {
     ));
     let mut next = request(TranscodeInput::Local(clip(dir.path())));
     next.settings.max_concurrent_transcodes = 1;
-    manager.start_session(next).await.unwrap();
+    manager
+        .start_session(next)
+        .await
+        .unwrap()
+        .publish()
+        .unwrap();
     manager.shutdown_all().await;
 }
 
@@ -169,7 +174,7 @@ async fn blocked_open(
 ) -> (
     PathBuf,
     PathBuf,
-    tokio::task::JoinHandle<prism_core::Result<PathBuf>>,
+    tokio::task::JoinHandle<prism_core::Result<prism_transcode::PendingOpen>>,
 ) {
     let pipe = manager.base_dir().join("blocked.mp4");
     assert!(Command::new("mkfifo")
@@ -286,13 +291,39 @@ async fn failed_directory_creation_does_not_remove_existing_files() {
 }
 
 #[tokio::test]
+async fn cancelling_a_ready_but_unpublished_open_removes_its_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let source = clip(dir.path());
+    let job = request(TranscodeInput::Local(source.clone()));
+    let output = dir.path().join(job.session_id.to_string());
+    let pending = manager.start_session(job).await.unwrap();
+    assert!(output.join("index.m3u8").is_file());
+    drop(pending);
+    timeout(Duration::from_secs(2), async {
+        while output.exists() || !manager.active_sessions().await.is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("dropping an open after readiness should release its scratch");
+    let pending = manager
+        .start_session(request(TranscodeInput::Local(source.clone())))
+        .await
+        .unwrap();
+    manager.shutdown_all().await;
+    assert!(pending.publish().is_err());
+    assert!(source.is_file());
+}
+
+#[tokio::test]
 async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it() {
     let dir = tempfile::tempdir().unwrap();
     let manager = TranscodeManager::new(dir.path().into());
     let source = clip(dir.path());
     let job = request(TranscodeInput::Local(source.clone()));
     let session_id = job.session_id;
-    let output = manager.start_session(job).await.unwrap();
+    let output = manager.start_session(job).await.unwrap().publish().unwrap();
     let (mut duplicate, address, mut connected) = blocked_remote().await;
     duplicate.session_id = session_id;
     assert!(manager.start_session(duplicate).await.is_err());
@@ -365,7 +396,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     let source = clip(dir.path());
     let job = request(TranscodeInput::Local(source.clone()));
     let session_id = job.session_id;
-    let output = manager.start_session(job).await.unwrap();
+    let output = manager.start_session(job).await.unwrap().publish().unwrap();
     for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
         sleep(Duration::from_millis(800)).await;
         assert!(manager

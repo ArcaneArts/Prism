@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. | Test revocation during playback startup, search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycle 21 covered changes of sign-in or profile during player startup and renewal. | Change permissions and limits during signing. Test revocation during search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
 | Identification | Partial: [Phase 6 benchmark](./PHASE_6.md) reported 31 wrong with TMDB and 33 keyless out of 364. | Run `cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture` in both modes. Improve music, documents, comics and ambiguous folders without losing locks, art or per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. | Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, playlists, paused music restore vs next at zero, books, podcasts, comics, annotations and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
@@ -390,6 +390,23 @@ All 55 focused Rust tests passed with disposable MinIO and both PostgreSQL modes
 including partial settings and preservation of unrelated keys. Strict all-target Clippy
 passed for core, protocol, transcode, db and worker-lib. `pnpm typecheck`, `pnpm test`,
 `pnpm build` and an unchanged second `pnpm generate:api` passed.
+
+## Cycle 21: withhold playback when the requesting profile changes
+
+On `55dc39c`, deleting Kids while its player opened a clip returned `200` to the player
+and left one HLS job, one dashboard entry and one scratch directory. Switching profile
+during an encrypted S3 open and signing out during renewal both returned `200` too.
+The worker now locks the current sign-in for publication only, after FFmpeg startup
+or signing. Player and Cast jobs keep their cancellation guard until publication.
+
+Run `cargo test --locked -p prism-worker-lib --test launch_and_renew_test during_playback_start`
+with disposable MinIO. PostgreSQL locks pause the real requests. Deletion returned
+`401` with all three counts at zero. The switch returned `403` and sign-out returned
+`401`, without a URL, key or renewal timestamp change. A second device on the same
+profile could renew. Cancelling the handler after the playlist appeared removed it
+before the test released the lock. The transcode lifecycle suite also checks shutdown
+between readiness and publication. The wider run passed 56 tests with MinIO and both
+PostgreSQL modes. Strict all-target Clippy passed for db, transcode and worker-lib.
 
 ## Encoding baseline
 

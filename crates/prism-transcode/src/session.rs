@@ -31,7 +31,7 @@ pub struct TranscodeRequest {
     pub start_position_ms: Option<i64>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Activity {
     Accessed(Instant),
     Stopped,
@@ -39,12 +39,34 @@ enum Activity {
 
 type Control = watch::Sender<Activity>;
 
-struct PendingOpen(Option<Control>);
+#[must_use = "dropping an unpublished transcode stops the job and removes its output"]
+#[derive(Debug)]
+pub struct PendingOpen {
+    control: Control,
+    output_dir: Option<PathBuf>,
+}
+
+impl PendingOpen {
+    pub fn publish(mut self) -> Result<PathBuf> {
+        if self.control.is_closed() || matches!(*self.control.borrow(), Activity::Stopped) {
+            return Err(PrismError::Transcode(
+                "session stopped during startup".into(),
+            ));
+        }
+        Ok(self.output_dir.take().expect("unpublished output"))
+    }
+
+    pub async fn cancel(self) {
+        let control = self.control.clone();
+        drop(self);
+        control.closed().await;
+    }
+}
 
 impl Drop for PendingOpen {
     fn drop(&mut self) {
-        if let Some(control) = self.0.take() {
-            control.send_replace(Activity::Stopped);
+        if self.output_dir.is_some() {
+            self.control.send_replace(Activity::Stopped);
         }
     }
 }
@@ -89,12 +111,15 @@ impl TranscodeManager {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    pub async fn start_session(&self, req: TranscodeRequest) -> Result<PathBuf> {
+    pub async fn start_session(&self, req: TranscodeRequest) -> Result<PendingOpen> {
         let session_id = req.session_id;
         let output_dir = self.base_dir.join(session_id.to_string());
         let (control, mut activity) = watch::channel(Activity::Accessed(Instant::now()));
         let (ready, started) = oneshot::channel();
-        let mut pending = PendingOpen(Some(control.clone()));
+        let pending = PendingOpen {
+            control: control.clone(),
+            output_dir: Some(output_dir.clone()),
+        };
         {
             let mut sessions = self.sessions();
             if sessions.shutting_down {
@@ -124,7 +149,7 @@ impl TranscodeManager {
 
         let sessions = Arc::downgrade(&self.sessions);
         let idle_timeout = self.idle_timeout;
-        let directory = output_dir.clone();
+        let directory = output_dir;
         tokio::spawn(async move {
             let mut ready = Some(ready);
             let result = match fs::create_dir(&directory).await {
@@ -176,8 +201,7 @@ impl TranscodeManager {
         started
             .await
             .map_err(|_| PrismError::Transcode("transcode task exited during startup".into()))??;
-        pending.0.take();
-        Ok(output_dir)
+        Ok(pending)
     }
 
     pub async fn resolve_segment_path(

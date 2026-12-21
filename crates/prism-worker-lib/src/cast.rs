@@ -217,11 +217,15 @@ pub async fn create_link(
         .map(|p| p.position_ms);
 
     let origin = request_origin(&headers, &state);
+    let subtitle = item_subtitle(&state, &item).await;
+    let mut pending = None;
     let (url, content_type) = match decision {
         PlaybackDecision::WorkerHls { plan, .. } => {
             let driver = state.resolve_source_driver(&source).await?;
-            crate::transcode_input::start(&state, primary_file, driver, link_id, plan, None)
-                .await?;
+            pending = Some(
+                crate::transcode_input::start(&state, primary_file, driver, link_id, plan, None)
+                    .await?,
+            );
             (
                 format!("{origin}/api/v1/cast/hls/{token}/index.m3u8"),
                 "application/x-mpegURL".to_string(),
@@ -249,15 +253,19 @@ pub async fn create_link(
     {
         Ok(expiry) => expiry,
         Err(error) => {
-            state.transcoder.stop_session(link_id).await;
+            if let Some(job) = pending {
+                job.cancel().await;
+            }
             return Err(error.into());
         }
     };
+    if let Some(job) = pending {
+        job.publish()?;
+    }
 
     let poster_url = item
         .poster_artifact_id
         .map(|_| format!("{origin}/api/v1/cast/poster/{token}"));
-    let subtitle = item_subtitle(&state, &item).await;
     let subtitles = files
         .iter()
         // The receiver reads WebVTT; SRT is converted, ASS isn't offered.
