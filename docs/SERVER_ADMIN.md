@@ -429,6 +429,12 @@ no keys. For an encrypted S3 file, the device opens a playback session for that 
 downloads it. Devices report what they hold with `POST …/report`; Settings shows that and the
 space it uses.
 
+For members, **View** allows playback. Offline plans also require **Download**
+(`can_download`), independently of write access. Owners and admins have access to all
+libraries, subject to profile limits. The worker excludes libraries without Download
+before applying item counts. It ignores entries in new reports that the device cannot
+hold. Revoking Download changes the next plan, not bytes already on an offline phone.
+
 The desktop app has no offline vault for plans to fill. Its vault holds only the encrypted S3
 files it already caches, so offline plans are for phones.
 
@@ -445,8 +451,9 @@ again.
 `GET /api/v1/car/browse?node=` feeds Android Auto and CarPlay. The root lists Recent, Playlists,
 Albums, Audiobooks, Podcasts and Downloads; folders are `album:<id>`, `playlist:<id>` and
 `podcast:<show name>`. It uses the session's libraries and profile limits, so a Kids profile
-never sees an album, playlist track or episode above its rating. Downloads lists what
-`device_id` last reported holding. Picking something in the car hands the queue to the app's
+never sees an album, playlist track or episode above its rating. Downloads lists only files
+the active profile's `device_id` reported holding that still have Download access.
+Picking something in the car hands the queue to the app's
 web player while the app is running.
 
 **Playing with the app closed.** The car can't use the app's session: refresh tokens rotate,

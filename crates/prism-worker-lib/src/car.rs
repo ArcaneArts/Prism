@@ -189,7 +189,10 @@ pub async fn browse(
     let node = CarNode::parse(q.node.as_deref()).ok_or_else(|| {
         PrismError::NotFound(format!("no car node {:?}", q.node.unwrap_or_default()))
     })?;
-    let libraries = state.accessible_library_ids(&auth.user).await?;
+    let libraries = match node {
+        CarNode::Downloads => state.downloadable_library_ids(&auth.user).await?,
+        _ => state.accessible_library_ids(&auth.user).await?,
+    };
     let vis = visibility_predicate("mi.id", 3);
 
     let (title, children): (String, Vec<CarNodeDto>) = match &node {
@@ -370,9 +373,11 @@ pub async fn browse(
                     let sql = format!(
                         "SELECT DISTINCT ON (mi.id) {ITEM_COLS}
                          FROM offline_device_files f
+                         JOIN offline_devices d USING (user_id, device_id)
                          JOIN attached_media_files mf ON mf.id = f.media_file_id
                          JOIN media_items mi ON mi.id = mf.item_id
                          WHERE mi.library_id = ANY($1) AND f.user_id = $5 AND f.device_id = $2
+                           AND d.profile_id IS NOT DISTINCT FROM $6
                            AND mi.client_tab = 'listen' AND {vis}
                          ORDER BY mi.id LIMIT {LIST_LIMIT}"
                     );
@@ -383,6 +388,7 @@ pub async fn browse(
                         .bind(rank)
                         .bind(unrated)
                         .bind(auth.user.id)
+                        .bind(scope.profile_id)
                         .fetch_all(state.db.pool())
                         .await
                         .map_err(|e| PrismError::Database(format!("car downloads: {e}")))?;

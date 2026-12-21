@@ -191,6 +191,219 @@ async fn login(h: &Harness, device: &str) -> String {
     r.access_token
 }
 
+async fn member(worker: &Harness) -> (String, String) {
+    let account = worker
+        .post(
+            "/api/v1/admin/users",
+            json!({"username":"listener", "display_name":"Listener", "password":"listener-password", "is_admin":false}),
+        )
+        .await;
+    let session = worker
+        .post(
+            "/api/v1/auth/login",
+            json!({"username":"listener", "password":"listener-password", "device_id":"phone", "device_name":"Phone", "platform":"android"}),
+        )
+        .await;
+    (
+        session["access_token"].as_str().unwrap().to_owned(),
+        format!(
+            "/api/v1/admin/users/{}/permissions",
+            account["id"].as_str().unwrap()
+        ),
+    )
+}
+
+async fn subscribe(
+    worker: &Harness,
+    token: &str,
+    device: &str,
+    playlist: &Value,
+) -> OfflineDeviceDto {
+    let path = format!("/api/v1/offline/devices/{device}");
+    let _: OfflineDeviceDto = ok(
+        worker,
+        Method::PUT,
+        token,
+        &path,
+        Some(json!({"device_name":device, "platform":"android"})),
+    )
+    .await;
+    ok(
+        worker,
+        Method::POST,
+        token,
+        &format!("{path}/rules"),
+        Some(json!({"kind":"playlist", "target_id":playlist, "item_count":2})),
+    )
+    .await
+}
+
+async fn planned(worker: &Harness, token: &str, device: &str) -> Vec<Uuid> {
+    let plan: OfflinePlanResponse = ok(
+        worker,
+        Method::GET,
+        token,
+        &format!("/api/v1/offline/plan?device_id={device}"),
+        None,
+    )
+    .await;
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    plan.files
+        .into_iter()
+        .map(|file| file.media_file_id)
+        .collect()
+}
+
+async fn car_downloads(worker: &Harness, token: &str) -> Vec<Uuid> {
+    let car: prism_protocol::CarBrowseResponse = ok(
+        worker,
+        Method::GET,
+        token,
+        "/api/v1/car/browse?node=downloads&device_id=phone",
+        None,
+    )
+    .await;
+    car.children
+        .into_iter()
+        .map(|node| node.item_id.unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn download_grants_follow_the_library_not_the_shared_file_or_write_access() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let other = worker
+        .post(
+            "/api/v1/admin/libraries",
+            json!({
+                "name":"Other", "content_type":"mixed", "sources":worker.library.sources
+            }),
+        )
+        .await;
+    let path = media.path().join("Transit.mp3");
+    common::write_mp3(
+        &path,
+        &[
+            ("artist", "City Sounds"),
+            ("title", "Transit"),
+            ("album", "Roads"),
+        ],
+    );
+    let original = std::fs::read(path).unwrap();
+    worker.scan().await;
+    let tracks: Vec<(Uuid, Uuid)> = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let rows = sqlx::query_as(
+                "SELECT mf.item_id, mf.id FROM attached_media_files mf JOIN media_items mi ON mi.id = mf.item_id
+                 WHERE mi.item_kind = 'track' AND mi.title = 'Transit' AND mf.audio_codec = 'mp3'
+                 ORDER BY (mi.library_id = $1) DESC",
+            ).bind(worker.library.id).fetch_all(worker.worker.state.db.pool()).await.unwrap();
+            if rows.len() == 2 {
+                break rows;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let (first, file) = tracks[0];
+    let (second, sibling) = tracks[1];
+    let (token, permissions) = member(&worker).await;
+    let grant = |level: &str, download: bool| {
+        json!({
+            "library_id":worker.library.id, "access_level":level, "can_download":download, "can_delete":false
+        })
+    };
+    let keep = json!({"library_id":other["id"], "access_level":"read", "can_download":true, "can_delete":false});
+    let both = json!({"permissions":[grant("read", true), keep]});
+    worker.put(&permissions, both.clone()).await;
+    let manual = worker
+        .post(
+            "/api/v1/playlists",
+            json!({"name":"Route", "kind":"manual", "visibility":"public"}),
+        )
+        .await;
+    let playlist = &manual["playlist"]["id"];
+    worker
+        .post(
+            &format!("/api/v1/playlists/{}/items", playlist.as_str().unwrap()),
+            json!({"item_ids":[first,second]}),
+        )
+        .await;
+    let smart = worker.post("/api/v1/playlists", json!({
+        "name":"City", "kind":"smart", "visibility":"public",
+        "smart_rules":{"match_mode":"all","rules":[{"field":"title","operator":"contains","value":"Transit"}]}
+    })).await;
+    let phone = subscribe(&worker, &token, "phone", playlist).await;
+    subscribe(&worker, &token, "tablet", &smart["playlist"]["id"]).await;
+    assert_eq!(planned(&worker, &token, "phone").await, [file, sibling]);
+    assert_eq!(planned(&worker, &token, "tablet").await.len(), 2);
+    let inventory = json!({"files":[{"media_file_id":file,"size_bytes":100},{"media_file_id":sibling,"size_bytes":90}]});
+    let report = "/api/v1/offline/devices/phone/report";
+    let _: OfflineDeviceDto = ok(
+        &worker,
+        Method::POST,
+        &token,
+        report,
+        Some(inventory.clone()),
+    )
+    .await;
+    assert_eq!(car_downloads(&worker, &token).await.len(), 2);
+    for level in ["read", "read_write"] {
+        worker
+            .put(
+                &permissions,
+                json!({"permissions":[grant(level, false), keep]}),
+            )
+            .await;
+        let playback: prism_protocol::PlaybackSessionResponse = ok(
+            &worker, Method::POST, &token, "/api/v1/playback/session",
+            Some(json!({"item_id":first, "capabilities":{"video_codecs":[], "audio_codecs":["mp3"], "containers":["mp3"], "supports_s3_direct_decrypt":false}})),
+        ).await;
+        let range = worker
+            .http
+            .get(format!("{}{}", worker.base, playback.stream_url))
+            .bearer_auth(&token)
+            .header("Range", "bytes=0-255")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(range.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(range.bytes().await.unwrap().as_ref(), &original[..256]);
+        assert_eq!(
+            (
+                planned(&worker, &token, "phone").await,
+                planned(&worker, &token, "tablet").await,
+                car_downloads(&worker, &token).await
+            ),
+            (vec![sibling], vec![sibling], vec![second]),
+            "{level} without Download"
+        );
+    }
+    worker
+        .put(&permissions, json!({"permissions":[keep]}))
+        .await;
+    let _: OfflineDeviceDto = ok(
+        &worker,
+        Method::PUT,
+        &token,
+        &format!("/api/v1/offline/devices/phone/rules/{}", phone.rules[0].id),
+        Some(json!({"kind":"playlist", "target_id":playlist, "item_count":1})),
+    )
+    .await;
+    assert_eq!(planned(&worker, &token, "phone").await, [sibling]);
+    let held: OfflineDeviceDto = ok(&worker, Method::POST, &token, report, Some(inventory)).await;
+    assert_eq!((held.held_files, held.held_bytes), (1, 90));
+    worker.put(&permissions, json!({"permissions":[]})).await;
+    assert!(planned(&worker, &token, "phone").await.is_empty());
+    assert!(planned(&worker, &token, "tablet").await.is_empty());
+    assert!(car_downloads(&worker, &token).await.is_empty());
+    worker.put(&permissions, both).await;
+    assert_eq!(planned(&worker, &token, "phone").await, [file]);
+    assert_eq!(planned(&worker, &token, "tablet").await.len(), 2);
+    assert_eq!(car_downloads(&worker, &token).await, [second]);
+    worker.worker.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offline_plans_follow_rules_budget_and_profiles() {
     let media = tempfile::tempdir().unwrap();

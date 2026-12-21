@@ -322,7 +322,10 @@ pub async fn report(
         .iter()
         .map(|f| (f.media_file_id, f.size_bytes))
         .collect();
-    repo::replace_held_files(state.db.pool(), auth.user.id, &device_id, &files).await?;
+    let libraries = state.downloadable_library_ids(&auth.user).await?;
+    let limits =
+        profiles_repo::resolve_restrictions(state.db.pool(), d.user_id, d.profile_id).await?;
+    repo::replace_held_files(state.db.pool(), &d, &files, &libraries, &limits).await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
     Ok(Json(device_dto(&state, d).await?))
 }
@@ -424,7 +427,7 @@ pub async fn plan(
     let device_limits: ContentRestrictions =
         profiles_repo::resolve_restrictions(pool, auth.user.id, device.profile_id).await?;
     let requester = auth.restrictions(&state).await?;
-    let libraries = state.accessible_library_ids(&auth.user).await?;
+    let libraries = state.downloadable_library_ids(&auth.user).await?;
     // "In progress" and "next up" follow the progress of the profile the device belongs to.
     let device_scope = ProfileScope::new(auth.user.id, device.profile_id);
 
@@ -441,7 +444,7 @@ pub async fn plan(
                 user_id: auth.user.id,
                 scope: device_scope,
                 libraries: libraries.clone(),
-                restrictions: requester.clone(),
+                restrictions: device_limits.clone(),
             };
             let mut ids = smart_item_ids(&state, &viewer, &row)
                 .await

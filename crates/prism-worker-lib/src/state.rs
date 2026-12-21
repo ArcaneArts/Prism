@@ -212,12 +212,32 @@ impl WorkerState {
     }
 
     pub async fn accessible_library_ids(&self, user: &users_repo::UserRow) -> Result<Vec<Uuid>> {
+        self.library_ids_matching(user, |_| true).await
+    }
+
+    pub(crate) async fn downloadable_library_ids(
+        &self,
+        user: &users_repo::UserRow,
+    ) -> Result<Vec<Uuid>> {
+        self.library_ids_matching(user, |grant| grant.can_download)
+            .await
+    }
+
+    async fn library_ids_matching(
+        &self,
+        user: &users_repo::UserRow,
+        include: impl Fn(&users_repo::UserLibraryPermissionRow) -> bool,
+    ) -> Result<Vec<Uuid>> {
         if user.is_admin || user.is_owner {
             let libs = storage_repo::list_all_libraries(self.db.pool()).await?;
             Ok(libs.into_iter().map(|l| l.id).collect())
         } else {
             let perms = users_repo::list_user_library_permissions(self.db.pool(), user.id).await?;
-            Ok(perms.into_iter().map(|p| p.library_id).collect())
+            Ok(perms
+                .into_iter()
+                .filter(include)
+                .map(|grant| grant.library_id)
+                .collect())
         }
     }
 }

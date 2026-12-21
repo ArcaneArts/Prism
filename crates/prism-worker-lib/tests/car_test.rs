@@ -163,7 +163,7 @@ async fn car_tree_branches_order_downloads_and_profiles() {
     let (orbit_b, _) = seed.track(apogee, "Orbit B", 2, "G").await;
     let (orbit_a, orbit_a_file) = seed.track(apogee, "Orbit A", 1, "G").await;
     let night = seed.item("album", "Night Drive", None, "R").await;
-    let (midnight, _) = seed.track(night, "Midnight", 1, "R").await;
+    let (midnight, midnight_file) = seed.track(night, "Midnight", 1, "R").await;
 
     // Audiobooks: the one in progress comes first.
     let quiet = seed.item("audiobook", "A Quiet Book", None, "G").await;
@@ -368,6 +368,32 @@ async fn car_tree_branches_order_downloads_and_profiles() {
     )
     .await;
     assert_eq!(titles(&browse(&h, &kid_token, "albums").await), ["Apogee"]);
+    let parent_downloads: CarBrowseResponse =
+        ok(&h, Method::GET, &kid_token, downloads, None).await;
+    assert!(parent_downloads.children.is_empty());
+    let _: Value = ok(
+        &h,
+        Method::PUT,
+        &kid_token,
+        "/api/v1/offline/devices/kids-phone",
+        Some(json!({"device_name":"Kids", "platform":"android"})),
+    )
+    .await;
+    let held = h
+        .post(
+            "/api/v1/offline/devices/kids-phone/report",
+            json!({"files":[
+                {"media_file_id":orbit_a_file, "size_bytes":1000},
+                {"media_file_id":midnight_file, "size_bytes":1000}
+            ]}),
+        )
+        .await;
+    assert_eq!(held["held_files"], 1);
+    let kids_downloads = "/api/v1/car/browse?node=downloads&device_id=kids-phone";
+    let kids: CarBrowseResponse = ok(&h, Method::GET, &kid_token, kids_downloads, None).await;
+    assert_eq!(titles(&kids), ["Orbit A"]);
+    let parent: CarBrowseResponse = h.get(kids_downloads).await;
+    assert!(parent.children.is_empty());
     assert_eq!(
         titles(&browse(&h, &kid_token, &format!("playlist:{playlist_id}")).await),
         ["Orbit A"]

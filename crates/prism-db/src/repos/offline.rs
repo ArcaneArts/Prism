@@ -3,7 +3,7 @@
 //! worker's `offline` module.
 
 use chrono::{DateTime, Utc};
-use prism_core::Result;
+use prism_core::{PrismError, Result};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
@@ -204,40 +204,52 @@ pub async fn delete_rule(pool: &PgPool, user_id: Uuid, rule_id: Uuid) -> Result<
 /// dropped rather than failing the report.
 pub async fn replace_held_files(
     pool: &PgPool,
-    user_id: Uuid,
-    device_id: &str,
+    device: &OfflineDeviceRow,
     files: &[(Uuid, i64)],
+    library_ids: &[Uuid],
+    limits: &ContentRestrictions,
 ) -> Result<()> {
     let mut tx = pool.begin().await.map_err(db_err("offline_report_begin"))?;
+    let updated = sqlx::query(
+        "UPDATE offline_devices SET reported_at = NOW() WHERE user_id = $1 AND device_id = $2
+         AND profile_id IS NOT DISTINCT FROM $3",
+    )
+    .bind(device.user_id)
+    .bind(&device.device_id)
+    .bind(device.profile_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err("offline_report_touch"))?;
+    if updated.rows_affected() == 0 {
+        return Err(PrismError::NotFound("no such offline device".into()));
+    }
     sqlx::query("DELETE FROM offline_device_files WHERE user_id = $1 AND device_id = $2")
-        .bind(user_id)
-        .bind(device_id)
+        .bind(device.user_id)
+        .bind(&device.device_id)
         .execute(&mut *tx)
         .await
         .map_err(db_err("offline_report_clear"))?;
     let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
     let bytes: Vec<i64> = files.iter().map(|f| f.1.max(0)).collect();
-    sqlx::query(
+    let (rank, unrated) = limits.sql_binds();
+    sqlx::query(&format!(
         "INSERT INTO offline_device_files (user_id, device_id, media_file_id, bytes)
          SELECT $1, $2, f.id, f.bytes FROM UNNEST($3::uuid[], $4::bigint[]) AS f(id, bytes)
-         WHERE EXISTS (SELECT 1 FROM media_files mf WHERE mf.id = f.id)
+         JOIN attached_media_files mf ON mf.id = f.id
+         WHERE mf.library_id = ANY($5) AND mf.role IN ('primary', 'version', 'audiobook_part') AND {}
          ON CONFLICT DO NOTHING",
-    )
-    .bind(user_id)
-    .bind(device_id)
+        visibility_predicate("mf.item_id", 6)
+    ))
+    .bind(device.user_id)
+    .bind(&device.device_id)
     .bind(&ids)
     .bind(&bytes)
+    .bind(library_ids)
+    .bind(rank)
+    .bind(unrated)
     .execute(&mut *tx)
     .await
     .map_err(db_err("offline_report_insert"))?;
-    sqlx::query(
-        "UPDATE offline_devices SET reported_at = NOW() WHERE user_id = $1 AND device_id = $2",
-    )
-    .bind(user_id)
-    .bind(device_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_err("offline_report_touch"))?;
     tx.commit().await.map_err(db_err("offline_report_commit"))?;
     Ok(())
 }
@@ -249,8 +261,7 @@ pub struct CandidateRow {
     pub title: String,
     pub subtitle: Option<String>,
     pub item_kind: String,
-    /// The item passes both the device's and the requester's restrictions, in a library the
-    /// user can read.
+    /// The item passes both profile limits in a library the user can download from.
     pub allowed: bool,
 }
 
@@ -259,7 +270,7 @@ pub struct CandidateRow {
 fn candidate_cols(subtitle: &str) -> String {
     format!(
         "mi.id AS item_id, mi.title, {subtitle} AS subtitle, mi.item_kind, \
-         (mi.library_id = ANY($1) AND {} AND {}) AS allowed",
+         ({} AND {}) AS allowed",
         visibility_predicate("mi.id", 2),
         visibility_predicate("mi.id", 4)
     )
@@ -278,7 +289,8 @@ fn rule_sql(kind: &str) -> Option<String> {
                  JOIN media_items e ON e.item_kind = 'episode'
                       AND (e.parent_id = s.id OR e.parent_id IN (SELECT id FROM media_items WHERE parent_id = s.id))
                  LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
-                 WHERE s.item_kind = 'series' AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
+                 WHERE s.item_kind = 'series' AND s.library_id = ANY($1) AND e.library_id = s.library_id
+                   AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
                  GROUP BY s.id
              ),
              eps AS (
@@ -289,7 +301,7 @@ fn rule_sql(kind: &str) -> Option<String> {
                       AND (e.parent_id = sh.id OR e.parent_id IN (SELECT id FROM media_items WHERE parent_id = sh.id))
                  LEFT JOIN episode_details ed ON ed.item_id = e.id
                  LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
-                 WHERE COALESCE(pp.completed, FALSE) = FALSE
+                 WHERE e.library_id = ANY($1) AND COALESCE(pp.completed, FALSE) = FALSE
              )
              SELECT {} FROM eps JOIN media_items mi ON mi.id = eps.id
              JOIN media_items show ON show.id = eps.show_id
@@ -302,7 +314,7 @@ fn rule_sql(kind: &str) -> Option<String> {
         "audiobook_in_progress" => format!(
             "SELECT {} FROM media_items mi
              LEFT JOIN playback_progress pp ON pp.item_id = mi.id AND pp.profile_key = $9
-             WHERE mi.item_kind = 'audiobook'
+             WHERE mi.item_kind = 'audiobook' AND mi.library_id = ANY($1)
                AND (mi.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL AND NOT pp.completed
                     AND (pp.position_ms > 0 OR pp.percent_complete > 0)))
              ORDER BY pp.last_played_at DESC NULLS LAST, mi.sort_title
@@ -312,7 +324,7 @@ fn rule_sql(kind: &str) -> Option<String> {
         // A manual playlist's entries in order (smart playlists are evaluated in the worker).
         "playlist" => format!(
             "SELECT {} FROM playlist_items pi JOIN media_items mi ON mi.id = pi.item_id
-             WHERE pi.playlist_id = $7
+             WHERE pi.playlist_id = $7 AND mi.library_id = ANY($1)
              ORDER BY pi.position, pi.added_at
              LIMIT $8",
             candidate_cols("NULL::text")
@@ -323,13 +335,15 @@ fn rule_sql(kind: &str) -> Option<String> {
                  SELECT DISTINCT s.id FROM media_items s
                  JOIN media_items e ON e.parent_id = s.id AND e.item_kind = 'podcast_episode'
                  LEFT JOIN playback_progress pp ON pp.item_id = e.id AND pp.profile_key = $9
-                 WHERE s.item_kind = 'podcast_show' AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
+                 WHERE s.item_kind = 'podcast_show' AND s.library_id = ANY($1) AND e.library_id = s.library_id
+                   AND (s.id = $7 OR ($7::uuid IS NULL AND pp.item_id IS NOT NULL))
              ),
              eps AS (
                  SELECT e.id, s.id AS show_id,
                         ROW_NUMBER() OVER (PARTITION BY s.id ORDER BY pd.published_at DESC NULLS LAST, e.added_at DESC) AS n
                  FROM shows s JOIN media_items e ON e.parent_id = s.id AND e.item_kind = 'podcast_episode'
                  LEFT JOIN podcast_episode_details pd ON pd.item_id = e.id
+                 WHERE e.library_id = ANY($1)
              )
              SELECT {} FROM eps JOIN media_items mi ON mi.id = eps.id
              JOIN media_items show ON show.id = eps.show_id
@@ -343,7 +357,7 @@ fn rule_sql(kind: &str) -> Option<String> {
              JOIN bookshelves b ON b.id = bi.bookshelf_id AND b.user_id = $6
              JOIN media_items mi ON mi.id = bi.item_id
              LEFT JOIN ebook_details eb ON eb.item_id = mi.id
-             WHERE bi.bookshelf_id = $7
+             WHERE bi.bookshelf_id = $7 AND mi.library_id = ANY($1)
              ORDER BY bi.position, bi.added_at
              LIMIT $8",
             candidate_cols("eb.author")
@@ -397,7 +411,7 @@ pub async fn candidates_for_items(
     let (rr, ru) = requester.sql_binds();
     sqlx::query_as::<_, CandidateRow>(&format!(
         "SELECT {} FROM UNNEST($6::uuid[]) WITH ORDINALITY AS w(id, ord)
-         JOIN media_items mi ON mi.id = w.id ORDER BY w.ord",
+         JOIN media_items mi ON mi.id = w.id WHERE mi.library_id = ANY($1) ORDER BY w.ord",
         candidate_cols("NULL::text")
     ))
     .bind(library_ids)
