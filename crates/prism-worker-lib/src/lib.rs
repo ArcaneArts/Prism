@@ -522,6 +522,12 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::admin::get_provider_settings).put(routes::admin::update_provider_settings),
         )
         .route(
+            "/api/v1/admin/settings/transcode",
+            get(routes::transcode_settings::get)
+                .put(routes::transcode_settings::update)
+                .delete(routes::transcode_settings::reset),
+        )
+        .route(
             "/api/v1/admin/settings/relay",
             get(routes::admin::get_relay_settings).put(routes::admin::update_relay_settings),
         )

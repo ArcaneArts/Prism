@@ -68,11 +68,28 @@ pub struct RelayLinkConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
 pub struct TranscodeSettings {
     pub hw_accel_preference: String,
     pub max_concurrent_transcodes: u32,
     pub hls_segment_duration_secs: u32,
     pub temp_cache_max_mb: u64,
+}
+
+impl TranscodeSettings {
+    pub fn validate(&self) -> crate::Result<()> {
+        if !(1..=32).contains(&self.max_concurrent_transcodes) {
+            return Err(crate::PrismError::BadRequest(
+                "Choose between 1 and 32 simultaneous conversions".into(),
+            ));
+        }
+        if !(2..=8).contains(&self.hls_segment_duration_secs) {
+            return Err(crate::PrismError::BadRequest(
+                "Choose a segment length between 2 and 8 seconds".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for TranscodeSettings {

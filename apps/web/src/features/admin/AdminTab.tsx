@@ -8,6 +8,7 @@ import { LibraryDialog } from "./libraries/LibraryDialog";
 import { DesktopWorkerCard } from "./settings/DesktopWorkerCard";
 import { FeatureSettings } from "./settings/FeatureSettings";
 import { IntegrationsList } from "./settings/IntegrationsList";
+import { TranscodeSettings } from "./settings/TranscodeSettings";
 import { UserDialog } from "./users/UserDialog";
 import { UsersList } from "./users/UsersList";
 
@@ -30,6 +31,7 @@ export function AdminTab({ section }: { section: string }) {
         <>
           <DesktopWorkerCard />
           <IntegrationsList />
+          <TranscodeSettings />
           <FeatureSettings />
         </>
       )}

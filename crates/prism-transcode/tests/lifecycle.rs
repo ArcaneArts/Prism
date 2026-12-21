@@ -1,16 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use prism_transcode::{TranscodeInput, TranscodeManager, TranscodePlan, TranscodeRequest};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Barrier};
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 fn request(input: TranscodeInput) -> TranscodeRequest {
     TranscodeRequest {
         session_id: prism_core::new_id(),
+        settings: Default::default(),
         input,
         plan: TranscodePlan::remux(None),
         start_position_ms: None,
@@ -74,6 +77,59 @@ fn clip(dir: &Path) -> PathBuf {
         String::from_utf8_lossy(&result.stderr)
     );
     path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_starts_reserve_one_slot_until_stop_or_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let barrier = Arc::new(Barrier::new(6));
+    let mut starts = JoinSet::new();
+    let mut inputs = Vec::new();
+    for _ in 0..6 {
+        let (mut job, address, connected) = blocked_remote().await;
+        job.settings.max_concurrent_transcodes = 1;
+        inputs.push((job.session_id, address, connected));
+        let start = barrier.clone();
+        let opener = manager.clone();
+        starts.spawn(async move {
+            start.wait().await;
+            opener.start_session(job).await
+        });
+    }
+    timeout(Duration::from_secs(5), async {
+        for _ in 0..5 {
+            assert!(matches!(
+                starts.join_next().await.unwrap().unwrap(),
+                Err(prism_core::PrismError::RateLimited(_))
+            ));
+        }
+        let sessions = manager.active_sessions().await;
+        assert_eq!(sessions.len(), 1);
+        let winner = sessions[0].0;
+        for (session, address, connected) in inputs {
+            assert_eq!(connected.await.is_ok(), session == winner);
+            if session == winner {
+                manager.stop_session(session).await;
+            }
+            assert_input_closed(address).await;
+        }
+        assert!(starts.join_next().await.unwrap().unwrap().is_err());
+    })
+    .await
+    .expect("only one FFmpeg process should reach its input");
+    assert!(manager.active_sessions().await.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let mut invalid = request(TranscodeInput::Local(dir.path().join("missing.mp4")));
+    invalid.settings.max_concurrent_transcodes = 1;
+    assert!(matches!(
+        manager.start_session(invalid).await,
+        Err(prism_core::PrismError::Transcode(_))
+    ));
+    let mut next = request(TranscodeInput::Local(clip(dir.path())));
+    next.settings.max_concurrent_transcodes = 1;
+    manager.start_session(next).await.unwrap();
+    manager.shutdown_all().await;
 }
 
 #[tokio::test]

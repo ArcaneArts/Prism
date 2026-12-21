@@ -105,6 +105,7 @@ use crate::watch_party::*;
         CompleteUploadPartDto,
         CompleteUploadRequest,
         ProviderSettingsDto,
+        TranscodeSettingsDto,
         RelaySettingsDto,
         JobDto,
         ActivityState,

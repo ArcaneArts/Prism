@@ -16,14 +16,14 @@ export const CONTENT_TYPES: { value: ContentType; label: string }[] = [
 ];
 
 /** Runs a dialog's save: shows the worker's error in the dialog instead of dropping it. */
-export function useSubmit(fn: () => Promise<void>) {
+export function useSubmit<Args extends unknown[]>(fn: (...args: Args) => Promise<void>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
+  const submit = async (...args: Args) => {
     setBusy(true);
     setError(null);
     try {
-      await fn();
+      await fn(...args);
     } catch (err) {
       setError(errorText(err));
     } finally {

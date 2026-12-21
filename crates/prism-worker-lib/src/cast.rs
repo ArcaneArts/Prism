@@ -27,9 +27,7 @@ use prism_protocol::{
     CastConfigResponse, CastDirectResponse, CastLinkResponse, CastReceiver, ClientCapabilitiesDto,
     CreateCastLinkRequest, SubtitleTrackDto, UpdateCastSettingsRequest,
 };
-use prism_transcode::{
-    BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeRequest, decide_playback,
-};
+use prism_transcode::{BitrateLimit, MediaStreamProfile, PlaybackDecision, decide_playback};
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
@@ -222,15 +220,7 @@ pub async fn create_link(
     let (url, content_type) = match decision {
         PlaybackDecision::WorkerHls { plan, .. } => {
             let driver = state.resolve_source_driver(&source).await?;
-            let input = crate::transcode_input::open(&state, primary_file, driver).await?;
-            state
-                .transcoder
-                .start_session(TranscodeRequest {
-                    session_id: link_id,
-                    input,
-                    plan,
-                    start_position_ms: None,
-                })
+            crate::transcode_input::start(&state, primary_file, driver, link_id, plan, None)
                 .await?;
             (
                 format!("{origin}/api/v1/cast/hls/{token}/index.m3u8"),

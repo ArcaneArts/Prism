@@ -768,6 +768,15 @@ pub struct IdentifyItemRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TranscodeSettingsDto {
+    #[schema(minimum = 1, maximum = 32)]
+    pub max_concurrent_transcodes: u32,
+    #[schema(minimum = 2, maximum = 8)]
+    pub hls_segment_duration_secs: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ClientCapabilitiesDto {
     pub video_codecs: Vec<String>,
     pub audio_codecs: Vec<String>,

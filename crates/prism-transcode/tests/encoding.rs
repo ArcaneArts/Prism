@@ -134,6 +134,7 @@ async fn check_boundaries(rate: &str, audio_rate: u32, start_ms: i64, limit: i64
     let dir = manager
         .start_session(TranscodeRequest {
             session_id,
+            settings: Default::default(),
             input: TranscodeInput::Local(movie(scratch.path(), rate, audio_rate)),
             plan: TranscodePlan::video(Some(BitrateLimit::new(limit).unwrap())),
             start_position_ms: Some(start_ms),
@@ -216,6 +217,7 @@ async fn capped_audio_includes_fmp4_overhead() {
     let dir = manager
         .start_session(TranscodeRequest {
             session_id,
+            settings: Default::default(),
             input: TranscodeInput::Local(input),
             plan: TranscodePlan::audio(Some(BitrateLimit::new(64_000).unwrap())),
             start_position_ms: None,

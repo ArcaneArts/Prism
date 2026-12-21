@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use prism_core::{PrismError, Result};
+use prism_core::{PrismError, Result, TranscodeSettings};
 use tokio::fs;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{sleep, sleep_until, Instant};
@@ -25,6 +25,7 @@ pub enum TranscodeInput {
 
 pub struct TranscodeRequest {
     pub session_id: Uuid,
+    pub settings: TranscodeSettings,
     pub input: TranscodeInput,
     pub plan: TranscodePlan,
     pub start_position_ms: Option<i64>,
@@ -52,6 +53,7 @@ impl Drop for PendingOpen {
 struct Job {
     control: Control,
     plan: TranscodePlan,
+    encoding: bool,
 }
 
 #[derive(Default)]
@@ -93,26 +95,31 @@ impl TranscodeManager {
         let (control, mut activity) = watch::channel(Activity::Accessed(Instant::now()));
         let (ready, started) = oneshot::channel();
         let mut pending = PendingOpen(Some(control.clone()));
-        let shutting_down = {
+        {
             let mut sessions = self.sessions();
+            if sessions.shutting_down {
+                return Err(PrismError::Transcode("transcoder is shutting down".into()));
+            }
             if sessions.jobs.contains_key(&session_id) {
                 return Err(PrismError::Conflict(
                     "transcode session already exists".into(),
                 ));
             }
-            if !sessions.shutting_down {
-                sessions.jobs.insert(
-                    session_id,
-                    Job {
-                        control,
-                        plan: req.plan,
-                    },
-                );
+            let limit = req.settings.max_concurrent_transcodes as usize;
+            if sessions.jobs.values().filter(|job| job.encoding).count() >= limit {
+                return Err(PrismError::RateLimited(
+                    "All conversion slots are busy. Try again when another conversion finishes."
+                        .into(),
+                ));
             }
-            sessions.shutting_down
-        };
-        if shutting_down {
-            return Err(PrismError::Transcode("transcoder is shutting down".into()));
+            sessions.jobs.insert(
+                session_id,
+                Job {
+                    control,
+                    plan: req.plan,
+                    encoding: true,
+                },
+            );
         }
 
         let sessions = Arc::downgrade(&self.sessions);
@@ -127,6 +134,15 @@ impl TranscodeManager {
                         &directory,
                         &mut ready,
                         until_stopped(&mut activity, idle_timeout),
+                        || {
+                            if let Some(sessions) = sessions.upgrade() {
+                                let mut sessions =
+                                    sessions.lock().unwrap_or_else(|error| error.into_inner());
+                                if let Some(job) = sessions.jobs.get_mut(&session_id) {
+                                    job.encoding = false;
+                                }
+                            }
+                        },
                     )
                     .await;
                     if let Err(error) = fs::remove_dir_all(&directory).await {
@@ -174,7 +190,7 @@ impl TranscodeManager {
             return Err(PrismError::InvalidPath("invalid HLS asset name".into()));
         }
         let missing = || PrismError::NotFound("transcode session not found".into());
-        let Job { control, plan } = self
+        let Job { control, plan, .. } = self
             .sessions()
             .jobs
             .get(&session_id)

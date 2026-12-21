@@ -6614,6 +6614,28 @@
           }
         }
       },
+      "TranscodeSettingsDto": {
+        "type": "object",
+        "required": [
+          "max_concurrent_transcodes",
+          "hls_segment_duration_secs"
+        ],
+        "properties": {
+          "hls_segment_duration_secs": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 8,
+            "minimum": 2
+          },
+          "max_concurrent_transcodes": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 32,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateAnnotationRequest": {
         "type": "object",
         "properties": {

@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use prism_core::{PrismError, Result};
+use prism_core::{PrismError, Result, TranscodeSettings};
 use sqlx::{FromRow, PgPool};
 
 #[derive(Debug, Clone, FromRow)]
@@ -64,6 +64,43 @@ pub async fn update_display_name(pool: &PgPool, display_name: &str) -> Result<()
         .await
         .map_err(|e| PrismError::Database(format!("update_display_name failed: {e}")))?;
     Ok(())
+}
+
+pub async fn transcode_settings(pool: &PgPool) -> Result<TranscodeSettings> {
+    let settings = sqlx::query_scalar::<_, sqlx::types::Json<TranscodeSettings>>(
+        "SELECT transcode_settings FROM worker_config WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| PrismError::Database(format!("read transcode settings failed: {error}")))?
+    .0;
+    settings.validate()?;
+    Ok(settings)
+}
+
+pub async fn update_transcode_settings(
+    pool: &PgPool,
+    settings: Option<TranscodeSettings>,
+) -> Result<TranscodeSettings> {
+    let patch = if let Some(settings) = settings {
+        settings.validate()?;
+        serde_json::json!({
+            "max_concurrent_transcodes": settings.max_concurrent_transcodes,
+            "hls_segment_duration_secs": settings.hls_segment_duration_secs,
+        })
+    } else {
+        serde_json::json!({})
+    };
+    sqlx::query_scalar::<_, sqlx::types::Json<TranscodeSettings>>(
+        "UPDATE worker_config SET transcode_settings =
+            (transcode_settings - 'max_concurrent_transcodes' - 'hls_segment_duration_secs') || $1,
+            updated_at = NOW() WHERE id = 1 RETURNING transcode_settings",
+    )
+    .bind(patch)
+    .fetch_one(pool)
+    .await
+    .map(|row| row.0)
+    .map_err(|error| PrismError::Database(format!("save transcode settings failed: {error}")))
 }
 
 pub async fn update_provider_secrets(pool: &PgPool, encrypted_blob: Option<&[u8]>) -> Result<()> {

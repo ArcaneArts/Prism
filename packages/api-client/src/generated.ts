@@ -1939,6 +1939,12 @@ export interface components {
              */
             relay_bytes: number;
         };
+        TranscodeSettingsDto: {
+            /** Format: int32 */
+            hls_segment_duration_secs: number;
+            /** Format: int32 */
+            max_concurrent_transcodes: number;
+        };
         UpdateAnnotationRequest: {
             color?: string | null;
             kind?: null | components["schemas"]["AnnotationKind"];

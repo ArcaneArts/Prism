@@ -36,6 +36,30 @@ async fn run_full_db_suite(db: &PrismDb) {
     let restored = WorkerIdentity::from_secret_bytes(&unwrapped).unwrap();
     assert_eq!(restored.worker_id(), identity.worker_id());
 
+    sqlx::query("UPDATE worker_config SET transcode_settings = $1 WHERE id = 1")
+        .bind(serde_json::json!({"hls_segment_duration_secs": 3, "temp_cache_max_mb": 512}))
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut settings = worker::transcode_settings(pool).await.unwrap();
+    assert_eq!(settings.max_concurrent_transcodes, 2);
+    assert_eq!(settings.hls_segment_duration_secs, 3);
+    settings.max_concurrent_transcodes = 5;
+    worker::update_transcode_settings(pool, Some(settings))
+        .await
+        .unwrap();
+    assert_eq!(
+        worker::transcode_settings(pool)
+            .await
+            .unwrap()
+            .max_concurrent_transcodes,
+        5
+    );
+    let reset = worker::update_transcode_settings(pool, None).await.unwrap();
+    assert_eq!(reset.max_concurrent_transcodes, 2);
+    assert_eq!(reset.hls_segment_duration_secs, 4);
+    assert_eq!(reset.temp_cache_max_mb, 512);
+
     // 2. Multi-user auth & RBAC
     let admin_hash = hash_password("admin-pass-123").unwrap();
     let member_hash = hash_password("member-pass-123").unwrap();

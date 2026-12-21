@@ -16,7 +16,7 @@ use prism_crypto::{generate_opaque_token, plaintext_size_for_ciphertext};
 use prism_db::repos::catalog::MediaFileJoinedRow;
 use prism_storage::encrypted_s3::EncryptedS3Reader;
 use prism_storage::{EncryptedS3Driver, S3Driver, StorageDriver};
-use prism_transcode::TranscodeInput;
+use prism_transcode::{TranscodeInput, TranscodePlan, TranscodeRequest};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
@@ -46,7 +46,30 @@ impl RemoteFile {
     }
 }
 
-pub(crate) async fn open(
+pub(crate) async fn start(
+    state: &WorkerState,
+    file: &MediaFileJoinedRow,
+    driver: ResolvedDriver,
+    session_id: uuid::Uuid,
+    plan: TranscodePlan,
+    start_position_ms: Option<i64>,
+) -> Result<()> {
+    let input = open(state, file, driver).await?;
+    let settings = prism_db::repos::worker::transcode_settings(state.db.pool()).await?;
+    state
+        .transcoder
+        .start_session(TranscodeRequest {
+            session_id,
+            settings,
+            input,
+            plan,
+            start_position_ms,
+        })
+        .await?;
+    Ok(())
+}
+
+async fn open(
     state: &WorkerState,
     file: &MediaFileJoinedRow,
     driver: ResolvedDriver,

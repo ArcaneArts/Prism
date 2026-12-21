@@ -13,20 +13,19 @@ from run_phase4_web_e2e import Api, go
 from run_phase6_web_e2e import ADMIN_PASSWORD, sign_in, start_worker, stop_worker
 
 
-def capture_upload(page):
+def capture(page, section, name):
     shots = os.environ.get("PRISM_P7_SHOTS")
     if not shots:
         return
     output = Path(shots)
     output.mkdir(parents=True, exist_ok=True)
     original = page.viewport_size
-    section = page.get_by_test_id("import-all-tab")
     for width in (390, 820, 1280, 1920):
         page.set_viewport_size({"width": width, "height": 844})
         for theme in ("light", "dark"):
             page.emulate_media(color_scheme=theme, reduced_motion="reduce")
             section.scroll_into_view_if_needed()
-            section.screenshot(path=str(output / f"upload-{width}-{theme}.png"), animations="disabled")
+            section.screenshot(path=str(output / f"{name}-{width}-{theme}.png"), animations="disabled")
     page.set_viewport_size(original)
     page.emulate_media(color_scheme="light", reduced_motion="no-preference")
 
@@ -103,7 +102,7 @@ def member_upload(ctx, root):
     page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
     upload = page.get_by_test_id("start-import-upload-btn")
     expect(upload).to_be_enabled()
-    capture_upload(page)
+    capture(page, page.get_by_test_id("import-all-tab"), "upload")
     refresh_permissions([movies])
     expect(lib).to_have_value("")
     expect(upload).to_be_disabled()
@@ -146,6 +145,73 @@ def member_upload(ctx, root):
     print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact multi-chunk copies, read-only reset")
 
 
+def transcode_settings(ctx):
+    endpoint = "/api/v1/admin/settings/transcode"
+    defaults = {"max_concurrent_transcodes": 2, "hls_segment_duration_secs": 4}
+    changed = {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 6}
+    browser_ctx, page, token = sign_in(ctx, "encoder", touch=True)
+    api = Api(ctx["base"], token)
+    assert api("GET", endpoint) == defaults
+    page.route(f"**{endpoint}", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
+    go(page, "admin", "settings")
+    row = page.get_by_test_id("transcode-row")
+    row.get_by_role("button", name="Try again").click(timeout=5000)
+    expect(row).to_contain_text("2 conversions at once · 4s segments")
+    edit = page.get_by_test_id("admin-edit-transcode")
+    edit.press("Enter")
+    dialog = page.get_by_test_id("transcode-dialog")
+    limit = dialog.get_by_test_id("transcode-limit")
+    seconds = dialog.get_by_test_id("transcode-seconds")
+    expect(limit).to_be_focused()
+    expect(limit).to_have_value("2")
+    expect(seconds).to_have_value("4")
+    capture(page, dialog, "transcode")
+    limit.fill("3")
+    limit.press("Escape")
+    expect(dialog).to_be_hidden()
+    edit.click()
+    expect(limit).to_have_value("2")
+    for invalid in ("", "0", "33", "1.5"):
+        limit.fill(invalid)
+        limit.press("Enter")
+        expect(dialog).to_be_visible()
+        assert not limit.evaluate("input => input.validity.valid"), invalid
+    assert api("GET", endpoint) == defaults
+    limit.fill("1")
+    limit.press("Tab")
+    expect(seconds).to_be_focused()
+    seconds.select_option("6")
+    page.route(f"**{endpoint}", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
+    limit.press("Enter")
+    expect(dialog.get_by_role("alert")).to_be_visible()
+    expect(limit).to_have_value("1")
+    expect(seconds).to_have_value("6")
+    assert api("GET", endpoint) == defaults
+    dialog.get_by_role("button", name="Save").click()
+    expect(dialog).to_be_hidden()
+    assert api("GET", endpoint) == changed
+    expect(row).to_contain_text("1 conversion at once · 6s segments")
+    page.reload(wait_until="networkidle")
+    go(page, "admin", "settings")
+    expect(row).to_contain_text("1 conversion at once · 6s segments")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    edit.tap()
+    expect(limit).to_have_value("1")
+    expect(seconds).to_have_value("6")
+    limit.fill("9")
+    dialog.get_by_role("button", name="Cancel").tap()
+    expect(dialog).to_be_hidden()
+    assert api("GET", endpoint) == changed
+    edit.tap()
+    dialog.get_by_role("button", name="Reset defaults").tap()
+    expect(dialog).to_be_hidden()
+    expect(row).to_contain_text("2 conversions at once · 4s segments")
+    assert api("GET", endpoint) == defaults
+    browser_ctx.close()
+    print("[ok] Transcoding: load and save retries, keyboard, validation, reload, touch cancel and reset")
+
+
 def main():
     env = {key: value for key, value in os.environ.items() if key != "DATABASE_URL" and not key.startswith("PRISM_")}
     for provider in ("TMDB", "TVMAZE", "MUSICBRAINZ", "COVERART", "OPENLIBRARY", "AUDNEXUS", "AUDIBLE", "LRCLIB", "DEEZER", "ITUNES"):
@@ -162,6 +228,7 @@ def main():
                 browser = playwright.chromium.launch(headless=True)
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
                 member_upload(ctx, root)
+                transcode_settings(ctx)
                 assert not ctx["page_errors"], ctx["page_errors"]
                 browser.close()
         finally:

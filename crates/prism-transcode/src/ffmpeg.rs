@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use prism_core::{PrismError, Result, TranscodeSettings};
+use prism_core::{PrismError, Result};
 use tokio::fs;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStderr, Command};
@@ -39,7 +39,7 @@ fn command(req: &TranscodeRequest, output: &Path) -> Command {
                 .args(["-format_whitelist", REMOTE_FORMATS, "-i", url]);
         }
     }
-    let segment_secs = TranscodeSettings::default().hls_segment_duration_secs;
+    let segment_secs = req.settings.hls_segment_duration_secs;
     match req.plan.mode() {
         TranscodeMode::Remux => {
             cmd.args(["-c:v", "copy", "-c:a", "copy"]);
@@ -248,6 +248,7 @@ pub(super) async fn run(
     output: &Path,
     ready: &mut Ready,
     stop: impl Future<Output = ()>,
+    finished: impl FnOnce(),
 ) -> Result<()> {
     info!(session_id = %req.session_id, plan = ?req.plan, "starting FFmpeg fMP4 HLS session");
     let mut child = command(&req, output)
@@ -281,6 +282,7 @@ pub(super) async fn run(
             "FFmpeg produced no complete playable HLS stream".into(),
         ));
     }
+    finished();
     publish(ready)?;
     stop.await;
     Ok(())

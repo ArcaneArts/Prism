@@ -10,9 +10,9 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. | Keep the cross-account, profile, rating, permission and detached-file checks in `launch_and_renew_test` in the acceptance chain. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified independent full-video segments, sync after seeking, combined bitrate and enforcement on subsequent requests. | Check chosen tracks, codec/profile, channels, subtitles and HDR. Decode aligned adaptive variants through a seek and bandwidth change. |
-| Encoder and session lifetime | Partial: `session.rs` owns cleanup and idle expiry. `ffmpeg.rs` monitors startup, progress and exit. See Cycle 2. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
+| Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Phase 6 tested direct link renewal. Cycle 19 verified Cast and sender expiry against MinIO. | Measure peak memory under load, CORS fallback and worker and relay traffic independently during direct play. |
-| Configuration | Partial: `TranscodeSettings` declares limits not enforced by the encoder. | Trace defaults through Admin, persistence and restart. Prove concurrency, segments, scratch quota, encoder, bandwidth, provider, network, scan and offline settings under load. |
+| Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. | Recover interrupted publication and test browser retries and source removal during an upload. Interrupt scans on overlapping folders and prefixes. Disconnect and restore sources, compare originals and check counts and versions. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. | Test revocation during playback startup, search, sync, downloads, handoff and native playback. Check stale offline writes, cache cleanup and reconnect. |
@@ -367,6 +367,29 @@ then MinIO refused the expired GET (`403`). Early revocation cannot recall a URL
 issued. This tests receiver HTTP requests, not a physical Chromecast. All 15 worker,
 five storage and two desktop smoke tests passed, as did strict Clippy for those targets
 and `prism-db`.
+
+## Cycle 20: control conversion load and HLS segment length
+
+On `c727037` a 12-second MPEG-4/AAC clip produced three four-second segments despite a
+saved two-second target. Cast started a second conversion (`201`) despite a one-job
+limit. `cargo test --locked -p prism-worker-lib --test transcode_settings_test -- --nocapture`
+now fetches and decodes both audio and video over the player and Cast paths. Each produced
+six two-second segments. Reset produced three four-second segments. A live change to six
+seconds produced two segments before and after a managed PostgreSQL restart.
+
+Cast returned `429` while the only slot was occupied. Direct play still worked. Raising
+capacity admitted a cast with four three-second segments. Lowering it left the original
+job running. In `prism-transcode`'s `lifecycle` test, six simultaneous starts reached one
+FFmpeg input. The other five were rate limited. Cancellation and failure freed the slot.
+
+`python3 tests/e2e/run_phase7_web_e2e.py` exercised the embedded Admin UI against a live
+worker, including load and save errors, retries, keyboard validation, reload, touch cancel
+and reset. Inspected the dialog in light and dark at 390, 820, 1280 and 1920 px with
+reduced motion. Member and Kids requests to read, save and reset returned `403`.
+All 55 focused Rust tests passed with disposable MinIO and both PostgreSQL modes,
+including partial settings and preservation of unrelated keys. Strict all-target Clippy
+passed for core, protocol, transcode, db and worker-lib. `pnpm typecheck`, `pnpm test`,
+`pnpm build` and an unchanged second `pnpm generate:api` passed.
 
 ## Encoding baseline
 

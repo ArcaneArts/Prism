@@ -90,6 +90,7 @@ export type CreateUploadRequest = Schemas["CreateUploadRequest"];
 export type PresignUploadPartResponse = Schemas["PresignUploadPartResponse"];
 export type CompleteUploadRequest = Schemas["CompleteUploadRequest"];
 export type ProviderSettingsDto = Schemas["ProviderSettingsDto"];
+export type TranscodeSettingsDto = Schemas["TranscodeSettingsDto"];
 export type RelaySettingsDto = Schemas["RelaySettingsDto"];
 export type UpdateProgressRequest = Schemas["UpdateProgressRequest"];
 export type ProgressDto = Schemas["ProgressDto"];
@@ -869,6 +870,16 @@ export class PrismClient {
       req
     );
   }
+  getTranscodeSettings(): Promise<TranscodeSettingsDto> {
+    return this.request("GET", "/api/v1/admin/settings/transcode");
+  }
+  updateTranscodeSettings(settings: TranscodeSettingsDto): Promise<TranscodeSettingsDto> {
+    return this.request("PUT", "/api/v1/admin/settings/transcode", settings);
+  }
+  resetTranscodeSettings(): Promise<TranscodeSettingsDto> {
+    return this.request("DELETE", "/api/v1/admin/settings/transcode");
+  }
+
   getProviderSettings(): Promise<ProviderSettingsDto> {
     return this.request("GET", "/api/v1/admin/settings/providers");
   }

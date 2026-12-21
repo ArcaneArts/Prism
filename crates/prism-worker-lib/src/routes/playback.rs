@@ -13,8 +13,8 @@ use prism_protocol::{
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
-    BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeMode, TranscodeRequest,
-    decide_playback, detect_hwaccel_backends,
+    BitrateLimit, MediaStreamProfile, PlaybackDecision, TranscodeMode, decide_playback,
+    detect_hwaccel_backends,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -237,16 +237,15 @@ pub async fn create_playback_session(
             markers,
         },
         PlaybackDecision::WorkerHls { plan, reason } => {
-            let input = crate::transcode_input::open(&state, primary_file, driver).await?;
-            state
-                .transcoder
-                .start_session(TranscodeRequest {
-                    session_id,
-                    input,
-                    plan,
-                    start_position_ms: req.start_position_ms,
-                })
-                .await?;
+            crate::transcode_input::start(
+                &state,
+                primary_file,
+                driver,
+                session_id,
+                plan,
+                req.start_position_ms,
+            )
+            .await?;
 
             PlaybackSessionResponse {
                 session_id,

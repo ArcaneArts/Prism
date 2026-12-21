@@ -482,9 +482,23 @@ new range requests elsewhere in the object. The S3 endpoint must honor byte rang
 The worker closes the input when FFmpeg exits, even while it keeps segments for replay.
 Compatible direct S3 playback still goes straight from the bucket to the client.
 
-When the worker encodes video, it starts each HLS segment with a keyframe near the
-four-second boundary. Remuxing and audio conversion keep the original video keyframes,
-so their segments can be longer.
+**Transcoding settings.** From an administrator's main profile, open Admin → Server →
+Playback → Transcoding. Changes apply to new streams and casts on this worker without
+a restart. Lowering a limit doesn't interrupt conversions already running.
+
+- Simultaneous conversions: 1 to 32, default 2. A remux, audio conversion or video encode
+  uses one slot until FFmpeg finishes or stops. When all slots are busy the worker returns
+  `429` rather than queuing another conversion. Retry after one finishes. Direct play and
+  replaying completed segments don't need a slot.
+- HLS segment length: 2 to 8 whole seconds, default 4. Shorter segments can reduce the
+  wait for the first picture at the cost of more requests. When encoding video, the worker
+  forces a keyframe near each boundary. Remuxing and audio conversion preserve the original
+  video keyframes, so their segments can be longer.
+
+`GET /api/v1/admin/settings/transcode` returns the effective values. `PUT` takes both
+`max_concurrent_transcodes` and `hls_segment_duration_secs` as integers. Reset defaults
+(`DELETE`) removes both overrides from the worker database. There are no environment
+overrides for these two settings.
 
 The HLS cap covers video, audio and fMP4 media overhead, not network headers, the playlist
 or the initialization file. The worker reserves room for AAC before assigning the video

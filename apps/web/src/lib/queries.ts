@@ -78,6 +78,7 @@ export const queryKeys = {
     relay: () => ["admin-relay"] as const,
     metrics: () => ["admin-metrics"] as const,
     cast: () => ["admin-cast"] as const,
+    transcode: () => ["admin-transcode"] as const,
     users: () => ["admin-users"] as const,
     /** Under `users()`, so refreshing the list refreshes every user page too. */
     user: (id: string) => ["admin-users", id] as const,
@@ -533,6 +534,14 @@ export function useCastConfig() {
   return useQuery({
     queryKey: queryKeys.admin.cast(),
     queryFn: () => prismClient.getCastConfig(),
+  });
+}
+
+export function useTranscodeSettings() {
+  return useQuery({
+    queryKey: queryKeys.admin.transcode(),
+    queryFn: () => prismClient.getTranscodeSettings(),
+    retry: false,
   });
 }
 
