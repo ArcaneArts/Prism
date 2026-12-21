@@ -38,7 +38,7 @@ pub enum MpvLoadMode {
 
 #[derive(Default)]
 pub(super) struct FileTracks {
-    stream_start_ms: u64,
+    stream_start_ms: Option<u64>,
     files: Vec<MpvSidecar>,
     audio: Option<String>,
     subtitle: Option<String>,
@@ -47,7 +47,7 @@ pub(super) struct FileTracks {
 impl MpvHandle {
     pub(super) fn prepare_tracks(
         &self,
-        stream_start_ms: u64,
+        stream_start_ms: Option<u64>,
         files: Vec<MpvSidecar>,
         mode: MpvLoadMode,
     ) -> Result<(), String> {
@@ -72,6 +72,10 @@ impl MpvHandle {
             .unwrap_or_else(|err| err.into_inner());
         *current = Arc::new(tracks);
         Ok(())
+    }
+
+    pub(super) fn is_hls(&self) -> bool {
+        self.file_tracks().stream_start_ms.is_some()
     }
 
     fn file_tracks(&self) -> Arc<FileTracks> {
@@ -138,7 +142,7 @@ impl MpvHandle {
                 message: format!("Couldn't restore audio: {message}"),
             });
         }
-        let delay = -(sidecars.stream_start_ms as f64) / 1000.0;
+        let delay = -(sidecars.stream_start_ms.unwrap_or_default() as f64) / 1000.0;
         if let Err(message) = self.set_prop_str("sub-delay", &format!("{delay:.3}"))
             && !sidecars.files.is_empty()
         {

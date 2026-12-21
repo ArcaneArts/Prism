@@ -633,6 +633,9 @@ own start and duration while the player shows progress through the whole book.
 With hls.js it shows the selected file's full duration while conversion runs. A
 seek before the first keyframe or past the generated segments stops that session
 before starting a new one. You don't need a second conversion slot to seek.
+Desktop mpv can also reopen a finished playlist when the requested frames
+aren't in its local buffer. This is normal on slower connections. A complete
+playlist tells the player how long the movie is, not which frames it has read.
 
 **Transcoding settings.** From an administrator's main profile, open Admin → Server →
 Playback → Transcoding. Changes apply to new streams and casts on this worker without

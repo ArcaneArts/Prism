@@ -6,6 +6,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -412,6 +413,17 @@ def subtitled_movie(media):
     return add_subtitles(movie(media))
 
 
+def saved_remux(api, item_id, token, target, duration):
+    def saved():
+        progress = api("GET", f"/api/v1/items/{item_id}", token=token)["summary"].get("progress") or {}
+        if progress.get("selected_audio_stream") == 1 and abs(progress["position_ms"] - target) < 120:
+            return progress
+
+    progress = wait_until(saved, 8, "mpv saved file position")
+    assert progress["playback_rate"] == 1.25 and abs(progress["percent_complete"] - target / duration) < 0.01
+    return progress["position_ms"]
+
+
 def conversion(ctx, item_id):
     api = ctx["api"]
     receiver = Api(api.base)
@@ -537,14 +549,8 @@ def conversion(ctx, item_id):
         assert len(loads) == 5 and len(sessions) == 5, (loads, len(sessions))
         close_player(page, sessions, stopped, 5)
 
-        def saved():
-            progress = api("GET", f"/api/v1/items/{item_id}", token=token)["summary"].get("progress") or {}
-            if progress.get("selected_audio_stream") == 1 and abs(progress["position_ms"] - target) < 120:
-                return progress
-
-        progress = wait_until(saved, 8, "mpv saved file position")
-        assert progress["playback_rate"] == 1.25 and abs(progress["percent_complete"] - target / 60000) < 0.01
-        print(f"[ok] mpv saved {progress['position_ms']} ms at 1.25x; all {len(stopped)} jobs released")
+        saved = saved_remux(api, item_id, token, target, 60000)
+        print(f"[ok] mpv saved {saved} ms at 1.25x; all {len(stopped)} jobs released")
         api("PUT", f"/api/v1/me/profiles/{kids['id']}", kids)
         stop_before_open = True
         with page.expect_response(lambda response: response.request.method == "DELETE" and "/transcode/" in response.url):
@@ -611,6 +617,109 @@ def short_conversion(ctx, item_id):
         browser.close()
 
 
+def long_movie(media):
+    return movie(media, duration=300, gop=144, size="320x180")
+
+
+def uncached_seek(ctx, item_id):
+    api = ctx["api"]
+    receiver = Api(api.base)
+    target = 295330
+    marker(api, item_id, "intro", 0, target)
+    offsets = []
+    positions = []
+    durations = []
+
+    def paced(method, path, raw):
+        if path.endswith(".m4s"):
+            time.sleep(0.075)
+        return receiver(method, path, raw=raw)
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            path = command["url"][len(api.base):]
+            if len(offsets) == 1:
+                def complete():
+                    manifest = receiver("GET", path, raw=True)[2]
+                    return manifest if b"#EXT-X-ENDLIST" in manifest else None
+
+                manifest = wait_until(complete, 15, "complete remux")
+                assert manifest.count(b"#EXTINF") == 50
+            offsets.append(command["streamStartMs"])
+            command = {**command, "url": proxy + path}
+            positions.clear()
+            durations.clear()
+            segments.clear()
+        result = send(command)
+        for event in result["events"]:
+            if event["kind"] == "position":
+                positions.append(offsets[-1] + event["position_ms"])
+            if event["kind"] == "duration":
+                durations.append(event["duration_ms"])
+        return result
+
+    with observe_segments(paced) as (proxy, segments), native_engine(proxy) as send:
+        browser, page, token, kids = desktop(ctx, invoke, capped=True)
+        api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": 200_000})
+        sessions, stopped = observe_jobs(page)
+        stage = page.get_by_test_id("mpv-stage")
+        toggle = page.get_by_test_id("mpv-play-toggle")
+        rate = page.get_by_test_id("mpv-rate-select")
+        track = page.get_by_role("combobox", name="Audio track", exact=True)
+
+        def position():
+            return int(stage.get_attribute("data-position-ms", timeout=1000))
+
+        page.get_by_test_id("detail-play-btn").click()
+        wait_until(lambda: position() > 250, 12, "first conversion")
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused")
+        rate.select_option("1.25")
+        wait_until(lambda: rate.input_value() == "1.25", 5, "rate")
+        paused = position()
+        api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": None})
+        with page.expect_response(SESSION) as alternate:
+            track.select_option("1")
+        assert "remux" in alternate.value.json()["decision_reason"]
+        wait_until(lambda: abs(position() - paused) < 120 and len(offsets) == 2 and durations and positions,
+                   10, "paused remux at the same position")
+        page.wait_for_timeout(500)
+        assert abs(positions[-1] - paused) < 120, (paused, positions[-4:])
+        assert offsets[0] == 0 and offsets[1] <= 1 and abs(durations[-1] - 300000) < 100, (offsets, durations)
+        assert segments and all(int(name[-9:-4]) < 49 for name in segments), segments[-3:]
+        print(f"[mpv] paused at {position()} ms, fetched {len(segments)}/50 segments, duration {durations[-1]} ms")
+        began = time.monotonic()
+        page.get_by_test_id("skip-intro-btn").click(timeout=3000)
+        wait_until(lambda: abs(position() - target) < 120 and positions and abs(positions[-1] - target) < 120,
+                   12, "paused near end", 0.05)
+        elapsed = time.monotonic() - began
+        page.wait_for_timeout(500)
+        assert page.evaluate("window.nativeEnds") == 0, (positions[-6:], segments[-3:])
+        assert toggle.get_attribute("aria-label") == "Play" and abs(position() - target) < 120
+        assert len(offsets) == 3 and abs(positions[-1] - target) < 120, (offsets, positions[-4:])
+        print(f"[ok] skipped to {positions[-1]} ms in {elapsed:.3f} s, still paused")
+        toggle.click()
+        wait_until(lambda: target + 250 < position() < target + 1500, 5, "playing near end", 0.05)
+        print(f"[ok] played through {position()} ms, no premature EOF")
+        toggle.click()
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 5, "paused again")
+        rewind = position() - 30000
+        page.get_by_test_id("mpv-seek").press("Shift+ArrowLeft")
+        wait_until(lambda: abs(position() - rewind) < 120 and positions and abs(positions[-1] - rewind) < 120,
+                   12, "paused rewind")
+        page.wait_for_timeout(500)
+        assert abs(positions[-1] - rewind) < 120, (rewind, positions[-4:])
+        assert track.input_value() == "1" and rate.input_value() == "1.25" and toggle.get_attribute("aria-label") == "Play"
+        assert page.evaluate("window.nativeEnds") == 0 and len(offsets) == 4, offsets
+        assert all(session.request.post_data_json["audio_stream_index"] == 1 for session in sessions[1:])
+        hz = decode(api.base + sessions[-1].json()["native_hls_url"], 440)
+        close_player(page, sessions, stopped, 4)
+
+        saved = saved_remux(api, item_id, token, rewind, 300000)
+        print(f"[ok] saved rewind to {saved} ms, {hz} Hz at 1.25x, all four jobs stopped")
+        browser.close()
+
+
 def replay_conversion(ctx, item_id):
     with native_engine(ctx["base"]) as send:
         browser, page, token, _ = desktop(ctx, send, capped=True)
@@ -643,6 +752,7 @@ if __name__ == "__main__":
     run_movie_test(make_subtitled_movie, markers)
     run_movie_test(movie, skip_conversion, pace_hls=True)
     run_movie_test(lambda media: movie(media, duration=8, gop=24), short_conversion)
+    run_movie_test(long_movie, uncached_seek)
     run_movie_test(make_subtitled_movie, recovery)
     run_movie_test(subtitled_movie, conversion, pace_hls=True)
     run_movie_test(movie, replay_conversion, pace_hls=True)

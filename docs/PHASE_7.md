@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 verified subtitle timing, selection, fallback and short mpv seeks. | Test uncached seeks on long mpv streams, Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. | Test Apple TV timing, language preferences, codec/profile, channels, image subtitles and HDR. |
 | Encoder and session lifetime | Partial: Cycle 2 verified startup, exit and idle cleanup. Cycle 20 verified shared FFmpeg capacity and slot release. | Exercise mid-stream stalls, disk limits, crash recovery, hardware encoding, tone mapping and software recovery. Compare the dashboard with output. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified Admin conversion limits and HLS duration through persistence, restart and real output. | Prove scratch quota, idle cleanup, encoder, bandwidth, provider, network, scan and offline settings under load. |
@@ -1391,6 +1391,29 @@ stack as Skip and Up Next, below both, above the browser controls.
   `up_next_and_audiobook_prefs`, 212 web/player tests, both typechecks and
   the web and worker builds passed. The two-hour preview at 98% matched the
   decoded blue frame and Play now opened the next episode.
+
+## Cycle 67: seek beyond mpv's local HLS buffer
+
+With 75 ms of delay per segment, mpv reported a 300 s movie and accepted
+a seek to 295,330 ms. It reported the requested time, then EOF. Another
+seek to 212,333 ms landed at 23,979 ms. Prism now uses mpv's actual HLS
+seek ranges to decide when to reopen the worker stream. For a growing
+playlist without a range yet, it uses the buffered end. Missing cache data
+still lets mpv try. On a completed playlist with a nonzero local start, mpv
+buffers through the opening keyframe range before seeking. A growing stream
+can start with its first segment instead of waiting for the next keyframe.
+
+- Repeat Cycle 55's bridge build and `python3 -Bu tests/e2e/run_phase7_mpv_e2e.py`.
+  The 320×180 remux had six-second keyframes and only 3 of 50 segments
+  fetched. Skip Intro reached 295,334 ms paused in 264 ms on a repeat run.
+  Playback continued to 295,668 ms. Rewinding saved 265,668 ms, track 1
+  and 1.25×. FFmpeg measured 439 Hz. All four jobs closed with one slot.
+  The growing remux reused its session for both five-second seeks.
+- Both `mpv_headless` modes, desktop Clippy and Cycle 57's hidden macOS
+  `mpv_window` passed. The 300 s test uses headless libmpv and Chromium;
+  the window test separately read back H.264, HEVC, AV1 and short HLS frames.
+  `python3 -Bu tests/e2e/run_phase7_adaptive_e2e.py` decoded both Cast
+  variants and switched 960 → 480 → 960 in Chromium without stalls.
 
 ## Encoding baseline
 

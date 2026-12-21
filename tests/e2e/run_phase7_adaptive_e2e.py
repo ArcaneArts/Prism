@@ -14,12 +14,12 @@ from run_phase7_audio_e2e import Api, FILM, VIDEO, attach_meter, hear, run_movie
 DURATION = 60
 
 
-def movie(media, *, duration=DURATION, gop=None):
+def movie(media, *, duration=DURATION, gop=None, size="960x540"):
     folder = media / "Movies" / f"{FILM} (2024)"
     folder.mkdir(parents=True)
     path = folder / f"{folder.name}.mp4"
     subprocess.run([
-        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24",
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000", "-t", str(duration),
         "-map", "0:v", "-map", "1:a", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast",

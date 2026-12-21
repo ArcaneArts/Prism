@@ -67,6 +67,30 @@ struct MpvRawEventEndFile {
     error: c_int,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct DemuxerCache {
+    cache_end: Option<f64>,
+    seekable_ranges: Vec<SeekableRange>,
+}
+
+impl DemuxerCache {
+    fn contains(&self, target: f64) -> bool {
+        if self.seekable_ranges.is_empty() {
+            return self.cache_end.is_none_or(|end| target <= end);
+        }
+        self.seekable_ranges
+            .iter()
+            .any(|range| (range.start..=range.end).contains(&target))
+    }
+}
+
+#[derive(Deserialize)]
+struct SeekableRange {
+    start: f64,
+    end: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MpvEvent {
@@ -123,6 +147,10 @@ impl Drop for MpvHandle {
 }
 
 impl MpvHandle {
+    fn demuxer_cache(&self) -> Option<DemuxerCache> {
+        serde_json::from_str(&self.get_prop_str("demuxer-cache-state")?).ok()
+    }
+
     fn finish_preroll(&self) -> Result<(), String> {
         if self.get_prop_str("demuxer-cache-wait").as_deref() == Some("yes") {
             self.set_prop_str("demuxer-cache-wait", "no")?;
@@ -413,7 +441,7 @@ impl MpvEngine {
         mode: MpvLoadMode,
     ) -> Result<(), String> {
         self.handle
-            .prepare_tracks(stream_start_ms.unwrap_or_default(), subtitles, mode)?;
+            .prepare_tracks(stream_start_ms, subtitles, mode)?;
         self.handle.finish_preroll()?;
         let hls = stream_start_ms.is_some();
         self.handle
@@ -424,7 +452,7 @@ impl MpvEngine {
             let secs = format!("{:.3}", (ms as f64) / 1000.0);
             if hls {
                 self.handle.set_prop_str("demuxer-cache-wait", "yes")?;
-                self.handle.set_prop_str("cache-secs", "1")?;
+                self.handle.set_prop_str("cache-secs", "30")?;
                 self.handle.set_prop_str("hr-seek-demuxer-offset", &secs)?;
             }
             self.handle.set_prop_str("start", &secs)?;
@@ -443,8 +471,15 @@ impl MpvEngine {
     }
 
     pub fn seek(&self, position_ms: u64) -> Result<(), String> {
-        let secs = format!("{:.3}", (position_ms as f64) / 1000.0);
-        self.handle.run_cmd(&["seek", &secs, "absolute+exact"])
+        let target = position_ms as f64 / 1000.0;
+        if self.handle.is_hls()
+            && let Some(cache) = self.handle.demuxer_cache()
+            && !cache.contains(target)
+        {
+            return Err("Position outside mpv's seekable HLS ranges".into());
+        }
+        self.handle
+            .run_cmd(&["seek", &format!("{target:.3}"), "absolute+exact"])
     }
 
     pub fn set_audio_track(&self, track_id: Option<i64>) -> Result<Vec<MpvTrackDto>, String> {
@@ -506,13 +541,30 @@ fn event_loop(
     let mut last_pos_ms: u64 = u64::MAX;
     let mut ended = false;
     let mut paused = false;
+    let mut waiting_for_keyframe = false;
 
     while !stopping.load(Ordering::SeqCst) {
-        let ev_ptr = unsafe { (handle.syms.wait_event)(handle.ctx, 0.25) };
+        let timeout = if waiting_for_keyframe { 0.05 } else { 0.25 };
+        let ev_ptr = unsafe { (handle.syms.wait_event)(handle.ctx, timeout) };
         if ev_ptr.is_null() {
             continue;
         }
         let ev = unsafe { &*ev_ptr };
+        if ev.event_id == MPV_EVENT_FILE_LOADED {
+            waiting_for_keyframe =
+                handle.get_prop_str("demuxer-cache-wait").as_deref() == Some("yes");
+        }
+        if waiting_for_keyframe
+            && (handle.get_prop_str("duration").is_none()
+                || handle
+                    .demuxer_cache()
+                    .is_none_or(|cache| !cache.seekable_ranges.is_empty()))
+        {
+            waiting_for_keyframe = false;
+            if let Err(message) = handle.set_prop_str("cache-secs", "1") {
+                callback(MpvEvent::Error { message });
+            }
+        }
         match ev.event_id {
             MPV_EVENT_NONE => continue,
             MPV_EVENT_SHUTDOWN => break,
@@ -531,11 +583,13 @@ fn event_loop(
                 });
             }
             MPV_EVENT_PLAYBACK_RESTART => {
+                waiting_for_keyframe = false;
                 if let Err(message) = handle.finish_preroll() {
                     callback(MpvEvent::Error { message });
                 }
             }
             MPV_EVENT_END_FILE => {
+                waiting_for_keyframe = false;
                 if !ev.data.is_null() {
                     let end = unsafe { &*(ev.data.cast::<MpvRawEventEndFile>()) };
                     if end.reason == MPV_END_FILE_REASON_EOF && !ended {
