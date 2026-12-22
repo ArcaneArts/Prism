@@ -17,6 +17,10 @@ import java.net.ServerSocket
 import java.net.SocketException
 import java.net.URL
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** End-to-end: fake ranged S3 → Kotlin loopback decryptor → HTTP client, plus the offline vault. */
 class LoopbackDecryptServerTest {
@@ -53,10 +57,15 @@ class LoopbackDecryptServerTest {
         val out = socket.getOutputStream()
         val obj = objects[path]
         if (obj == null) {
-            out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            val status = when (path) {
+                "/busy" -> 503
+                "/expired" -> 401
+                else -> 403
+            }
+            out.write("HTTP/1.1 $status Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
         } else {
             val parsed = ByteRange.parse(range, obj.size.toLong())
-            if (range != null && parsed is ByteRange.Satisfiable) {
+            if (path != "/whole" && range != null && parsed is ByteRange.Satisfiable) {
                 val body = obj.copyOfRange(parsed.start.toInt(), parsed.end.toInt() + 1)
                 out.write(("HTTP/1.1 206 Partial Content\r\nContent-Length: ${body.size}\r\n" +
                     "Content-Range: bytes ${parsed.start}-${parsed.end}/${obj.size}\r\nConnection: close\r\n\r\n").toByteArray())
@@ -129,6 +138,75 @@ class LoopbackDecryptServerTest {
         }
     }
 
+    @Test fun concurrentRangesShareOneRenewalAndReuseItAcrossRequests() {
+        val vector = vectors.first { it.name == "multi_chunk_partial_tail" }
+        objects["/fresh"] = vector.ciphertext
+        val count = AtomicInteger()
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(4)
+        val link = S3PlaybackLink(SignedS3Url(s3Url("/expired"), 0)) {
+            count.incrementAndGet()
+            SignedS3Url(s3Url("/fresh"))
+        }
+        val server = LoopbackDecryptServer()
+        try {
+            server.start()
+            val url = server.register(link, vector.params(), "audio/mpeg")
+            val reads = List(4) { index ->
+                pool.submit<Resp> {
+                    start.await()
+                    get(url, "bytes=${index * 1000}-${index * 1000 + 63}")
+                }
+            }
+            start.countDown()
+            reads.forEachIndexed { index, read ->
+                val response = read.get(10, TimeUnit.SECONDS)
+                assertEquals(206, response.status)
+                assertArrayEquals(vector.plaintext.copyOfRange(index * 1000, index * 1000 + 64), response.body)
+            }
+            assertEquals(206, get(url, "bytes=4000-4063").status)
+            assertEquals(1, count.get())
+            assertEquals(5, s3Ranges.size)
+        } finally {
+            pool.shutdownNow()
+            server.stop()
+        }
+    }
+
+    @Test fun onlyStorageDenialsRetryOnceAndOnlyWithAChangedUrl() {
+        val vector = vectors.first { it.name == "multi_chunk_partial_tail" }
+        objects["/whole"] = vector.ciphertext
+        val server = LoopbackDecryptServer()
+        try {
+            server.start()
+            fun checkRead(original: String, next: String, renewals: Int, reads: Int, status: Int) {
+                val count = AtomicInteger()
+                val link = S3PlaybackLink(SignedS3Url(s3Url(original))) {
+                    count.incrementAndGet()
+                    SignedS3Url(s3Url(next))
+                }
+                val url = server.register(link, vector.params(), "audio/mpeg\r\nInjected: yes")
+                s3Ranges.clear()
+                val result = get(url, "bytes=2020-2083")
+                assertEquals(status, result.status)
+                assertEquals(renewals, count.get())
+                assertEquals(reads, s3Ranges.size)
+                assertNull(result.headers["injected"])
+                if (status == 206) {
+                    assertEquals("application/octet-stream", result.headers["content-type"])
+                    assertArrayEquals(vector.plaintext.copyOfRange(2020, 2084), result.body)
+                }
+            }
+            checkRead("/expired", "/whole", 1, 2, 206)
+            checkRead("/forbidden", "/whole", 1, 2, 206)
+            checkRead("/forbidden", "/expired", 1, 2, 502)
+            checkRead("/forbidden", "/forbidden", 1, 1, 502)
+            checkRead("/busy", "/whole", 0, 1, 502)
+        } finally {
+            server.stop()
+        }
+    }
+
     @Test fun defaultChunkVectorAndUpstreamFailureSurfacesAs502() {
         val v = vectors.first { it.name == "default_chunk_two_chunks" }
         objects["/bucket/movie.mp4.enc"] = v.ciphertext
@@ -163,7 +241,8 @@ class LoopbackDecryptServerTest {
         val server = LoopbackDecryptServer(vaultLookup = { vault.existingCopy(it) })
         try {
             server.start()
-            val url = server.register(s3Url("/bucket/book.epub.enc"), params, "application/epub+zip")
+            val expired = S3PlaybackLink(SignedS3Url(s3Url("/bucket/book.epub.enc"), 0)) { error("vault hit renewed") }
+            val url = server.register(expired, params, "application/epub+zip")
             val before = s3Ranges.size
             val r = get(url, "bytes=100-2999")
             assertEquals(206, r.status)

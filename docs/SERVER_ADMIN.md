@@ -560,9 +560,9 @@ account or profile changes and signs it out when the user signs out. With that s
 service opens playback sessions like the web player does: encrypted S3 is decrypted on the phone
 through the loopback decryptor, and worker streams go through the same loopback so each range
 request carries a fresh token. If encrypted audio downloads correctly but won't play in
-CarPlay, update both the worker and the app. The worker supplies the original media type
-for the phone's local stream, including synced copies. After a long pause, CarPlay
-renews an encrypted S3 link on the next read. Synced files need no renewal. The
+the car, update both the worker and the app. The worker supplies the original media type
+for the phone's local stream, including synced copies. After a long pause, Android Auto
+and CarPlay renew an encrypted S3 link on the next read. Synced files need no renewal. The
 player keeps its local URL and position. If access changed or the file was replaced,
 reopen the track. Raw S3 links in the car still expire without renewal.
 

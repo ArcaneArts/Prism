@@ -6,6 +6,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -18,6 +19,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
@@ -45,8 +47,17 @@ class CarPlaybackTest {
     private val conversionId = "47683f27-9dff-4ac3-93e2-40f09b40a517"
     private val conversion = "/api/v1/transcode/$conversionId"
     private val nativePath = "$conversion/native/aB_-22/index.m3u8"
+    private val encryptedId = "86bc9249-6f93-4128-bfaf-ac42c3e234fc"
+    private val renewalPath = "/api/v1/playback/session/$encryptedId/renew"
+    @Volatile private var renewalStatus = 200
+    @Volatile private var onRenewal: (JSONObject) -> Unit = {}
+
+    private fun decryption() = JSONObject().put("source_object_id", "obj-1").put("cipher_suite", "aes256_gcm_v1")
+        .put("chunk_size_bytes", 1_048_576).put("plaintext_size_bytes", 10).put("ciphertext_size_bytes", 90)
+        .put("file_salt_b64", "AAAAAAAAAAAAAAAAAAAAAA==").put("file_key_b64", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+
     private open class UnusedLoopback : CarLoopback {
-        override fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String = error("unexpected S3")
+        override fun registerEncrypted(link: S3PlaybackLink, params: DecryptionParams, contentType: String): String = error("unexpected S3")
         override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String): String = error("unexpected stream")
         override fun unregister(url: String) = Unit
     }
@@ -68,6 +79,12 @@ class CarPlaybackTest {
                 Triple(204, emptyMap(), ByteArray(0))
             }
             bearer != accessToken -> unauthorized()
+            req.method == "POST" && req.path == renewalPath -> {
+                val renewed = JSONObject().put("session_id", encryptedId).put("stream_url", "https://bucket.example/obj?sig=2")
+                    .put("decryption", decryption()).put("expires_at", "2099-01-01T00:00:00Z")
+                onRenewal(renewed)
+                json(renewalStatus, renewed)
+            }
             req.method == "DELETE" && req.path.endsWith(conversion) -> Triple(204, emptyMap(), ByteArray(0))
             req.method == "POST" && req.path.endsWith("/api/v1/playback/session") -> {
                 val body = JSONObject(req.body)
@@ -76,12 +93,8 @@ class CarPlaybackTest {
                 when (body.getString("item_id")) {
                     "local" -> res.put("media_file_id", "f-local").put("delivery", "worker_stream").put("stream_url", "/api/v1/stream/f-local")
                     "encrypted" -> res.put("media_file_id", "f-enc").put("delivery", "s3_direct").put("stream_url", "https://bucket.example/obj?sig=1")
-                        .put(
-                            "decryption",
-                            JSONObject().put("source_object_id", "obj-1").put("cipher_suite", "aes256_gcm_v1").put("chunk_size_bytes", 1_048_576)
-                                .put("plaintext_size_bytes", 10).put("ciphertext_size_bytes", 74)
-                                .put("file_salt_b64", "AAAAAAAAAAAAAAAAAAAAAA==").put("file_key_b64", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
-                        )
+                        .put("session_id", encryptedId).put("content_type", "audio/mpeg").put("decryption", decryption())
+                        .put("expires_at", "1970-01-01T00:33:20.500Z")
                     "plain-s3" -> res.put("media_file_id", "f-s3").put("delivery", "s3_direct").put("stream_url", "https://bucket.example/plain?sig=1").put("decryption", JSONObject.NULL)
                     else -> {
                         res.put("session_id", conversionId).put("media_file_id", "f-hls").put("delivery", "worker_hls")
@@ -220,7 +233,7 @@ class CarPlaybackTest {
         try {
             val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
                 override fun unregister(url: String) = loopback.unregister(url)
-                override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = fail("not encrypted") as String
+                override fun registerEncrypted(link: S3PlaybackLink, params: DecryptionParams, contentType: String) = error("not encrypted")
                 override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) =
                     loopback.registerReader(reader, size, contentType, windowBytes = 65_536)
             })
@@ -254,11 +267,12 @@ class CarPlaybackTest {
         val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
         val registered = CopyOnWriteArrayList<Pair<String, DecryptionParams>>()
         val client = CarPlaybackClient({ auth.session() }, object : UnusedLoopback() {
-            override fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String {
-                registered += presignedUrl to params
+            override fun registerEncrypted(link: S3PlaybackLink, params: DecryptionParams, contentType: String): String {
+                assertEquals("audio/mpeg", contentType)
+                registered += link.url() to params
                 return "http://127.0.0.1:1/stream/enc"
             }
-        })
+        }, clock = Clock())
         assertEquals("http://127.0.0.1:1/stream/enc", client.open("encrypted", null).url)
         assertEquals("https://bucket.example/obj?sig=1", registered.single().first)
         assertEquals("obj-1", registered.single().second.sourceObjectId)
@@ -269,6 +283,57 @@ class CarPlaybackTest {
             none.open("local", null)
             fail("no session")
         } catch (_: CarBrowseException.NotSignedIn) {
+        }
+    }
+
+    private class CapturingLoopback : UnusedLoopback() {
+        lateinit var captured: S3PlaybackLink
+        override fun registerEncrypted(link: S3PlaybackLink, params: DecryptionParams, contentType: String): String {
+            captured = link
+            return "http://127.0.0.1:1/stream/enc"
+        }
+    }
+
+    @Test fun renewsBeforeExpiryWithTheRotatedTokenAndKeepsTheNewLink() {
+        val clock = Clock()
+        val auth = CarAuth(MemoryStore(null), clock).apply { link(creds(), "a0", 900) }
+        val loopback = CapturingLoopback()
+        val client = CarPlaybackClient(auth::session, loopback, owner = auth::linkKey, clock = clock)
+        client.open("encrypted", null).use {
+            clock.now = 1_998_499
+            assertEquals("https://bucket.example/obj?sig=1", loopback.captured.url())
+            clock.now++
+            repeat(2) { assertEquals("https://bucket.example/obj?sig=2", loopback.captured.url()) }
+            assertEquals(listOf("Bearer a1"), requests.filter { it.path == renewalPath }.map { it.headers["authorization"] })
+        }
+    }
+
+    @Test fun renewalCannotFollowASwitchOrAReplacedFile() {
+        val linked = CarSession(base, "a0", "car", "main")
+        val current = AtomicReference(linked)
+        val loopback = CapturingLoopback()
+        val client = CarPlaybackClient(current::get, loopback, owner = { current.get().linkKey }, clock = Clock(2_000_000))
+        client.open("encrypted", null).use {
+            current.set(linked.copy(linkKey = "kids"))
+            assertThrows(CarBrowseException.NotSignedIn::class.java) { loopback.captured.url() }
+            current.set(linked.copy(baseUrl = "$base/other"))
+            assertThrows(CarBrowseException.NotSignedIn::class.java) { loopback.captured.url() }
+            assertTrue(requests.none { it.path.endsWith("/renew") })
+            current.set(linked)
+            renewalStatus = 403
+            assertThrows(CarBrowseException.Http::class.java) { loopback.captured.url() }
+            renewalStatus = 200
+            onRenewal = { it.put("session_id", conversionId) }
+            assertThrows(CarPlaybackException::class.java) { loopback.captured.url() }
+            onRenewal = { it.getJSONObject("decryption").put("source_object_id", "replaced") }
+            assertThrows(CarPlaybackException::class.java) { loopback.captured.url() }
+            onRenewal = { it.getJSONObject("decryption").put("file_key_b64", "changed") }
+            assertThrows(CarPlaybackException::class.java) { loopback.captured.url() }
+            onRenewal = { it.put("stream_url", "file:///replacement") }
+            assertThrows(CarPlaybackException::class.java) { loopback.captured.url() }
+            onRenewal = { current.set(linked.copy(linkKey = "kids")) }
+            assertThrows(CarBrowseException.NotSignedIn::class.java) { loopback.captured.url() }
+            assertEquals(6, requests.count { it.path == renewalPath })
         }
     }
 

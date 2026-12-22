@@ -334,9 +334,9 @@ class CarNativePlayback(
         private val vault = OfflineVault(vaultDir)
         private val server = LoopbackDecryptServer(vaultLookup = { vault.existingCopy(it) })
 
-        override fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String {
+        override fun registerEncrypted(link: S3PlaybackLink, params: DecryptionParams, contentType: String): String {
             server.start()
-            return server.register(presignedUrl, params, "application/octet-stream")
+            return server.register(link, params, contentType)
         }
 
         override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String): String {

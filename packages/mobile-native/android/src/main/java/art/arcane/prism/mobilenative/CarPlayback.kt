@@ -5,7 +5,9 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.time.Instant
 import java.util.UUID
 
 /**
@@ -168,7 +170,7 @@ class CarSource(
 
 /** Registers byte sources with the loopback server; an interface so tests can stand in. */
 interface CarLoopback {
-    fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String
+    fun registerEncrypted(link: S3PlaybackLink, params: DecryptionParams, contentType: String): String
     fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String): String
     fun unregister(url: String)
 }
@@ -206,7 +208,8 @@ class CarPlaybackClient(
         val delivery = res.getString("delivery")
         val duration = if (res.isNull("duration_ms")) null else res.optLong("duration_ms")
         val base = s.baseUrl.trimEnd('/')
-        fun currentSession(): CarSession? = sessionFor(ownerKey)?.takeIf { it.baseUrl.trimEnd('/') == base }
+        val linkKey = s.linkKey
+        fun currentSession(): CarSession? = sessionFor(ownerKey)?.takeIf { it.baseUrl.trimEnd('/') == base && it.linkKey == linkKey }
         if (delivery == "worker_hls") {
             val id = runCatching { UUID.fromString(res.getString("session_id")) }.getOrNull()
                 ?: throw CarPlaybackException("Update the Prism worker to play converted audio in the car.")
@@ -230,20 +233,49 @@ class CarPlaybackClient(
         if (owner?.invoke().orEmpty() != ownerKey) throw CarBrowseException.NotSignedIn()
         val streamUrl = res.getString("stream_url")
         val fileId = res.getString("media_file_id")
+        val contentType = if (res.isNull("content_type")) "application/octet-stream" else res.getString("content_type")
         val url = when (delivery) {
             "s3_direct" -> {
                 val dec = res.optJSONObject("decryption")
                 if (dec == null) return CarSource(streamUrl, duration, fileId, delivery, ownerKey)
-                loopback.registerEncrypted(streamUrl, DecryptionParams.fromMap(dec.toMap()))
+                val params = DecryptionParams.fromMap(dec.toMap())
+                val link = encryptedLink(res, params, ::currentSession)
+                loopback.registerEncrypted(link, params, contentType)
             }
             "worker_stream" -> {
                 if (streamUrl != "/api/v1/stream/$fileId") throw CarPlaybackException("Invalid worker stream.")
                 val reader = WorkerStreamReader(base + streamUrl, ::currentSession, timeoutMs)
-                loopback.registerReader(reader, reader.size(), "application/octet-stream")
+                loopback.registerReader(reader, reader.size(), contentType)
             }
             else -> throw CarPlaybackException("Unsupported playback method.")
         }
         return CarSource(url, duration, fileId, delivery, ownerKey) { loopback.unregister(url) }
+    }
+
+    private fun encryptedLink(response: JSONObject, params: DecryptionParams, currentSession: () -> CarSession?): S3PlaybackLink {
+        val initial = signedUrl(response)
+        val id = runCatching { UUID.fromString(response.getString("session_id")) }.getOrNull()
+            ?: return S3PlaybackLink(initial)
+        return S3PlaybackLink(initial, clock) {
+            val current = currentSession() ?: throw CarBrowseException.NotSignedIn()
+            val next = call(current, "POST", "/api/v1/playback/session/$id/renew")
+            if (currentSession() == null) throw CarBrowseException.NotSignedIn()
+            if (!id.toString().equals(next.optString("session_id"), ignoreCase = true) ||
+                next.optJSONObject("decryption")?.let { DecryptionParams.fromMap(it.toMap()) } != params) {
+                throw CarPlaybackException("The audio file changed. Reopen the track.")
+            }
+            signedUrl(next)
+        }
+    }
+
+    private fun signedUrl(response: JSONObject): SignedS3Url {
+        val value = response.optString("stream_url")
+        val uri = runCatching { URI(value) }.getOrNull()
+        if (uri == null || uri.host.isNullOrEmpty() || (uri.scheme != "https" && uri.scheme != "http") || uri.userInfo != null) {
+            throw CarPlaybackException("Invalid storage link.")
+        }
+        val expiresAt = runCatching { Instant.parse(response.optString("expires_at")).toEpochMilli() }.getOrNull()
+        return SignedS3Url(value, expiresAt)
     }
 
     /**

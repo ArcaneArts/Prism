@@ -2,6 +2,8 @@ package art.arcane.prism.mobilenative
 
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -23,9 +25,27 @@ fun interface PlaintextRangeReader {
     fun read(start: Long, endExclusive: Long): ByteArray
 }
 
+class SignedS3Url(val url: String, val expiresAtMs: Long? = null)
+
+class S3PlaybackLink(
+    initial: SignedS3Url,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val renew: (() -> SignedS3Url)? = null,
+) {
+    private var current = initial
+
+    @Synchronized
+    fun url(rejected: String? = null): String {
+        val refresh = renew ?: return current.url
+        val stale = if (rejected != null) rejected == current.url else current.expiresAtMs?.let { it <= clock() + 2_000 } == true
+        if (stale) current = refresh()
+        return current.url
+    }
+}
+
 /** Fetches only the chunk-aligned ciphertext from an S3 presigned URL and decrypts it with `javax.crypto`. */
 class EncryptedS3RangeReader(
-    private val presignedUrl: String,
+    private val link: S3PlaybackLink,
     private val params: DecryptionParams,
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 30_000,
@@ -36,21 +56,35 @@ class EncryptedS3RangeReader(
     override fun read(start: Long, endExclusive: Long): ByteArray {
         val plan = PrismCrypt.planRange(start, endExclusive, params.chunkSize, params.ciphertextSize)
         if (plan.expectedPlaintextLength == 0) return ByteArray(0)
-        val conn = URL(presignedUrl).openConnection() as HttpURLConnection
+        val original = link.url()
+        val ciphertext = fetch(original, plan) ?: run {
+            val replacement = link.url(rejected = original)
+            if (replacement == original) throw PrismCryptException("Storage refused the playback link")
+            fetch(replacement, plan) ?: throw PrismCryptException("Storage refused the renewed playback link")
+        }
+        return PrismCrypt.decryptRange(fileKey, header, plan, ciphertext)
+    }
+
+    private fun fetch(url: String, plan: PrismCrypt.RangePlan): ByteArray? {
+        val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = connectTimeoutMs
             conn.readTimeout = readTimeoutMs
             conn.useCaches = false
             conn.setRequestProperty("Range", "bytes=${plan.ciphertextStart}-${plan.ciphertextEnd - 1}")
             val status = conn.responseCode
-            val body = (if (status in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
-            val ciphertext = when {
-                status == 206 -> body
-                status == 200 && body.size.toLong() == params.ciphertextSize ->
-                    body.copyOfRange(plan.ciphertextStart.toInt(), plan.ciphertextEnd.toInt())
-                else -> throw PrismCryptException("S3 range fetch returned HTTP $status (${body.size} bytes)")
+            if (status == 401 || status == 403) return null
+            if (status != 206 && status != 200) throw PrismCryptException("S3 range fetch returned HTTP $status")
+            return DataInputStream(conn.inputStream).use { input ->
+                var skip = if (status == 200) plan.ciphertextStart else 0L
+                while (skip > 0) {
+                    val skipped = input.skip(skip)
+                    if (skipped > 0) skip -= skipped
+                    else if (input.read() < 0) throw EOFException()
+                    else skip--
+                }
+                ByteArray(Math.toIntExact(plan.ciphertextEnd - plan.ciphertextStart)).also { input.readFully(it) }
             }
-            return PrismCrypt.decryptRange(fileKey, header, plan, ciphertext)
         } finally {
             conn.disconnect()
         }
@@ -83,8 +117,11 @@ class LoopbackDecryptServer(
         val reader: () -> PlaintextRangeReader,
         val size: Long,
         val chunkSize: Long,
-        val contentType: String,
-    )
+        contentType: String,
+    ) {
+        val contentType = contentType.takeIf { it.isNotBlank() && it.all { char -> char in ' '..'~' } }
+            ?: "application/octet-stream"
+    }
 
     private class Request(val method: String, val path: String, val headers: Map<String, String>)
 
@@ -125,11 +162,14 @@ class LoopbackDecryptServer(
     }
 
     /** Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`. */
-    fun register(presignedUrl: String, params: DecryptionParams, contentType: String): String {
-        params.fileKey() // validate before handing out a URL
+    fun register(presignedUrl: String, params: DecryptionParams, contentType: String): String =
+        register(S3PlaybackLink(SignedS3Url(presignedUrl)), params, contentType)
+
+    fun register(link: S3PlaybackLink, params: DecryptionParams, contentType: String): String {
+        val remote = EncryptedS3RangeReader(link, params)
         return add(
             Registration(
-                reader = { vaultLookup(params)?.let { PlaintextFileReader(it) } ?: EncryptedS3RangeReader(presignedUrl, params) },
+                reader = { vaultLookup(params)?.let { PlaintextFileReader(it) } ?: remote },
                 size = params.plaintextSize,
                 chunkSize = params.chunkSize.toLong(),
                 contentType = contentType,

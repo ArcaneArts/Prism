@@ -40,7 +40,7 @@ screenshots for review.
   * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
-    uploaded bytes and reports holdings. CarPlay plays a remote track and a vault copy without
+    uploaded bytes and reports holdings. Both car players read a remote track and a vault copy without
     sending media through the worker. Android starts with no download folders and repeats sync
     without downloading again. Pausing each rule clears the corresponding vault and report.
   * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
@@ -1023,6 +1023,14 @@ def android_offline_sync(ctx, playlist, planned, uploads):
 
     assert held() == len(planned)
     print(f"[ok] Android sync: {len(entries)} exact originals in a fresh vault, zero worker media bytes")
+    track, downloaded = uploads
+    run_android_live(root, {
+        **env, "PRISM_LIVE_TRACK": track, "PRISM_LIVE_VAULT_TRACK": downloaded,
+    }, "CarEncryptedPlaybackLiveTest")
+    for item_id, original in uploads.items():
+        assert (root / item_id).read_bytes() == original[1024:1088]
+    assert library_bytes(api, ctx["library"]["id"]) == before, "Android Auto used worker media bytes"
+    print("[ok] Android Auto: MinIO and offline vault ranges after link expiry, 22 s seek, zero worker media bytes")
     api("PUT", f"{endpoint}/rules/{rule_id}", {**rule, "enabled": False})
     run_android_live(root, env, "OfflineSyncLiveTest.removeAfterPause")
     assert sorted(json.loads((root / "removed.json").read_text())["removed"]) == sorted(planned)
