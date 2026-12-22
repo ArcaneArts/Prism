@@ -16,12 +16,50 @@ pub struct PlayerSnapshot {
     pub position_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReportPlayerRequest {
     pub sequence: u32,
     pub playback: Option<PlayerSnapshot>,
     pub transport: Option<PlayerTransport>,
     pub acknowledgement: Option<PlayerAcknowledgement>,
+    pub paused_queue: Option<PausedQueue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueRepeat {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PausedQueue {
+    pub item_ids: Vec<Uuid>,
+    pub current_index: u32,
+    pub shuffle: bool,
+    pub repeat: QueueRepeat,
+    pub rate_percent: u16,
+    pub skip_silence: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct QueueMoveDto {
+    pub revision: Uuid,
+    pub observed_at_ms: i64,
+    pub media_file_id: Uuid,
+    pub position_ms: u64,
+    pub queue: PausedQueue,
+    pub items: Vec<crate::MediaItemSummaryDto>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FinishMoveRequest {
+    pub revision: Uuid,
+    pub observed_at_ms: i64,
+    pub destination_session_id: Uuid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -39,6 +77,7 @@ pub enum PlayerAction {
     Seek { position_ms: u64 },
     Previous,
     Next,
+    Release { destination_player_id: Uuid },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
@@ -77,6 +116,8 @@ pub struct PlayerControls {
     pub observed_at_ms: i64,
     pub transport: PlayerTransport,
     pub status: PlayerCommandStatus,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_move: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

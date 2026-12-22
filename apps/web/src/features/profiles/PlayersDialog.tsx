@@ -1,9 +1,14 @@
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Globe, Monitor, MonitorSmartphone, Pause, Play, SkipBack, SkipForward, Smartphone, Tv } from "lucide-react";
 import { PrismApiError, type ActivePlayerDto, type PlayerAction, type PlayerControls, type PlayerSnapshot } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
 import { Badge, Button, Dialog, EmptyState, IconButton, List, ListRow, Scrubber, Skeleton } from "@prism/ui";
+import { useAudioStore } from "../../lib/audioStore";
 import { progressOwner } from "../../lib/progressSync";
-import { useActivePlayers, useControlPlayer } from "../../lib/queries";
+import { prismClient } from "../../lib/store";
+import { queryKeys, useActivePlayers, useControlPlayer } from "../../lib/queries";
+import { clearQueueMove, stageQueueMove } from "../listen/player/queueMove";
 
 const status = { playing: "Playing", paused: "Paused", buffering: "Buffering" } satisfies Record<PlayerSnapshot["state"], string>;
 
@@ -58,7 +63,13 @@ function RemoteControls({ owner, player, controls }: { owner: string; player: Ac
   );
 }
 
-function PlayerRow({ owner, player, duplicate }: { owner: string; player: ActivePlayerDto; duplicate: boolean }) {
+function PlayerRow({ owner, player, duplicate, moving, onMove }: {
+  owner: string;
+  player: ActivePlayerDto;
+  duplicate: boolean;
+  moving: boolean;
+  onMove: (player: ActivePlayerDto) => void;
+}) {
   const { platform, playback, duration_ms } = player;
   const icon = platform === "desktop" ? Monitor : platform === "tv" ? Tv
     : platform === "ios" || platform === "android" ? Smartphone : Globe;
@@ -85,19 +96,117 @@ function PlayerRow({ owner, player, duplicate }: { owner: string; player: Active
         }
       />
       {player.controls && <RemoteControls owner={owner} player={player} controls={player.controls} />}
+      {player.controls?.can_move && playback.state === "paused" && (
+        <div className="px-3 pb-3">
+          <Button size="sm" variant="outline" disabled={moving} onClick={() => onMove(player)}>
+            {moving ? "Moving…" : "Move here"}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
 
 export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () => void }) {
   const players = useActivePlayers(owner);
+  const queryClient = useQueryClient();
+  const [movingPlayerId, setMovingPlayerId] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const moveController = useRef<AbortController | null>(null);
+  const moving = useRef(false);
+  const settled = useRef(false);
+
+  useEffect(() => () => {
+    moveController.current?.abort();
+    if (moving.current && !settled.current) useAudioStore.getState().stop();
+  }, []);
+
+  const waitForSourceGone = async (playerId: string, signal: AbortSignal) => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      if (signal.aborted) throw new Error("Move canceled");
+      const rows = await queryClient.fetchQuery({
+        queryKey: queryKeys.activePlayers(owner),
+        queryFn: () => prismClient.listActivePlayers(signal),
+        staleTime: 0,
+      });
+      if (!rows.some((row) => row.player_id === playerId)) return;
+      await new Promise((resolve) => window.setTimeout(resolve, 200));
+    }
+    throw new Error("Both devices are paused");
+  };
+
+  const movePlayer = async (player: ActivePlayerDto) => {
+    if (moving.current || owner !== progressOwner()) return;
+    if (useAudioStore.getState().queue.length > 0) {
+      setMoveError("Stop the destination player before moving playback here.");
+      return;
+    }
+    if (!player.controls?.can_move || player.playback.state !== "paused") return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
+    const stagedItem = { current: null as ReturnType<typeof stageQueueMove> | null };
+    let finishAttempted = false;
+    moving.current = true;
+    settled.current = false;
+    moveController.current = controller;
+    setMovingPlayerId(player.player_id);
+    setMoveError(null);
+    try {
+      const move = await prismClient.prepareQueueMove(player.player_id, controller.signal);
+      if (owner !== progressOwner()) throw new Error("Move canceled");
+      if (useAudioStore.getState().queue.length > 0) throw new Error("The destination player changed");
+      const destinationReady = new Promise<string>((resolve, reject) => {
+        stagedItem.current = stageQueueMove(move, {
+          mediaFileId: move.media_file_id,
+          positionMs: move.position_ms,
+          playbackRate: move.queue.rate_percent / 100,
+          skipSilence: move.queue.skip_silence,
+          onReported: resolve,
+          onFailed: reject,
+        });
+      });
+      const destinationSessionId = await destinationReady;
+      if (owner !== progressOwner()) throw new Error("Move canceled");
+      finishAttempted = true;
+      await prismClient.finishQueueMove(player.player_id, {
+        revision: move.revision,
+        observed_at_ms: move.observed_at_ms,
+        destination_session_id: destinationSessionId,
+      }, controller.signal);
+      await waitForSourceGone(player.player_id, controller.signal);
+      settled.current = true;
+      await queryClient.invalidateQueries({ queryKey: queryKeys.activePlayers(owner) });
+      onClose();
+    } catch (error) {
+      if (finishAttempted) {
+        settled.current = true;
+        setMoveError("Couldn't confirm the move. Both devices are paused; check playback before retrying.");
+      } else {
+        if (stagedItem.current) clearQueueMove(stagedItem.current);
+        useAudioStore.getState().stop();
+        const detail = error instanceof PrismApiError && error.status === 403
+          ? "The destination couldn't open this track."
+          : error instanceof Error && error.message !== "Move canceled" ? error.message : "The destination was unavailable.";
+        setMoveError(`Couldn't move playback here. ${detail}`);
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      moveController.current = null;
+      moving.current = false;
+      setMovingPlayerId(null);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.activePlayers(owner) });
+    }
+  };
+
   const names = new Map<string, number>();
   for (const player of players.data ?? []) {
     const name = deviceName(player);
     names.set(name, (names.get(name) ?? 0) + 1);
   }
   return (
-    <Dialog open onClose={onClose} title="Playing on devices" data-testid="players-dialog">
+    <Dialog open onClose={moving.current ? () => {} : onClose} title="Playing on devices" data-testid="players-dialog">
+      {moveError && <p role="alert" className="mb-3 text-sm">{moveError}</p>}
       {players.isError ? (
         <div className="space-y-3">
           <p role="alert" className="text-sm">Couldn't load active players. Check your connection to the worker.</p>
@@ -114,7 +223,10 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
       ) : (
         <List>
           {players.data.map((player) => (
-            <PlayerRow key={player.player_id} owner={owner} player={player} duplicate={(names.get(deviceName(player)) ?? 0) > 1} />
+            <PlayerRow key={player.player_id} owner={owner} player={player}
+              moving={movingPlayerId === player.player_id}
+              onMove={(selected) => { void movePlayer(selected); }}
+              duplicate={(names.get(deviceName(player)) ?? 0) > 1} />
           ))}
         </List>
       )}

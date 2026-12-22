@@ -22,6 +22,7 @@ import { createMediaPlayback } from "../../../lib/mediaPlayback";
 import { usePlayerPresence } from "../../../lib/playerPresence";
 import { attachWorkerHls } from "../../../lib/workerHls";
 import { keepLinkFresh, swapMediaSource } from "../../../lib/linkRenewal";
+import { failQueueMove, queueMoveStage, reportQueueMoveAccepted } from "./queueMove";
 
 const SPOKEN_WORD_KINDS = new Set(["audiobook", "podcast_episode", "audio_podcast", "podcast"]);
 const LISTEN_CAPABILITIES: ClientCapabilitiesDto = {
@@ -165,6 +166,7 @@ export function usePlayerEngine() {
       const { signal } = playback;
       const fail = (message: string) => {
         if (signal.aborted) return;
+        failQueueMove(currentItem, message);
         stopSource();
         retry.current = loadAudio;
         setPlaying(false);
@@ -182,7 +184,8 @@ export function usePlayerEngine() {
           if (signal.aborted) return;
           detail = item;
           setLoudness(itemLoudness);
-          if (itemPrefs) {
+          const moveStage = queueMoveStage(currentItem);
+          if (itemPrefs && !moveStage) {
             useAudioStore.getState().setPlaybackRate(itemPrefs.playback_rate ?? 1.0);
             useAudioStore.getState().setSkipSilence(itemPrefs.skip_silence);
           }
@@ -190,9 +193,12 @@ export function usePlayerEngine() {
           if (item.summary.duration_ms) setDurationMs(item.summary.duration_ms);
         }
         const chs = detail.chapters ?? [];
-        const startMs = useAudioStore.getState().positionMs;
-        const chapter = findActiveChapter(chs, startMs);
-        const mediaFileId = chapter?.media_file_id ?? detail.files[0]?.id ?? null;
+        const moveStage = queueMoveStage(currentItem);
+        const startMs = moveStage?.positionMs ?? useAudioStore.getState().positionMs;
+        const chapter = moveStage?.mediaFileId
+          ? chs.find((entry) => entry.media_file_id === moveStage.mediaFileId) ?? null
+          : findActiveChapter(chs, startMs);
+        const mediaFileId = moveStage?.mediaFileId ?? chapter?.media_file_id ?? detail.files[0]?.id ?? null;
         const baseMs = chapter?.media_file_id ? chapter.start_ms : 0;
         const offsetMs = Math.max(0, startMs - baseMs);
         const reopen = (fileMs: number) => {
@@ -273,6 +279,35 @@ export function usePlayerEngine() {
               audio.pause();
             },
             seek: (positionMs) => activeEntry().requestSeekMs(positionMs),
+            pausedQueue() {
+              const state = useAudioStore.getState();
+              if (signal.aborted || state.currentIndex !== currentIndex || state.queue[currentIndex] !== currentItem
+                || state.isPlaying || !audio.paused || audio.seeking || audio.error
+                || audio.readyState < audio.HAVE_CURRENT_DATA || state.queue.length === 0) {
+                return null;
+              }
+              return {
+                item_ids: state.queue.map((item) => item.id),
+                current_index: state.currentIndex,
+                shuffle: state.shuffle,
+                repeat: state.repeat,
+                rate_percent: Math.round(state.playbackRate * 100),
+                skip_silence: state.skipSilence,
+              };
+            },
+            release() {
+              const state = activeEntry();
+              const position = baseMs + mediaPositionMs(audio);
+              if (state.isPlaying || !audio.paused || audio.seeking || audio.error
+                || audio.readyState < audio.HAVE_CURRENT_DATA || !Number.isFinite(position)) {
+                throw new Error("Queue changed");
+              }
+              state.stop();
+              stopSource();
+            },
+            reportAccepted() {
+              reportQueueMoveAccepted(currentItem, sess.session_id);
+            },
             queue() {
               const state = useAudioStore.getState();
               if (state.queue.length < 2 || state.currentIndex !== currentIndex || state.queue[currentIndex] !== currentItem) return null;

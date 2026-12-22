@@ -2625,6 +2625,27 @@ kept the 7.330 s frame and French cue. Both player unit tests and 15 worker
 profile switches and logout. Scoped Clippy, API generation check, TypeScript, JS tests,
 build and cleanup passed. Moving playback and physical-device checks remain separate.
 
+## Cycle 116: move a paused Listen queue between devices
+
+The first remote-control implementation stopped the source before the destination
+had opened the track, and its queue-transfer retry path could leave the destination
+waiting for a source-only stage. Queue moves now use a revisioned offer: the worker
+returns the paused queue, current file and absolute position; the destination stages
+the full queue and reports readiness while paused; only then does the worker release
+the source. The source client no longer expects destination-only state in its release
+handler. A denied or unavailable destination leaves the source untouched, while a lost
+final confirmation leaves both clients paused rather than risking double playback.
+
+The clean Phase 7 player E2E passed with two live Chromium clients. It covered denied
+destination recovery, successful paused queue transfer, exact position preservation,
+repeat-all state, next-track behavior and source withdrawal. The corresponding worker
+player tests passed 3/3 in `dashboard::players` and 3/3 in
+`launch_and_renew_test players::`. `cargo fmt --all`, `pnpm check:api`, `pnpm typecheck`,
+the web and worker builds, and `python3 -u tests/e2e/run_phase7_players_e2e.py` passed.
+One parallel integration attempt hit an embedded-Postgres startup flake; its serial
+rerun passed, so the flake remains an environment observation rather than a product
+failure.
+
 ## Encoding baseline
 
 At `a431607`, a 24 s `testsrc2` clip (640×360 at 24 fps, sine audio) using the full-video

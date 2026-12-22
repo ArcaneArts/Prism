@@ -89,6 +89,9 @@ export type PlayerCommand = Schemas["PlayerCommand"];
 export type PlayerAcknowledgement = Schemas["PlayerAcknowledgement"];
 export type ControlPlayerRequest = Schemas["ControlPlayerRequest"];
 export type ReportPlayerRequest = Schemas["ReportPlayerRequest"];
+export type PausedQueue = Schemas["PausedQueue"];
+export type QueueMoveDto = Schemas["QueueMoveDto"];
+export type FinishMoveRequest = Schemas["FinishMoveRequest"];
 export type RenewedPlaybackDto = Schemas["RenewedPlaybackDto"];
 export type LaunchStateDto = Schemas["LaunchStateDto"];
 export type PutLaunchStateRequest = Schemas["PutLaunchStateRequest"];
@@ -672,6 +675,12 @@ export class PrismClient {
   }
   controlPlayer(playerId: string, request: ControlPlayerRequest, signal?: AbortSignal): Promise<PlayerControls> {
     return this.request("POST", `/api/v1/playback/players/${encodeURIComponent(playerId)}/command`, request, true, { signal });
+  }
+  prepareQueueMove(playerId: string, signal?: AbortSignal): Promise<QueueMoveDto> {
+    return this.request("GET", `/api/v1/playback/players/${encodeURIComponent(playerId)}/move`, undefined, true, { signal });
+  }
+  finishQueueMove(playerId: string, request: FinishMoveRequest, signal?: AbortSignal): Promise<PlayerControls> {
+    return this.request("POST", `/api/v1/playback/players/${encodeURIComponent(playerId)}/move`, request, true, { signal });
   }
 
   // Resume on launch

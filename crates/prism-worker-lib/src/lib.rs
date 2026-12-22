@@ -171,6 +171,10 @@ pub fn build_router(state: WorkerState) -> Router {
             post(routes::players::command),
         )
         .route(
+            "/api/v1/playback/players/{player_id}/move",
+            get(routes::players::prepare_move).post(routes::players::finish_move),
+        )
+        .route(
             "/api/v1/playback/session/{session_id}/player",
             put(routes::players::report),
         )

@@ -48,6 +48,18 @@ checks queue direction or seek bounds and returns 202, not a playback confirmati
 An empty `player_command_pending` event wakes the profile's players. A missed event
 costs at most the next heartbeat on an active connection.
 
+Paused Listen queues can move to another live client without exposing a playback URL or
+session credential. `GET /api/v1/playback/players/{player_id}/move` returns a short-lived,
+revisioned offer containing the current file, absolute position, queue item IDs, ordering
+settings, repeat mode, rate and silence-skip state. The destination stages that queue and
+reports a paused player with the same revision; only then does
+`POST /api/v1/playback/players/{player_id}/move` authorize the destination session and
+send a `release` command to the source. The source stops only after it reports the release,
+and the destination begins from the offered file and position. A denied or unavailable
+destination leaves the source paused. The move is deliberately limited to paused Listen
+players with a queue and an empty destination queue; a normal Next action starts the next
+track at zero rather than carrying the previous track's position.
+
 Before returning a command on a report, the worker rechecks both sign-ins, the file,
 profile, access and live transport. The same revision can return again until acknowledged
 or eight seconds elapse. The player ignores duplicate, stale and late replies, applies

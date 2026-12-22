@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::state::WorkerState;
 
 mod players;
-pub(crate) use players::{PlayerPresence, SenderCheck};
+pub(crate) use players::{PlayerPresence, QueueOffer, SenderCheck};
 
 /// Set on requests the relay tunnel forwards.
 #[derive(Debug, Clone, Copy)]
@@ -288,7 +288,10 @@ impl LivePlayback {
     }
 
     pub fn remove_profile(&self, profile_id: Uuid) -> Vec<Uuid> {
-        let mut opened = self.opened.lock().unwrap_or_else(|error| error.into_inner());
+        let mut opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut transcodes = Vec::new();
         opened.retain(|session_id, playback| {
             if playback.profile_id != Some(profile_id) {

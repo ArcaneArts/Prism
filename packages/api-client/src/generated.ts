@@ -830,6 +830,14 @@ export interface components {
         FetchArtworkRequest: {
             url: string;
         };
+        FinishMoveRequest: {
+            /** Format: uuid */
+            destination_session_id: string;
+            /** Format: int64 */
+            observed_at_ms: number;
+            /** Format: uuid */
+            revision: string;
+        };
         /** @description A genre in Listen > Browse, with up to four covers from it. */
         GenreSummaryDto: {
             /** Format: int64 */
@@ -1381,6 +1389,16 @@ export interface components {
         };
         /** @enum {string} */
         OfflineRuleKind: "next_episodes" | "audiobook_in_progress" | "playlist" | "podcast_latest" | "bookshelf";
+        PausedQueue: {
+            /** Format: int32 */
+            current_index: number;
+            item_ids: string[];
+            /** Format: int32 */
+            rate_percent: number;
+            repeat: components["schemas"]["QueueRepeat"];
+            shuffle: boolean;
+            skip_silence: boolean;
+        };
         PdfRectDto: {
             /** Format: float */
             height: number;
@@ -1501,6 +1519,11 @@ export interface components {
         } | {
             /** @enum {string} */
             kind: "next";
+        } | {
+            /** Format: uuid */
+            destination_player_id: string;
+            /** @enum {string} */
+            kind: "release";
         };
         PlayerCommand: {
             action: components["schemas"]["PlayerAction"];
@@ -1512,6 +1535,7 @@ export interface components {
         /** @enum {string} */
         PlayerCommandStatus: "ready" | "pending" | "rejected" | "expired";
         PlayerControls: {
+            can_move?: boolean;
             /** Format: int64 */
             observed_at_ms: number;
             /** Format: uuid */
@@ -1684,6 +1708,20 @@ export interface components {
             platform: string;
             state: unknown;
         };
+        QueueMoveDto: {
+            items: components["schemas"]["MediaItemSummaryDto"][];
+            /** Format: uuid */
+            media_file_id: string;
+            /** Format: int64 */
+            observed_at_ms: number;
+            /** Format: int64 */
+            position_ms: number;
+            queue: components["schemas"]["PausedQueue"];
+            /** Format: uuid */
+            revision: string;
+        };
+        /** @enum {string} */
+        QueueRepeat: "off" | "all" | "one";
         ReadHomeResponse: {
             all_books: components["schemas"]["MediaItemSummaryDto"][];
             currently_reading: components["schemas"]["MediaItemSummaryDto"][];
@@ -1753,6 +1791,7 @@ export interface components {
         };
         ReportPlayerRequest: {
             acknowledgement?: null | components["schemas"]["PlayerAcknowledgement"];
+            paused_queue?: null | components["schemas"]["PausedQueue"];
             playback?: null | components["schemas"]["PlayerSnapshot"];
             /** Format: int32 */
             sequence: number;

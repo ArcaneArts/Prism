@@ -1,11 +1,12 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{TimeDelta, Utc};
 use prism_core::{PrismError, Result};
 use prism_db::repos::{playback::PlayerSource, profiles::ProfileScope};
 use prism_protocol::{
-    ControlPlayerRequest, PlayerAction, PlayerCommand, PlayerCommandStatus, PlayerControls,
-    PlayerSnapshot, PlayerTransport, ReportPlayerRequest,
+    ControlPlayerRequest, PausedQueue, PlayerAction, PlayerCommand, PlayerCommandStatus,
+    PlayerControls, PlayerSnapshot, PlayerState, PlayerTransport, ReportPlayerRequest,
 };
 use uuid::Uuid;
 
@@ -53,16 +54,20 @@ impl Controls {
                 self.transport,
                 PlayerTransport::Queue { previous: true, .. }
             ),
-            PlayerAction::Play | PlayerAction::Pause | PlayerAction::Seek { .. } => true,
+            PlayerAction::Play
+            | PlayerAction::Pause
+            | PlayerAction::Seek { .. }
+            | PlayerAction::Release { .. } => true,
         }
     }
 
-    fn snapshot(self, now: Instant) -> PlayerControls {
+    fn snapshot(self, now: Instant, can_move: bool) -> PlayerControls {
         PlayerControls {
             revision: self.revision,
             observed_at_ms: Utc::now().timestamp_millis(),
             transport: self.transport,
             status: self.status(now),
+            can_move,
         }
     }
 }
@@ -78,6 +83,14 @@ pub(crate) struct PlayerPresence {
     sequence: u32,
     latest: Option<(Instant, PlayerSnapshot)>,
     controls: Option<Controls>,
+    paused_queue: Option<Arc<PausedQueue>>,
+}
+
+pub(crate) struct QueueOffer {
+    pub source: PlayerSource,
+    pub revision: Uuid,
+    pub position_ms: u64,
+    pub queue: Arc<PausedQueue>,
 }
 
 impl Default for PlayerPresence {
@@ -87,6 +100,7 @@ impl Default for PlayerPresence {
             sequence: 0,
             latest: None,
             controls: None,
+            paused_queue: None,
         }
     }
 }
@@ -150,7 +164,7 @@ impl PlayerPresence {
             action: request.action,
             deadline: now + COMMAND_TTL,
         };
-        Ok(controls.snapshot(now))
+        Ok(controls.snapshot(now, self.paused_queue.is_some()))
     }
 
     fn report(
@@ -164,6 +178,37 @@ impl PlayerPresence {
         }
         if self.active(now).is_none() || update.playback.is_none() || update.transport.is_none() {
             self.controls = None;
+        }
+        let previous = self.active(now);
+        let queue_changed = self.paused_queue.as_deref() != update.paused_queue.as_ref();
+        let playback_changed = self.paused_queue.is_some()
+            && match (previous, update.playback) {
+                (Some(previous), Some(current))
+                    if update.paused_queue.is_some()
+                        && previous.state == PlayerState::Paused
+                        && current.state == PlayerState::Paused =>
+                {
+                    previous.position_ms.abs_diff(current.position_ms) > 50
+                }
+                (Some(previous), Some(current)) => previous != current,
+                (None, None) => false,
+                _ => true,
+            };
+        let changed = queue_changed || playback_changed;
+        if changed {
+            self.paused_queue = update.paused_queue.map(Arc::new);
+            if let Some(controls) = &mut self.controls {
+                match controls.state {
+                    CommandState::Pending {
+                        action: PlayerAction::Release { .. },
+                        ..
+                    } => {
+                        controls.state = CommandState::Rejected;
+                    }
+                    CommandState::Pending { .. } => {}
+                    _ => controls.revision = prism_core::new_id(),
+                }
+            }
         }
         self.sequence = update.sequence;
         self.latest = update.playback.map(|snapshot| (now, snapshot));
@@ -229,6 +274,26 @@ impl OpenedPlayback {
 }
 
 impl LivePlayback {
+    pub(crate) fn queue_offer(&self, scope: ProfileScope, player_id: Uuid) -> Option<QueueOffer> {
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        opened.values().find_map(|row| {
+            let player = row.player.as_ref()?;
+            if player.id != player_id || row.failure().is_some() {
+                return None;
+            }
+            Some(QueueOffer {
+                source: row.player_source(scope)?,
+                revision: player.controls?.revision,
+                position_ms: player.active(now)?.position_ms,
+                queue: player.paused_queue.clone()?,
+            })
+        })
+    }
+
     pub(crate) fn queue_command(
         &self,
         player_id: Uuid,
@@ -289,7 +354,9 @@ impl LivePlayback {
                 Some((
                     row.player_source(scope)?,
                     snapshot,
-                    player.controls.map(|controls| controls.snapshot(now)),
+                    player
+                        .controls
+                        .map(|controls| controls.snapshot(now, player.paused_queue.is_some())),
                 ))
             })
             .collect()
@@ -317,8 +384,9 @@ mod tests {
                 next: true,
             }),
             acknowledgement: None,
+            paused_queue: None,
         };
-        player.report(sample, now, None);
+        player.report(sample.clone(), now, None);
         let request = |revision| ControlPlayerRequest {
             revision,
             observed_at_ms: Utc::now().timestamp_millis(),
@@ -338,7 +406,7 @@ mod tests {
             .report(
                 ReportPlayerRequest {
                     sequence: 2,
-                    ..sample
+                    ..sample.clone()
                 },
                 later,
                 check()
@@ -355,7 +423,7 @@ mod tests {
             .report(
                 ReportPlayerRequest {
                     sequence: 3,
-                    ..sample
+                    ..sample.clone()
                 },
                 later,
                 check()
@@ -370,7 +438,7 @@ mod tests {
             ReportPlayerRequest {
                 sequence: 4,
                 playback: None,
-                ..sample
+                ..sample.clone()
             },
             later,
             None,
@@ -401,17 +469,18 @@ mod tests {
             playback,
             transport: None,
             acknowledgement: None,
+            paused_queue: None,
         };
         assert_eq!(player.active(now), None);
-        player.report(update, now, None);
-        player.report(update, now + Duration::from_secs(20), None);
+        player.report(update.clone(), now, None);
+        player.report(update.clone(), now + Duration::from_secs(20), None);
         assert_eq!(player.active(now + Duration::from_secs(29)), playback);
         assert_eq!(player.active(now + PLAYER_TTL), None);
         player.report(
             ReportPlayerRequest {
                 sequence: 4,
                 playback: None,
-                ..update
+                ..update.clone()
             },
             now,
             None,
@@ -425,5 +494,73 @@ mod tests {
             None,
         );
         assert_eq!(player.active(now), None);
+    }
+
+    #[test]
+    fn paused_release_survives_small_position_drift_but_not_a_real_change() {
+        let now = Instant::now();
+        let sender = prism_core::new_id();
+        let destination = prism_core::new_id();
+        let queue_item = prism_core::new_id();
+        let paused_queue = PausedQueue {
+            item_ids: vec![queue_item],
+            current_index: 0,
+            shuffle: false,
+            repeat: prism_protocol::QueueRepeat::Off,
+            rate_percent: 100,
+            skip_silence: false,
+        };
+        let report = |sequence, position_ms| ReportPlayerRequest {
+            sequence,
+            playback: Some(PlayerSnapshot {
+                state: PlayerState::Paused,
+                position_ms,
+            }),
+            transport: Some(PlayerTransport::Queue {
+                previous: false,
+                next: false,
+            }),
+            acknowledgement: None,
+            paused_queue: Some(paused_queue.clone()),
+        };
+        let mut player = PlayerPresence::default();
+        player.report(report(1, 1000), now, None);
+        let queued = player
+            .queue(
+                ControlPlayerRequest {
+                    revision: player.controls.unwrap().revision,
+                    observed_at_ms: Utc::now().timestamp_millis(),
+                    action: PlayerAction::Release {
+                        destination_player_id: destination,
+                    },
+                },
+                sender,
+                now,
+            )
+            .unwrap();
+        let checked = || {
+            Some(SenderCheck {
+                revision: queued.revision,
+                allowed: true,
+            })
+        };
+        let command = player.report(report(2, 1049), now, checked());
+        assert!(matches!(
+            command,
+            Some(PlayerCommand {
+                action: PlayerAction::Release { .. },
+                ..
+            })
+        ));
+        assert_eq!(
+            player.controls.unwrap().status(now),
+            PlayerCommandStatus::Pending
+        );
+
+        player.report(report(3, 1100), now, checked());
+        assert_eq!(
+            player.controls.unwrap().status(now),
+            PlayerCommandStatus::Rejected
+        );
     }
 }

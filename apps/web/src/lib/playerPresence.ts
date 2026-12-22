@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { PrismApiError, type PlayerAcknowledgement, type PlayerAction, type PlayerSnapshot, type PlayerTransport } from "@prism/api-client";
+import { PrismApiError, type PausedQueue, type PlayerAcknowledgement, type PlayerAction, type PlayerSnapshot, type PlayerTransport } from "@prism/api-client";
 import { mediaPositionMs, seekMediaMs } from "@prism/player";
 import { useLatest } from "@prism/ui";
 import { progressOwner } from "./progressSync";
@@ -11,6 +11,9 @@ interface LocalControls {
   pause(): void | Promise<void>;
   seek(positionMs: number): void | Promise<void>;
   queue?(): { previous?: () => void; next?: () => void } | null;
+  pausedQueue?(): PausedQueue | null;
+  release?(): void | Promise<void>;
+  reportAccepted?(sessionId: string): void;
 }
 
 type PlayerSource = {
@@ -37,6 +40,10 @@ async function apply(controls: LocalControls, action: PlayerAction) {
       const step = controls.queue?.()?.[action.kind];
       if (!step) throw new Error("Queue changed");
       return step();
+    }
+    case "release": {
+      if (!controls.release) throw new Error("Queue cannot be moved");
+      return controls.release();
     }
   }
 }
@@ -83,13 +90,24 @@ export function usePlayerPresence(eligible: boolean) {
       if (playback && !Number.isSafeInteger(playback.position_ms)) return;
       if (!visible && !playback) return;
       visible = Boolean(playback);
-      const report = { sequence: ++sequence, playback, transport: playback ? transport(controls) : null, acknowledgement };
+      const pausedQueue = playback?.state === "paused" ? controls.pausedQueue?.() ?? null : null;
+      const report = {
+        sequence: ++sequence,
+        playback,
+        transport: playback ? transport(controls) : null,
+        acknowledgement,
+        paused_queue: pausedQueue,
+      };
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 8000);
       const sent = Date.now();
       const started = performance.now();
       void prismClient.reportPlayer(sessionId, report, { signal: controller.signal, keepalive: !playback })
         .then(async (command) => {
+          if (report.sequence === sequence && report.paused_queue && playback?.state === "paused"
+            && !controller.signal.aborted && !unavailable && owner === progressOwner() && snapshot()) {
+            controls.reportAccepted?.(sessionId);
+          }
           if (!command || command.revision === dispatched || report.sequence !== sequence || !playback
             || controller.signal.aborted || unavailable || owner !== progressOwner() || !snapshot()
             || Math.max(Date.now() - sent, performance.now() - started) >= command.expires_in_ms) return;

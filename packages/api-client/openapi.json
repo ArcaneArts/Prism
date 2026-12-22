@@ -2853,6 +2853,29 @@
           }
         }
       },
+      "FinishMoveRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "observed_at_ms",
+          "destination_session_id"
+        ],
+        "properties": {
+          "destination_session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "observed_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
       "GenreSummaryDto": {
         "type": "object",
         "description": "A genre in Listen > Browse, with up to four covers from it.",
@@ -4767,6 +4790,46 @@
           "bookshelf"
         ]
       },
+      "PausedQueue": {
+        "type": "object",
+        "required": [
+          "item_ids",
+          "current_index",
+          "shuffle",
+          "repeat",
+          "rate_percent",
+          "skip_silence"
+        ],
+        "properties": {
+          "current_index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "rate_percent": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "repeat": {
+            "$ref": "#/components/schemas/QueueRepeat"
+          },
+          "shuffle": {
+            "type": "boolean"
+          },
+          "skip_silence": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "PdfRectDto": {
         "type": "object",
         "required": [
@@ -5173,6 +5236,25 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "destination_player_id",
+              "kind"
+            ],
+            "properties": {
+              "destination_player_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "release"
+                ]
+              }
+            }
           }
         ]
       },
@@ -5216,6 +5298,9 @@
           "status"
         ],
         "properties": {
+          "can_move": {
+            "type": "boolean"
+          },
           "observed_at_ms": {
             "type": "integer",
             "format": "int64"
@@ -5797,6 +5882,53 @@
           "state": {}
         }
       },
+      "QueueMoveDto": {
+        "type": "object",
+        "required": [
+          "revision",
+          "observed_at_ms",
+          "media_file_id",
+          "position_ms",
+          "queue",
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MediaItemSummaryDto"
+            }
+          },
+          "media_file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "observed_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "queue": {
+            "$ref": "#/components/schemas/PausedQueue"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "QueueRepeat": {
+        "type": "string",
+        "enum": [
+          "off",
+          "all",
+          "one"
+        ]
+      },
       "ReadHomeResponse": {
         "type": "object",
         "required": [
@@ -6052,6 +6184,16 @@
               },
               {
                 "$ref": "#/components/schemas/PlayerAcknowledgement"
+              }
+            ]
+          },
+          "paused_queue": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PausedQueue"
               }
             ]
           },

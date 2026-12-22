@@ -21,7 +21,13 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   duplicate names. On another device, use Play or Pause, drag or tap the timeline,
   or seek with the keyboard. Listen queues also offer Previous and Next. While a
   command is pending the controls wait for the device to confirm it. Check the
-  playhead before retrying a timed-out command. The list refreshes every two seconds
+  playhead before retrying a timed-out command. A paused Listen queue also offers
+  **Move here** when this device has no active queue. The destination stages the full
+  queue, current track, exact position, repeat mode, playback rate and silence-skip
+  preference, reports readiness while paused, and only then releases the source. A
+  denied or lost destination keeps the source paused; if the final confirmation is
+  lost, both devices remain paused so the owner can inspect state before retrying. The
+  list refreshes every two seconds
   while open and faster while waiting. If the worker is unreachable, a retry button
   replaces the list rather than displaying old data.
 - Settings: General (account, profiles, theme, stereo mix and "Open where I left off"), Offline

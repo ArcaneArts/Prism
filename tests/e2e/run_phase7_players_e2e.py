@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from run_phase6_web_e2e import FILM, LONG_ALBUM, audio, go, listen_item, play_until, sign_in, wait_until, webm
 from run_phase7_audio_e2e import hear, run_media_test
-from run_phase7_listen_e2e import attach_listen_meter
+from run_phase7_listen_e2e import SESSION, attach_listen_meter
 from run_phase7_web_e2e import capture
 
 
@@ -125,6 +125,55 @@ def control_song(source, viewer, row, clock):
     print("[ok] Lost source expired in 8s, reconnect did not apply the stale pause; new pause and play succeeded")
 
 
+def move_queue(ctx):
+    first, source, _ = sign_in(ctx, "original")
+    second, viewer, token = sign_in(ctx, "destination", touch=True)
+    attach_listen_meter(viewer)
+    with source.expect_response(SESSION) as opened:
+        start_album(source)
+    original = opened.value.json()
+    source.get_by_test_id("mini-player-toggle").click()
+    source.get_by_role("button", name="Forward 30s").click()
+    source.get_by_role("button", name="Repeat: off").click()
+    clock = source.get_by_test_id("prism-audio-element")
+    source.wait_for_function("() => { const audio = document.querySelector('[data-testid=prism-audio-element]'); return audio && audio.paused && !audio.seeking && audio.readyState >= 2; }")
+    position = clock.evaluate("audio => audio.currentTime")
+    assert position >= 30
+    dialog = open_players(viewer)
+    row = dialog.get_by_test_id("active-player")
+    expect(row).to_contain_text("Paused ·")
+    move = dialog.get_by_role("button", name="Move here", exact=True)
+    expect(move).to_be_visible(timeout=7500)
+    viewer.route(SESSION, lambda route: route.fulfill(status=403, body="denied"), times=1)
+    move.tap()
+    expect(dialog.get_by_role("alert")).to_contain_text("Couldn't move")
+    assert clock.evaluate("audio => audio.paused && audio.currentTime") == position
+    expect(viewer.get_by_test_id("mini-player")).not_to_be_visible()
+    with viewer.expect_response(SESSION) as accepted:
+        move.tap()
+    fresh = accepted.value.json()
+    assert fresh["session_id"] != original["session_id"] and fresh["media_file_id"] == original["media_file_id"]
+    viewer.wait_for_timeout(10_500)
+    expect(dialog).to_be_hidden(timeout=10000)
+    expect(clock).to_have_count(0, timeout=9500)
+    local = viewer.get_by_test_id("prism-audio-element")
+    actual = local.evaluate("audio => audio.paused && audio.readyState >= 2 && audio.currentTime")
+    assert abs(actual - position) < .05, (actual, position)
+    expect(viewer.get_by_role("button", name="Repeat: all")).to_be_visible()
+    player, = ctx["api"]("GET", PLAYERS, token=token)
+    assert player["current"] and player["title"] == SONG
+    viewer.get_by_test_id("mini-player-toggle").click()
+    first_tone = hear(local, 290)
+    viewer.get_by_test_id("mini-player").get_by_role("button", name="Next", exact=True).click()
+    second_tone = hear(local, 580)
+    assert local.evaluate("audio => !audio.paused && audio.currentTime < 2")
+    print(f"[ok] Denied destination preserved source; fresh paused queue at {actual:.3f}s, repeat all, {first_tone}/{second_tone} Hz")
+    stop_song(viewer)
+    wait_until(lambda: not ctx["api"]("GET", PLAYERS), 5, "moved player stopped")
+    first.close()
+    second.close()
+
+
 def discovery(ctx, _items):
     api = ctx["api"]
     first, source, _ = sign_in(ctx, "source")
@@ -220,6 +269,7 @@ def discovery(ctx, _items):
     first.close()
     second.close()
     print("[ok] Remote video at 20s, closing the movie and leaving the page withdrew both players")
+    move_queue(ctx)
 
 
 if __name__ == "__main__":
