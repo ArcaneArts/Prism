@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteCommandTarget } from "@prism/mobile-native";
-import { installMediaSessionHandlers, publishMediaSession, type MediaSessionLike } from "./mediaSession";
+import { bindNativeHlsTimeline } from "@prism/player";
+import { installMediaSessionHandlers, publishMediaSession, videoMediaSessionTarget, type MediaSessionLike } from "./mediaSession";
 
 class Metadata {
   constructor(public init: unknown) {}
@@ -69,6 +70,59 @@ describe("publishMediaSession", () => {
     vi.stubGlobal("window", { __PRISM_PLATFORM__: { runtime: "web" }, MediaMetadata: Metadata });
     publishMediaSession(INFO);
     expect(session.metadata).not.toBeNull();
+  });
+});
+
+describe("videoMediaSessionTarget", () => {
+  function video() {
+    return Object.assign(new EventTarget(), {
+      src: "video.m3u8", currentTime: 2, duration: 8, paused: true,
+      play: vi.fn(async () => {}), pause: vi.fn(),
+      seekable: { length: 1, start: () => 0, end: () => 8 },
+    });
+  }
+
+  it("sends file positions to the room without seeking or reopening a local HLS window", () => {
+    const media = video();
+    const reopen = vi.fn();
+    bindNativeHlsTimeline(media, {
+      startMs: 20_000, durationMs: 90_000, targetMs: 22_000, reopen, signal: new AbortController().signal,
+    });
+    media.dispatchEvent(new Event("canplay"));
+    const room = { requestPlay: vi.fn(), requestPause: vi.fn(), requestSeek: vi.fn() };
+    const target = videoMediaSessionTarget(media, room);
+    target.toggle();
+    target.seekBy(15_000);
+    target.seekBy(-30_000);
+    target.seekTo(99_000);
+    target.seekTo(NaN);
+    target.seekBy(Infinity);
+    target.stop();
+    expect(room.requestPlay).toHaveBeenCalledOnce();
+    expect(room.requestPause).toHaveBeenCalledOnce();
+    expect(room.requestSeek.mock.calls).toEqual([[37_000], [0], [90_000]]);
+    expect(media.currentTime).toBe(2);
+    expect(reopen).not.toHaveBeenCalled();
+    expect(media.play).not.toHaveBeenCalled();
+    expect(media.pause).not.toHaveBeenCalled();
+  });
+
+  it("only drives the element in solo mode", () => {
+    const media = video();
+    const blocked = videoMediaSessionTarget(media, "blocked");
+    blocked.play();
+    blocked.pause();
+    blocked.seekTo(6000);
+    expect(media.currentTime).toBe(2);
+    expect(media.play).not.toHaveBeenCalled();
+    expect(media.pause).not.toHaveBeenCalled();
+    const solo = videoMediaSessionTarget(media, "solo");
+    solo.play();
+    solo.seekBy(30_000);
+    solo.stop();
+    expect(media.currentTime).toBe(8);
+    expect(media.play).toHaveBeenCalledOnce();
+    expect(media.pause).toHaveBeenCalledOnce();
   });
 });
 

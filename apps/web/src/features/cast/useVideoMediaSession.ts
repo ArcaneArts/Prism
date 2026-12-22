@@ -1,7 +1,7 @@
-import { useEffect } from "react";
-import { mediaDurationMs, mediaPositionMs, seekMediaMs } from "@prism/player";
+import { useLayoutEffect } from "react";
+import { mediaDurationMs, mediaPositionMs } from "@prism/player";
 import { audioRemoteCommandTarget } from "../../lib/mobileBridge";
-import { installMediaSessionHandlers, publishMediaSession } from "../../lib/mediaSession";
+import { installMediaSessionHandlers, publishMediaSession, videoMediaSessionTarget, type VideoTransport } from "../../lib/mediaSession";
 
 /**
  * While a video plays, the Media Session (and through Safari, an AirPlay receiver) shows its title
@@ -11,12 +11,14 @@ import { installMediaSessionHandlers, publishMediaSession } from "../../lib/medi
 export function useVideoMediaSession(
   el: HTMLVideoElement | null,
   info: { title: string; subtitle: string | null; artworkUrl: string | null },
+  transport: VideoTransport,
 ) {
   const { title, subtitle, artworkUrl } = info;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!el) return;
+    installMediaSessionHandlers(videoMediaSessionTarget(el, transport));
     const publish = () =>
-      publishMediaSession({
+      publishMediaSession(transport === "blocked" ? null : {
         title,
         artist: subtitle,
         album: null,
@@ -26,19 +28,6 @@ export function useVideoMediaSession(
         positionMs: mediaPositionMs(el),
         playbackRate: el.playbackRate,
       });
-    const seekTo = (ms: number) => {
-      seekMediaMs(el, Math.min(ms, mediaDurationMs(el) ?? ms));
-    };
-    installMediaSessionHandlers({
-      play: () => void el.play().catch(() => {}),
-      pause: () => el.pause(),
-      toggle: () => (el.paused ? void el.play().catch(() => {}) : el.pause()),
-      next: () => {},
-      previous: () => {},
-      seekBy: (delta) => seekTo(mediaPositionMs(el) + delta),
-      seekTo,
-      stop: () => el.pause(),
-    });
     const events = ["play", "pause", "loadedmetadata", "seeked", "ratechange"] as const;
     events.forEach((e) => el.addEventListener(e, publish));
     publish();
@@ -47,5 +36,5 @@ export function useVideoMediaSession(
       installMediaSessionHandlers(audioRemoteCommandTarget);
       publishMediaSession(null);
     };
-  }, [el, title, subtitle, artworkUrl]);
+  }, [el, title, subtitle, artworkUrl, transport]);
 }

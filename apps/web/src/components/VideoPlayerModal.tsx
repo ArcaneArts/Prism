@@ -170,11 +170,12 @@ export function VideoPlayerModal({
   });
   const { releaseAirPlaySource } = casting;
   const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;
+  const transport = !partyRoom ? "solo" : watchParty.kind === "live" ? watchParty.controller : "blocked";
   useVideoMediaSession(mpvEngine || (workerRetry && !casting.airplayActive) ? null : videoEl, {
     title,
     subtitle: detailQuery.data?.summary.subtitle ?? null,
     artworkUrl: posterId ? prismClient.absoluteUrl(`/api/v1/artifacts/${posterId}`) : null,
-  });
+  }, transport);
   const castingActiveRef = useRef(false);
   castingActiveRef.current = casting.castState.active;
   const reportPlayer = usePlayerPresence(!partyRoom && !workerRetry && !casting.castState.active && !casting.airplayActive);

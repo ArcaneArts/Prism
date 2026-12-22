@@ -303,6 +303,26 @@ describe("WatchPartySyncController", () => {
     ]);
   });
 
+  it("checks current permissions on every transport request, including after host transfer", () => {
+    const { ctl, sent } = setup();
+    const transport = () => {
+      ctl.requestPlay();
+      ctl.requestSeek(12_500);
+      ctl.requestPause();
+    };
+    transport();
+    welcome(ctl, state({ host_user_id: ME }));
+    transport();
+    ctl.handleServerMessage({ type: "state", server_time_ms: 0, state: state({ version: 2, host_user_id: HOST }) });
+    transport();
+    ctl.handleServerMessage({ type: "state", server_time_ms: 0, state: state({ version: 3, control_mode: "open" }) });
+    transport();
+    ctl.handleServerMessage({ type: "state", server_time_ms: 0, state: state({ version: 4, control_mode: "host_only" }) });
+    transport();
+    const allowed = [{ type: "play" }, { type: "seek", position_ms: 12_500 }, { type: "pause", position_ms: 0 }];
+    expect(sent.filter(message => message.type !== "ping")).toEqual([...allowed, ...allowed]);
+  });
+
   it("retries a barrier seek that was lost before the media loaded", () => {
     const { ctl, media, sent, syncClock } = setup();
     syncClock();

@@ -298,10 +298,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Disconnecting before AirPlay loads keeps the previous position, speed and play state. If
   this browser can't decode the original video, **Play through worker** uses the receiver's
   last position, speed and pause state. Disconnecting alone doesn't start a conversion.
-- Now Playing details (title, artist, album, artwork, position, and the play, pause, skip and
-  seek buttons) go to the browser's Media Session in browsers and the desktop app, and to the
-  native Now Playing center in the phone apps. That's what an AirPlay receiver, Control Center
-  and the lock screen show. The video player publishes the same for the film or episode.
+- Listen sends Now Playing details and controls to the browser's Media Session on web and
+  desktop, and to the native Now Playing center on phones. On web and desktop, the HTML
+  video player takes over the Media Session until you close it.
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
@@ -400,6 +399,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   It rejoins at the room's current position, even if someone paused or skipped ahead
   while you were offline. If the room closed or your profile lost access, the player
   stays paused and explains why it stopped trying.
+- Browser media keys follow the same rules as the room buttons. Play, pause, stop
+  (pause) and seek affect everyone. Only the host can use them unless the host opens
+  controls to guests. They do nothing while connecting, reconnecting or in a closed room.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`
   floats a 10-second countdown card for the next episode in the season (or episode 1 of the next
   season) with `Play now` and `Cancel`.

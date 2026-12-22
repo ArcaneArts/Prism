@@ -7,7 +7,7 @@ live prism-worker + Docker MinIO. Asserts:
     that member has buffered;
   * playback-position spread < 300 ms after play, pause and seek (sampled from each context's
     <video>.currentTime and projected to a common wall-clock instant);
-  * host-only vs open controls, chat + reactions;
+  * host-only vs open controls, including browser media keys, chat + reactions;
   * dropped and silent connections, missed seeks, delayed media and room closure;
   * the same sync on a direct encrypted-S3 movie with 0 media bytes through the worker;
 plus playlists / loudness, cross-device annotations, and intro/credits skip (detected ranges
@@ -529,6 +529,15 @@ def main():
 
             def new_user_page(label: str):
                 ctx = browser.new_context()
+                ctx.add_init_script("""(() => {
+                    const session = navigator.mediaSession;
+                    const register = session.setActionHandler.bind(session);
+                    window.mediaKeys = {};
+                    session.setActionHandler = (action, handler) => {
+                        register(action, handler);
+                        mediaKeys[action] = handler;
+                    };
+                })()""")
                 pg = ctx.new_page()
                 rec = {"minio": [], "worker_media": []}
                 traffic[label] = rec
@@ -682,6 +691,26 @@ def main():
             def sample(pg):
                 return pg.evaluate(SAMPLE_JS)
 
+            def assert_media_locked(pg, label):
+                before = sample(pg)
+                assert before["paused"], before
+                pg.evaluate("""() => {
+                    mediaKeys.seekto({seekTime: 64});
+                    mediaKeys.seekbackward({seekOffset: 2});
+                    mediaKeys.play({});
+                }""")
+                after = sample(pg)
+                assert after["paused"] and abs(after["pos"] - before["pos"]) < 1, (
+                    f"{label}: media keys bypassed room controls: {before} -> {after}"
+                )
+
+            def wait_room_frame(pages, position_ms):
+                wait_until(lambda: all(abs(sample(page)["pos"] - position_ms) < 100 for page in pages),
+                           10, f"all members to seek to {position_ms} ms via media keys")
+                for page in pages:
+                    wait_status(page, "paused")
+                    assert sample(page)["paused"]
+
             def spread(pages):
                 ss = [sample(pg) for pg in pages]
                 assert all(ss), "a page lost its <video>"
@@ -818,6 +847,18 @@ def main():
             assert sp < SYNC_SPREAD_LIMIT_MS, f"after pause: spread {sp:.0f} ms ({proj})"
             print(f"[ok] after pause: paused frames within {sp:.0f} ms (< {SYNC_SPREAD_LIMIT_MS} ms)")
 
+            assert_media_locked(bob, "host-only guest")
+            alice.evaluate("mediaKeys.seekto({seekTime: 11.5})")
+            wait_room_frame(trio, 11_500)
+            alice.evaluate("mediaKeys.play({})")
+            wait_all_playing(trio)
+            bob.evaluate("mediaKeys.pause({})")
+            assert not sample(bob)["paused"], "guest's media pause bypassed host-only controls"
+            alice.evaluate("mediaKeys.pause({})")
+            for page in trio:
+                wait_status(page, "paused")
+            print("[ok] Browser media keys obeyed host-only controls and drove all three players")
+
             # Seek while paused, then resume -> re-barrier -> synchronized start at the new position.
             alice.get_by_test_id("wp-seek-input").fill("50")
             alice.get_by_test_id("wp-seek-btn").click()
@@ -858,6 +899,17 @@ def main():
                 wait_status(pg, "paused")
             print("[ok] Open-control mode: Bob paused the room for everyone")
 
+            bob.evaluate("mediaKeys.seekto({seekTime: 18})")
+            wait_room_frame(trio, 18_000)
+            bob.evaluate("mediaKeys.seekforward({seekOffset: 4.5})")
+            wait_room_frame(trio, 22_500)
+            bob.evaluate("mediaKeys.play({})")
+            wait_all_playing(trio)
+            bob.evaluate("mediaKeys.stop({})")
+            for page in trio:
+                wait_status(page, "paused")
+            print("[ok] Open controls let a guest seek, start and stop the room with media keys")
+
             carol.get_by_test_id("prism-video-element").evaluate(HOLD_CLOCK_JS, 900)
             alice.get_by_test_id("wp-play-btn").click()
             wait_all_playing(trio, 30)
@@ -896,8 +948,10 @@ def main():
                 assert current["paused"] and current["rate"] == 1, f"offline player still following room: {current}"
                 wait_status(bob, "reconnecting", timeout=2000)
                 assert_room_hidden(bob)
+                assert_media_locked(bob, "offline guest")
 
             def assert_room_hidden(page):
+                assert page.evaluate("navigator.mediaSession.metadata === null"), "offline room left Now Playing details"
                 for control in ("watch-party-invite-code", "watch-party-member-Alice", "wp-chat-log",
                                 "wp-chat-input", "wp-play-btn", "wp-seek-btn", "watch-party-open-controls"):
                     assert not page.get_by_test_id(control).count(), f"disconnected room exposed {control}"
@@ -932,10 +986,19 @@ def main():
                 viewer.get_by_test_id("wp-closed").wait_for(timeout=10_000)
                 assert sample(viewer)["paused"]
                 assert_room_hidden(viewer)
+                assert_media_locked(viewer, "closed room")
             attempts = bob.evaluate("roomLink.attempts")
             bob.wait_for_timeout(2200)
             assert bob.evaluate("roomLink.attempts") == attempts, "closed room kept reconnecting"
             print("[ok] Recovered missed pause and seek; closed room stopped live and disconnected clients")
+
+            alice.get_by_test_id("watch-party-panel").wait_for(state="detached")
+            alice.evaluate("mediaKeys.seekto({seekTime: 6.5}); mediaKeys.play({})")
+            wait_until(lambda: not sample(alice)["paused"] and 6500 <= sample(alice)["pos"] < 8500,
+                       5, "solo media keys after ending the room")
+            alice.evaluate("mediaKeys.pause({})")
+            assert sample(alice)["paused"]
+            print("[ok] The host's media keys returned to solo playback after ending the room")
 
             assert traffic["carol"]["worker_media"], "the local movie should be worker-streamed"
             for pg in trio:

@@ -2043,7 +2043,7 @@ def main():
         })
 
         with sync_playwright() as p:
-            browser = plain_start(p.chromium.launch(headless=True))
+            browser = plain_start(p.chromium.launch(headless=True, args=["--disable-audio-output"]))
             bctx = browser.new_context(viewport={"width": 1400, "height": 900})
             page = bctx.new_page()
             page.on("console", lambda m: print(f"[admin:{m.type}] {m.text}") if m.type == "error" else None)

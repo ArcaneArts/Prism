@@ -4,6 +4,34 @@
  * publish the same details natively instead (`updateNowPlaying`), so this stays off there.
  */
 import type { RemoteCommandTarget } from "@prism/mobile-native";
+import { mediaDurationMs, mediaPositionMs, seekMediaMs, type WatchPartySyncController } from "@prism/player";
+
+export type VideoTransport = "solo" | "blocked" | Pick<WatchPartySyncController, "requestPlay" | "requestPause" | "requestSeek">;
+
+export function videoMediaSessionTarget(
+  media: Pick<HTMLVideoElement, "src" | "currentTime" | "duration" | "paused" | "play" | "pause">,
+  transport: VideoTransport,
+): RemoteCommandTarget {
+  const controls = transport === "solo" ? {
+    requestPlay: () => void media.play().catch(() => {}),
+    requestPause: () => media.pause(),
+    requestSeek: (positionMs: number) => seekMediaMs(media, positionMs),
+  } : transport === "blocked" ? null : transport;
+  const play = () => controls?.requestPlay();
+  const pause = () => controls?.requestPause();
+  const seekTo = (positionMs: number) => {
+    if (!Number.isFinite(positionMs)) return;
+    controls?.requestSeek(Math.max(0, Math.min(positionMs, mediaDurationMs(media) ?? positionMs)));
+  };
+  return {
+    play, pause, seekTo,
+    toggle: () => media.paused ? play() : pause(),
+    stop: pause,
+    seekBy: (deltaMs) => seekTo(mediaPositionMs(media) + deltaMs),
+    next: () => {},
+    previous: () => {},
+  };
+}
 
 export interface MediaSessionInfo {
   title: string;

@@ -150,13 +150,22 @@ export class WatchPartySyncController {
 
   // ---- Commands ------------------------------------------------------------------------------
 
+  private get isHost(): boolean {
+    return this.you !== null && this.state?.host_user_id === this.you;
+  }
+
+  private get canControl(): boolean {
+    return this.isHost || (this.you !== null && this.state?.control_mode === "open");
+  }
+
   requestPlay(): void {
-    this.send({ type: "play" });
+    if (this.canControl) this.send({ type: "play" });
   }
   requestPause(): void {
-    this.send({ type: "pause", position_ms: Math.round(this.media.currentTimeMs()) });
+    if (this.canControl) this.send({ type: "pause", position_ms: Math.round(this.media.currentTimeMs()) });
   }
   requestSeek(positionMs: number): void {
+    if (!this.canControl || !Number.isFinite(positionMs)) return;
     this.send({ type: "seek", position_ms: Math.max(0, Math.round(positionMs)) });
   }
   setControlMode(mode: WatchPartyControlMode): void {
@@ -180,8 +189,6 @@ export class WatchPartySyncController {
   }
 
   snapshot(): WatchPartySnapshot {
-    const host = this.state?.host_user_id ?? null;
-    const isHost = !!this.you && host === this.you;
     return {
       state: this.state,
       members: this.members,
@@ -195,8 +202,8 @@ export class WatchPartySyncController {
       error: this.error,
       closed: this.closed,
       autoplayBlocked: this.autoplayBlocked,
-      isHost,
-      canControl: isHost || this.state?.control_mode === "open",
+      isHost: this.isHost,
+      canControl: this.canControl,
     };
   }
 
