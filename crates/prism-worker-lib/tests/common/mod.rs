@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use prism_core::{AccessMode, ContentType, DriverKind, S3FilenameMode, WorkerRuntimeConfig};
 use prism_protocol::{
@@ -265,6 +266,44 @@ impl Harness {
         )
         .await;
     }
+}
+
+async fn wait_for_blocked_writers(pool: &sqlx::PgPool, count: i64) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting >= count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("writers must overlap");
+}
+
+pub async fn race_requests(
+    pool: &sqlx::PgPool,
+    barrier: sqlx::Transaction<'_, sqlx::Postgres>,
+    first: reqwest::RequestBuilder,
+    second: reqwest::RequestBuilder,
+) -> (reqwest::Response, reqwest::Response) {
+    let following = async {
+        wait_for_blocked_writers(pool, 1).await;
+        second.send().await.unwrap()
+    };
+    let release = async {
+        wait_for_blocked_writers(pool, 2).await;
+        barrier.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first.send(), following, release);
+    (first.unwrap(), second)
 }
 
 pub async fn attach_upload_source(

@@ -337,6 +337,18 @@ async fn interrupted_publication(recovery: Recovery, encrypted: bool) {
         .expect("cleanup did not restore the published upload");
     } else {
         if recovery == Recovery::Cancel {
+            let remove = worker
+                .http
+                .delete(format!(
+                    "{}/api/v1/admin/sources/{source}?forget_encryption_keys=true",
+                    worker.base
+                ))
+                .bearer_auth(&worker.token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(remove.status(), StatusCode::CONFLICT);
+            assert!(remove.text().await.unwrap().contains("upload"));
             let cancelled = worker
                 .http
                 .delete(format!("{}/api/v1/uploads/{upload}", worker.base))

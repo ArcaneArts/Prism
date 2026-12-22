@@ -1356,9 +1356,10 @@ pub async fn try_create_upload_session(
         .map_err(|err| PrismError::Database(format!("begin upload reservation: {err}")))?;
     sqlx::query("SELECT id FROM sources WHERE id = $1 FOR NO KEY UPDATE")
         .bind(target_source_id)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(|err| PrismError::Database(format!("lock upload destination: {err}")))?;
+        .map_err(|err| PrismError::Database(format!("lock upload destination: {err}")))?
+        .ok_or_else(|| PrismError::NotFound("upload source was removed".into()))?;
     if upload_name_taken(&mut *tx, target_source_id, relative_path).await? {
         return Ok(None);
     }
@@ -1396,7 +1397,13 @@ pub async fn try_create_upload_session(
     .bind(expires_at)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| PrismError::Database(format!("create_upload_session failed: {e}")))?;
+    .map_err(|err| {
+        if err.as_database_error().is_some_and(|error| error.is_foreign_key_violation()) {
+            PrismError::Conflict("upload account or library was removed".into())
+        } else {
+            PrismError::Database(format!("create_upload_session failed: {err}"))
+        }
+    })?;
     tx.commit()
         .await
         .map_err(|err| PrismError::Database(format!("commit upload reservation: {err}")))?;

@@ -15,7 +15,7 @@ struct Importer {
     folder: tempfile::TempDir,
     source: Uuid,
     member: String,
-    permissions: String,
+    member_id: Uuid,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -68,10 +68,7 @@ impl Importer {
             folder,
             source: serde_json::from_value(source["id"].clone()).unwrap(),
             member: auth["access_token"].as_str().unwrap().to_owned(),
-            permissions: format!(
-                "/api/v1/admin/users/{}/permissions",
-                account["id"].as_str().unwrap()
-            ),
+            member_id: serde_json::from_value(account["id"].clone()).unwrap(),
         };
         importer.grant("read_write").await;
         importer
@@ -80,7 +77,7 @@ impl Importer {
     async fn grant(&self, access: &str) {
         self.worker
             .put(
-                &self.permissions,
+                &format!("/api/v1/admin/users/{}/permissions", self.member_id),
                 json!({"permissions": [{
                     "library_id": self.worker.library.id, "access_level": access,
                     "can_delete": false, "can_download": false
@@ -179,6 +176,108 @@ impl Importer {
         assert_eq!(std::fs::read(self.folder.path().join(name)).unwrap(), bytes);
         complete.json().await.unwrap()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn account_removal_preserves_partial_uploads_until_admin_cancellation() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    importer.publish("complete.mp4", b"original").await;
+    let upload = importer.begin("partial.mp4", 8).await;
+    let worker = &importer.worker;
+    let stage = importer.staged_path(upload).await;
+    let chunk = importer.patch(upload, &["0"], b"part").await;
+    assert_eq!(chunk.status(), StatusCode::NO_CONTENT);
+    let url = format!("{}/api/v1/admin/users/{}", worker.base, importer.member_id);
+    let delete = || worker.http.delete(&url).bearer_auth(&worker.token).send();
+    let rejected = delete().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::CONFLICT);
+    let message = rejected.text().await.unwrap();
+    assert!(message.contains("disable") && message.contains(&upload.to_string()));
+    assert_eq!(std::fs::read(&stage).unwrap(), b"part");
+    worker
+        .http
+        .patch(&url)
+        .bearer_auth(&worker.token)
+        .json(&json!({"is_disabled":true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    importer.denied(upload, StatusCode::UNAUTHORIZED).await;
+    let cancelled = importer
+        .request(&worker.token, upload, Method::DELETE, &[])
+        .await;
+    assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
+    assert!(!stage.exists());
+    assert_eq!(delete().await.unwrap().status(), StatusCode::NO_CONTENT);
+    worker
+        .http
+        .delete(format!(
+            "{}/api/v1/admin/sources/{}",
+            worker.base, importer.source
+        ))
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(importer.folder.path().join("complete.mp4")).unwrap(),
+        b"original"
+    );
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn account_removal_and_upload_reservation_leave_no_orphan() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    let worker = &importer.worker;
+    let pool = worker.worker.state.db.pool();
+    for remove_first in [false, true] {
+        let mut barrier = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+            .bind(importer.member_id)
+            .fetch_one(&mut *barrier)
+            .await
+            .unwrap();
+        let create = worker
+            .http
+            .post(format!("{}/api/v1/uploads", worker.base))
+            .bearer_auth(&importer.member)
+            .json(&json!({
+                "target_library_id":worker.library.id, "target_source_id":importer.source,
+                "relative_path":"new.mp4", "plaintext_size_bytes":8,
+            }));
+        let remove = worker
+            .http
+            .delete(format!(
+                "{}/api/v1/admin/users/{}",
+                worker.base, importer.member_id
+            ))
+            .bearer_auth(&worker.token);
+        if remove_first {
+            let (deleted, rejected) = common::race_requests(pool, barrier, remove, create).await;
+            assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+            assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        } else {
+            let (created, rejected) = common::race_requests(pool, barrier, create, remove).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            assert_eq!(rejected.status(), StatusCode::CONFLICT);
+            let receipt: Value = created.json().await.unwrap();
+            let upload = serde_json::from_value(receipt["upload_id"].clone()).unwrap();
+            let cancel = importer
+                .request(&worker.token, upload, Method::DELETE, &[])
+                .await;
+            assert_eq!(cancel.status(), StatusCode::NO_CONTENT);
+        }
+        let staging = importer.folder.path().join(".prism-tmp");
+        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+    }
+    importer.worker.worker.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

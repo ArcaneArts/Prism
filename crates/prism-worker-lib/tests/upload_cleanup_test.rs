@@ -102,6 +102,60 @@ async fn local_source(worker: &Harness, folder: &Path) -> Uuid {
     source
 }
 
+fn remove_source(worker: &Harness, source: Uuid) -> reqwest::RequestBuilder {
+    worker
+        .http
+        .delete(format!(
+            "{}/api/v1/admin/sources/{source}?forget_encryption_keys=true",
+            worker.base
+        ))
+        .bearer_auth(&worker.token)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn source_removal_and_upload_reservation_cannot_orphan_a_stage() {
+    let folder = tempfile::tempdir().unwrap();
+    let worker = Harness::start(folder.path(), None).await;
+    let state = &worker.worker.state;
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    let pool = state.db.pool();
+    let source = local_source(&worker, folder.path()).await;
+    let staging = folder.path().join(".prism-tmp");
+    for remove_first in [false, true] {
+        let mut barrier = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM sources WHERE id = $1 FOR UPDATE")
+            .bind(source)
+            .fetch_one(&mut *barrier)
+            .await
+            .unwrap();
+        let create = worker
+            .http
+            .post(format!("{}/api/v1/uploads", worker.base))
+            .bearer_auth(&worker.token)
+            .json(&json!({
+                "target_library_id": worker.library.id, "target_source_id": source,
+                "relative_path": "race.mp4", "plaintext_size_bytes": 8,
+            }));
+        let remove = remove_source(&worker, source);
+        if remove_first {
+            let (deleted, rejected) = common::race_requests(pool, barrier, remove, create).await;
+            assert_eq!(deleted.status(), StatusCode::OK);
+            assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+        } else {
+            let (created, rejected) = common::race_requests(pool, barrier, create, remove).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+            assert_eq!(rejected.status(), StatusCode::CONFLICT);
+            assert!(rejected.text().await.unwrap().contains("cancel"));
+            let upload = created.json::<UploadSessionResponse>().await.unwrap();
+            let row = session(&worker, upload.upload_id).await;
+            assert!(Path::new(row.staging_handle.as_ref().unwrap()).is_file());
+            assert_eq!(cancel(&worker, row.id).await, StatusCode::NO_CONTENT);
+        }
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+    }
+    worker.worker.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_removes_only_the_expired_local_stage() {
     let folder = tempfile::tempdir().unwrap();
@@ -121,6 +175,17 @@ async fn restart_removes_only_the_expired_local_stage() {
         .unwrap();
     let stage = Path::new(abandoned.staging_handle.as_ref().unwrap());
     assert_eq!(std::fs::read(stage).unwrap(), b"part");
+    let remove = remove_source(&worker, source).send().await.unwrap();
+    assert_eq!(remove.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(stage).unwrap(), b"part");
+    assert_eq!(
+        remove_source(&worker, worker.source.id)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
     let other = stage.with_file_name(format!("{}.part", Uuid::new_v4()));
     std::fs::write(&other, b"unrelated").unwrap();
     let active = begin(&worker, source, "active.mp4").await;
@@ -136,6 +201,10 @@ async fn restart_removes_only_the_expired_local_stage() {
     assert!(Path::new(active.staging_handle.as_ref().unwrap()).is_file());
     assert_eq!(cancel(&worker, abandoned.id).await, StatusCode::NO_CONTENT);
     assert_eq!(cancel(&worker, active.id).await, StatusCode::NO_CONTENT);
+    let remove = remove_source(&worker, source).send().await.unwrap();
+    assert_eq!(remove.status(), StatusCode::OK);
+    assert_eq!(std::fs::read(&original).unwrap(), b"original");
+    assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
     worker.worker.shutdown().await;
 }
 
@@ -284,6 +353,9 @@ async fn minio_abort_failures_can_retry_and_expiry_reclaims_parts() {
         .unwrap();
     assert_eq!(driver.list_upload_parts(&pending).await.unwrap().len(), 1);
     expire(&worker, expired.id).await;
+    let remove = remove_source(&worker, source).send().await.unwrap();
+    assert_eq!(remove.status(), StatusCode::CONFLICT);
+    assert_eq!(driver.list_upload_parts(&pending).await.unwrap().len(), 1);
     let worker = restart(worker).await;
     wait_for_cleanup(&worker, expired.id).await;
     assert!(matches!(
@@ -295,5 +367,7 @@ async fn minio_abort_failures_can_retry_and_expiry_reclaims_parts() {
         .await
         .unwrap()
         .is_empty());
+    let remove = remove_source(&worker, source).send().await.unwrap();
+    assert_eq!(remove.status(), StatusCode::OK);
     worker.worker.shutdown().await;
 }

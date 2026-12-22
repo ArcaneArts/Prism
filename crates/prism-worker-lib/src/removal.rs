@@ -65,10 +65,11 @@ pub async fn remove_source(
     forget_encryption_keys: bool,
 ) -> Result<Option<Removed>> {
     let pool = state.db.pool();
+    let mut tx = pool.begin().await.map_err(db("begin"))?;
     let Some(encrypted) =
-        sqlx::query_scalar::<_, bool>("SELECT encrypt_s3 FROM sources WHERE id = $1")
+        sqlx::query_scalar::<_, bool>("SELECT encrypt_s3 FROM sources WHERE id = $1 FOR UPDATE")
             .bind(source_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(db("look up source"))?
     else {
@@ -82,7 +83,20 @@ pub async fn remove_source(
         ));
     }
 
-    let mut tx = pool.begin().await.map_err(db("begin"))?;
+    if let Some(upload) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM upload_sessions WHERE target_source_id = $1
+         AND state IN ('pending', 'uploading', 'finalizing') LIMIT 1",
+    )
+    .bind(source_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db("check source uploads"))?
+    {
+        return Err(PrismError::Conflict(format!(
+            "Finish or cancel upload {upload} before removing this source. If it expired, wait for cleanup."
+        )));
+    }
+
     // The items that play a file from this source, and the albums, seasons and shows above them.
     let items: Vec<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT mf.item_id FROM media_files mf

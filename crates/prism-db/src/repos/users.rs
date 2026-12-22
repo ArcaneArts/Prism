@@ -206,18 +206,40 @@ pub async fn update_user_appearance(
 }
 
 pub async fn delete_user(pool: &PgPool, id: Uuid) -> Result<()> {
-    let user = get_user_by_id(pool, id)
-        .await?
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| PrismError::Database(format!("begin account deletion: {err}")))?;
+    let owner: bool = sqlx::query_scalar("SELECT is_owner FROM users WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| PrismError::Database(format!("lock account: {err}")))?
         .ok_or_else(|| PrismError::NotFound(format!("user {id} not found")))?;
-    if user.is_owner {
+    if owner {
         return Err(PrismError::Forbidden("cannot delete owner account".into()));
+    }
+    if let Some(upload) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM upload_sessions WHERE user_id = $1
+         AND state IN ('pending', 'uploading', 'finalizing') LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|err| PrismError::Database(format!("check account uploads: {err}")))?
+    {
+        return Err(PrismError::Conflict(format!(
+            "Finish or cancel upload {upload} before deleting this account. To revoke access now, disable the account."
+        )));
     }
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| PrismError::Database(format!("delete_user failed: {e}")))?;
-    Ok(())
+    tx.commit()
+        .await
+        .map_err(|err| PrismError::Database(format!("commit account deletion: {err}")))
 }
 
 pub async fn set_user_library_permissions(
