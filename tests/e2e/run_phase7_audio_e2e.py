@@ -215,6 +215,20 @@ def take_request(page, pending):
     return wait_until(held_request, 5, "held playback request", 0.05)
 
 
+def growing_playlist(route):
+    def generated():
+        response = route.fetch()
+        assert response.ok, response.status
+        playlist = response.text()
+        if playlist.count("#EXTINF:") >= 4:
+            return response, playlist
+
+    response, playlist = wait_until(generated, 5, "four generated segments", 0.05)
+    assert "#EXT-X-PLAYLIST-TYPE:EVENT" in playlist
+    prefix = "#EXTINF:".join(playlist.split("#EXTINF:")[:5]).split("#EXT-X-ENDLIST")[0]
+    route.fulfill(response=response, body=prefix)
+
+
 def check_recovery(api, page, video, track):
     endpoint = "**/api/v1/playback/session"
     retry = page.get_by_role("button", name="Retry playback")
@@ -240,8 +254,14 @@ def check_recovery(api, page, video, track):
     assert page.get_by_test_id("watch-party-btn").count() == 0
     capture(page, page.get_by_test_id("video-player-modal"), "stopped")
     page.route("**/api/v1/transcode/*/seg_00001.m4s*", lambda route: held.append(route), times=1)
-    with page.expect_response(endpoint) as replacement:
+    playlist = "**/api/v1/transcode/*/index.m3u8*"
+    page.route(playlist, growing_playlist, times=1)
+    with page.expect_response(endpoint) as replacement, page.expect_response(playlist) as initial, page.expect_request(
+            lambda request: "/transcode/" in request.url and "/seg_" in request.url) as first:
         retry.tap()
+    manifest = initial.value.text()
+    assert manifest.count("#EXTINF:") == 4 and "#EXT-X-ENDLIST" not in manifest
+    assert first.value.url.split("?")[0].endswith("/seg_00000.m4s"), first.value.url.split("?")[0]
     request = replacement.value.request.post_data_json
     assert request["media_file_id"] == session["media_file_id"] and request["audio_stream_index"] == 2
     assert abs(request["start_position_ms"] - 7330) < 120, request["start_position_ms"]

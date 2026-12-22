@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified: `routes/playback.rs` binds assets and stop to the opening account and profile. A second authorized reader got HTTP 200 for the playlist before the fix and 404 after. Cycle 53 verified scoped native links, including profile switches after refresh. | Include `launch_and_renew_test` and the native WebKit test in acceptance. Test delivery via relay and on physical receivers. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and physical HDR output. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. | Test Apple TV timing, language preferences, codec/profile, native surround output, missing channel counts, image subtitles and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -2576,6 +2576,24 @@ rating, library and attachment changes. The expiry and replay unit test, scoped 
 `pnpm check:api`, `pnpm typecheck`, `pnpm test` (349 JS and four desktop tests), build,
 seek suites and cleanup passed. The extra audio recovery run exposed an intermittent
 retry stall at 7.33 seconds when the first request skipped segment zero. Fix that next.
+
+## Cycle 113: retry from the requested frame during conversion
+
+At 7.33 seconds the worker started the replacement stream at the 6-second keyframe.
+With four segments and no end tag, hls.js treated the relative 1.33-second start as
+outside the live window and requested segment one first. Chromium buffered from
+12.001 seconds and never decoded the requested frame. The shared HLS adapter now
+restores the relative start once if the first growing playlist changed it. Later
+playlist refreshes and quality switches leave the playhead alone.
+
+`run_phase7_audio_e2e.py` now serves the first four real segments as a growing EVENT
+playlist on retry. Before the fix the first-request assertion failed. Two runs after
+the fix requested segment zero, decoded the red frame and French cue at 7.330 seconds
+and resumed 879 Hz audio at 1.25× after a second interruption. The seek suite decoded
+the paused target in 0.59 s and closed all six remux and four adaptive jobs. The
+adaptive suite switched widths 960 → 480 → 960 without a waiting event and ended at
+60.017 s. Listen, two-client discovery, `pnpm typecheck`, `pnpm test`, `pnpm build`
+and both cleanup audits passed.
 
 ## Encoding baseline
 

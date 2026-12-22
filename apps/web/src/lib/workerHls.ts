@@ -101,8 +101,9 @@ export async function attachWorkerHls({
     return;
   }
 
+  const startPosition = (targetMs - startMs) / 1000;
   const hls = new HlsPlayer({
-    startPosition: (targetMs - startMs) / 1000,
+    startPosition,
     timelineOffset: startMs / 1000,
     xhrSetup: (xhr) => {
       if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
@@ -111,6 +112,9 @@ export async function attachWorkerHls({
   let generatedEndMs = Infinity;
   hls.on(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
     generatedEndMs = details.live ? Math.round(details.edge * 1000) : Infinity;
+  });
+  hls.once(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
+    if (details.live && hls.startPosition !== startPosition) hls.startLoad(startPosition);
   });
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
     if (signal.aborted || handleFailure(data.response?.code, data.networkDetails, data.fatal)) return;
