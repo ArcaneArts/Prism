@@ -45,7 +45,7 @@ async fn fixture(worker: &Harness, path: &Path) -> Uuid {
     )
     .await
     .unwrap();
-    let (item, file) = catalog::ensure_pending_item_for_object(pool, worker.library.id, &object)
+    let (item, file, _) = catalog::ensure_pending_item_for_object(pool, worker.library.id, &object)
         .await
         .unwrap();
     sqlx::query("UPDATE media_files SET container = 'mp4', video_codec = 'mpeg4', audio_codec = 'aac' WHERE id = $1")

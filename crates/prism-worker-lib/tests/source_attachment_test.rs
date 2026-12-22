@@ -1,6 +1,7 @@
 mod common;
 
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::Harness;
@@ -133,22 +134,21 @@ async fn assert_assets(
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn detaching_one_library_stops_existing_links_without_losing_the_shared_movie() {
-    let media = tempfile::tempdir().unwrap();
-    let worker = Harness::start(media.path(), None).await;
+async fn share_source(worker: &Harness, name: &str) -> Uuid {
     let other = worker
         .post(
             "/api/v1/admin/libraries",
             json!({
-                "name":"Other", "content_type":"mixed", "sources":worker.library.sources
+                "name":name, "content_type":"mixed", "sources":worker.library.sources
             }),
         )
         .await;
-    let other_id = serde_json::from_value(other["id"].clone()).unwrap();
+    serde_json::from_value(other["id"].clone()).unwrap()
+}
+
+fn write_movie(path: &std::path::Path) -> Vec<u8> {
     let fixture = tempfile::tempdir().unwrap();
-    let name = "Orbit Run (2024).mkv";
-    let source = fixture.path().join(name);
+    let source = fixture.path().join("movie.mkv");
     assert!(Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -172,9 +172,160 @@ async fn detaching_one_library_stops_existing_links_without_losing_the_shared_mo
         .unwrap()
         .success());
     let original = std::fs::read(&source).unwrap();
+    std::fs::rename(source, path).unwrap();
+    original
+}
+
+async fn probe_counts(worker: &Harness) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE state = 'succeeded'), count(*) FILTER (WHERE state <> 'succeeded')
+         FROM jobs WHERE job_type = 'probe_object'",
+    )
+    .fetch_one(worker.worker.state.db.pool())
+    .await
+    .unwrap()
+}
+
+async fn wait_for_probes(worker: &Harness, expected: i64) {
+    timeout(Duration::from_secs(30), async {
+        while probe_counts(worker).await != (expected, 0) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("probes did not settle");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_attachment_recovers_after_linking_before_the_probe_was_queued() {
+    let media = tempfile::tempdir().unwrap();
+    let path = media.path().join("Orbit Run (2024).mkv");
+    let original = write_movie(&path);
+    std::fs::copy(&path, media.path().join("sample.mkv")).unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    wait_for_probes(&worker, 2).await;
+    let (first, file) = movie(&worker, worker.library.id).await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    sqlx::query("UPDATE media_items SET title = 'My edit', metadata_locked = TRUE WHERE id = $1")
+        .bind(first)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    let other = share_source(&worker, "Other").await;
+    worker.scan().await;
+    worker.scan().await;
+    let pending: Vec<prism_protocol::PendingObjectDto> = worker.get("/api/v1/pending").await;
+    let second = pending
+        .iter()
+        .find(|entry| entry.library_id == Some(other) && entry.filename == "Orbit Run (2024).mkv")
+        .and_then(|entry| entry.item_id)
+        .expect("the new library must have a playable item immediately");
+    assert_ne!(first, second);
+    let queued =
+        sqlx::query("DELETE FROM jobs WHERE job_type = 'probe_object' AND state = 'queued'")
+            .execute(pool)
+            .await
+            .unwrap()
+            .rows_affected();
+    worker.scan().await;
+    worker.scan().await;
+    let recovered = probe_counts(&worker).await;
+    assert_eq!(queued, 2);
+    assert_eq!(recovered, (2, 2));
+
+    state.jobs_paused.store(false, Ordering::Relaxed);
+    wait_for_probes(&worker, 4).await;
+    worker.scan().await;
+    assert_eq!(probe_counts(&worker).await, (4, 0));
+    let (identified, sibling) = movie(&worker, other).await;
+    assert_eq!(identified, second);
+    assert_ne!(file, sibling);
+    assert_eq!(movie(&worker, worker.library.id).await, (first, file));
+    let title: String = sqlx::query_scalar("SELECT title FROM media_items WHERE id = $1")
+        .bind(first)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "My edit");
+    let playback = open(&worker, second, "mkv").await;
+    assert_eq!(playback.media_file_id, sibling);
+    assert_eq!(
+        range(&worker, &playback.stream_url).await,
+        (StatusCode::PARTIAL_CONTENT, original[4..68].to_vec())
+    );
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_during_a_probe_gets_the_stream_details_it_missed() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    write_movie(&media.path().join("Orbit Run (2024).mkv"));
+    worker.scan().await;
+    let mut hold_duration_update = state.db.pool().begin().await.unwrap();
+    let first: Uuid = sqlx::query_scalar("SELECT id FROM media_items FOR NO KEY UPDATE")
+        .fetch_one(&mut *hold_duration_update)
+        .await
+        .unwrap();
+    state.jobs_paused.store(false, Ordering::Relaxed);
+    timeout(Duration::from_secs(30), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM media_files WHERE item_id = $1 AND video_codec = 'h264')",
+        )
+        .bind(first)
+        .fetch_one(state.db.pool())
+        .await
+        .unwrap()
+        {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("probe did not write the original stream details");
+    let other = share_source(&worker, "While probing").await;
+    worker.scan().await;
+    worker.scan().await;
+    let during = probe_counts(&worker).await;
+    hold_duration_update.rollback().await.unwrap();
+    assert_eq!(during, (0, 2));
+    wait_for_probes(&worker, 2).await;
+    assert_eq!(movie(&worker, worker.library.id).await.0, first);
+    assert_ne!(movie(&worker, other).await.0, first);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_damaged_book_stays_reviewable_without_reprobing_every_scan() {
+    let media = tempfile::tempdir().unwrap();
+    std::fs::write(media.path().join("Damaged.epub"), b"not an epub").unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    wait_for_probes(&worker, 1).await;
+    worker.scan().await;
+    let pending: Vec<prism_protocol::PendingObjectDto> = worker.get("/api/v1/pending").await;
+    let counts = probe_counts(&worker).await;
+    worker.worker.shutdown().await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].filename, "Damaged.epub");
+    assert_eq!(counts, (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn detaching_one_library_stops_existing_links_without_losing_the_shared_movie() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let other_id = share_source(&worker, "Other").await;
+    let name = "Orbit Run (2024).mkv";
     let sidecar = media.path().join("Orbit Run (2024).en.vtt");
     std::fs::write(&sidecar, SUBTITLE).unwrap();
-    std::fs::rename(source, media.path().join(name)).unwrap();
+    let original = write_movie(&media.path().join(name));
     worker.scan().await;
     let (first, file) = movie(&worker, worker.library.id).await;
     let (second, sibling) = movie(&worker, other_id).await;

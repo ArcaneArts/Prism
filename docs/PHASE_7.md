@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. | Test interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycle 100 verified late attachment during a probe and recovery after interrupted scheduling. | Test interrupted replacement scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits. Cycle 97 hardened generic music names, placeholder tags and guessed single albums. Cycle 98 normalized slugged and series ebook names. Cycle 99 preferred descriptive movie filenames over abbreviated same-year folders without regressing the catalog. The full benchmark now has 360 correct / 0 incomplete / 4 Pending / 0 wrong with TMDB and 356 / 4 / 4 / 0 keyless; 24 ebook cases and all 54 music tracks are correct in both modes. | Resolve the remaining ambiguous ebook Pending case, expected ignored-file Pending rows and keyless movie year gaps. Repeat both full modes and preserve per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
@@ -2315,6 +2315,30 @@ Compared with Cycle 98, keyless movie wrong answers fell from 2 to 0 and the two
 became correct. The new baseline allows no wrong answers in either mode. The remaining gaps are four keyless
 movie rows without years, one intentionally ambiguous ebook Pending row, three expected ignored
 sample video files and one queued `group_collections` job.
+
+## Cycle 100: finish filing a source shared after its first scan
+
+On `437ed9c`, attaching a second library after two files finished left both new entries
+Pending. Scanning again found two successful probes and zero outstanding jobs. The scanner
+had checked only the shared object's state. It now checks each library's link too. A new
+link gets one queued probe even if a running probe already wrote stream details. A later
+Scan recovers an interrupted enqueue without duplicating active work. An unreadable EPUB
+stays available for review instead of scheduling a new probe on every scan.
+
+`cargo test --locked -p prism-worker-lib --test source_attachment_test` passed 4/4. The
+tests hold a live probe mid-write, remove queued work to simulate interruption, check
+H.264 details and playback bytes, and preserve the first library's locked title and IDs.
+`cargo test --locked -p prism-db --test db_integration` passed 2/2 with embedded restart
+and disposable PostgreSQL 16. The Cycle 99 benchmark command produced the same counts in
+every row of its table before and after, in both modes, in 48.00 and 55.15 seconds.
+
+With MinIO, 35/35 worker tests passed on rerun across `source_attachment_test`, `removal_test`,
+`pending_sidecars_test`, `reidentify_test`, `worker_integration`, `upload_access_test`,
+`duplicate_tracks_test`, `multipart_upload_test`, `remote_transcode_test` and
+`transcode_settings_test` with two test threads. Both cleanup audits and strict all-target
+Clippy for the two crates passed. The first run exposed a separate inconsistency in
+`duplicate_tracks_test`: Listen returned an artist with one track but no recent album
+during ingestion. Reproduce it with a scan between shelf queries.
 
 ## Encoding baseline
 

@@ -592,9 +592,15 @@ async fn pending_discovery(pool: &sqlx::PgPool, source: Uuid, first: Uuid, other
         );
         let link = || catalog::ensure_pending_item_for_object(pool, first, &object);
         let (scan, upload, retry) = tokio::join!(link(), link(), link());
-        let pair = scan.unwrap();
-        assert_eq!(upload.unwrap(), pair);
-        assert_eq!(retry.unwrap(), pair);
+        let links = [scan.unwrap(), upload.unwrap(), retry.unwrap()];
+        let pair = links[0];
+        assert!(links
+            .iter()
+            .all(|link| (link.0, link.1) == (pair.0, pair.1)));
+        let states = links.map(|(_, _, state)| state);
+        let count = |expected| states.iter().filter(|&&state| state == expected).count();
+        assert_eq!(count(catalog::ItemLinkState::Created), 1);
+        assert_eq!(count(catalog::ItemLinkState::AwaitingProbe), 2);
         let visible = pending().await;
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].library_id, Some(first));
@@ -1189,7 +1195,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
-    let (obj_item, obj_file) = catalog::ensure_pending_item_for_object(pool, f.lib1, &obj)
+    let (obj_item, obj_file, _) = catalog::ensure_pending_item_for_object(pool, f.lib1, &obj)
         .await
         .unwrap();
 

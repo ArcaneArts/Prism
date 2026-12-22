@@ -120,9 +120,10 @@ async fn seed(harness: &Harness, source: &Value, name: &str, bytes: &[u8]) -> Uu
         .await
         .unwrap();
     }
-    let (item, file) = catalog::ensure_pending_item_for_object(pool, harness.library.id, &object)
-        .await
-        .unwrap();
+    let (item, file, _) =
+        catalog::ensure_pending_item_for_object(pool, harness.library.id, &object)
+            .await
+            .unwrap();
     sqlx::query("UPDATE media_files SET container = $2, video_codec = 'h264' WHERE id = $1")
         .bind(file)
         .bind(if name.ends_with(".mp4") {

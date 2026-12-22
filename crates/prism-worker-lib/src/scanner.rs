@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use prism_core::{DetectedKind, JobType, PrismError, RelPath, Result};
+use prism_db::repos::catalog::ItemLinkState;
 use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::ServerEvent;
 use prism_storage::ObjectMeta;
@@ -202,13 +203,24 @@ async fn scan_source_into(
             detected_kind,
             DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
         );
+        let mut created_link = false;
+        let mut awaiting_probe = false;
         if playable {
             if let Some(ids) = &mut seen {
                 ids.push(so_row.id);
             }
             for library in &attached_libs {
-                catalog_repo::ensure_pending_item_for_object(state.db.pool(), library.id, &so_row)
-                    .await?;
+                let (_, _, link) = catalog_repo::ensure_pending_item_for_object(
+                    state.db.pool(),
+                    library.id,
+                    &so_row,
+                )
+                .await?;
+                match link {
+                    ItemLinkState::Created => created_link = true,
+                    ItemLinkState::AwaitingProbe => awaiting_probe = true,
+                    ItemLinkState::Filed => {}
+                }
             }
         }
 
@@ -229,20 +241,23 @@ async fn scan_source_into(
         }
 
         if playable {
-            // New and changed files are probed; so is a file whose processing never finished
-            // (it failed, or the worker stopped mid-way), unless it is already queued.
+            let payload = || serde_json::json!({ "source_object_id": so_row.id });
             if is_new_or_changed {
-                jobs_repo::enqueue_job(
+                jobs_repo::enqueue_job(state.db.pool(), JobType::ProbeObject, payload()).await?;
+            } else if created_link {
+                jobs_repo::enqueue_debounced_job(
                     state.db.pool(),
                     JobType::ProbeObject,
-                    serde_json::json!({ "source_object_id": so_row.id }),
+                    payload(),
+                    "source_object_id",
+                    0,
                 )
                 .await?;
-            } else if unfinished(&so_row.processing_state) {
+            } else if awaiting_probe || unfinished(&so_row.processing_state) {
                 jobs_repo::enqueue_job_unless_pending(
                     state.db.pool(),
                     JobType::ProbeObject,
-                    serde_json::json!({ "source_object_id": so_row.id.to_string() }),
+                    payload(),
                     "source_object_id",
                 )
                 .await?;

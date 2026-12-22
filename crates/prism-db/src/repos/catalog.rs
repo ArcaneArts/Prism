@@ -484,14 +484,21 @@ pub async fn get_file_encryption_key(
     .map_err(|e| PrismError::Database(format!("get_file_encryption_key failed: {e}")))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemLinkState {
+    Created,
+    AwaitingProbe,
+    Filed,
+}
+
 async fn existing_item_for_object<'db>(
     executor: impl sqlx::PgExecutor<'db>,
     library_id: Uuid,
     object_id: Uuid,
-) -> Result<Option<(Uuid, Uuid)>> {
-    sqlx::query_as(
+) -> Result<Option<(Uuid, Uuid, ItemLinkState)>> {
+    sqlx::query_as::<_, (Uuid, Uuid, bool)>(
         r#"
-        SELECT mf.item_id, mf.id
+        SELECT mf.item_id, mf.id, mi.identification_state = 'pending' AND NOT mi.metadata_locked
         FROM media_files mf
         JOIN media_items mi ON mi.id = mf.item_id
         WHERE mf.source_object_id = $1 AND mi.library_id = $2
@@ -503,6 +510,16 @@ async fn existing_item_for_object<'db>(
     .bind(library_id)
     .fetch_optional(executor)
     .await
+    .map(|link| {
+        link.map(|(item, file, pending)| {
+            let state = if pending {
+                ItemLinkState::AwaitingProbe
+            } else {
+                ItemLinkState::Filed
+            };
+            (item, file, state)
+        })
+    })
     .map_err(|error| PrismError::Database(format!("lookup existing media_file failed: {error}")))
 }
 
@@ -512,9 +529,9 @@ pub async fn ensure_pending_item_for_object(
     pool: &PgPool,
     library_id: Uuid,
     object: &SourceObjectRow,
-) -> Result<(Uuid, Uuid)> {
-    if let Some(pair) = existing_item_for_object(pool, library_id, object.id).await? {
-        return Ok(pair);
+) -> Result<(Uuid, Uuid, ItemLinkState)> {
+    if let Some(link) = existing_item_for_object(pool, library_id, object.id).await? {
+        return Ok(link);
     }
 
     let mut tx = pool
@@ -526,11 +543,11 @@ pub async fn ensure_pending_item_for_object(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| PrismError::Database(format!("lock discovered object failed: {error}")))?;
-    if let Some(pair) = existing_item_for_object(&mut *tx, library_id, object.id).await? {
+    if let Some(link) = existing_item_for_object(&mut *tx, library_id, object.id).await? {
         tx.commit().await.map_err(|error| {
             PrismError::Database(format!("release discovered object failed: {error}"))
         })?;
-        return Ok(pair);
+        return Ok(link);
     }
 
     let item_kind = match object.detected_kind.as_str() {
@@ -578,7 +595,7 @@ pub async fn ensure_pending_item_for_object(
         .await
         .map_err(|e| PrismError::Database(format!("commit pending item failed: {e}")))?;
 
-    Ok((item_id, file_id))
+    Ok((item_id, file_id, ItemLinkState::Created))
 }
 
 /// Adds another pending item on an object's file in `library_id`, for a file that holds more

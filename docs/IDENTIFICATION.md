@@ -262,6 +262,9 @@ each storage location it files from:
 
 - **Scan** lists a source's files and probes new and changed ones. It also queues again any file
   whose processing never finished (it failed, or the worker stopped mid-way).
+  When you attach an indexed source to another library, its files appear there by name
+  while Prism identifies them. If that scan stops, choose **Scan** again to finish the
+  new library's entries. You don't need to remove the source or run **Rescan all**.
   A library scan tries the other locations if it can't list a folder or bucket. The failed
   location shows as **offline** with its last successful scan time unchanged. Reconnect the
   drive or restore access to the bucket, then choose **Scan** on that row to clear the error.

@@ -365,51 +365,39 @@ async fn probe_and_identify_inner(
         fingerprints::clear_suggestions(state.db.pool(), obj.id).await?;
     }
 
-    // Phase 2 pure-Rust Audio (Music, Audiobooks, Audio Podcasts) & Ebook (EPUB/PDF) ingestion!
     let fp = fingerprint.as_deref().unwrap_or_default();
-    if obj.detected_kind == "audio" {
-        if let Some(lp) = local_path_opt {
-            if let Ok(true) =
-                crate::ingest::ingest_local_audio_object(state, &obj, lp, fp, &pending_items).await
-            {
-                return Ok(());
-            }
-        } else if let (true, Some(full)) = (cloud_only, local_full) {
-            if let Ok(true) =
-                crate::ingest::ingest_named_audio_object(state, &obj, full, &pending_items).await
-            {
-                return if hand_off { handed_off() } else { Ok(()) };
-            }
-        }
-    } else if obj.detected_kind == "ebook" {
-        if let Some(lp) = local_path_opt {
-            if let Ok(true) =
-                crate::ingest::ingest_local_ebook_object(state, &obj, lp, fp, &pending_items).await
-            {
-                return Ok(());
-            }
-        } else if cloud_only {
-            if let Ok(true) =
-                crate::ingest::ingest_named_ebook_object(state, &obj, &pending_items).await
-            {
-                return if hand_off { handed_off() } else { Ok(()) };
-            }
-        }
-    } else if obj.detected_kind == "video" {
-        if let Ok(true) = crate::ingest::ingest_video_podcast_if_applicable(
-            state,
-            &obj,
-            probe_opt.as_ref(),
-            &pending_items,
-        )
-        .await
-        {
-            trickplay().await;
-            return Ok(());
-        }
-    }
-
     if obj.detected_kind != "video" {
+        let ingest = match (obj.detected_kind.as_str(), local_path_opt, &probe.input) {
+            ("audio", Some(path), _) => {
+                crate::ingest::ingest_local_audio_object(state, &obj, path, fp, &pending_items)
+                    .await
+            }
+            ("audio", None, ProbeInput::CloudOnly(path)) => {
+                crate::ingest::ingest_named_audio_object(state, &obj, path, &pending_items).await
+            }
+            ("ebook", Some(path), _) => {
+                crate::ingest::ingest_local_ebook_object(state, &obj, path, fp, &pending_items)
+                    .await
+            }
+            ("ebook", None, ProbeInput::CloudOnly(_)) => {
+                crate::ingest::ingest_named_ebook_object(state, &obj, &pending_items).await
+            }
+            _ => Ok(false),
+        };
+        match ingest {
+            Ok(true) => return if hand_off { handed_off() } else { Ok(()) },
+            Err(error @ PrismError::Database(_)) => return Err(error),
+            _ => {}
+        }
+        let attempted: Vec<_> = pending_items.iter().map(|(item, _)| *item).collect();
+        sqlx::query(
+            "UPDATE media_items SET identification_state = 'uncategorized', updated_at = NOW()
+             WHERE id = ANY($1) AND identification_state = 'pending' AND NOT metadata_locked",
+        )
+        .bind(attempted)
+        .execute(state.db.pool())
+        .await
+        .map_err(|error| PrismError::Database(format!("flag unreadable items failed: {error}")))?;
         catalog_repo::update_source_object_processing(
             state.db.pool(),
             obj.id,
@@ -419,6 +407,18 @@ async fn probe_and_identify_inner(
             None,
         )
         .await?;
+        return Ok(());
+    }
+
+    if let Ok(true) = crate::ingest::ingest_video_podcast_if_applicable(
+        state,
+        &obj,
+        probe_opt.as_ref(),
+        &pending_items,
+    )
+    .await
+    {
+        trickplay().await;
         return Ok(());
     }
 

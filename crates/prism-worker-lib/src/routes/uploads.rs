@@ -492,7 +492,7 @@ async fn finalize_upload(
         let libraries = storage_repo::list_libraries_for_source(state.db.pool(), source.id).await?;
         let mut needs_probe = detected_kind == DetectedKind::Video;
         for library in libraries {
-            let (item_id, _) =
+            let (item_id, _, _) =
                 catalog_repo::ensure_pending_item_for_object(state.db.pool(), library.id, &so_row)
                     .await?;
             if library.id != target.library_id {
