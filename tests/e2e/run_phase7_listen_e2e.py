@@ -177,6 +177,15 @@ def listen(ctx, prepared):
     page.wait_for_function(f"{PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 4) < 0.15")
     assert element.evaluate("audio => audio.paused && audio.playbackRate === 1.5")
     assert timeline.get_attribute("aria-valuenow") == "10"
+
+    def book_paused():
+        players = api("GET", "/api/v1/playback/players", token=token)
+        return (len(players) == 1 and players[0]["title"] == BOOK and players[0]["current"]
+                and players[0]["playback"]["state"] == "paused"
+                and abs(players[0]["playback"]["position_ms"] - 10000) < 150)
+
+    wait_until(book_paused, 5, "visible book position across files")
+    assert api("GET", "/api/v1/playback/players") == []
     with page.expect_response(SESSION) as earlier:
         timeline.press("ArrowLeft")
     assert earlier.value.ok and earlier.value.json()["media_file_id"] == chapters[0]["media_file_id"]
@@ -191,6 +200,7 @@ def listen(ctx, prepared):
         page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
     jobs = [resp.json()["session_id"] for resp in sessions if resp.json()["delivery"] == "worker_hls"]
     assert [(job, 204) for job in jobs] == stopped, stopped
+    wait_until(lambda: not api("GET", "/api/v1/playback/players", token=token), 5, "book player withdrawn")
     print(f"[ok] 10 s in book = {offset} ms in part 2; back to part 1, automatic advance at 1.5× ({frequency} Hz); {len(jobs)} jobs closed")
     browser.close()
 

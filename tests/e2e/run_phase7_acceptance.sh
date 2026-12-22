@@ -35,6 +35,10 @@ PRISM_TEST_MINIO_ACCESS_KEY=prismminio PRISM_TEST_MINIO_SECRET_KEY=prismminiosec
 docker rm -fv "$MINIO_ID" >/dev/null
 disk_check 'after overlapping sources and uploads'
 
+echo '=== P7.3b: live player authorization and expiry ==='
+cargo test --locked -p prism-worker-lib --lib dashboard::players
+cargo test --locked -p prism-worker-lib --test launch_and_renew_test players::
+
 echo '=== P7.4: desktop decode, window pixels and player bridge ==='
 desktop=apps/desktop/src-tauri/Cargo.toml
 (

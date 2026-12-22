@@ -12,6 +12,78 @@ pub enum PlaybackPurpose<'a> {
     Offline { device_id: &'a str },
 }
 
+pub struct PlayerSource {
+    pub player_id: Uuid,
+    pub opening_session_id: Uuid,
+    pub library_id: Uuid,
+    pub item_id: Uuid,
+    pub file_id: Uuid,
+}
+
+#[derive(FromRow)]
+pub struct VisiblePlayer {
+    pub player_id: Uuid,
+    pub current: bool,
+    pub device_name: String,
+    pub platform: String,
+    pub title: String,
+    pub duration_ms: Option<i64>,
+}
+
+pub async fn visible_players(
+    pool: &PgPool,
+    viewer_id: Uuid,
+    scope: ProfileScope,
+    limits: &ContentRestrictions,
+    players: &[PlayerSource],
+) -> Result<Vec<VisiblePlayer>> {
+    if players.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rating = profiles::rating_predicate("item.id", 9);
+    sqlx::query_as(&format!(
+        "SELECT source.player_id, live.family_id = viewer.family_id AS current,
+                live.device_name, live.platform, item.title, item.duration_ms
+         FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[])
+              AS source(player_id, session_id, library_id, item_id, file_id)
+         JOIN sessions opened ON opened.id = source.session_id AND opened.user_id = $6
+         JOIN sessions live ON live.family_id = opened.family_id AND live.user_id = $6
+         JOIN sessions viewer ON viewer.id = $7 AND viewer.user_id = $6
+         JOIN users account ON account.id = viewer.user_id AND NOT account.is_disabled
+         JOIN media_items item ON item.id = source.item_id AND item.library_id = source.library_id
+         JOIN attached_media_files file ON file.id = source.file_id AND file.item_id = item.id
+              AND file.library_id = item.library_id
+         WHERE viewer.revoked_at IS NULL AND viewer.expires_at > NOW()
+           AND live.revoked_at IS NULL AND live.rotated_at IS NULL AND live.expires_at > NOW()
+           AND live.active_profile_id IS NOT DISTINCT FROM $8
+           AND viewer.active_profile_id IS NOT DISTINCT FROM $8
+           AND item.client_tab IN ('watch', 'listen')
+           AND (account.is_admin OR account.is_owner OR EXISTS (
+               SELECT 1 FROM user_library_permissions permission
+               WHERE permission.user_id = account.id AND permission.library_id = item.library_id))
+           AND {rating}
+         ORDER BY current DESC, live.device_name, source.player_id"
+    ))
+    .bind(players.iter().map(|row| row.player_id).collect::<Vec<_>>())
+    .bind(
+        players
+            .iter()
+            .map(|row| row.opening_session_id)
+            .collect::<Vec<_>>(),
+    )
+    .bind(players.iter().map(|row| row.library_id).collect::<Vec<_>>())
+    .bind(players.iter().map(|row| row.item_id).collect::<Vec<_>>())
+    .bind(players.iter().map(|row| row.file_id).collect::<Vec<_>>())
+    .bind(scope.user_id)
+    .bind(viewer_id)
+    .bind(scope.profile_id)
+    .bind(limits.max_rank())
+    .bind(limits.allow_unrated)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("list active players"))
+}
+
 #[must_use = "keep the grant until playback is published"]
 pub struct PlaybackGrant {
     pub(super) transaction: Transaction<'static, Postgres>,

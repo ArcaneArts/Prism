@@ -19,6 +19,45 @@
           "read_write"
         ]
       },
+      "ActivePlayerDto": {
+        "type": "object",
+        "required": [
+          "player_id",
+          "current",
+          "device_name",
+          "platform",
+          "title",
+          "playback"
+        ],
+        "properties": {
+          "current": {
+            "type": "boolean"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "playback": {
+            "$ref": "#/components/schemas/PlayerSnapshot"
+          },
+          "player_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "ActivityDto": {
         "type": "object",
         "required": [
@@ -5009,6 +5048,31 @@
           }
         }
       },
+      "PlayerSnapshot": {
+        "type": "object",
+        "required": [
+          "state",
+          "position_ms"
+        ],
+        "properties": {
+          "position_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/PlayerState"
+          }
+        }
+      },
+      "PlayerState": {
+        "type": "string",
+        "enum": [
+          "playing",
+          "paused",
+          "buffering"
+        ]
+      },
       "PlaylistCollaboratorDto": {
         "type": "object",
         "required": [
@@ -5748,6 +5812,29 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        }
+      },
+      "ReportPlayerRequest": {
+        "type": "object",
+        "required": [
+          "sequence"
+        ],
+        "properties": {
+          "playback": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlayerSnapshot"
+              }
+            ]
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },

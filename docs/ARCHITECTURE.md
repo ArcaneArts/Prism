@@ -26,6 +26,21 @@ Scan and Rescan all queue unfinished work again (see `docs/IDENTIFICATION.md`).
 The connection pool is sized to match: two connections per main loop plus 16 for the API, at most
 80. The embedded PostgreSQL allows 100.
 
+## Live players
+
+Opening media does not advertise a player. The local player reports state and absolute
+position on change and every five seconds to `PUT /api/v1/playback/session/{session_id}/player`.
+Only the sign-in family that opened playback can report. The worker keeps the highest
+sequence per opening, including withdrawals, so an older report cannot undo a stop.
+Reports expire after 30 seconds of silence. Profile switches retire that sign-in's old
+players. Watch Together, Cast and AirPlay have separate controls and do not report here.
+
+`GET /api/v1/playback/players` checks both sign-ins, the active profile, current library
+access, tab, rating and file attachment. The worker supplies device and catalog labels.
+The list exposes an independent player ID, never a playback URL, session ID or key. Two
+devices playing the same title stay distinct, even when the admin dashboard groups them.
+This state lives in memory and does not replace saved progress or launch resume.
+
 ## Large files
 
 New and rewritten Rust files stay under about 600 lines; a module that grows past that becomes a

@@ -7,6 +7,7 @@ pub mod music;
 pub mod openapi;
 pub mod phase3;
 pub mod phase4;
+pub mod players;
 pub mod review;
 pub mod watch_party;
 
@@ -18,6 +19,7 @@ pub use music::*;
 pub use openapi::PrismApiDoc;
 pub use phase3::*;
 pub use phase4::*;
+pub use players::*;
 pub use review::*;
 pub use watch_party::*;
 

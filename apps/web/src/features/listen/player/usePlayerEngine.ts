@@ -13,12 +13,13 @@ import {
 import type { AudioQueueItem } from "@prism/player";
 import { useAudioStore } from "../../../lib/audioStore";
 import { publishMediaSession } from "../../../lib/mediaSession";
-import { useAirPlay } from "../../cast/useAirPlay";
+import { useAirPlay, useCasting } from "../../cast";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { progressOwner, saveProgress } from "../../../lib/progressSync";
 import { createMediaPlayback } from "../../../lib/mediaPlayback";
+import { usePlayerPresence } from "../../../lib/playerPresence";
 import { attachWorkerHls } from "../../../lib/workerHls";
 import { keepLinkFresh, swapMediaSource } from "../../../lib/linkRenewal";
 
@@ -127,6 +128,15 @@ export function usePlayerEngine() {
   // and follows the queue: each new item gets its own signed link while a WebKit target is on.
   const airplay = useAirPlay({ mediaEl: audioEl, itemId: currentItem?.id ?? null, mediaFileId: sessionFileId });
   const { sourceFor, releaseSource } = airplay;
+  const casting = useCasting({
+    itemId: currentItem?.id ?? null,
+    mediaFileId: sessionFileId,
+    mediaEl: audioEl,
+    getLocalPositionMs: () => useAudioStore.getState().positionMs,
+    onHandbackPositionMs: (ms) => useAudioStore.getState().requestSeekMs(ms),
+    airplay,
+  });
+  const reportPlayer = usePlayerPresence(!casting.castState.active && !airplay.active);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -242,6 +252,7 @@ export function usePlayerEngine() {
           audio.currentTime = offsetMs / 1000;
         }
         loadedItemRef.current = currentItem.id;
+        reportPlayer({ sessionId: sess.session_id, signal, owner, media: audio, baseMs });
         audio.playbackRate = useAudioStore.getState().playbackRate;
         if (source.kind === "direct") {
           const itemId = currentItem.id;
@@ -281,7 +292,7 @@ export function usePlayerEngine() {
 
     return stopSource;
   }, [currentItem, currentIndex, isSpokenWord, accessToken, workerId, sourceFor, releaseSource, setPlaying,
-    openMediaPlayback, setPositionMs, setDurationMs, setItemMetadata]);
+    openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {
@@ -424,14 +435,12 @@ export function usePlayerEngine() {
 
   return {
     audioRef,
-    audioEl,
     setAudioNode,
-    airplay,
+    casting,
     audioProps,
     currentItem,
     isSpokenWord,
     skippingSilence,
-    sessionFileId,
     activeChapter,
     deliveryLabel,
     errorMsg,

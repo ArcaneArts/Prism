@@ -15,6 +15,7 @@ pub mod movies;
 pub mod music_shelves;
 pub mod pending;
 pub mod playback;
+pub mod players;
 pub mod playlists;
 pub mod profiles;
 pub mod reading;

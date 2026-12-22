@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { OfflineRuleDto, OfflineRuleKind } from "@prism/api-client";
+import type { LoginRequest, OfflineRuleDto, OfflineRuleKind } from "@prism/api-client";
 import {
   platformVault,
   syncDevice,
@@ -66,7 +66,7 @@ export function localDeviceId(): string {
   }
 }
 
-export function localDeviceDefaults(): { device_name: string; platform: string } {
+export function localDeviceDefaults(): Pick<LoginRequest, "device_name" | "platform"> {
   const runtime = window.__PRISM_PLATFORM__?.runtime ?? "web";
   const ua = navigator.userAgent;
   if (runtime === "desktop") return { device_name: /Mac/.test(ua) ? "This Mac" : "This computer", platform: "desktop" };

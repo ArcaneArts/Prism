@@ -379,6 +379,7 @@ fn playback_record(
         user_id: auth.user.id,
         profile_id,
         auth_session_id: auth.session_id,
+        player: Some(Default::default()),
         native_hls_hash: None,
         item_id: item.id,
         library_id: item.library_id,

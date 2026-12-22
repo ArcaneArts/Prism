@@ -7,6 +7,7 @@ use crate::launch::*;
 use crate::music::*;
 use crate::phase3::*;
 use crate::phase4::*;
+use crate::players::*;
 use crate::review::*;
 use crate::watch_party::*;
 
@@ -96,6 +97,10 @@ use crate::watch_party::*;
         CreatePlaybackSessionRequest,
         S3DecryptionParamsDto,
         PlaybackSessionResponse,
+        PlayerState,
+        PlayerSnapshot,
+        ReportPlayerRequest,
+        ActivePlayerDto,
         RenewedPlaybackDto,
         LaunchStateDto,
         PutLaunchStateRequest,

@@ -31,6 +31,7 @@ import { VideoTrackControls } from "./VideoTrackControls";
 import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
+import { usePlayerPresence } from "../lib/playerPresence";
 import { attachWorkerHls, nativeHlsUrl } from "../lib/workerHls";
 import { attachVideoSubtitles, selectedSidecar, subtitleUrl } from "../lib/videoSubtitles";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
@@ -176,6 +177,7 @@ export function VideoPlayerModal({
   });
   const castingActiveRef = useRef(false);
   castingActiveRef.current = casting.castState.active;
+  const reportPlayer = usePlayerPresence(!partyRoom && !workerRetry && !casting.castState.active && !casting.airplayActive);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
   const selectTrack = (fileId: string | null, audioIndex: number | null) => {
     const video = videoRef.current;
@@ -377,6 +379,13 @@ export function VideoPlayerModal({
           mpv = started.engine;
           const engine = started.engine;
           mpvPointRef.current = resume;
+          let ended = false;
+          const changed = reportPlayer({
+            sessionId: res.session_id, signal: playback.signal, owner,
+            snapshot: () => ended || failed ? null : {
+              state: resume.paused ? "paused" : "playing", position_ms: Math.max(0, Math.round(resume.positionMs)),
+            },
+          });
           engine.subscribe((event) => {
             if (cancelled || failed) return;
             if (event.kind === "playbackError") {
@@ -388,9 +397,16 @@ export function VideoPlayerModal({
               }
               return;
             }
-            if (event.kind === "position") resume = { ...resume, positionMs: event.positionMs };
+            if (event.kind === "position") {
+              if (ended || resume.paused && resume.positionMs !== event.positionMs) changed?.();
+              ended = false;
+              resume = { ...resume, positionMs: event.positionMs };
+            }
             if (event.kind === "duration") knownDurationMs = event.durationMs;
-            if (event.kind === "paused") resume = { ...resume, paused: event.paused };
+            if (event.kind === "paused") {
+              resume = { ...resume, paused: event.paused };
+              changed?.();
+            }
             if (event.kind === "rate") resume = { ...resume, rate: event.rate };
             if (event.kind === "tracks") {
               if (event.tracks.some((track) => track.sidecarId != null)) {
@@ -401,7 +417,11 @@ export function VideoPlayerModal({
               if (delivery !== "worker_hls" && audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
             }
             mpvPointRef.current = resume;
-            if (event.kind === "eof") saveSpot();
+            if (event.kind === "eof") {
+              ended = true;
+              changed?.();
+              saveSpot();
+            }
           });
           if (cancelled || failed) return;
           await engine.setRate(selection.rate);
@@ -495,6 +515,7 @@ export function VideoPlayerModal({
         attachVideoSubtitles(video, subtitles, {
           accessToken, selectedId: resume.sidecarId, signal: playback.signal,
         });
+        reportPlayer({ sessionId: res.session_id, signal: playback.signal, owner, media: video });
       } catch (err) {
         fail(err instanceof Error ? err.message : "Playback failed");
       }
@@ -553,7 +574,7 @@ export function VideoPlayerModal({
       }
     };
     // mpvBridge is fixed for the life of the page, so wantMpv covers it.
-  }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource, openMediaPlayback]);
+  }, [itemId, accessToken, workerId, selection, wantMpv, error, releaseAirPlaySource, openMediaPlayback, reportPlayer]);
 
   // mpv draws under the webview: clear the page behind the player while it plays.
   useEffect(() => {

@@ -14,8 +14,12 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
 - The account button is the sidebar footer: the active profile's avatar (initials on a color
   fixed per name, a baby for a kids profile), name and `@username` or profile kind. On phones
   it's just the avatar, top-right. Its menu leads with who's browsing, then "Switch to" (the
-  other profiles; hidden when there are none), Settings, Manage profiles (main profile only) and
-  Sign out.
+  other profiles; hidden when there are none), Profile, Playing on devices, Settings,
+  Manage profiles (main profile only) and Sign out.
+- Playing on devices shows this profile's live players, with the current sign-in first.
+  Each row shows the device, title, state and position. A short suffix distinguishes
+  duplicate names. The list refreshes every two seconds while open. If the worker is
+  unreachable, the list gives way to a retry button rather than displaying old data.
 - Settings: General (account, profiles, theme, stereo mix and "Open where I left off"), Offline
   (per-device auto-sync rules, space budget and planned files), Watch (skip intros and credits;
   the player engine in the desktop app), Listen (volume leveling), and Import (Pending above
@@ -153,7 +157,7 @@ features import from there, not from the files inside.
 | `features/search/` | `SearchDialog` (global search across Watch, Listen and Read, opened from the header button or `⌘K` / `/`, with scope tabs, `ArrowUp`/`ArrowDown`/`Enter` keyboard navigation and quick-play buttons) |
 | `features/settings/` | `SettingsTab` (General, Offline, Watch: skip intros and credits, convert HDR to SDR on this device, and the player engine in the desktop app; Listen: volume leveling by track, by album or off; and Import: the live activity from `features/import/activity/`, then `PendingSection` and `UploadSection`) |
 | `features/setup/` | `FirstRunSetup` (an optional TMDB key, a library with its first storage, the first scan's counts and activity) and `useFirstRunSetup` (shown to an admin on the main profile while the server has no libraries, until finished or put off on that browser). See [SERVER_ADMIN.md §14](./SERVER_ADMIN.md#14-first-run-setup). |
-| `features/profiles/` | `ProfileSwitcher` (the account button and menu), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
+| `features/profiles/` | `ProfileSwitcher` (the account button and menu), `PlayersDialog` (live players), `ProfileAvatar` (initials or a baby, `profileKind`), `UnlockDialog` (PIN, or the account password when leaving a restricted profile), `ManageProfilesDialog`, `NewProfileDialog`, `shared.ts` (ratings, bitrate caps) |
 | `features/auth/` | `AuthScreen` (sign-in and first-run setup over `AmbientWaves`), `ServerField`, `AuthForm` |
 
 Shared pieces stay outside the features: `components/` (navigation, `LibraryFilter`, the video

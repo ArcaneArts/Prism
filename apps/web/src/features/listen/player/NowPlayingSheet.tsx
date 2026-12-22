@@ -3,7 +3,7 @@ import { BookHeadphones, Disc3, Mic, ShieldCheck } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
 import { ArtPlaceholder, Badge, Scrubber } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
-import { CastActiveBar, CastButtons, useCasting } from "../../cast";
+import { CastActiveBar, CastButtons } from "../../cast";
 import { AudioBookmarks } from "./AudioBookmarks";
 import { ChapterList } from "./ChapterList";
 import { LyricsPanel } from "./LyricsPanel";
@@ -31,17 +31,7 @@ export function NowPlayingSheet({
   fill?: boolean;
 }) {
   const { positionMs, durationMs, chapters, lyricsLrc, lyricsSource, requestSeekMs } = useAudioStore();
-  const { currentItem: item, activeChapter, deliveryLabel, sessionFileId, audioEl } = engine;
-  const casting = useCasting({
-    itemId: item?.id ?? null,
-    mediaFileId: sessionFileId,
-    mediaEl: audioEl,
-    getLocalPositionMs: () => positionMs,
-    onHandbackPositionMs: (ms) => {
-      requestSeekMs(ms);
-    },
-    airplay: engine.airplay,
-  });
+  const { currentItem: item, activeChapter, deliveryLabel, casting } = engine;
   const [scrubMs, setScrubMs] = useState<number | null>(null);
   if (!item) return null;
   const shownMs = scrubMs ?? positionMs;

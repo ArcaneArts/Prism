@@ -165,6 +165,11 @@ pub fn build_router(state: WorkerState) -> Router {
             "/api/v1/playback/session",
             post(routes::playback::create_playback_session),
         )
+        .route("/api/v1/playback/players", get(routes::players::list))
+        .route(
+            "/api/v1/playback/session/{session_id}/player",
+            put(routes::players::report),
+        )
         .route(
             "/api/v1/playback/session/{session_id}/renew",
             post(routes::playback::renew_playback_session),

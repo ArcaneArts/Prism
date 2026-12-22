@@ -176,6 +176,14 @@ def markers(ctx, item_id):
                 assert box and 0 <= box["x"] <= width - box["width"] and 0 <= box["y"] <= 844 - box["height"], (width, box)
         edit_intro(page, api, item_id)
         landed(7330)
+
+        def visible_seek():
+            players = api("GET", "/api/v1/playback/players")
+            return (len(players) == 1 and players[0]["title"] == FILM and not players[0]["current"]
+                    and players[0]["playback"]["state"] == "paused"
+                    and abs(players[0]["playback"]["position_ms"] - 7330) < 100)
+
+        wait_until(visible_seek, 5, "remote mpv position after skip")
         print(f"[ok] mpv paused, recap before intro, Space reached edited end at {positions[-1]} ms")
         page.get_by_test_id("skip-preview-btn").click()
         landed(11000)
@@ -189,6 +197,7 @@ def markers(ctx, item_id):
         landed(14000)
         page.get_by_test_id("skip-credits-btn").wait_for(timeout=3000)
         page.get_by_test_id("close-player-btn").click()
+        wait_until(lambda: not api("GET", "/api/v1/playback/players"), 5, "mpv player withdrawn")
         print("[ok] mpv preview, automatic credits, manual skip available after rewinding to 14 s")
         browser.close()
 

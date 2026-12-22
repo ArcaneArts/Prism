@@ -68,6 +68,7 @@ export const queryKeys = {
 
   profiles: () => ["profiles"] as const,
   mySessions: () => ["me-sessions"] as const,
+  activePlayers: (owner: string) => ["active-players", owner] as const,
   myActivity: () => ["me-activity"] as const,
   restrictions: () => ["restrictions"] as const,
   featureSettings: () => ["feature-settings"] as const,
@@ -628,6 +629,17 @@ export function useUserPermissions(id: string) {
 
 export function useMySessions() {
   return useQuery({ queryKey: queryKeys.mySessions(), queryFn: () => prismClient.listMySessions() });
+}
+
+export function useActivePlayers(owner: string) {
+  return useQuery({
+    queryKey: queryKeys.activePlayers(owner),
+    queryFn: ({ signal }) => prismClient.listActivePlayers(signal),
+    networkMode: "always",
+    gcTime: 0,
+    retry: false,
+    refetchInterval: (query) => query.state.status === "error" ? false : 2000,
+  });
 }
 
 export function useMyActivity() {

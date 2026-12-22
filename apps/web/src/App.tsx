@@ -13,7 +13,7 @@ import { AuthScreen } from "./features/auth";
 import { DetailPage } from "./features/detail";
 import { goBack, useDetailStore } from "./lib/detailStore";
 import { pageTransition, setPageContent } from "./lib/pageTransition";
-import { ProfileSwitcher } from "./features/profiles";
+import { PlayersDialog, ProfileSwitcher } from "./features/profiles";
 import { SearchDialog } from "./features/search";
 import { SettingsTab } from "./features/settings";
 import { UploadQueueProvider } from "./features/import";
@@ -65,6 +65,7 @@ export function App() {
   } | null>(null);
   const [activeBook, setActiveBook] = useState<MediaItemSummaryDto | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [playersOwner, setPlayersOwner] = useState<string | null>(null);
   const [tvMode] = useState(() => isTvMode());
   const [linkModal, setLinkModal] = useState<{ open: boolean; code: string }>(() => readInitialLinkParams());
   const restrictionsQuery = useRestrictions();
@@ -271,6 +272,8 @@ export function App() {
   }, [detail, activePlayback, activeBook]);
 
   const signedIn = Boolean(accessToken && user);
+  const currentOwner = signedIn && user ? launchOwner(serverUrl, user.id, activeProfileId) : null;
+  useEffect(() => setPlayersOwner(null), [currentOwner]);
   // The player is small next to hls.js and the readers: fetch it while idle so Play (and joining a
   // watch party on a slow link) doesn't wait for it.
   useEffect(() => {
@@ -328,6 +331,7 @@ export function App() {
       user={user}
       variant={wide ? "row" : "avatar"}
       onOpenSettings={() => go("settings", "general")}
+      onOpenPlayers={() => setPlayersOwner(currentOwner)}
       onSwitched={() => {
         setActivePlayback(null);
         setActiveBook(null);
@@ -477,6 +481,12 @@ export function App() {
       />
       {linkModal.open && (
         <LinkDeviceDialog initialCode={linkModal.code} onClose={() => setLinkModal({ open: false, code: "" })} />
+      )}
+      {playersOwner && playersOwner === currentOwner && (
+        <PlayersDialog owner={playersOwner} onClose={() => {
+          setPlayersOwner(null);
+          document.querySelector<HTMLElement>('[data-testid="profile-switcher-btn"]')?.focus();
+        }} />
       )}
 
       <PageScrollbar bottom={`calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"})`} />

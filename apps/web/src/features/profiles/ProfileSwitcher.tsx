@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronsUpDown, Lock, LogOut, Settings, UserRound, Users } from "lucide-react";
+import { ChevronsUpDown, Lock, LogOut, MonitorSmartphone, Settings, UserRound, Users } from "lucide-react";
 import type { ProfileDto, UserDto } from "@prism/api-client";
 import { Menu, MenuItem, MenuLabel, MenuSeparator, cn, errorText } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
@@ -21,6 +21,7 @@ interface ProfileSwitcherProps {
   /** Called after the active profile changed (the app resets its view). */
   onSwitched: () => void;
   onOpenSettings: () => void;
+  onOpenPlayers: () => void;
   onSignOut: () => void;
   /**
    * `row`: avatar, name and profile kind across the sidebar footer (the menu opens from its left
@@ -36,7 +37,7 @@ const OPEN = "aria-expanded:bg-[color-mix(in_oklab,var(--color-foreground)_10%,t
  * The account button. Its menu names who is browsing, switches to the main profile or a kids /
  * parental sub-profile (PIN / password gates), opens Settings, manages profiles, and signs out.
  */
-export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, variant = "row" }: ProfileSwitcherProps) {
+export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayers, onSignOut, variant = "row" }: ProfileSwitcherProps) {
   const displayName = user.display_name;
   const mainLook = { src: artUrl(user.avatar_artifact_id), color: user.color };
   const qc = useQueryClient();
@@ -167,6 +168,9 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onSignOut, v
         <MenuSeparator />
         <MenuItem icon={UserRound} onSelect={openMyProfile} data-testid="open-profile-btn">
           Profile
+        </MenuItem>
+        <MenuItem icon={MonitorSmartphone} onSelect={onOpenPlayers} data-testid="open-players-btn">
+          Playing on devices
         </MenuItem>
         <MenuItem icon={Settings} onSelect={onOpenSettings} data-testid="open-settings-btn">
           Settings

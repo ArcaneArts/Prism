@@ -9,6 +9,17 @@ export interface components {
     schemas: {
         /** @enum {string} */
         AccessMode: "read_only" | "read_write";
+        ActivePlayerDto: {
+            current: boolean;
+            device_name: string;
+            /** Format: int64 */
+            duration_ms?: number | null;
+            platform: string;
+            playback: components["schemas"]["PlayerSnapshot"];
+            /** Format: uuid */
+            player_id: string;
+            title: string;
+        };
         ActivityDto: {
             /** @description Running and waiting jobs first, then the head of the queue. */
             jobs: components["schemas"]["ActivityJobDto"][];
@@ -1460,6 +1471,13 @@ export interface components {
             stream_url: string;
             subtitles: components["schemas"]["SubtitleTrackDto"][];
         };
+        PlayerSnapshot: {
+            /** Format: int64 */
+            position_ms: number;
+            state: components["schemas"]["PlayerState"];
+        };
+        /** @enum {string} */
+        PlayerState: "playing" | "paused" | "buffering";
         PlaylistCollaboratorDto: {
             can_edit: boolean;
             display_name: string;
@@ -1675,6 +1693,11 @@ export interface components {
         };
         ReorderPlaylistRequest: {
             entry_ids: string[];
+        };
+        ReportPlayerRequest: {
+            playback?: null | components["schemas"]["PlayerSnapshot"];
+            /** Format: int32 */
+            sequence: number;
         };
         S3DecryptionParamsDto: {
             /** Format: int32 */

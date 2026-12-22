@@ -80,6 +80,9 @@ export type SuggestionPickDto = Schemas["SuggestionPickDto"];
 export type IdentifyGroupRequest = Schemas["IdentifyGroupRequest"];
 export type BulkResultDto = Schemas["BulkResultDto"];
 export type PlaybackSessionResponse = Schemas["PlaybackSessionResponse"];
+export type ActivePlayerDto = Schemas["ActivePlayerDto"];
+export type PlayerSnapshot = Schemas["PlayerSnapshot"];
+export type ReportPlayerRequest = Schemas["ReportPlayerRequest"];
 export type RenewedPlaybackDto = Schemas["RenewedPlaybackDto"];
 export type LaunchStateDto = Schemas["LaunchStateDto"];
 export type PutLaunchStateRequest = Schemas["PutLaunchStateRequest"];
@@ -654,6 +657,12 @@ export class PrismClient {
   /** A fresh signed link for an S3-direct session, before (or after) the old one expires. */
   renewPlaybackSession(sessionId: string): Promise<RenewedPlaybackDto> {
     return this.request("POST", `/api/v1/playback/session/${encodeURIComponent(sessionId)}/renew`);
+  }
+  listActivePlayers(signal?: AbortSignal): Promise<ActivePlayerDto[]> {
+    return this.request("GET", "/api/v1/playback/players", undefined, true, { signal });
+  }
+  reportPlayer(sessionId: string, update: ReportPlayerRequest, opts: Pick<RequestInit, "keepalive" | "signal"> = {}): Promise<void> {
+    return this.request("PUT", `/api/v1/playback/session/${encodeURIComponent(sessionId)}/player`, update, true, opts);
   }
 
   // Resume on launch

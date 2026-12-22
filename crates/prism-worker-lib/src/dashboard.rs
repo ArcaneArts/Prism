@@ -28,6 +28,9 @@ use uuid::Uuid;
 
 use crate::state::WorkerState;
 
+mod players;
+pub(crate) use players::PlayerPresence;
+
 /// Set on requests the relay tunnel forwards.
 #[derive(Debug, Clone, Copy)]
 pub struct ViaRelay;
@@ -228,6 +231,7 @@ pub struct OpenedPlayback {
     pub profile_id: Option<Uuid>,
     /// The sign-in that opened it (for the device).
     pub auth_session_id: Uuid,
+    pub(crate) player: Option<PlayerPresence>,
     pub(crate) native_hls_hash: Option<Vec<u8>>,
     pub item_id: Uuid,
     pub library_id: Uuid,
@@ -315,6 +319,7 @@ impl LivePlayback {
                 {
                     return None;
                 }
+                playback.player = None;
                 playback.native_hls_hash.take().map(|_| playback.session_id)
             })
             .collect()

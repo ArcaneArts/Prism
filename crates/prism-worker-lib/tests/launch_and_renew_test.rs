@@ -5,6 +5,8 @@
 //! The S3 part needs `PRISM_TEST_MINIO_ENDPOINT`.
 
 mod common;
+#[path = "launch_and_renew/players.rs"]
+mod players;
 
 use std::path::Path;
 use std::process::Command;
