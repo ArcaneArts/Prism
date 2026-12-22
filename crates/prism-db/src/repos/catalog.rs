@@ -9,6 +9,9 @@ use prism_core::{
 use sqlx::{FromRow, PgExecutor, PgPool};
 use uuid::Uuid;
 
+mod completion;
+pub use completion::UploadCompletion;
+
 #[derive(Debug, Clone, FromRow)]
 pub struct SourceObjectRow {
     pub id: Uuid,
@@ -1555,13 +1558,14 @@ impl<'session> UploadCleanup<'session> {
         .await?;
         UploadPublication::prepare(self.change, self.session)
             .await?
-            .commit(version)
+            .commit_object(version)
             .await?;
         Ok(())
     }
 }
 
 pub struct UploadPublication {
+    upload_id: Uuid,
     change: UploadMutation,
     object: SourceObjectRow,
 }
@@ -1620,10 +1624,14 @@ impl UploadPublication {
             )
             .await?;
         }
-        Ok(Self { change, object })
+        Ok(Self {
+            upload_id: session.id,
+            change,
+            object,
+        })
     }
 
-    pub async fn commit(mut self, version: Option<String>) -> Result<SourceObjectRow> {
+    async fn commit_object(mut self, version: Option<String>) -> Result<SourceObjectRow> {
         sqlx::query("UPDATE source_objects SET etag_or_mtime = $2 WHERE id = $1")
             .bind(self.object.id)
             .bind(&version)

@@ -1,6 +1,47 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { PrismClient } from "./client";
 
+describe("upload completion retries", () => {
+  const request = { parts: [{ part_number: 1, etag: "abc" }], expected_blake3: null };
+  const result = { upload_id: "session", source_object_id: "file", item_ids: ["movie"] };
+  const client = new PrismClient({ baseUrl: "http://worker" });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["reset", "truncated", "gateway"])("repeats only the finish request after %s", async (failure) => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementationOnce(async () => {
+      if (failure === "reset") throw new TypeError("connection lost");
+      if (failure === "truncated") return new Response('{"upload_id":', { status: 201 });
+      return new Response(null, { status: 504 });
+    }).mockResolvedValueOnce(Response.json(result, { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(client.completeUpload("session", request)).resolves.toEqual(result);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url).toBe("http://worker/api/v1/uploads/session/complete");
+      expect(init?.method).toBe("POST");
+      expect(init?.body).toBe(JSON.stringify(request));
+    }
+  });
+
+  it.each([400, 401, 403, 404, 409, 429, 500, 502, 503, 504])("bounds retries for HTTP %i", async (status) => {
+    const fetchMock = vi.fn(async () => new Response(null, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(client.completeUpload("session", request)).rejects.toMatchObject({ status });
+    expect(fetchMock).toHaveBeenCalledTimes([502, 503, 504].includes(status) ? 2 : 1);
+  });
+
+  it("does not retry cancellation", async () => {
+    const error = new DOMException("cancelled", "AbortError");
+    const fetchMock = vi.fn().mockRejectedValue(error);
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(client.completeUpload("session", request)).rejects.toBe(error);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("PrismClient direct-first and 1:1 relay fallback", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

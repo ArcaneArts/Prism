@@ -504,6 +504,153 @@ async fn interrupted_local_publish_retries_without_stealing_another_file() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn duplicate_completions_replay_only_for_the_authorized_uploader() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    let upload = importer.begin("retry.mp4", 4).await;
+    assert_eq!(
+        importer.patch(upload, &["0"], b"data").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let finish = || importer.request(&importer.member, upload, Method::POST, &[]);
+    let (first, second) = tokio::join!(finish(), finish());
+    assert_eq!(
+        (first.status(), second.status()),
+        (StatusCode::CREATED, StatusCode::CREATED)
+    );
+    let receipt: Value = first.json().await.unwrap();
+    assert_eq!(second.json::<Value>().await.unwrap(), receipt);
+    let item: Uuid = serde_json::from_value(receipt["item_ids"][0].clone()).unwrap();
+    let pool = importer.worker.worker.state.db.pool();
+    sqlx::query("UPDATE media_items SET title = 'Edited', metadata_locked = TRUE WHERE id = $1")
+        .bind(item)
+        .execute(pool)
+        .await
+        .unwrap();
+    let importer = importer.restart().await;
+    let pool = importer.worker.worker.state.db.pool();
+    let finish = || importer.request(&importer.member, upload, Method::POST, &[]);
+    let replay = finish().await;
+    assert_eq!(replay.status(), StatusCode::CREATED);
+    assert_eq!(replay.json::<Value>().await.unwrap(), receipt);
+    let items: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, title FROM media_items")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(items, vec![(item, "Edited".to_owned())]);
+    assert_eq!(
+        std::fs::read(importer.folder.path().join("retry.mp4")).unwrap(),
+        b"data"
+    );
+    assert_eq!(
+        importer
+            .request(&importer.worker.token, upload, Method::POST, &[])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    for method in [Method::HEAD, Method::PATCH, Method::GET, Method::DELETE] {
+        assert_eq!(
+            importer
+                .request(&importer.member, upload, method, &[])
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+    }
+    importer.grant("read").await;
+    assert_eq!(finish().await.status(), StatusCode::FORBIDDEN);
+    importer.grant("read_write").await;
+    importer.attach(false).await;
+    assert_eq!(finish().await.status(), StatusCode::FORBIDDEN);
+    importer.attach(true).await;
+    let different = importer
+        .worker
+        .http
+        .post(format!(
+            "{}/api/v1/uploads/{upload}/complete",
+            importer.worker.base
+        ))
+        .bearer_auth(&importer.member)
+        .json(&json!({"expected_blake3": blake3::hash(b"edit").to_hex().to_string()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(different.status(), StatusCode::CONFLICT);
+    sqlx::query("UPDATE upload_sessions SET expires_at = NOW() WHERE id = $1")
+        .bind(upload)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(finish().await.status(), StatusCode::CONFLICT);
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn completion_resumes_filing_without_reapplying_a_manual_match() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    let upload = importer.begin("filed.mp4", 4).await;
+    assert_eq!(
+        importer.patch(upload, &["0"], b"data").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let pool = importer.worker.worker.state.db.pool();
+    sqlx::raw_sql(
+        "CREATE FUNCTION stop_receipt() RETURNS trigger AS $$
+         BEGIN RAISE EXCEPTION 'simulated database outage'; END $$ LANGUAGE plpgsql;
+         CREATE TRIGGER stop_receipt BEFORE UPDATE ON upload_completions
+         FOR EACH ROW EXECUTE FUNCTION stop_receipt();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let failed = importer
+        .request(&importer.member, upload, Method::POST, &[])
+        .await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let (object, item): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT receipt.source_object_id, mf.item_id FROM upload_completions receipt
+         JOIN media_files mf USING (source_object_id) JOIN media_items mi ON mi.id = mf.item_id
+         WHERE receipt.upload_id = $1 AND receipt.item_ids IS NULL AND mi.title = 'Curated title'",
+    )
+    .bind(upload)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("DROP TRIGGER stop_receipt ON upload_completions")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE media_items SET title = 'Edited', metadata_locked = TRUE WHERE id = $1")
+        .bind(item)
+        .execute(pool)
+        .await
+        .unwrap();
+    let importer = importer.restart().await;
+    let finish = || importer.request(&importer.member, upload, Method::POST, &[]);
+    let expected = json!({"upload_id": upload, "source_object_id": object, "item_ids": [item]});
+    for _ in 0..2 {
+        let reply = finish().await;
+        assert_eq!(reply.status(), StatusCode::CREATED);
+        assert_eq!(reply.json::<Value>().await.unwrap(), expected);
+    }
+    let pool = importer.worker.worker.state.db.pool();
+    let items: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, title FROM media_items")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    assert_eq!(items, vec![(item, "Edited".to_owned())]);
+    sqlx::query("DELETE FROM media_files WHERE item_id = $1")
+        .bind(item)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(finish().await.status(), StatusCode::CONFLICT);
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_chunks_finish_or_cancel_but_never_both() {
     let importer = Importer::start().await;
     importer.attach(true).await;
@@ -912,6 +1059,14 @@ async fn shared_source_does_not_share_manual_metadata_or_return_sibling_ids() {
         )
         .await;
     assert_eq!(subs["item_ids"], published["item_ids"]);
+    for receipt in [&published, &subs] {
+        let session = serde_json::from_value(receipt["upload_id"].clone()).unwrap();
+        let replay = importer
+            .request(&importer.member, session, Method::POST, &[])
+            .await;
+        assert_eq!(replay.status(), StatusCode::CREATED);
+        assert_eq!(replay.json::<Value>().await.unwrap(), *receipt);
+    }
     let object: Uuid = serde_json::from_value(published["source_object_id"].clone()).unwrap();
     let pool = worker.worker.state.db.pool();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);

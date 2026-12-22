@@ -88,7 +88,7 @@ impl Multipart {
     fn verify(
         &self,
         stored: &[PartReceipt],
-        mut receipts: Vec<CompleteUploadPartDto>,
+        receipts: Vec<CompleteUploadPartDto>,
         received: u64,
     ) -> Result<()> {
         let proxy_complete = received > 0 && received == self.total;
@@ -101,7 +101,6 @@ impl Multipart {
                 "S3 upload missing parts or receipts".into(),
             ));
         }
-        receipts.sort_unstable_by_key(|receipt| receipt.part_number);
         for (number, part) in (1..=self.count).zip(stored) {
             if number != part.part_number
                 || (!single_put && self.part_size(number)? != part.size_bytes)

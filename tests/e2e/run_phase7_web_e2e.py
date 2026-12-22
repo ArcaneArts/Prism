@@ -128,8 +128,22 @@ def member_upload(ctx, root):
     clip.write_bytes(replacement)
     page.get_by_test_id("import-file-input").set_input_files(clip)
     page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    completions = []
+
+    def lose_first_reply(route):
+        response = route.fetch()
+        assert response.status == 201, response.status
+        completions.append((route.request.url, route.request.post_data_json, response.json()))
+        if len(completions) == 1:
+            route.abort("connectionreset")
+        else:
+            route.fulfill(response=response)
+
+    page.route("**/api/v1/uploads/*/complete", lose_first_reply)
     upload.click()
     page.get_by_test_id(f"import-done-{clip.name}").wait_for(timeout=15_000)
+    assert len(completions) == 2 and completions[0] == completions[1], completions
+    assert len(list((root / "Inbox").glob("*.mp4"))) == 2
     renamed = f"{clip.stem} (2){clip.suffix}"
     expect(row).to_contain_text(renamed)
     assert offsets == ["0", str(chunk_size)], offsets

@@ -53,6 +53,25 @@ async fn upgrade(url: &str) {
         "UPDATE upload_sessions SET local_publication_digest = $1 WHERE id = $2 RETURNING local_publication_digest",
     ).bind(vec![7u8; 32]).bind(upload).fetch_one(&mut *transaction).await.unwrap();
     assert_eq!(digest, vec![7; 32]);
+    sqlx::query(
+        "INSERT INTO upload_sessions (id, user_id, target_source_id, relative_path, storage_key,
+             plaintext_size_bytes, received_bytes, state, expires_at)
+         SELECT gen_random_uuid(), user_id, target_source_id, 'Old.mp4', 'Old.mp4', 8, 8, 'completed', expires_at
+         FROM upload_sessions",
+    ).execute(&mut *transaction).await.unwrap();
+    through(21).run(&mut *transaction).await.unwrap();
+    let sessions = sqlx::query_as::<_, (String, i64, Option<Vec<u8>>, Option<Uuid>)>(
+        "SELECT state, received_bytes, local_publication_digest, receipt.upload_id
+         FROM upload_sessions LEFT JOIN upload_completions receipt ON receipt.upload_id = upload_sessions.id
+         ORDER BY state",
+    ).fetch_all(&mut *transaction).await.unwrap();
+    assert_eq!(
+        sessions,
+        vec![
+            ("completed".into(), 8, None, None),
+            ("uploading".into(), 4, Some(digest), None),
+        ]
+    );
     let invalid = sqlx::query("UPDATE upload_sessions SET local_publication_digest = $1")
         .bind(vec![7u8; 31])
         .execute(&mut *transaction)
@@ -63,7 +82,7 @@ async fn upgrade(url: &str) {
 }
 
 #[tokio::test]
-async fn upgrade_preserves_in_progress_uploads_without_inventing_a_digest() {
+async fn upgrade_preserves_uploads_without_inventing_digests_or_receipts() {
     let data = tempfile::tempdir().unwrap();
     let (_postgres, url) = EmbeddedPostgres::start(data.path()).await.unwrap();
     upgrade(&url).await;

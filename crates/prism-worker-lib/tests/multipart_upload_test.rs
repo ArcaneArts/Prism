@@ -152,6 +152,15 @@ async fn encrypted_direct_upload_requires_exact_parts_and_can_retry_after_restar
     let result = finish(&worker, upload, json!([second, first])).await;
     assert_eq!(result.status(), StatusCode::CREATED);
     let result: Value = result.json().await.unwrap();
+    let replay = finish(&worker, upload, json!([first, second])).await;
+    assert_eq!(replay.status(), StatusCode::CREATED);
+    assert_eq!(replay.json::<Value>().await.unwrap(), result);
+    assert_eq!(
+        finish(&worker, upload, json!([first, oversized]))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
     let object = serde_json::from_value(result["source_object_id"].clone()).unwrap();
     let file = catalog::get_media_file_for_source_object(state.db.pool(), object)
         .await

@@ -50,6 +50,7 @@ pub struct WorkerState {
     /// While set, the job loops claim no new jobs (running jobs finish). Toggled by the desktop
     /// app's tray menu.
     pub jobs_paused: Arc<AtomicBool>,
+    pub(crate) upload_finishes: Arc<crate::job_gate::JobGate>,
     /// What claimed jobs are doing right now (see [`crate::activity`]).
     pub activity: Arc<crate::activity::Activity>,
     /// Bytes served, counted for the admin dashboard (see [`crate::dashboard`]).
@@ -124,6 +125,7 @@ impl WorkerState {
             relay_connected: Arc::new(AtomicBool::new(false)),
             watch_parties: Arc::new(crate::watch_party::WatchPartyHub::default()),
             jobs_paused: Arc::new(AtomicBool::new(false)),
+            upload_finishes: crate::job_gate::JobGate::new(),
             activity: crate::activity::Activity::new(),
             traffic: crate::dashboard::TrafficMeter::with_metrics(metrics.clone()),
             live: crate::dashboard::LivePlayback::new(),

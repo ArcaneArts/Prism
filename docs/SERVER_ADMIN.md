@@ -160,6 +160,13 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     preserve custom metadata and allow `HeadObject` (`s3:GetObject`). Older sessions
     without a marker can still upload parts, but Prism won't adopt an existing object
     based on its name and size alone.
+  - If the connection drops while you finish an upload, repeat `POST /api/v1/uploads/{id}/complete`
+    with the same checksum and part receipts before the session expires. Don't create a
+    second upload. Import retries once on a connection failure, a truncated response or
+    HTTP 502–504. The worker returns the original 201 and IDs if it already finished,
+    even after a restart. It resumes unfinished catalog work without rewriting the file.
+    A changed request, missing file link or completed upload from before the receipt
+    migration returns 409. Check the destination before starting over.
   - The worker checks the uploader and destination again on resume, part signing and finish.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin

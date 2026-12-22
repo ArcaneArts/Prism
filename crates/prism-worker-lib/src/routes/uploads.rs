@@ -8,27 +8,27 @@ use axum::Json;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
-use prism_core::{CipherSuite, DetectedKind, JobType, PrismError, RelPath, UploadState};
+use prism_core::{CipherSuite, PrismError, RelPath, UploadState};
 use prism_crypto::{
     ciphertext_size_for_plaintext, PrismCryptFileKey, PRISM_CRYPT_DEFAULT_CHUNK_SIZE,
 };
-use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
+use prism_db::repos::{catalog as catalog_repo, storage as storage_repo};
 use prism_protocol::{
-    CompleteUploadRequest, CreateUploadRequest, IdentifyItemRequest, PresignUploadPartResponse,
-    S3DecryptionParamsDto, ServerEvent, UploadSessionResponse, UploadTargetDto,
+    CompleteUploadRequest, CreateUploadRequest, PresignUploadPartResponse, S3DecryptionParamsDto,
+    ServerEvent, UploadSessionResponse, UploadTargetDto,
 };
 use prism_storage::{StorageDriver, UploadHandle};
 use uuid::Uuid;
 
 use crate::auth::AuthUser;
 use crate::error::AppResult;
-use crate::identifier::apply_identification_to_item;
 use crate::state::{ResolvedDriver, WorkerState};
 
 mod cleanup;
+mod completion;
 mod multipart;
 pub(crate) use cleanup::cleanup_expired;
-use multipart::{Completion, Multipart};
+use multipart::Multipart;
 
 const DEFAULT_UPLOAD_CHUNK_BYTES: u32 = 5 * 1024 * 1024; // 5 MiB (S3 multipart minimum)
 pub(crate) const MAX_UPLOAD_CHUNK_BYTES: u32 = 16 * 1024 * 1024;
@@ -66,6 +66,7 @@ async fn require_main_profile(state: &WorkerState, auth: &AuthUser) -> AppResult
 #[derive(PartialEq)]
 enum UploadAction {
     Resume,
+    Complete,
     Cancel,
 }
 
@@ -85,18 +86,20 @@ async fn owned_session(
     }
     let open = matches!(session.state.as_str(), "pending" | "uploading");
     let already_cancelled = action == UploadAction::Cancel && session.state == "aborted";
-    if !open && !already_cancelled {
+    let replay = action == UploadAction::Complete && session.state == "completed";
+    if !open && !already_cancelled && !replay {
         return Err(PrismError::Conflict("upload is no longer open".into()).into());
     }
     Ok(session)
 }
 
-async fn open_upload(
+async fn writable_upload(
     state: &WorkerState,
     auth: &AuthUser,
     upload_id: Uuid,
+    action: UploadAction,
 ) -> AppResult<(catalog_repo::UploadSessionRow, storage_repo::UploadTarget)> {
-    let session = owned_session(state, auth, upload_id, UploadAction::Resume).await?;
+    let session = owned_session(state, auth, upload_id, action).await?;
     if session.expires_at <= Utc::now() {
         return Err(PrismError::Conflict("upload expired; start a new upload".into()).into());
     }
@@ -297,7 +300,7 @@ pub async fn head_upload(
     auth: AuthUser,
     Path(upload_id): Path<Uuid>,
 ) -> AppResult<Response> {
-    let (session, _) = open_upload(&state, &auth, upload_id).await?;
+    let (session, _) = writable_upload(&state, &auth, upload_id, UploadAction::Resume).await?;
     Response::builder()
         .status(StatusCode::NO_CONTENT)
         .header("Upload-Offset", session.received_bytes.to_string())
@@ -310,7 +313,7 @@ pub async fn presign_upload_part(
     auth: AuthUser,
     Path((upload_id, part_number)): Path<(Uuid, u32)>,
 ) -> AppResult<Json<PresignUploadPartResponse>> {
-    let (session, target) = open_upload(&state, &auth, upload_id).await?;
+    let (session, target) = writable_upload(&state, &auth, upload_id, UploadAction::Resume).await?;
     let driver = state.resolve_source_driver(&target.source).await?;
     let ResolvedDriver::S3(s3) = driver else {
         return Err(PrismError::BadRequest(
@@ -346,7 +349,7 @@ pub async fn patch_upload_chunk(
     headers: HeaderMap,
     body: Bytes,
 ) -> AppResult<Response> {
-    let (session, target) = open_upload(&state, &auth, upload_id).await?;
+    let (session, target) = writable_upload(&state, &auth, upload_id, UploadAction::Resume).await?;
     let mut offsets = headers.get_all("Upload-Offset").iter();
     let offset = offsets
         .next()
@@ -411,163 +414,17 @@ pub async fn complete_upload(
     Path(upload_id): Path<Uuid>,
     Json(req): Json<CompleteUploadRequest>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let (session, target) = open_upload(&state, &auth, upload_id).await?;
-    run_upload_change(finalize_upload(state, session, target, req)).await
-}
-
-async fn finalize_upload(
-    state: WorkerState,
-    session: catalog_repo::UploadSessionRow,
-    target: storage_repo::UploadTarget,
-    req: CompleteUploadRequest,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let source = target.source;
-    let handle = upload_handle(&session)?;
-    let expected_hash = req
-        .expected_blake3
-        .as_deref()
-        .map(blake3::Hash::from_hex)
-        .transpose()
-        .map_err(|_| {
-            PrismError::BadRequest("expected_blake3 must be a hexadecimal BLAKE3 digest".into())
-        })?;
-    if source.driver_kind != "s3" && session.received_bytes != session.plaintext_size_bytes {
-        return Err(PrismError::Conflict("upload incomplete; resume with HEAD".into()).into());
-    }
-    if source.driver_kind == "s3" && expected_hash.is_some() {
-        return Err(PrismError::BadRequest(
-            "expected_blake3 is only supported for local storage".into(),
-        )
-        .into());
-    }
-
-    let filename = session.filename();
-    let detected_kind = DetectedKind::from_file_name(filename);
-
-    if source.encrypt_s3 != session.ciphertext_size_bytes.is_some() {
-        return Err(
-            PrismError::Conflict("source encryption changed; restart upload".into()).into(),
-        );
-    }
-    let driver = state.resolve_source_driver(&source).await?;
-    let reserve = || catalog_repo::UploadPublication::begin(state.db.pool(), &session);
-    let (publication, meta) = match driver {
-        ResolvedDriver::Local(local) => {
-            let size = session.plaintext_size_bytes as u64;
-            if let Some(bytes) = &session.local_publication_digest {
-                let recorded = local_digest(bytes)?;
-                if expected_hash.is_some_and(|expected| expected != recorded) {
-                    return Err(PrismError::Conflict("upload checksum mismatch".into()).into());
-                }
-                let publication = reserve().await?;
-                let meta = match local.published_upload(&handle, size, recorded).await? {
-                    Some(meta) => meta,
-                    None => {
-                        local
-                            .verify_staged(&handle, size, Some(recorded))
-                            .await?
-                            .publish()
-                            .await?
-                    }
-                };
-                (publication, meta)
-            } else {
-                let staged = local.verify_staged(&handle, size, expected_hash).await?;
-                catalog_repo::record_local_upload_digest(
-                    state.db.pool(),
-                    &session,
-                    staged.digest().as_bytes(),
-                )
-                .await?;
-                (reserve().await?, staged.publish().await?)
-            }
-        }
-        ResolvedDriver::S3(s3) => {
-            let completion = Multipart::for_session(&session)?
-                .prepare(
-                    &s3,
-                    &handle,
-                    req.parts.unwrap_or_default(),
-                    session.received_bytes as u64,
-                )
-                .await?;
-            let publication = reserve().await?;
-            let meta = match completion {
-                Completion::Verified(parts) => s3.complete_upload(&handle, parts).await?,
-                Completion::Published(meta) => meta,
-            };
-            (publication, meta)
-        }
-    };
-    let so_row = publication.commit(meta.etag_or_mtime).await?;
-
-    let pre_id_req: Option<IdentifyItemRequest> = session
-        .pre_identified_metadata
-        .as_ref()
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-
-    // A sidecar subtitle joins the video it belongs to instead of becoming an item of its own.
-    let sidecar = detected_kind == DetectedKind::Subtitle
-        && crate::sidecar_subs::is_sidecar_subtitle(filename);
-    let mut created_item_ids = Vec::new();
-    if sidecar {
-        created_item_ids =
-            crate::sidecar_subs::attach_uploaded(&state, &so_row, target.library_id).await?;
-    } else {
-        let libraries = storage_repo::list_libraries_for_source(state.db.pool(), source.id).await?;
-        let mut needs_probe = detected_kind == DetectedKind::Video;
-        for library in libraries {
-            let (item_id, _, _) =
-                catalog_repo::ensure_pending_item_for_object(state.db.pool(), library.id, &so_row)
-                    .await?;
-            if library.id != target.library_id {
-                needs_probe = true;
-                continue;
-            }
-            let identified = match &pre_id_req {
-                Some(request) => {
-                    match apply_identification_to_item(&state, item_id, request, true).await {
-                        Ok(id) => Some(id),
-                        Err(_) => {
-                            tracing::warn!(%item_id, "upload match failed; queued for identification");
-                            None
-                        }
-                    }
-                }
-                None => None,
-            };
-            needs_probe |= identified.is_none();
-            created_item_ids.push(identified.unwrap_or(item_id));
-        }
-        if needs_probe {
-            jobs_repo::enqueue_job_unless_pending(
-                state.db.pool(),
-                JobType::ProbeObject,
-                serde_json::json!({ "source_object_id": so_row.id }),
-                "source_object_id",
-            )
-            .await?;
-        }
-    }
-
-    state.emit_to(
-        ServerEvent::UploadProgress {
-            upload_id: session.id,
-            received_bytes: meta.size_bytes,
-            total_bytes: meta.size_bytes,
-            state: UploadState::Completed,
-        },
-        crate::events::Audience::AdminsAnd(vec![session.user_id]),
-    );
-
-    Ok((
-        StatusCode::CREATED,
-        Json(serde_json::json!({
-            "upload_id": session.id,
-            "source_object_id": so_row.id,
-            "item_ids": created_item_ids,
-        })),
-    ))
+    let permit = state
+        .upload_finishes
+        .enter("complete_upload", Some(upload_id))
+        .await;
+    let (session, target) =
+        writable_upload(&state, &auth, upload_id, UploadAction::Complete).await?;
+    run_upload_change(async move {
+        let _permit = permit;
+        completion::finalize(state, session, target, req).await
+    })
+    .await
 }
 
 pub async fn abort_upload(

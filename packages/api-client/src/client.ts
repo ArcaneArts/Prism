@@ -689,15 +689,18 @@ export class PrismClient {
       etag: (res.headers.get("ETag") ?? "").replaceAll('"', ""),
     };
   }
-  completeUpload(
+  async completeUpload(
     uploadId: string,
     req: CompleteUploadRequest
   ): Promise<{ upload_id: string; source_object_id: string; item_ids: string[] }> {
-    return this.request(
-      "POST",
-      `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`,
-      req
-    );
+    const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`;
+    try {
+      return await this.request("POST", path, req);
+    } catch (error) {
+      const gatewayFailure = error instanceof PrismApiError && [502, 503, 504].includes(error.status);
+      if (!(error instanceof TypeError || error instanceof SyntaxError || gatewayFailure)) throw error;
+      return this.request("POST", path, req);
+    }
   }
 
   // Admin APIs
