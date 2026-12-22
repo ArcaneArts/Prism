@@ -557,7 +557,10 @@ service opens playback sessions like the web player does: encrypted S3 is decryp
 through the loopback decryptor, and worker streams go through the same loopback so each range
 request carries a fresh token. If encrypted audio downloads correctly but won't play in
 CarPlay, update both the worker and the app. The worker supplies the original media type
-for the phone's local stream, including synced copies.
+for the phone's local stream, including synced copies. After a long pause, CarPlay
+renews an encrypted S3 link on the next read. Synced files need no renewal. The
+player keeps its local URL and position. If access changed or the file was replaced,
+reopen the track. Raw S3 links in the car still expire without renewal.
 
 Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
 every pause, skip, seek and track end. CarPlay starts subsequent songs at zero and keeps
@@ -569,9 +572,9 @@ Auto still requires direct playback when the app is closed.
 ## 13. Playback links and resume on launch
 
 **Link lifetime.** A file played straight from S3 gets a presigned link that lasts two hours.
-`PRISM_PLAYBACK_LINK_TTL_SECS` changes that (at least 10 s; tests use 20 s). Players renew their
-link before it runs out with `POST /api/v1/playback/session/{id}/renew`, so a long film, a long
-pause or a book left open keeps working. The worker re-checks everything a new session would:
+`PRISM_PLAYBACK_LINK_TTL_SECS` changes that (at least 10 s). Players can request a fresh
+link with `POST /api/v1/playback/session/{id}/renew` without opening a new playback
+session. The worker re-checks everything a new session would:
 
 - The session must be one this user opened (404 otherwise), on the same profile (403 for another
   profile), for a file delivered straight from S3 (400 otherwise).

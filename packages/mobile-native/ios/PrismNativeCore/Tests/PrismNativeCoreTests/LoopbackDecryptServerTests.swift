@@ -173,6 +173,32 @@ final class LoopbackDecryptServerTests: XCTestCase {
         XCTAssertEqual(notFound, 404)
     }
 
+    func testExpiredLinkIsReplacedOnceForAllRangesOfARegistration() async throws {
+        let vector = try XCTUnwrap(loadVectors().first { $0.name == "odd_chunk_size" })
+        s3.put("/fresh", vector.ciphertext)
+        let server = LoopbackDecryptServer(session: session)
+        try await server.start()
+        defer { server.stop() }
+        let fresh = s3.url("/fresh")
+        let link = S3PlaybackLink(url: s3.url("/expired")) { (fresh, nil) }
+        let url = try server.register(link: link, params: vector.params, contentType: "audio/mp4")
+        for offset in [120, 1300] {
+            let (status, _, body) = try await get(url, range: "bytes=\(offset)-\(offset + 63)")
+            XCTAssertEqual(status, 206)
+            XCTAssertEqual(body, Array(vector.plaintext[offset ..< offset + 64]))
+        }
+        XCTAssertEqual(s3.requests.map(\.path), ["/expired", "/fresh", "/fresh"])
+        XCTAssertEqual(s3.requests[0].range, s3.requests[1].range)
+
+        let denied = s3.url("/denied")
+        let bad = S3PlaybackLink(url: s3.url("/old")) { (denied, nil) }
+        let rejected = try server.register(link: bad, params: vector.params, contentType: "audio/mp4")
+        let (status, _, body) = try await get(rejected, range: "bytes=0-63")
+        XCTAssertEqual(status, 502)
+        XCTAssertEqual(String(decoding: body, as: UTF8.self), "loopback read failed")
+        XCTAssertEqual(s3.requests.dropFirst(3).map(\.path), ["/old", "/denied"])
+    }
+
     func testDefaultChunkVectorAndUpstreamFailureSurfacesAs502() async throws {
         let v = try loadVectors().first { $0.name == "default_chunk_two_chunks" }!
         s3.put("/bucket/movie.mp4.enc", v.ciphertext)
@@ -215,7 +241,11 @@ final class LoopbackDecryptServerTests: XCTestCase {
         let server = LoopbackDecryptServer(session: session, vaultLookup: { vault.existingCopy(for: $0) })
         try await server.start()
         defer { server.stop() }
-        let url = try server.register(presignedUrl: s3.url("/bucket/book.epub.enc"), params: v.params, contentType: "application/epub+zip")
+        let expired = S3PlaybackLink(url: s3.url("/bucket/book.epub.enc"), expiresAt: .distantPast) {
+            XCTFail("vault hit must not renew a remote link")
+            throw URLError(.notConnectedToInternet)
+        }
+        let url = try server.register(link: expired, params: v.params, contentType: "application/epub+zip")
         let s3Before = s3.requests.count
         let (status, _, body) = try await get(url, range: "bytes=100-2999")
         XCTAssertEqual(status, 206)

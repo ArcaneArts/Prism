@@ -51,6 +51,22 @@ final class CarEncryptedPlaybackLiveTests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 206)
             XCTAssertEqual(response.mimeType, "audio/mpeg")
             readings[item] = ["positionMs": audio.positionMs, "range": bytes.map { String(format: "%02x", $0) }.joined()]
+            if item == track {
+                try await Task.sleep(nanoseconds: 11_000_000_000)
+                let (afterPause, renewed) = try await URLSession.shared.prismData(for: request)
+                XCTAssertEqual((renewed as? HTTPURLResponse)?.statusCode, 206)
+                XCTAssertTrue(afterPause == bytes, "range changed after link expiry")
+                audio.seek(to: 22_000)
+                audio.setPlaying(true)
+                let resumedBy = Date().addingTimeInterval(10)
+                while audio.positionMs < 22_300 {
+                    if let failure { throw failure }
+                    guard Date() < resumedBy else { throw URLError(.timedOut) }
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+                XCTAssertEqual(audio.source?.url, source.url)
+                readings[item]?["resumedMs"] = audio.positionMs
+            }
             await audio.stop().value
             let (_, retired) = try await URLSession.shared.prismData(for: request)
             XCTAssertEqual((retired as? HTTPURLResponse)?.statusCode, 404)

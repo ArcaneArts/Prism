@@ -1038,7 +1038,8 @@ def section_offline_sync(ctx):
         assert played[item["id"]]["range"] == uploads[item["id"]][1024:1088].hex()
     assert library_bytes(api, ctx["library"]["id"]) == before, "encrypted car playback used worker media bytes"
     print("[ok] CarPlay: encrypted MinIO and vault playback at "
-          f"{[played[item['id']]['positionMs'] for item in items]} ms, zero worker media bytes")
+          f"{[played[item['id']]['positionMs'] for item in items]} ms, "
+          f"{played[items[0]['id']]['resumedMs']} ms after link expiry, zero worker media bytes")
 
     # Pausing the rule empties the plan; the next run removes the files and reports nothing held.
     api("PUT", f"/api/v1/offline/devices/{device_id}/rules/{rule['id']}", {

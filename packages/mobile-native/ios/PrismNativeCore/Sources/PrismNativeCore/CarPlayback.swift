@@ -154,15 +154,15 @@ public struct CarSource: Equatable, Sendable {
 
 /// Registers byte sources with the loopback server; a protocol so tests can stand in.
 public protocol CarLoopback: Sendable {
-    func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) async throws -> URL
+    func registerEncrypted(link: S3PlaybackLink, params: PrismDecryptionParams, contentType: String) async throws -> URL
     func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL
     func unregister(_ url: URL)
 }
 
 extension LoopbackDecryptServer: CarLoopback {
-    public func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) async throws -> URL {
+    public func registerEncrypted(link: S3PlaybackLink, params: PrismDecryptionParams, contentType: String) async throws -> URL {
         try await start()
-        return try register(presignedUrl: presignedUrl, params: params, contentType: contentType)
+        return try register(link: link, params: params, contentType: contentType)
     }
 
     public func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL {
@@ -246,9 +246,10 @@ public final class CarPlaybackClient: Sendable {
         case "s3_direct":
             guard let presigned = URL(string: streamURL) else { throw CarBrowseError.http(status: 200, message: "bad stream URL") }
             if let dec = res["decryption"] as? [String: Any] {
+                let params = try PrismDecryptionParams(json: dec)
+                let link = encryptedLink(url: presigned, response: res, params: params, worker: s.baseURL, ownerKey: ownerKey)
                 url = try await loopback.registerEncrypted(
-                    presignedUrl: presigned, params: try PrismDecryptionParams(json: dec),
-                    contentType: res["content_type"] as? String ?? "application/octet-stream")
+                    link: link, params: params, contentType: res["content_type"] as? String ?? "application/octet-stream")
             } else {
                 url = presigned
             }
@@ -266,6 +267,29 @@ public final class CarPlaybackClient: Sendable {
         }
         return CarSource(url: url, durationMs: duration, mediaFileId: fileId, delivery: delivery,
                          streamStartMs: 0, ownerKey: ownerKey, conversion: nil)
+    }
+
+    private func encryptedLink(url: URL, response: [String: Any], params: PrismDecryptionParams,
+                               worker: URL, ownerKey: String?) -> S3PlaybackLink {
+        guard let rawId = response["session_id"] as? String, let id = UUID(uuidString: rawId) else {
+            return S3PlaybackLink(url: url)
+        }
+        return S3PlaybackLink(url: url, expiresAt: Self.expiry(response)) { [weak self] in
+            guard let self, let current = try await self.session(), current.baseURL == worker,
+                  await self.owner?() == ownerKey else { throw CarBrowseError.notSignedIn }
+            let renewed = try await self.call(current, method: "POST", path: "api/v1/playback/session/\(id.uuidString.lowercased())/renew")
+            guard await self.owner?() == ownerKey, let raw = renewed["session_id"] as? String,
+                  UUID(uuidString: raw) == id, let data = renewed["decryption"] as? [String: Any],
+                  try PrismDecryptionParams(json: data) == params, let path = renewed["stream_url"] as? String,
+                  let next = URL(string: path), next.scheme == "https" || next.scheme == "http",
+                  next.host != nil else { throw CarPlaybackError.cannotPlay }
+            return (next, Self.expiry(renewed))
+        }
+    }
+
+    private static func expiry(_ response: [String: Any]) -> Date? {
+        guard let value = response["expires_at"] as? String else { return nil }
+        return ISO8601DateFormatter().date(from: value)
     }
 
     public func close(_ source: CarSource) async {

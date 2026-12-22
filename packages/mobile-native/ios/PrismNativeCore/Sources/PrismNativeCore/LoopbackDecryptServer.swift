@@ -6,17 +6,45 @@ public protocol PlaintextRangeReader: Sendable {
     func read(start: UInt64, endExclusive: UInt64) async throws -> [UInt8]
 }
 
+public actor S3PlaybackLink {
+    typealias SignedURL = (url: URL, expiresAt: Date?)
+    private var current: SignedURL
+    private let renew: (@Sendable () async throws -> SignedURL)?
+    private var pending: Task<SignedURL, Error>?
+
+    init(url: URL, expiresAt: Date? = nil, renew: (@Sendable () async throws -> SignedURL)? = nil) {
+        current = (url, expiresAt)
+        self.renew = renew
+    }
+
+    public func url(replacing rejected: URL? = nil) async throws -> URL {
+        guard let renew else { return current.url }
+        if let pending { return try await pending.value.url }
+        let expiring = current.expiresAt.map { $0.timeIntervalSinceNow < 2 } ?? false
+        guard rejected == current.url || expiring else { return current.url }
+        let task = Task { try await renew() }
+        pending = task
+        defer { pending = nil }
+        current = try await task.value
+        return current.url
+    }
+}
+
 /// Fetches only the chunk-aligned ciphertext bytes from an S3 presigned URL and decrypts them
 /// natively with CryptoKit. No plaintext or keys ever leave the device.
 public struct EncryptedS3RangeReader: PlaintextRangeReader {
-    public let presignedUrl: URL
+    let link: S3PlaybackLink
     public let params: PrismDecryptionParams
     let fileKey: PrismCryptFileKey
     let header: PrismCryptHeader
     let session: URLSession
 
     public init(presignedUrl: URL, params: PrismDecryptionParams, session: URLSession = .shared) throws {
-        self.presignedUrl = presignedUrl
+        try self.init(link: S3PlaybackLink(url: presignedUrl), params: params, session: session)
+    }
+
+    init(link: S3PlaybackLink, params: PrismDecryptionParams, session: URLSession) throws {
+        self.link = link
         self.params = params
         self.fileKey = try params.fileKey()
         self.header = fileKey.header()
@@ -28,10 +56,18 @@ public struct EncryptedS3RangeReader: PlaintextRangeReader {
             plaintextStart: start, plaintextEnd: endExclusive, chunkSize: params.chunkSize,
             ciphertextSize: params.ciphertextSize)
         if plan.expectedPlaintextLength == 0 { return [] }
-        var request = URLRequest(url: presignedUrl)
+        let url = try await link.url()
+        var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.setValue("bytes=\(plan.ciphertextStart)-\(plan.ciphertextEnd - 1)", forHTTPHeaderField: "Range")
-        let (data, response) = try await session.prismData(for: request)
+        var (data, response) = try await session.prismData(for: request)
+        if let status = (response as? HTTPURLResponse)?.statusCode, status == 401 || status == 403 {
+            let renewed = try await link.url(replacing: url)
+            if renewed != url {
+                request.url = renewed
+                (data, response) = try await session.prismData(for: request)
+            }
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let ciphertext: [UInt8]
         switch status {
@@ -154,13 +190,16 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
 
     /// Registers an encrypted S3 object and returns `http://127.0.0.1:<port>/stream/<token>`.
     public func register(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) throws -> URL {
-        _ = try params.fileKey() // validate before handing out a URL
-        let session = self.session
+        try register(link: S3PlaybackLink(url: presignedUrl), params: params, contentType: contentType)
+    }
+
+    func register(link: S3PlaybackLink, params: PrismDecryptionParams, contentType: String) throws -> URL {
+        let remote = try EncryptedS3RangeReader(link: link, params: params, session: session)
         let vaultLookup = self.vaultLookup
         return try add(Registration(
             reader: {
                 if let vaultFile = vaultLookup(params) { return PlaintextFileReader(url: vaultFile) }
-                return try EncryptedS3RangeReader(presignedUrl: presignedUrl, params: params, session: session)
+                return remote
             },
             size: params.plaintextSize,
             windowBytes: UInt64(params.chunkSize),
@@ -251,7 +290,7 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             do {
                 firstWindow = try await reader.read(start: start, endExclusive: firstEnd + 1)
             } catch {
-                try await sendText(connection, status: 502, reason: "Bad Gateway", body: "loopback read failed: \(error)")
+                try await sendText(connection, status: 502, reason: "Bad Gateway", body: "loopback read failed")
                 return
             }
             var headers = [

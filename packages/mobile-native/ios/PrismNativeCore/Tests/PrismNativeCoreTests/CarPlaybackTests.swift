@@ -15,9 +15,21 @@ final class StubWorkerProtocol: URLProtocol {
     nonisolated(unsafe) static var offline = false
     /// What progress reports get back.
     nonisolated(unsafe) static var progressStatus = 200
+    nonisolated(unsafe) static var renewalStatus = 200
+    nonisolated(unsafe) static var renewedObject = "obj-1"
+    static let encryptedId = "9ee03775-d7ba-4bc8-822b-fec48617e722"
+    static let renewPath = "/api/v1/playback/session/\(encryptedId)/renew"
     static let media: [UInt8] = (0 ..< 300_000).map { UInt8(($0 * 31) % 251) }
     static let conversion = "/api/v1/transcode/00257b0e-940d-4dd0-a2f8-8c415d081cdc"
     static let lock = NSLock()
+
+    private static func decryption(_ object: String) -> [String: Any] {
+        [
+            "source_object_id": object, "cipher_suite": "aes256_gcm_v1", "chunk_size_bytes": 1_048_576,
+            "plaintext_size_bytes": 10, "ciphertext_size_bytes": 74,
+            "file_salt_b64": "AAAAAAAAAAAAAAAAAAAAAA==", "file_key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        ]
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -61,6 +73,12 @@ final class StubWorkerProtocol: URLProtocol {
             }
             if method == "POST", path == "/api/v1/auth/logout" { return (204, [:], Data()) }
             guard auth == "Bearer \(Self.accessToken)" else { return reply(401, ["message": "invalid token"]) }
+            if method == "POST", path == Self.renewPath {
+                return reply(Self.renewalStatus, [
+                    "session_id": Self.encryptedId, "stream_url": "https://bucket.example/obj?sig=2",
+                    "decryption": Self.decryption(Self.renewedObject), "expires_at": "2099-01-01T00:00:00Z",
+                ])
+            }
             if method == "DELETE", path.hasSuffix(Self.conversion) { return (204, [:], Data()) }
             if method == "POST", path.hasSuffix("/api/v1/playback/session") {
                 var res: [String: Any] = ["session_id": "s1", "duration_ms": 180_000, "subtitles": [Any]()]
@@ -71,11 +89,7 @@ final class StubWorkerProtocol: URLProtocol {
                     if json["item_id"] as? String == "encrypted" { res["content_type"] = "audio/mp4" }
                     res.merge([
                         "media_file_id": "f-enc", "delivery": "s3_direct", "stream_url": "https://bucket.example/obj?sig=1",
-                        "decryption": [
-                            "source_object_id": "obj-1", "cipher_suite": "aes256_gcm_v1", "chunk_size_bytes": 1_048_576,
-                            "plaintext_size_bytes": 10, "ciphertext_size_bytes": 74,
-                            "file_salt_b64": "AAAAAAAAAAAAAAAAAAAAAA==", "file_key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                        ],
+                        "session_id": Self.encryptedId, "decryption": Self.decryption("obj-1"),
                     ]) { $1 }
                 case "plain-s3":
                     res.merge(["media_file_id": "f-s3", "delivery": "s3_direct", "stream_url": "https://bucket.example/plain?sig=1", "decryption": NSNull()]) { $1 }
@@ -132,8 +146,11 @@ final class TestClock: @unchecked Sendable {
 final class RecordingLoopback: CarLoopback, @unchecked Sendable {
     func unregister(_ url: URL) {}
     var encrypted: [(URL, PrismDecryptionParams, String)] = []
-    func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) async throws -> URL {
-        encrypted.append((presignedUrl, params, contentType))
+    var link: S3PlaybackLink?
+    func registerEncrypted(link: S3PlaybackLink, params: PrismDecryptionParams, contentType: String) async throws -> URL {
+        self.link = link
+        let url = try await link.url()
+        encrypted.append((url, params, contentType))
         return URL(string: "http://127.0.0.1:1/stream/enc")!
     }
     func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL {
@@ -153,6 +170,8 @@ final class CarPlaybackTests: XCTestCase {
             StubWorkerProtocol.seen = []
             StubWorkerProtocol.offline = false
             StubWorkerProtocol.progressStatus = 200
+            StubWorkerProtocol.renewalStatus = 200
+            StubWorkerProtocol.renewedObject = "obj-1"
         }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubWorkerProtocol.self]
@@ -273,6 +292,58 @@ final class CarPlaybackTests: XCTestCase {
         } catch let e as CarBrowseError {
             XCTAssertEqual(e, .notSignedIn)
         }
+    }
+
+    func testEncryptedRangesShareOneRenewalAndCannotFollowAnotherProfile() async throws {
+        let clock = TestClock()
+        let auth = CarAuth(store: MemoryCarStore(), urlSession: urlSession, clock: clock.read)
+        await auth.link(creds(), accessToken: "a0", expiresInSecs: 900)
+        let loopback = RecordingLoopback()
+        let client = CarPlaybackClient(session: { try await auth.session() }, loopback: loopback,
+                                       urlSession: urlSession, owner: { await auth.linkKey() })
+        let source = try await client.open(itemId: "encrypted", startPositionMs: nil)
+        let link = try XCTUnwrap(loopback.link)
+        let first = try await link.url()
+        clock.advance(3600)
+        async let firstRange = link.url(replacing: first)
+        async let secondRange = link.url(replacing: first)
+        let (fresh, shared) = try await (firstRange, secondRange)
+        XCTAssertEqual(fresh.absoluteString, "https://bucket.example/obj?sig=2")
+        XCTAssertEqual(shared, fresh)
+        XCTAssertEqual(seen(StubWorkerProtocol.renewPath).map(\.auth), ["Bearer a1"])
+        await auth.link(creds(key: "home|user|kids"), accessToken: "a1", expiresInSecs: 900)
+        do {
+            _ = try await link.url(replacing: fresh)
+            XCTFail("renewed across profiles")
+        } catch let error as CarBrowseError {
+            XCTAssertEqual(error, .notSignedIn)
+        }
+        XCTAssertEqual(seen(StubWorkerProtocol.renewPath).count, 1)
+        await client.close(source)
+    }
+
+    func testRenewalRejectsDeniedAccessAndReplacedObjects() async throws {
+        let session = CarSession(baseURL: URL(string: base)!, accessToken: "a0", deviceId: nil)
+        let loopback = RecordingLoopback()
+        let client = CarPlaybackClient(session: { session }, loopback: loopback, urlSession: urlSession)
+        let source = try await client.open(itemId: "encrypted", startPositionMs: nil)
+        let link = try XCTUnwrap(loopback.link)
+        let first = try await link.url()
+        StubWorkerProtocol.lock.withLock { StubWorkerProtocol.renewalStatus = 403 }
+        do {
+            _ = try await link.url(replacing: first)
+            XCTFail("accepted a denied renewal")
+        } catch CarBrowseError.http(status: 403, message: _) {}
+        StubWorkerProtocol.lock.withLock {
+            StubWorkerProtocol.renewalStatus = 200
+            StubWorkerProtocol.renewedObject = "another-file"
+        }
+        do {
+            _ = try await link.url(replacing: first)
+            XCTFail("changed objects under the same player URL")
+        } catch CarPlaybackError.cannotPlay {}
+        XCTAssertEqual(seen(StubWorkerProtocol.renewPath).count, 2)
+        await client.close(source)
     }
 
     func testConversionUsesOnlyItsNativeLinkAndReleasesWithFreshCredentials() async throws {
