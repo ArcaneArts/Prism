@@ -509,8 +509,10 @@ os.execv(binary, [binary, *args])
             library = add_library(api, media, s3_host)
             items = prepare_items(api)
             with sync_playwright() as playwright:
-                engine = playwright.webkit if webkit else playwright.chromium
-                browser = engine.launch(headless=True)
+                if webkit:
+                    browser = playwright.webkit.launch(headless=True)
+                else:
+                    browser = playwright.chromium.launch(headless=True, args=["--disable-audio-output"])
                 ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log",
                        "library_id": library["id"], "s3_host": s3_host}
                 exercise(ctx, items)

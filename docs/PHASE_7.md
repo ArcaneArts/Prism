@@ -2930,3 +2930,24 @@ iOS simulator build passed. These runs did not exercise OS scheduling on phones.
 real libmpv, then reached P7.5 including VideoToolbox and HDR. Listen timed out
 waiting 30 s for a playback session on Next after a denied segment. Both audits
 passed. The unskipped chain remains blocked at TVOS.4.
+
+## Cycle 129: isolate headless audio and segment failures
+
+During Mac dark wake, Chromium's default audio clock advanced 0.005 s in 1.2 s.
+With `--disable-audio-output` it advanced 1.200 s. The Phase 7 media harness uses
+that clock in Chromium only. It still measures decoded audio with Web Audio. This
+doesn't test speakers. WebKit and the shipping app are unchanged.
+
+Listen sometimes deleted the session before `init.mp4` arrived, so the wrong
+request failed. It now reads the init body, checks that both requests belong to
+the new session and holds segment zero for each fault. It stops intercepting
+requests before the book tests and waits for decoded data after remote seeks.
+
+The song scenario passed 15 consecutive diagnostic runs. On the final code,
+`python3 -Bu tests/e2e/run_phase7_listen_e2e.py` passed three times with a clean
+audit. Each run retried at 14 s, decoded Next at 879 Hz within 0.12 s of the
+track start, crossed book parts twice while paused and closed all 14 jobs.
+The separate seek, player controls, output limit, SDR and real mpv checks passed.
+WebKit still timed out in partial playback and link renewal. That earlier combined
+run also left one process for the audit to reap. Rerun those cases on an awake
+host before counting the combined suite as passing.

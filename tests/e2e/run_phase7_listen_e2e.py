@@ -125,11 +125,33 @@ def listen(ctx, prepared):
     assert element.evaluate("audio => audio.paused")
     print("[ok] paused song reached End and rewound five seconds")
     held = []
-    page.route("**/transcode/*/seg_*.m4s*", lambda route: held.append(route), times=1)
-    with page.expect_response(SESSION) as start:
-        timeline.press("ArrowLeft")
-    request = take_request(page, held)
-    api("DELETE", f"/api/v1/transcode/{start.value.json()['session_id']}", token=token)
+    hold_segment = False
+
+    def intercept_first_segment(route):
+        nonlocal hold_segment
+        if hold_segment:
+            hold_segment = False
+            held.append(route)
+        else:
+            route.continue_()
+
+    first_segment = "**/transcode/*/seg_00000.m4s*"
+    page.route(first_segment, intercept_first_segment)
+
+    def seek_holding_segment(key):
+        nonlocal hold_segment
+        hold_segment = True
+        with page.expect_response(SESSION) as start, page.expect_response("**/transcode/*/init.mp4*") as init:
+            timeline.press(key)
+        assert start.value.ok and init.value.ok and init.value.body()
+        session_id = start.value.json()["session_id"]
+        request = take_request(page, held)
+        assert urlsplit(init.value.url).path.endswith(f"/{session_id}/init.mp4")
+        assert urlsplit(request.request.url).path.endswith(f"/{session_id}/seg_00000.m4s")
+        return session_id, request
+
+    session_id, request = seek_holding_segment("ArrowLeft")
+    api("DELETE", f"/api/v1/transcode/{session_id}", token=token)
     with page.expect_response(lambda response: response.url == request.request.url) as missing:
         request.continue_()
     assert missing.value.status == 404
@@ -141,15 +163,13 @@ def listen(ctx, prepared):
     assert abs(retry.value.request.post_data_json["start_position_ms"] - 14000) < 150
     page.wait_for_function(f"{PLAYER}.readyState >= 2 && {PLAYER}.currentTime > 14.2 && !{PLAYER}.paused")
     hear(element, 440)
-    page.route("**/transcode/*/seg_*.m4s*", lambda route: held.append(route), times=1)
-    with page.expect_response(SESSION) as denied:
-        timeline.press("Home")
-    assert denied.value.ok
-    take_request(page, held).fulfill(status=403, body="forbidden")
+    _, request = seek_holding_segment("Home")
+    request.fulfill(status=403, body="forbidden")
     page.get_by_test_id("mini-player-subtitle").filter(has_text="no longer have access").wait_for(timeout=7000)
     assert element.evaluate("audio => audio.paused && !audio.hasAttribute('src')")
     with page.expect_response(SESSION) as direct:
         page.get_by_test_id("mini-player").get_by_role("button", name="Next", exact=True).click()
+        page.get_by_test_id("mini-player-title").filter(has_text=SONGS[1][0]).wait_for(timeout=5000)
     assert direct.value.json()["delivery"] == "worker_stream" and direct.value.request.post_data_json["item_id"] == items[1]
     assert not direct.value.request.post_data_json["start_position_ms"]
     frequency = hear(element, 880)
@@ -157,6 +177,7 @@ def listen(ctx, prepared):
     assert position < 2 and len(sessions) == before + 3, (position, len(sessions))
     assert [response.json()["session_id"] for response in sessions[:-1]] == [job for job, _ in stopped]
     assert all(status == 204 for _, status in stopped), stopped
+    page.unroute(first_segment, intercept_first_segment)
     print(f"[ok] stopped stream, manual retry at 14 s, denial, Next direct at {position:.2f} s ({frequency} Hz), {len(stopped)} jobs closed")
     page.get_by_test_id("browse-tile-audiobooks").click()
     page.get_by_test_id(f"audio-card-{BOOK}").click(position={"x": 12, "y": 12})
@@ -190,13 +211,13 @@ def listen(ctx, prepared):
     with page.expect_response(SESSION) as remote:
         remote_seek(api, BOOK, 2500)
     assert remote.value.ok and remote.value.json()["media_file_id"] == chapters[0]["media_file_id"]
-    page.wait_for_function(f"{PLAYER}.paused && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 2.5) < 0.15")
+    page.wait_for_function(f"{PLAYER}.paused && {PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 2.5) < 0.15")
     wait_until(lambda: any(abs(row["playback"]["position_ms"] - 2500) < 150 for row in api("GET", "/api/v1/playback/players")),
                5, "first part after remote seek")
     with page.expect_response(SESSION) as later:
         remote_seek(api, BOOK, 10000)
     assert later.value.ok and later.value.json()["media_file_id"] == chapters[1]["media_file_id"]
-    page.wait_for_function(f"{PLAYER}.paused && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 4) < 0.15")
+    page.wait_for_function(f"{PLAYER}.paused && {PLAYER}.readyState >= 2 && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 4) < 0.15")
     assert element.evaluate("audio => audio.playbackRate === 1.5")
     wait_until(book_paused, 5, "second part after remote seek")
     print("[ok] Remote book seek crossed files twice while paused at 1.5×")
