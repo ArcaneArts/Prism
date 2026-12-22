@@ -708,8 +708,20 @@ def main():
                 "Winter Garden (1994)", exact=True
             ).wait_for(timeout=10_000)
 
-            # Start parallel encrypted upload directly to MinIO!
+            signatures = []
+
+            def interrupt_second_part(route):
+                signatures.append(urllib.parse.urlsplit(route.request.url).path)
+                if signatures[-1].endswith("/parts/2/presign") and signatures.count(signatures[-1]) == 1:
+                    route.fulfill(status=503)
+                else:
+                    route.continue_()
+
+            page.route("**/api/v1/uploads/*/parts/*/presign", interrupt_second_part)
             page.get_by_test_id("start-import-upload-btn").click()
+            failed_part = page.get_by_test_id(f"import-row-{video.name}")
+            failed_part.get_by_text("Request failed with status 503").wait_for(timeout=15_000)
+            failed_part.get_by_role("button", name="Retry", exact=True).click()
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
             for book in (unnamed, numbered, credited, reversible):
@@ -717,6 +729,10 @@ def main():
             for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
             trace = page.evaluate("window.finishImportTrace()")
+            page.unroute("**/api/v1/uploads/*/parts/*/presign", interrupt_second_part)
+            video_session, = {path.split("/parts/")[0] for path in signatures if path.endswith("/parts/2/presign")}
+            assert [path for path in signatures if path.startswith(video_session + "/")] == [
+                f"{video_session}/parts/{part}/presign" for part in (1, 2, 2, 3)], signatures
             print(f"[import] {trace}")
             assert trace["videoRead"] == video.stat().st_size
             assert trace["maxRead"] <= 1024 ** 2

@@ -4,6 +4,8 @@ import { CoverThumb } from "../CoverThumb";
 import { formatBytes } from "../../../lib/format";
 import type { StagedFile } from "./useUploadQueue";
 
+const declineLabel = { reserve: "Remove", send: "Cancel", finish: "Cancel", cancel: "Dismiss", published: "Dismiss" };
+
 /** A file in the upload queue, with its poster once it is identified. */
 export function UploadRow({
   item,
@@ -17,6 +19,7 @@ export function UploadRow({
   onRemove: () => void;
 }) {
   const name = item.file.name;
+  const { state } = item;
   return (
     <ListRow
       data-testid={`import-row-${name}`}
@@ -29,18 +32,23 @@ export function UploadRow({
       detail={
         <>
           {item.relativePath} · {formatBytes(item.file.size)}
-          {item.error && <span className="block text-red-400">{item.error}</span>}
+          {"message" in state && (
+            <span role="alert" className="block whitespace-normal break-words text-warn">
+              {state.message}
+              {state.status === "error" && state.stage === "cancel" && " Dismiss leaves cleanup to the worker after expiry."}
+            </span>
+          )}
         </>
       }
       trailing={
         <>
-          {item.status === "probing" && <Badge variant="secondary">Identifying…</Badge>}
-          {item.status === "identified" && (
+          {state.status === "probing" && <Badge variant="secondary">Identifying…</Badge>}
+          {state.status === "identified" && (
             <Badge variant="success">
               <CheckCircle2 className="mr-1 h-3 w-3" /> Ready
             </Badge>
           )}
-          {item.status === "unidentified" && (
+          {state.status === "unidentified" && (
             <>
               <Badge variant="warning">Unidentified</Badge>
               <Button size="sm" onClick={onIdentify} data-testid={`import-resolve-${name}`}>
@@ -54,15 +62,29 @@ export function UploadRow({
               />
             </>
           )}
-          {item.status === "queued" && <Badge variant="secondary">Queued</Badge>}
-          {item.status === "uploading" && <Badge variant="default">Uploading {item.progressPct}%</Badge>}
-          {item.status === "done" && (
+          {state.status === "queued" && <Badge variant="secondary">Queued</Badge>}
+          {state.status === "uploading" && (
+            <>
+              <Badge variant="default">Uploading {state.progressPct}%</Badge>
+              <Button size="sm" variant="ghost" onClick={state.cancel}>Cancel</Button>
+            </>
+          )}
+          {state.status === "cancelling" && <Badge variant="secondary">Cancelling…</Badge>}
+          {state.status === "finishing" && <Badge variant="secondary">Finishing…</Badge>}
+          {state.status === "done" && (
             <Badge variant="success" data-testid={`import-done-${name}`}>
               Uploaded
             </Badge>
           )}
-          {item.status === "error" && <Badge variant="warning">Failed</Badge>}
-          {item.status !== "uploading" && <IconButton icon={Trash2} label="Remove" variant="ghost" onClick={onRemove} />}
+          {state.status === "error" && (
+            <>
+              <Button size="sm" onClick={state.retry}>{state.stage === "cancel" ? "Retry cancellation" : "Retry"}</Button>
+              <Button size="sm" variant="ghost" onClick={state.decline}>{declineLabel[state.stage]}</Button>
+            </>
+          )}
+          {!["uploading", "error", "cancelling", "finishing"].includes(state.status) && (
+            <IconButton icon={Trash2} label="Remove" variant="ghost" onClick={onRemove} />
+          )}
         </>
       }
     />

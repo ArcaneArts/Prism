@@ -389,8 +389,9 @@ export class PrismClient {
     path: string,
     body?: unknown,
     retryOnAuth = true,
-    extra: Pick<RequestInit, "keepalive"> = {}
+    extra: Pick<RequestInit, "keepalive" | "signal"> = {}
   ): Promise<T> {
+    extra.signal?.throwIfAborted();
     const headers: Record<string, string> = {};
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -407,6 +408,7 @@ export class PrismClient {
       ...extra,
     });
 
+    extra.signal?.throwIfAborted();
     if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
       const refreshed = await this.reauthenticate();
       if (refreshed) {
@@ -590,8 +592,8 @@ export class PrismClient {
   }
 
   // Identification
-  identifyProbe(req: IdentifyProbeRequest): Promise<IdentifyProbeResponse> {
-    return this.request("POST", "/api/v1/identify/probe", req);
+  identifyProbe(req: IdentifyProbeRequest, signal?: AbortSignal): Promise<IdentifyProbeResponse> {
+    return this.request("POST", "/api/v1/identify/probe", req, true, { signal });
   }
   /** `artist` narrows music by artist and books by author. */
   identifySearch(kind: string, query: string, artist?: string): Promise<IdentifyCandidateDto[]> {
@@ -661,23 +663,30 @@ export class PrismClient {
   listUploadTargets(): Promise<UploadTargetDto[]> {
     return this.request("GET", "/api/v1/uploads/targets");
   }
-  createUpload(req: CreateUploadRequest): Promise<UploadSessionResponse> {
-    return this.request("POST", "/api/v1/uploads", req);
+  createUpload(req: CreateUploadRequest, signal?: AbortSignal): Promise<UploadSessionResponse> {
+    return this.request("POST", "/api/v1/uploads", req, true, { signal });
+  }
+  cancelUpload(uploadId: string, signal?: AbortSignal): Promise<void> {
+    return this.request("DELETE", `/api/v1/uploads/${encodeURIComponent(uploadId)}`, undefined, true, { signal });
   }
   presignUploadPart(
     uploadId: string,
-    partNumber: number
+    partNumber: number,
+    signal?: AbortSignal
   ): Promise<PresignUploadPartResponse> {
     return this.request(
       "GET",
-      `/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNumber}/presign`
+      `/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNumber}/presign`,
+      undefined, true, { signal }
     );
   }
   private async uploadTransfer(
     path: string,
     chunk: { offset: number; body: Blob } | null,
+    signal?: AbortSignal,
     retryOnAuth = true
   ): Promise<Response> {
+    signal?.throwIfAborted();
     const headers = new Headers();
     const token = this.config.getAccessToken?.();
     if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -686,10 +695,11 @@ export class PrismClient {
       headers.set("Content-Type", "application/octet-stream");
     }
     const response = await this.fetchWithDirectOrRelay(path, {
-      method: chunk ? "PATCH" : "HEAD", headers, body: chunk?.body, cache: "no-store",
+      method: chunk ? "PATCH" : "HEAD", headers, body: chunk?.body, cache: "no-store", signal,
     }, chunk ? "throw" : "relay");
+    signal?.throwIfAborted();
     if (response.status === 401 && retryOnAuth && await this.reauthenticate()) {
-      return this.uploadTransfer(path, chunk, false);
+      return this.uploadTransfer(path, chunk, signal, false);
     }
     if (!response.ok) {
       const operation = chunk ? "Chunk upload" : "Checking upload progress";
@@ -701,20 +711,23 @@ export class PrismClient {
   async patchUploadChunk(
     uploadId: string,
     offset: number,
-    chunk: Uint8Array | Blob
+    chunk: Uint8Array | Blob,
+    { resume = false, signal }: { resume?: boolean; signal?: AbortSignal } = {}
   ): Promise<{ offset: number; etag: string }> {
     const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}`;
     const body = chunk instanceof Blob ? chunk : new Blob([chunk.slice()]);
     const end = offset + body.size;
+    const confirmed = async () => uploadOffset(await this.uploadTransfer(path, null, signal), offset, end);
+    if (resume && await confirmed() === end) return { offset: end, etag: "" };
     for (let attempt = 0; ; attempt++) {
       let response: Response;
       try {
-        response = await this.uploadTransfer(path, { offset, body });
+        response = await this.uploadTransfer(path, { offset, body }, signal);
       } catch (error) {
-        const delayedCommit = attempt === 1 && error instanceof PrismApiError && error.status === 409;
+        signal?.throwIfAborted();
+        const delayedCommit = (resume || attempt === 1) && error instanceof PrismApiError && error.status === 409;
         if (!delayedCommit && !ambiguousUploadFailure(error)) throw error;
-        const confirmed = uploadOffset(await this.uploadTransfer(path, null), offset, end);
-        if (confirmed === end) return { offset: end, etag: "" };
+        if (await confirmed() === end) return { offset: end, etag: "" };
         if (attempt === 1) throw error;
         continue;
       }
@@ -726,14 +739,15 @@ export class PrismClient {
   }
   async completeUpload(
     uploadId: string,
-    req: CompleteUploadRequest
+    req: CompleteUploadRequest,
+    signal?: AbortSignal
   ): Promise<{ upload_id: string; source_object_id: string; item_ids: string[] }> {
     const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`;
     try {
-      return await this.request("POST", path, req);
+      return await this.request("POST", path, req, true, { signal });
     } catch (error) {
       if (!(error instanceof SyntaxError || ambiguousUploadFailure(error))) throw error;
-      return this.request("POST", path, req);
+      return this.request("POST", path, req, true, { signal });
     }
   }
 

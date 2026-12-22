@@ -133,6 +133,14 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Remove a queued file to skip it before the worker creates a session. The browser
     sends raw file slices or encrypts the next part as needed. It doesn't load the
     whole batch into memory before starting.
+  - You can leave Import and come back in the same tab. **Retry** checks the local
+    offset, renews the current S3 part's URL or confirms the original upload. A
+    paused file holds its upload slot until you retry or cancel. **Cancel** asks
+    the worker to discard the unfinished transfer, even if you lost Manage access.
+    If cancellation fails, retry it or **Dismiss** to leave cleanup to the worker.
+    If the file may already be saved, retry confirmation instead of adding it again.
+    Reloading, signing out or changing profiles or servers clears this in-memory
+    queue. Unfinished sessions on the worker remain until cancellation or expiry.
   - Uploading the same name keeps both files. Import shows the saved path, for example
     `Movies/Film (2).mp4`. An open upload also reserves its name. If another writer takes
     that path before completion, the worker returns 409 rather than replacing the file.

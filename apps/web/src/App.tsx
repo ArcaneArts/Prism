@@ -16,6 +16,7 @@ import { pageTransition, setPageContent } from "./lib/pageTransition";
 import { ProfileSwitcher } from "./features/profiles";
 import { SearchDialog } from "./features/search";
 import { SettingsTab } from "./features/settings";
+import { UploadQueueProvider } from "./features/import";
 import { FirstRunSetup, useFirstRunSetup } from "./features/setup";
 import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv";
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
@@ -53,7 +54,7 @@ export function App() {
     refresh();
     window.setTimeout(refresh, 800);
   };
-  const { accessToken, user, clearAuth } = useAuthStore();
+  const { accessToken, user, clearAuth, workerId } = useAuthStore();
   const [activePlayback, setActivePlayback] = useState<{
     id: string;
     title: string;
@@ -419,6 +420,7 @@ export function App() {
         </div>
       </header>
 
+      <UploadQueueProvider key={`${workerId}:${launchOwner(serverUrl, user.id, restrictionsQuery.data ? activeProfileId : "pending")}`}>
       <PageActionsSlot.Provider value={actionsEl}>
       <main
         ref={setPageContent}
@@ -447,6 +449,7 @@ export function App() {
         </div>
       </main>
       </PageActionsSlot.Provider>
+      </UploadQueueProvider>
 
       {!wide && <BottomTabBar {...sectionNav} blur={!audioActive} tint={detail ? "transparent" : undefined} />}
 

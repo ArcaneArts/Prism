@@ -13,6 +13,34 @@ describe("worker upload chunks", () => {
 
   const client = new PrismClient({ baseUrl: "http://worker", getAccessToken: () => "member" });
 
+  it("checks a manual resume before sending bytes and accepts a late commit", async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(acknowledged("4"))
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(acknowledged("8"));
+    vi.stubGlobal("fetch", send);
+    await expect(client.patchUploadChunk("job", 4, bytes, { resume: true })).resolves.toMatchObject({ offset: 8 });
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(["HEAD", "PATCH", "HEAD"]);
+  });
+
+  it("never resumes from a partial or unrelated offset", async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(acknowledged("6"));
+    vi.stubGlobal("fetch", send);
+    await expect(client.patchUploadChunk("job", 4, bytes, { resume: true })).rejects.toMatchObject({ status: 409 });
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(["HEAD"]);
+  });
+
+  it("does not reconcile or resend a cancelled chunk after a disconnect", async () => {
+    const controller = new AbortController();
+    const send = vi.fn<typeof fetch>(async () => {
+      controller.abort();
+      throw new TypeError("disconnected");
+    });
+    vi.stubGlobal("fetch", send);
+    await expect(client.patchUploadChunk("job", 4, bytes, { signal: controller.signal }))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual(["PATCH"]);
+  });
+
   it("checks the committed offset instead of repeating an acknowledged chunk", async () => {
     const send = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError("reset"))
       .mockResolvedValueOnce(acknowledged("8"));

@@ -227,12 +227,160 @@ def member_upload(ctx, root):
     assert len(created) == 3 and batch[2].name not in created, created
     assert not (root / "Inbox" / batch[2].name).exists()
     page.unroute("**/api/v1/uploads", hold_first_two)
+
+    attempts = []
+    sessions = []
+    page.on("request", lambda req: sessions.append(req.post_data_json["relative_path"])
+            if req.method == "POST" and urlparse(req.url).path == "/api/v1/uploads" else None)
+
+    def lose_offset(route):
+        method = route.request.method
+        if method not in ("PATCH", "HEAD"):
+            route.continue_()
+            return
+        attempts.append((method, route.request.headers.get("upload-offset"), route.request.url))
+        if len(attempts) == 1:
+            assert route.fetch().status == 204
+            route.abort("connectionreset")
+        elif len(attempts) == 2:
+            route.fulfill(status=503)
+        else:
+            route.continue_()
+
+    def start_file(name):
+        path = root / name
+        path.write_bytes(replacement)
+        page.get_by_test_id("import-file-input").set_input_files(path)
+        entry = page.get_by_test_id(f"import-row-{name}")
+        entry.get_by_label("Upload anyway").check()
+        upload.click()
+        return entry
+
+    page.route("**/api/v1/uploads/*", lose_offset)
+    retry_name = "mystery_clip_08.mp4"
+    retry = start_file(retry_name)
+    expect(retry).to_contain_text("503")
+    expect(retry.get_by_role("button", name="Retry", exact=True)).to_be_visible()
+    go(page, "settings", "general")
+    go(page, "settings", "import")
+    expect(destination).to_have_value(inbox)
+    capture(page, retry, "upload-retry")
+    retry.get_by_role("button", name="Retry", exact=True).press("Enter")
+    expect(page.get_by_test_id(f"import-done-{retry_name}")).to_be_visible(timeout=15_000)
+    page.unroute("**/api/v1/uploads/*", lose_offset)
+    assert [(method, offset) for method, offset, _ in attempts] == [
+        ("PATCH", "0"), ("HEAD", None), ("HEAD", None), ("PATCH", str(chunk_size))], attempts
+    assert len({url for _, _, url in attempts}) == 1 and sessions == [retry_name], sessions
+    assert (root / "Inbox" / retry_name).read_bytes() == replacement
+
+    def lose_both_replies(route):
+        response = route.fetch()
+        assert response.status == 201, response.status
+        completions.append((route.request.url, route.request.post_data_json, response.json()))
+        if len(completions) <= 2:
+            route.abort("connectionreset")
+        else:
+            route.fulfill(response=response)
+
+    offsets.clear()
+    completions.clear()
+    page.route("**/api/v1/uploads/*/complete", lose_both_replies)
+    saved_name = "mystery_clip_10.mp4"
+    saved = start_file(saved_name)
+    expect(saved.get_by_role("button", name="Retry", exact=True)).to_be_visible()
+    with page.expect_response(lambda res: res.request.method == "DELETE" and "/api/v1/uploads/" in res.url) as refused:
+        saved.get_by_role("button", name="Cancel", exact=True).click()
+    assert refused.value.status == 409
+    expect(saved).to_contain_text("already be saved")
+    saved.get_by_role("button", name="Retry", exact=True).click()
+    expect(page.get_by_test_id(f"import-done-{saved_name}")).to_be_visible()
+    assert len(completions) == 3 and completions[0] == completions[1] == completions[2], completions
+    assert offsets == ["0", str(chunk_size)] and sessions == [retry_name, saved_name], (offsets, sessions)
+    assert (root / "Inbox" / saved_name).read_bytes() == replacement
+    page.unroute("**/api/v1/uploads/*/complete", lose_both_replies)
+
+    cancelled = []
+    stalled = []
+
+    def hold_tail(route):
+        if route.request.method == "PATCH" and route.request.headers["upload-offset"] == str(chunk_size):
+            stalled.append(route)
+        elif route.request.method == "DELETE":
+            cancelled.append(route.request.url)
+            if len(cancelled) == 1:
+                route.fulfill(status=503)
+            else:
+                route.continue_()
+        else:
+            route.continue_()
+
+    page.route("**/api/v1/uploads/*", hold_tail)
+    cancel_name = "mystery_clip_09.mp4"
+    with page.expect_request(lambda req: req.method == "PATCH" and req.headers.get("upload-offset") == str(chunk_size)):
+        active = start_file(cancel_name)
+    stage, = (root / "Inbox" / ".prism-tmp").iterdir()
+    assert stage.read_bytes() == replacement[:chunk_size]
+    refresh_permissions([])
+    expect(page.get_by_test_id("import-no-destination")).to_be_visible()
+    active.get_by_role("button", name="Cancel", exact=True).click()
+    expect(active).to_contain_text("503")
+    stalled[0].abort()
+    assert stage.is_file()
+    active.get_by_role("button", name="Retry cancellation").click()
+    expect(active).to_have_count(0)
+    assert cancelled == [stalled[0].request.url] * 2 and not stage.exists(), cancelled
+    assert not (root / "Inbox" / cancel_name).exists() and sessions == [retry_name, saved_name, cancel_name], sessions
+    page.unroute("**/api/v1/uploads/*", hold_tail)
+    print("[ok] Import: manual retry after lost offset, same session across navigation, revoked cancellation retry")
     grant([])
     go(page, "settings", "general")
     go(page, "settings", "import")
     expect(page.get_by_test_id("import-no-destination")).to_be_visible()
     expect(upload).to_be_disabled()
     assert not admin_calls, admin_calls
+    api("POST", "/api/v1/me/profiles", {
+        "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+        "max_bitrate_bps": None, "pin": None,
+    }, token=token)
+    refresh_permissions([shows])
+    expect(destination).to_have_value(inbox)
+    stalled.clear()
+    page.route("**/api/v1/uploads/*", hold_tail)
+    with page.expect_request(lambda req: req.method == "PATCH" and req.headers.get("upload-offset") == str(chunk_size)):
+        start_file("mystery_clip_11.mp4")
+    restrictions = []
+    page.route("**/api/v1/me/restrictions", lambda route: restrictions.append(route), times=1)
+    page.get_by_test_id("profile-switcher-btn").click()
+    with page.expect_event("requestfailed", predicate=lambda req: req.method == "PATCH", timeout=5000) as stopped:
+        page.get_by_test_id("profile-option-Kids").click()
+    assert stopped.value.url == stalled[0].request.url
+    stalled[0].abort()
+    page.unroute("**/api/v1/uploads/*", hold_tail)
+    page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Kids"]').wait_for()
+    restrictions[0].continue_()
+    page.get_by_test_id("profile-switcher-btn").click()
+    page.get_by_test_id("profile-option-main").click()
+    page.get_by_test_id("profile-password-input").fill("upload-test-pass")
+    page.get_by_test_id("profile-unlock-submit").click()
+    page.locator('[data-testid="profile-switcher-btn"][data-active-profile="main"]').wait_for()
+    go(page, "settings", "import")
+    expect(destination).to_have_value(inbox)
+    expect(page.locator('[data-testid^="import-row-"]')).to_have_count(0)
+    api("DELETE", urlparse(stopped.value.url).path, token=token)
+    assert not list((root / "Inbox" / ".prism-tmp").iterdir())
+    page.get_by_test_id("import-file-input").set_input_files(clip)
+    expect(row).to_be_visible()
+    page.get_by_test_id("profile-switcher-btn").click()
+    page.get_by_test_id("sign-out-btn").click()
+    page.get_by_test_id("auth-username").fill("uploader")
+    page.get_by_test_id("auth-password").fill("upload-test-pass")
+    page.get_by_test_id("auth-submit").click()
+    page.get_by_test_id("desktop-sidebar").wait_for()
+    go(page, "settings", "import")
+    expect(destination).to_have_value(inbox)
+    expect(row).to_have_count(0)
+    print("[ok] Import: profile switch aborts an in-flight chunk before restrictions reload; sign-out clears files")
+    page.unroute_all(behavior="wait")
     browser_ctx.close()
     print("[ok] Member upload: targets, read-only reset, dropped chunks and confirmations, exact bytes, empty file")
 
@@ -381,6 +529,7 @@ def transcode_settings(ctx):
         assert saved.value.post_data_json == {**legacy, "max_concurrent_transcodes": 3}
         expect(dialog).to_be_hidden()
         page.unroute(f"**{endpoint}")
+    page.unroute_all(behavior="wait")
     browser_ctx.close()
     print("[ok] Transcoding: load and save retries, keyboard, validation, reload, touch cancel, reset and legacy workers")
 

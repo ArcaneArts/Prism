@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { AlertTriangle, FolderUp, RefreshCw, Upload } from "lucide-react";
-import type { UploadTargetDto } from "@prism/api-client";
 import { ActionButton, Card, CardContent, EmptyState, Field, List, SectionHeader, Select } from "@prism/ui";
 import { useLibraries, useUploadTargets } from "../../../lib/queries";
 import { IdentifyDialog } from "../identify/IdentifyDialog";
@@ -11,10 +10,10 @@ import { useUploadQueue, type StagedFile } from "./useUploadQueue";
 export function UploadSection() {
   const libraryQuery = useLibraries();
   const targetQuery = useUploadTargets();
-  const [choice, setChoice] = useState<UploadTargetDto>();
   const [resolving, setResolving] = useState<StagedFile | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const q = useUploadQueue();
+  const { choice, setChoice } = q;
 
   const loading = libraryQuery.isPending || targetQuery.isPending;
   const failed = libraryQuery.isError || targetQuery.isError;
@@ -44,7 +43,7 @@ export function UploadSection() {
             />
             <ActionButton
               icon={Upload}
-              label={q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
+              label={q.waiting ? "Paused" : q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
               disabled={q.uploading || count === 0 || !target}
               onClick={() => target && void q.uploadAll(target)}
               data-testid="start-import-upload-btn"
