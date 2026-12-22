@@ -91,6 +91,7 @@ export function initDesktopBridge(): void {
     pickLocalFolder: () => tauri.invoke<string | null>("pick_local_folder"),
     updateNowPlaying: (title, artist, playing) =>
       tauri.invoke<void>("update_now_playing", { title, artist, playing }),
+    clearNowPlaying: () => tauri.invoke<void>("clear_now_playing"),
     mpv: createTauriMpvBridge(tauri),
   };
 

@@ -1,3 +1,14 @@
+MEDIA_KEYS = """(() => {
+    const session = navigator.mediaSession;
+    const register = session.setActionHandler.bind(session);
+    window.mediaKeys = {};
+    session.setActionHandler = (action, handler) => {
+        register(action, handler);
+        mediaKeys[action] = handler;
+    };
+})()"""
+
+
 def check_contrast(page, controls):
     def measure(field):
         return field.evaluate("""async control => {

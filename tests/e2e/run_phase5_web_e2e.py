@@ -823,6 +823,18 @@ def section_airplay(ctx):
     assert src() == link1 and unauthed_get(link1, "bytes=0-15")[0] == 206
     print("[ok] Collapsing Now Playing kept the AirPlay link")
 
+    go(page, "watch", "movies")
+    page.get_by_test_id("media-card-Comet Trail").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-play-btn").click()
+    page.wait_for_function("document.querySelector('[data-testid=prism-video-element]')?.currentTime > .5")
+    assert page.evaluate("navigator.mediaSession.metadata?.title") == "Comet Trail"
+    assert src() == link1 and unauthed_get(link1, "bytes=0-15")[0] == 206
+    assert page.get_by_test_id("prism-audio-element").evaluate("audio => !audio.paused")
+    page.get_by_test_id("close-player-btn").click()
+    page.wait_for_function("title => navigator.mediaSession.metadata?.title === title", arg=titles[0])
+    assert src() == link1 and page.get_by_test_id("prism-audio-element").evaluate("audio => !audio.paused")
+    print("[ok] Watch held the media keys without interrupting the wireless song or replacing its link")
+
     # The next track (pressed through the Media Session) gets its own link; the old one ends.
     page.evaluate("() => window.__MS_HANDLERS__.nexttrack()")
     page.wait_for_function(

@@ -114,7 +114,11 @@ export function initMobileBridge(): boolean {
   if (window.location.protocol !== "http:") {
     window.__PRISM_DEFAULT_API_URL__ ??= "http://127.0.0.1:8420";
   }
-  void wireRemoteCommands(PrismNative, audioRemoteCommandTarget);
   void wireCarSession(adapter);
   return true;
+}
+
+export function listenForMobileCommands(profile: AbortSignal) {
+  if (window.__PRISM_PLATFORM__?.runtime !== "mobile") return;
+  return wireRemoteCommands(PrismNative, audioRemoteCommandTarget, profile);
 }

@@ -14,8 +14,8 @@ import { queueCoverUrl, usePlayerEngine } from "./usePlayerEngine";
  * grows the bar upward, shifting the top edge blur up to show larger artwork and details, while
  * the scrub bar, play button, and active states follow the artwork's accent color (or Music green).
  */
-export function MiniPlayer() {
-  const engine = usePlayerEngine();
+export function MiniPlayer({ videoActive }: { videoActive: boolean }) {
+  const engine = usePlayerEngine({ videoActive });
   const expanded = useAudioStore((s) => s.expanded);
   const setExpanded = useAudioStore((s) => s.setExpanded);
   const contentBelow = useContentBelow();
@@ -30,7 +30,7 @@ export function MiniPlayer() {
   // Phones open Now Playing over the whole screen, tab bar included, without the bar under it.
   const phone = useMediaQuery("(max-width: 639px)");
 
-  useEscape(expanded, () => setExpanded(false));
+  useEscape(expanded && !videoActive, () => setExpanded(false));
 
   if (!item) return null;
 
@@ -40,6 +40,7 @@ export function MiniPlayer() {
       {expanded && phone ? (
         <div
           ref={accentRef}
+          inert={videoActive}
           className="fixed inset-0 z-[45] flex flex-col bg-background"
           data-testid="mini-player"
           data-expanded="true"
@@ -60,6 +61,7 @@ export function MiniPlayer() {
       ) : (
         <div
           className="fixed inset-x-0 z-40"
+          inert={videoActive}
           style={{ bottom: "var(--prism-bottom-bar, 0px)", minHeight: MINI_BAR_HEIGHT }}
           data-testid="mini-player"
           data-expanded={expanded ? "true" : "false"}

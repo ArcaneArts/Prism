@@ -492,7 +492,7 @@ export function App() {
       )}
 
       <PageScrollbar bottom={`calc(var(--prism-bottom-bar, 0px) + ${audioActive ? MINI_BAR_HEIGHT : "0px"})`} />
-      <MiniPlayer />
+      <MiniPlayer videoActive={Boolean(activePlayback)} />
       <Toaster />
     </div>
     </EffectsProvider>

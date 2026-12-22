@@ -240,14 +240,24 @@ def delayed_car_link(ctx):
         }, token=token)
         page.add_init_script("""{
             window.CapacitorCustomPlatform = { name: 'android' };
-            const methods = ['addListener', 'getCarLink', 'setCarSession', 'setCarCredentials',
+            const methods = ['removeListener', 'getCarLink', 'setCarSession', 'setCarCredentials',
                 'clearCarSession', 'clearNowPlaying', 'wipeOfflineVault', 'secureClear'];
             window.carLinks = [];
             window.nativeCalls = [];
+            window.remoteCommands = new Map();
+            let callbackId = 0;
             window.Capacitor = {
-                PluginHeaders: [{ name: 'PrismNative', methods: methods.map(name => ({ name, rtype: 'promise' })) }],
+                PluginHeaders: [{ name: 'PrismNative', methods: [
+                    { name: 'addListener', rtype: 'callback' }, ...methods.map(name => ({ name, rtype: 'promise' })),
+                ] }],
+                nativeCallback(plugin, method, args, callback) {
+                    const id = String(++callbackId);
+                    if (args.eventName === 'remoteCommand') remoteCommands.set(id, callback);
+                    return id;
+                },
                 async nativePromise(plugin, method, args) {
                     window.nativeCalls.push(method);
+                    if (method === 'removeListener') remoteCommands.delete(args.callbackId);
                     if (method === 'getCarLink') return { linkKey: window.car?.linkKey ?? null };
                     if (method === 'setCarCredentials') {
                         window.carLinks.push(args.linkKey);
@@ -272,6 +282,8 @@ def delayed_car_link(ctx):
             page.reload()
         page.get_by_test_id("profile-switcher-btn").click()
         assert len(pending) == 1 and pending[0][1].status == 200
+        page.wait_for_function("remoteCommands.size === 1")
+        page.evaluate("window.previousCommand = remoteCommands.values().next().value; void 0")
         previous = pending[0][1].json()["access_token"]
         assert api("GET", "/api/v1/me/restrictions", token=previous)["profile_id"] is None
         restrictions = []
@@ -289,10 +301,16 @@ def delayed_car_link(ctx):
         assert page.evaluate("window.carLinks") == [f"{ctx['base']}|{account['id']}|{kids['id']}"], "old link replaced Kids"
         statuses = [api("GET", "/api/v1/auth/me", token=credential, raw=True)[0] for credential in (previous, current)]
         assert statuses == [401, 200], f"expected revoked main and active Kids, got {statuses}"
+        page.evaluate("""previousCommand({action: 'playItems', items: [
+            {id: 'old-track', title: 'Previous profile', itemKind: 'track'}]})""")
+        assert page.evaluate("remoteCommands.size === 1 && ![...remoteCommands.values()].includes(previousCommand)"), \
+            "previous profile still owns the remote commands"
+        expect(page.get_by_test_id("mini-player")).to_have_count(0)
         page.get_by_test_id("profile-switcher-btn").click()
         page.get_by_test_id("sign-out-btn").click()
         page.get_by_test_id("auth-username").wait_for()
         page.wait_for_function("window.nativeCalls.includes('secureClear')")
+        page.wait_for_function("remoteCommands.size === 0")
         calls = page.evaluate("window.nativeCalls")
         assert calls.count("clearCarSession") == 1 and "wipeOfflineVault" in calls
         assert page.evaluate("window.car === null")

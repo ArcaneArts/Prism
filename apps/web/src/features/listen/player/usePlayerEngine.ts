@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type AudioHTMLAttributes } from "react";
 import type { ClientCapabilitiesDto, LoudnessDto, MediaItemDetailDto } from "@prism/api-client";
 import {
   SilenceSkipper,
@@ -11,8 +11,10 @@ import {
   type NormalizationMode,
 } from "@prism/player";
 import type { AudioQueueItem } from "@prism/player";
+import { useLatest } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
-import { publishMediaSession } from "../../../lib/mediaSession";
+import { installMediaSessionHandlers, publishMediaSession } from "../../../lib/mediaSession";
+import { audioRemoteCommandTarget, listenForMobileCommands } from "../../../lib/mobileBridge";
 import { useAirPlay, useCasting } from "../../cast";
 import { AudioNormalizer } from "../../../lib/normalizer";
 import { usePlaybackPreferences } from "../../../lib/queries";
@@ -57,7 +59,7 @@ function publishNowPlaying(item: AudioQueueItem, playing: boolean, fallbackDurat
     spokenWord: SPOKEN_WORD_KINDS.has(item.itemKind),
     artworkUrl,
     album,
-  });
+  }).catch(() => {});
   publishMediaSession({
     title: item.title,
     artist,
@@ -76,7 +78,7 @@ function publishNowPlaying(item: AudioQueueItem, playing: boolean, fallbackDurat
  * normalization, play/pause, speed, seeks across multi-file audiobook chapters, the sleep timer
  * and progress sync. Returns the element's ref and handlers plus what the UI shows about it.
  */
-export function usePlayerEngine() {
+export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
   const [openMediaPlayback] = useState(createMediaPlayback);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   // The element as state too, so hooks that attach listeners to it run once it exists.
@@ -137,7 +139,32 @@ export function usePlayerEngine() {
     onHandbackPositionMs: (ms) => useAudioStore.getState().requestSeekMs(ms),
     airplay,
   });
-  const reportPlayer = usePlayerPresence(!casting.castState.active && !airplay.active);
+  const castActive = casting.castState.active;
+  const suspendLocal = videoActive && !airplay.webkitWireless && !castActive;
+  const videoInFront = useLatest(videoActive);
+  const reportPlayer = usePlayerPresence(!videoActive && !castActive && !airplay.active);
+  const ownsSession = !videoActive && currentItem !== null;
+  const profile = prismClient.profileSignal;
+
+  useLayoutEffect(() => {
+    if (!videoActive) return listenForMobileCommands(profile);
+  }, [videoActive, profile]);
+
+  useLayoutEffect(() => {
+    if (!ownsSession) return;
+    const release = installMediaSessionHandlers(audioRemoteCommandTarget);
+    return () => {
+      release?.();
+      publishMediaSession(null);
+      void window.__PRISM_PLATFORM__?.clearNowPlaying?.().catch(() => {});
+    };
+  }, [ownsSession]);
+
+  useLayoutEffect(() => {
+    if (!suspendLocal) return;
+    audioRef.current?.pause();
+    if (isPlaying) setPlaying(false);
+  }, [suspendLocal, isPlaying, setPlaying]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -351,7 +378,7 @@ export function usePlayerEngine() {
             // Autoplay may be blocked in headless environments until interaction
           });
         }
-        publishNowPlaying(currentItem, playing, detail.summary.duration_ms ?? currentItem.durationMs);
+        if (!videoInFront.current) publishNowPlaying(currentItem, playing, detail.summary.duration_ms ?? currentItem.durationMs);
       } catch (err) {
         fail(err instanceof Error && err.message ? err.message : "Audio playback failed");
       }
@@ -361,7 +388,7 @@ export function usePlayerEngine() {
 
     return stopSource;
   }, [currentItem, currentIndex, isSpokenWord, accessToken, workerId, sourceFor, releaseSource, setPlaying,
-    openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata]);
+    openMediaPlayback, reportPlayer, setPositionMs, setDurationMs, setItemMetadata, videoInFront]);
 
   // ReplayGain / R128 normalization (Web Audio gain, or element volume on native loopback)
   useEffect(() => {
@@ -374,7 +401,7 @@ export function usePlayerEngine() {
   // Sync play/pause state with <audio> element
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !currentItem) return;
+    if (!audio || !currentItem || videoActive || castActive) return;
     if (isPlaying) {
       // Resumed here, in the tap that started it; the load plays the element once its source is in.
       normalizerRef.current?.resume();
@@ -388,7 +415,7 @@ export function usePlayerEngine() {
       audio.pause();
     }
     publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
-  }, [isPlaying, currentItem]);
+  }, [isPlaying, currentItem, videoActive, castActive]);
 
   // Sync playbackRate with <audio> element (and reset skipper when base rate changes)
   useEffect(() => {
@@ -465,6 +492,9 @@ export function usePlayerEngine() {
   }, [currentItem]);
 
   const audioProps: AudioHTMLAttributes<HTMLAudioElement> = {
+    onPlay: (event) => {
+      if (suspendLocal) event.currentTarget.pause();
+    },
     onTimeUpdate: (e) => {
       if (loadedItemRef.current !== currentItem?.id || e.currentTarget.error || !e.currentTarget.readyState || e.currentTarget.seeking) return;
       const fileMs = Math.floor(mediaPositionMs(e.currentTarget));

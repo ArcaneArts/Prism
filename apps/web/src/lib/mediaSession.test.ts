@@ -15,6 +15,7 @@ function stubSession() {
     positions: [],
     setActionHandler: (a, fn) => {
       if (fn) handlers.set(a, fn);
+      else handlers.delete(a);
     },
     setPositionState(s) {
       session.positions.push(s);
@@ -140,12 +141,16 @@ describe("installMediaSessionHandlers", () => {
       seekTo: (p) => calls.push(["seekTo", p]),
       stop: () => calls.push("stop"),
     };
-    installMediaSessionHandlers(target, env);
+    const release = installMediaSessionHandlers(target, env);
     for (const a of ["play", "pause", "nexttrack", "previoustrack", "stop"]) handlers.get(a)!({});
     handlers.get("seekforward")!({});
     handlers.get("seekbackward")!({ seekOffset: 10 });
     handlers.get("seekto")!({ seekTime: 12.5 });
     handlers.get("seekto")!({});
+    const queuedPlay = handlers.get("play");
+    release?.();
+    expect(handlers.size).toBe(0);
+    queuedPlay?.({});
     expect(calls).toEqual([
       "play",
       "pause",

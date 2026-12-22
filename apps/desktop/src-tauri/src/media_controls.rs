@@ -51,4 +51,11 @@ impl OsMediaControls {
         };
         let _ = controls.set_playback(playback);
     }
+
+    pub fn clear_now_playing(&mut self) {
+        if let Some(controls) = self.inner.as_mut() {
+            let _ = controls.set_playback(MediaPlayback::Stopped);
+            let _ = controls.set_metadata(MediaMetadata::default());
+        }
+    }
 }

@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
 import {
   carLinkKey,
   createMobilePlatformAdapter,
   dispatchRemoteCommand,
+  wireRemoteCommands,
   type RemoteCommandTarget,
 } from "./adapter";
 import type { PrismNativePlugin } from "./definitions";
@@ -204,6 +205,8 @@ describe("createMobilePlatformAdapter", () => {
         spokenWord: true,
       },
     });
+    await adapter.clearNowPlaying?.();
+    expect(calls.at(-1)?.method).toBe("clearNowPlaying");
   });
 
   it("wipes the vault, lock-screen state, car session and secure storage on logout", async () => {
@@ -259,6 +262,34 @@ describe("dispatchRemoteCommand", () => {
       },
     };
   }
+
+  it("ignores queued audio commands immediately when Watch takes over", async () => {
+    const { plugin, routeListeners, calls } = recordingPlugin();
+    const { t: controls, log } = target();
+    const release = wireRemoteCommands(plugin, controls, new AbortController().signal);
+    const [send] = routeListeners;
+    assert.isDefined(send);
+    send({ action: "play" });
+    release();
+    send({ action: "next" });
+    send({ action: "play" });
+    expect(log).toEqual(["play"]);
+    await vi.waitFor(() => expect(calls.at(-1)).toEqual({ method: "removeListener", args: "remoteCommand" }));
+  });
+
+  it("rejects commands from the previous profile before the player rerenders", () => {
+    const { plugin, routeListeners } = recordingPlugin();
+    const { t: controls, log } = target();
+    const profile = new AbortController();
+    const release = wireRemoteCommands(plugin, controls, profile.signal);
+    const [send] = routeListeners;
+    assert.isDefined(send);
+    send({ action: "pause" });
+    profile.abort();
+    send({ action: "play" });
+    expect(log).toEqual(["pause"]);
+    release();
+  });
 
   it("maps 15s/30s skips and absolute seeks", () => {
     const { t, log } = target();

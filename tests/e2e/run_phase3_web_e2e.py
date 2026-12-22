@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
-from player_ui import check_contrast
+from player_ui import MEDIA_KEYS, check_contrast
 from run_phase2_web_e2e import (  # noqa: E402
     TINY_PNG,
     pick_free_port,
@@ -531,15 +531,7 @@ def main():
 
             def new_user_page(label: str):
                 ctx = browser.new_context()
-                ctx.add_init_script("""(() => {
-                    const session = navigator.mediaSession;
-                    const register = session.setActionHandler.bind(session);
-                    window.mediaKeys = {};
-                    session.setActionHandler = (action, handler) => {
-                        register(action, handler);
-                        mediaKeys[action] = handler;
-                    };
-                })()""")
+                ctx.add_init_script(MEDIA_KEYS)
                 pg = ctx.new_page()
                 rec = {"minio": [], "worker_media": []}
                 traffic[label] = rec

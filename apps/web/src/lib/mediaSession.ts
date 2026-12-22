@@ -93,11 +93,16 @@ export function publishMediaSession(info: MediaSessionInfo | null, env = browser
 }
 
 /** Routes the session's buttons (and the receiver's remote) to the player. */
-export function installMediaSessionHandlers(target: RemoteCommandTarget, env = browserSession()): void {
+export function installMediaSessionHandlers(target: RemoteCommandTarget, env = browserSession()) {
   if (!env) return;
+  const installed: string[] = [];
+  let active = true;
   const set = (action: string, fn: (d: { seekTime?: number; seekOffset?: number }) => void) => {
     try {
-      env.session.setActionHandler(action, fn);
+      env.session.setActionHandler(action, (details) => {
+        if (active) fn(details);
+      });
+      installed.push(action);
     } catch {
       // The browser doesn't know this action.
     }
@@ -112,4 +117,8 @@ export function installMediaSessionHandlers(target: RemoteCommandTarget, env = b
   set("seekto", (d) => {
     if (typeof d.seekTime === "number" && Number.isFinite(d.seekTime)) target.seekTo(Math.max(0, d.seekTime * 1000));
   });
+  return () => {
+    active = false;
+    for (const action of installed) env.session.setActionHandler(action, null);
+  };
 }

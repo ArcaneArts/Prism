@@ -229,6 +229,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
   and episodes resume from their saved position, and remember their own playback speed and
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
+- Opening a video pauses local audio. Closing the video leaves the queue paused at the same
+  spot. Press **Play** to resume. **Audio only** instead puts the video in the audio bar at
+  its current position. A song sent to a separate WebKit AirPlay receiver keeps playing.
 - **Settings → General → Playback → Mix surround to stereo** applies to new Watch and Listen
   sessions on this device. It's off by default. Older workers that don't support the setting
   don't show it. Changing it doesn't interrupt the current song or change Cast playback.
@@ -300,7 +303,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   last position, speed and pause state. Disconnecting alone doesn't start a conversion.
 - Listen sends Now Playing details and controls to the browser's Media Session on web and
   desktop, and to the native Now Playing center on phones. On web and desktop, the HTML
-  video player takes over the Media Session until you close it.
+  video player takes over the Media Session until you close it. While watching, the audio
+  bar doesn't accept keyboard focus or appear as a second player in the device picker.
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the

@@ -103,6 +103,7 @@ export interface PlatformAdapter {
     playing: boolean,
     extras?: NowPlayingExtras
   ): Promise<void>;
+  clearNowPlaying?(): Promise<void>;
   /** iOS shell: opens the system AirPlay / audio output picker. */
   showAudioRoutePicker?(): Promise<void>;
   /** iOS shell: the current audio output. */

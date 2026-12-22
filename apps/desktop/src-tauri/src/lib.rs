@@ -201,7 +201,7 @@ async fn toggle_jobs_paused(
 }
 
 #[tauri::command]
-async fn update_now_playing(
+fn update_now_playing(
     state: State<'_, DesktopAppState>,
     title: String,
     artist: Option<String>,
@@ -211,6 +211,13 @@ async fn update_now_playing(
         mc.set_now_playing(&title, artist.as_deref(), playing);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn clear_now_playing(state: State<'_, DesktopAppState>) {
+    if let Ok(mut controls) = state.media_controls.lock() {
+        controls.clear_now_playing();
+    }
 }
 
 fn emit_mpv_event(app: &AppHandle, event: &MpvEvent) {
@@ -791,6 +798,7 @@ pub fn run() {
             restart_worker,
             open_worker_data_folder,
             update_now_playing,
+            clear_now_playing,
             mpv_load,
             mpv_play,
             mpv_pause,

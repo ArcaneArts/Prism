@@ -10,6 +10,7 @@ export interface AirPlayController {
   supported: boolean;
   /** Playing on an AirPlay receiver (a WebKit wireless target, or the iOS audio route). */
   active: boolean;
+  webkitWireless: boolean;
   /** The receiver's name when the iOS shell reports it. */
   routeName: string | null;
   trigger: () => void;
@@ -130,6 +131,7 @@ export function useAirPlay(opts: {
   return {
     supported: nativePicker || hasWebKitAirPlay(mediaEl),
     active: webkitWireless || Boolean(route?.airplay),
+    webkitWireless,
     routeName: route?.airplay ? route.name : null,
     trigger,
     sourceFor,

@@ -1,4 +1,3 @@
-import type { PluginListenerHandle } from "@capacitor/core";
 import type { PlatformAdapter } from "@prism/player";
 import type { CarQueueItem, CarSessionOptions, PrismNativePlugin, RemoteCommandEvent } from "./definitions";
 
@@ -82,6 +81,7 @@ export function createMobilePlatformAdapter(
     async removeOfflineCopy(sourceObjectId) {
       await plugin.removeOfflineCopy({ sourceObjectId });
     },
+    clearNowPlaying: () => plugin.clearNowPlaying(),
     async updateNowPlaying(title, artist, playing, extras) {
       await plugin.updateNowPlaying({
         title,
@@ -235,9 +235,13 @@ export function carLinkKey(who: { baseUrl: string; userId: string; profileId: st
   return `${who.baseUrl.replace(/\/+$/, "")}|${who.userId}|${who.profileId ?? "main"}`;
 }
 
-export function wireRemoteCommands(
-  plugin: PrismNativePlugin,
-  target: RemoteCommandTarget
-): Promise<PluginListenerHandle> {
-  return plugin.addListener("remoteCommand", (event) => dispatchRemoteCommand(target, event));
+export function wireRemoteCommands(plugin: PrismNativePlugin, target: RemoteCommandTarget, profile: AbortSignal) {
+  let active = true;
+  const handle = plugin.addListener("remoteCommand", (event) => {
+    if (active && !profile.aborted) dispatchRemoteCommand(target, event);
+  }).catch(() => null);
+  return () => {
+    active = false;
+    void handle.then((listener) => listener?.remove()).catch(() => {});
+  };
 }

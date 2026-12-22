@@ -1,6 +1,5 @@
 import { useLayoutEffect } from "react";
 import { mediaDurationMs, mediaPositionMs } from "@prism/player";
-import { audioRemoteCommandTarget } from "../../lib/mobileBridge";
 import { installMediaSessionHandlers, publishMediaSession, videoMediaSessionTarget, type VideoTransport } from "../../lib/mediaSession";
 
 /**
@@ -16,7 +15,7 @@ export function useVideoMediaSession(
   const { title, subtitle, artworkUrl } = info;
   useLayoutEffect(() => {
     if (!el) return;
-    installMediaSessionHandlers(videoMediaSessionTarget(el, transport));
+    const release = installMediaSessionHandlers(videoMediaSessionTarget(el, transport));
     const publish = () =>
       publishMediaSession(transport === "blocked" ? null : {
         title,
@@ -33,7 +32,7 @@ export function useVideoMediaSession(
     publish();
     return () => {
       events.forEach((e) => el.removeEventListener(e, publish));
-      installMediaSessionHandlers(audioRemoteCommandTarget);
+      release?.();
       publishMediaSession(null);
     };
   }, [el, title, subtitle, artworkUrl, transport]);

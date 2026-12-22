@@ -7,8 +7,9 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect
 
+from player_ui import MEDIA_KEYS
 from run_phase6_web_e2e import FILM, LONG_ALBUM, audio, go, listen_item, play_until, sign_in, wait_until, webm
-from run_phase7_audio_e2e import hear, run_media_test
+from run_phase7_audio_e2e import hear, run_media_test, take_request
 from run_phase7_listen_e2e import SESSION, attach_listen_meter
 from run_phase7_web_e2e import capture
 
@@ -33,12 +34,23 @@ def prepare(api):
                60, "indexed movie")
 
 
-def start_album(page):
+def open_album(page):
     go(page, "listen", "music")
     page.get_by_test_id("browse-tile-albums").click()
     page.get_by_test_id(f"audio-card-{LONG_ALBUM['album']}").click(position={"x": 12, "y": 12})
     page.get_by_test_id("detail-play-btn").click()
+
+
+def start_album(page):
+    open_album(page)
     play_until(page, "prism-audio-element", 0.5)
+
+
+def start_movie(page):
+    go(page, "watch", "movies")
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    page.get_by_test_id("detail-play-btn").click()
+    play_until(page, "prism-video-element", 1)
 
 
 def open_players(page):
@@ -174,6 +186,84 @@ def move_queue(ctx):
     second.close()
 
 
+def playback_focus(ctx, _items):
+    browser, page, token = sign_in(ctx, "focus")
+    page.evaluate(MEDIA_KEYS)
+    attach_listen_meter(page)
+    clock = page.get_by_test_id("prism-audio-element")
+    video = page.get_by_test_id("prism-video-element")
+
+    def only_player(title, state):
+        def matches():
+            players = ctx["api"]("GET", PLAYERS, token=token)
+            return [(player["title"], player["playback"]["state"]) for player in players] == [(title, state)]
+
+        wait_until(matches, 5, f"only {title} {state}")
+        assert page.evaluate("[navigator.mediaSession.metadata?.title, navigator.mediaSession.playbackState]") == [title, state]
+
+    start_album(page)
+    hear(clock, 290)
+    page.get_by_role("button", name="Forward 30s").click()
+    play_until(page, "prism-audio-element", 30)
+    only_player(SONG, "playing")
+    clock.evaluate("audio => { window.song = audio; window.songSource = audio.currentSrc; }")
+    page.evaluate("window.queuedNext = mediaKeys.nexttrack; void 0")
+    start_movie(page)
+    assert clock.evaluate("audio => audio.paused"), "Listen still playing behind Watch"
+    position = clock.evaluate("audio => audio.currentTime")
+    assert position >= 30
+    only_player(FILM, "playing")
+    assert page.get_by_test_id("mini-player-toggle").evaluate("button => { button.focus(); return document.activeElement !== button; }")
+    page.evaluate("queuedNext({}); mediaKeys.pause({}); mediaKeys.nexttrack({})")
+    only_player(FILM, "paused")
+    assert video.evaluate("video => video.paused")
+    page.get_by_test_id("close-player-btn").click()
+    only_player(SONG, "paused")
+    expect(page.get_by_test_id("mini-player-toggle")).to_have_accessible_name("Play")
+    assert clock.evaluate("audio => audio === song && audio.currentSrc === songSource && audio.paused && audio.currentTime") == position
+
+    pending = []
+    page.route(SESSION, lambda route: pending.append(route), times=1)
+    page.get_by_test_id("detail-play-btn").click()
+    cancelled = take_request(page, pending)
+    page.get_by_test_id("close-player-btn").click()
+    cancelled.fulfill(status=503, body="unavailable")
+    expect(video).to_have_count(0)
+    only_player(SONG, "paused")
+    assert clock.evaluate("audio => audio === song && audio.currentSrc === songSource && audio.paused && audio.currentTime") == position
+    page.evaluate("mediaKeys.play({})")
+    play_until(page, "prism-audio-element", position + .25)
+    hear(clock, 290)
+    page.evaluate("mediaKeys.nexttrack({})")
+    hear(clock, 580)
+    assert clock.evaluate("audio => audio.currentTime < 2")
+    stop_song(page)
+    page.wait_for_function("navigator.mediaSession.metadata === null && navigator.mediaSession.playbackState === 'none'")
+    assert page.evaluate("Object.values(mediaKeys).every(handler => handler === null)")
+    print(f"[ok] Watch paused Listen at {position:.3f}s; one active player, same song and position on return, Next at zero")
+
+    page.route(SESSION, lambda route: pending.append(route), times=1)
+    open_album(page)
+    late = take_request(page, pending)
+    start_movie(page)
+    late.continue_()
+    page.wait_for_function("document.querySelector('[data-testid=prism-audio-element]').readyState >= 2")
+    assert clock.evaluate("audio => audio.paused && audio.currentTime === 0")
+    only_player(FILM, "playing")
+    page.evaluate("mediaKeys.seekto({seekTime: 9})")
+    position = play_until(page, "prism-video-element", 9)
+    page.get_by_test_id("minimize-to-audio-btn").click()
+    expect(video).to_have_count(0)
+    hear(clock, 400)
+    actual = play_until(page, "prism-audio-element", position)
+    assert actual < position + 2, (actual, position)
+    only_player(FILM, "playing")
+    stop_song(page)
+    wait_until(lambda: not ctx["api"]("GET", PLAYERS), 5, "no players after audio-only stop")
+    browser.close()
+    print(f"[ok] Late song stayed paused behind Watch; Audio only continued the movie at {actual:.3f}s")
+
+
 def discovery(ctx, _items):
     api = ctx["api"]
     first, source, _ = sign_in(ctx, "source")
@@ -239,10 +329,7 @@ def discovery(ctx, _items):
     expect(rows).to_contain_text("This device")
     print("[ok] Identical song and browser names, distinct positions and players, only the stopped player left")
 
-    go(source, "watch", "movies")
-    source.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
-    source.get_by_test_id("detail-play-btn").click()
-    play_until(source, "prism-video-element", 1)
+    start_movie(source)
     expect(rows).to_have_count(2)
     expect(rows.last).to_contain_text(FILM)
     expect(rows.last).to_contain_text("Playing ·")
@@ -270,6 +357,7 @@ def discovery(ctx, _items):
     second.close()
     print("[ok] Remote video at 20s, closing the movie and leaving the page withdrew both players")
     move_queue(ctx)
+    playback_focus(ctx, _items)
 
 
 if __name__ == "__main__":
