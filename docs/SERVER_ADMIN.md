@@ -774,7 +774,9 @@ Workers that support this option return `supports_audio_channel_limit: true` fro
 playback requests. Clients can send 1 for mono or any whole number through 255
 as a ceiling. Omit the field or send `null` for no channel limit. The worker checks
 the selected track, or the file's channel count for audio without a track list.
-An unknown count alone doesn't force conversion. Encoded audio is stereo or mono.
+When a track lacks a positive channel count, Prism uses its standard FFmpeg
+layout, such as `5.1(side)`, if present. An unknown count and layout alone don't
+force conversion. Encoded audio is stereo or mono.
 
 **HDR playback.** If HDR looks washed out, try **Settings → Watch → Playback →
 Convert HDR to SDR**. This asks the worker to convert HDR10 and HLG for new Watch

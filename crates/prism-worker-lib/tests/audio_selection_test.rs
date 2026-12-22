@@ -355,6 +355,18 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
     worker.worker.shutdown().await;
 }
 
+async fn omit_channel_count(worker: &Harness, file: &Value) {
+    let layout: String = sqlx::query_scalar(
+        "UPDATE media_files SET probe_data = probe_data #- '{streams,2,channels}'
+         WHERE id = $1 RETURNING probe_data #>> '{streams,2,channel_layout}'",
+    )
+    .bind(serde_json::from_value::<uuid::Uuid>(file["id"].clone()).unwrap())
+    .fetch_one(worker.worker.state.db.pool())
+    .await
+    .unwrap();
+    assert!(matches!(layout.as_str(), "5.1" | "5.1(side)"), "{layout}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn channel_limit_downmixes_the_selected_track_without_reencoding_compatible_video() {
     let media = tempfile::tempdir().unwrap();
@@ -391,6 +403,13 @@ async fn channel_limit_downmixes_the_selected_track_without_reencoding_compatibl
         "{reason}"
     );
     let video_hash = first_packet(&output, "v:0");
+    omit_channel_count(&worker, &file).await;
+    first_segment(&worker, body.clone(), &output, 2000).await;
+    check_channels(&output, 2);
+    check_audio(&output, 880);
+    assert_eq!(video_hash, first_packet(&output, "v:0"));
+    let (_, refreshed) = probed(&worker, name).await;
+    assert_eq!(refreshed["audio_streams"][1]["channels"], 6);
     body["capabilities"]["max_audio_channels"] = json!(6);
     let reason = first_segment(&worker, body.clone(), &output, 2000).await;
     assert!(reason.contains("remux"), "{reason}");
@@ -444,10 +463,26 @@ async fn encrypted_s3_respects_a_later_default_and_maps_an_explicit_alternate() 
     assert!(direct["decryption"].is_object());
     let mut stereo = automatic.clone();
     stereo["capabilities"]["max_audio_channels"] = json!(2);
-    first_segment(&worker, stereo, &output, 0).await;
+    first_segment(&worker, stereo.clone(), &output, 0).await;
     check_channels(&output, 2);
     check_audio(&output, 880);
     assert_eq!(first_packet(&input, "v:0"), first_packet(&output, "v:0"));
+    omit_channel_count(&worker, &file).await;
+    first_segment(&worker, stereo.clone(), &output, 0).await;
+    check_channels(&output, 2);
+    check_audio(&output, 880);
+    assert_eq!(first_packet(&input, "v:0"), first_packet(&output, "v:0"));
+    sqlx::query(
+        "UPDATE media_files SET channels = NULL, probe_data = probe_data #- '{streams,2,channel_layout}'
+         WHERE id = $1",
+    )
+    .bind(serde_json::from_value::<uuid::Uuid>(file["id"].clone()).unwrap())
+    .execute(worker.worker.state.db.pool())
+    .await
+    .unwrap();
+    let unknown = worker.post("/api/v1/playback/session", stereo).await;
+    assert_eq!(unknown["delivery"], "s3_direct");
+    assert!(unknown["decryption"].is_object());
     automatic["capabilities"]["containers"] = json!(["webm"]);
     first_segment(&worker, automatic, &output, 0).await;
     check_channels(&output, 6);

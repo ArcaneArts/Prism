@@ -46,6 +46,34 @@ pub fn hdr_source(probe: &Value) -> Option<HdrSource> {
     })
 }
 
+fn audio_channels(stream: &Value) -> Option<i32> {
+    if let Some(count) = stream["channels"]
+        .as_u64()
+        .and_then(|count| i32::try_from(count).ok())
+        .filter(|count| *count > 0)
+    {
+        return Some(count);
+    }
+    match stream["channel_layout"].as_str()? {
+        "mono" => Some(1),
+        "stereo" | "binaural" | "downmix" => Some(2),
+        "2.1" | "3.0" | "3.0(back)" => Some(3),
+        "4.0" | "quad" | "quad(side)" | "3.1" => Some(4),
+        "5.0" | "5.0(side)" | "4.1" => Some(5),
+        "5.1" | "5.1(side)" | "6.0" | "6.0(front)" | "3.1.2" | "hexagonal" => Some(6),
+        "6.1" | "6.1(back)" | "6.1(front)" | "7.0" | "7.0(front)" => Some(7),
+        "7.1" | "7.1(wide)" | "7.1(wide-side)" | "5.1.2" | "5.1.2(back)" | "octagonal" | "cube" => {
+            Some(8)
+        }
+        "5.1.4" | "7.1.2" => Some(10),
+        "7.1.4" | "7.2.3" => Some(12),
+        "9.1.4" => Some(14),
+        "9.1.6" | "hexadecagonal" => Some(16),
+        "22.2" => Some(24),
+        _ => None,
+    }
+}
+
 pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
     let Some(streams) = probe["streams"].as_array() else {
         return Vec::new();
@@ -62,9 +90,7 @@ pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
             Some(AudioStreamDto {
                 index,
                 codec: stream["codec_name"].as_str().map(str::to_owned),
-                channels: stream["channels"]
-                    .as_u64()
-                    .and_then(|count| i32::try_from(count).ok()),
+                channels: audio_channels(stream),
                 language: tag("language"),
                 title: tag("title"),
                 is_default: Some(index) == default,
@@ -220,7 +246,7 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
                 }
                 "audio" if audio_index(s) == selected_audio => {
                     result.audio_codec = codec_name;
-                    result.channels = s.get("channels").and_then(|v| v.as_i64()).map(|n| n as i32);
+                    result.channels = audio_channels(s);
                     result.sample_rate = s
                         .get("sample_rate")
                         .and_then(|v| v.as_str())
@@ -319,6 +345,26 @@ mod tests {
             [false, true, false]
         );
         assert!(audio_streams(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn channel_counts_prefer_positive_values_then_known_layouts_on_the_same_track() {
+        let tracks = audio_streams(&json!({"streams": [
+            {"codec_type":"audio", "index":1, "channels":2, "channel_layout":"5.1"},
+            {"codec_type":"audio", "index":2, "channels":0, "channel_layout":"5.1(side)"},
+            {"codec_type":"audio", "index":3, "channel_layout":"7.1.4"},
+            {"codec_type":"audio", "index":4, "channels":-1, "channel_layout":"mono"},
+            {"codec_type":"audio", "index":5, "channels":0},
+            {"codec_type":"audio", "index":6, "channel_layout":"unknown", "tags":{"title":"5.1"}},
+            {"codec_type":"audio", "index":7, "channel_layout":"5.1(?)"}
+        ]}));
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|track| track.channels)
+                .collect::<Vec<_>>(),
+            [Some(2), Some(6), Some(12), Some(1), None, None, None]
+        );
     }
 
     #[test]
