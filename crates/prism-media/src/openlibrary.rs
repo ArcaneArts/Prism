@@ -110,7 +110,11 @@ impl OpenLibraryClient {
     ) -> Result<MatchVerdict<BookCandidate>> {
         let matches = self.search_credit(credit).await?;
         let unique = matches.unique();
-        let mut books = matches.docs.into_iter().map(|doc| self.book(doc, false));
+        let search_complete = matches.complete;
+        let mut books = matches
+            .docs
+            .into_iter()
+            .map(|doc| self.book(doc, false, search_complete));
         Ok(match books.next() {
             None => MatchVerdict::NoMatch,
             Some(book) if unique => MatchVerdict::Confident(book),
@@ -264,8 +268,9 @@ impl OpenLibraryClient {
             q.append_pair("limit", &SEARCH_LIMIT.to_string());
         }
         let mut resp = self.search(url).await?;
+        let search_complete = resp.complete();
         if let Some(number) = &isbn {
-            if !resp.complete() {
+            if !search_complete {
                 return Ok(Vec::new());
             }
             resp.docs.retain(|doc| {
@@ -287,11 +292,11 @@ impl OpenLibraryClient {
         Ok(resp
             .docs
             .into_iter()
-            .map(|doc| self.book(doc, isbn.is_some()))
+            .map(|doc| self.book(doc, isbn.is_some(), search_complete))
             .collect())
     }
 
-    fn book(&self, doc: OlSearchDoc, by_isbn: bool) -> BookCandidate {
+    fn book(&self, doc: OlSearchDoc, by_isbn: bool, search_complete: bool) -> BookCandidate {
         BookCandidate {
             work_id: doc.key.trim_start_matches("/works/").to_string(),
             title: doc.title,
@@ -301,6 +306,7 @@ impl OpenLibraryClient {
                 .cover_i
                 .map(|id| format!("{}/b/id/{id}-L.jpg", self.covers_base)),
             by_isbn,
+            search_complete,
         }
     }
 }

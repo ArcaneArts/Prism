@@ -115,6 +115,8 @@ pub struct BookCandidate {
     pub cover_url: Option<String>,
     /// True when the candidate came from an exact ISBN lookup.
     pub by_isbn: bool,
+    /// True when the provider returned the complete title search result set.
+    pub search_complete: bool,
 }
 
 /// The verdict on a set of candidates.
@@ -317,8 +319,8 @@ fn book_title_similarity(a: &str, b: &str) -> f32 {
     title_similarity(a, b).max(title_similarity(main_title(a), main_title(b)))
 }
 
-/// Confident for an ISBN hit, or for the same title by a shared author. Without a known author a
-/// title alone is only a suggestion: many books share a title.
+/// Confident for an ISBN hit, a known author, or a complete title search whose exact-title works
+/// all corroborate the same author. Incomplete or conflicting title-only searches remain reviewable.
 pub fn judge_books(q: &BookQuery, candidates: &[BookCandidate]) -> MatchVerdict<BookCandidate> {
     if let [only] = candidates {
         if only.by_isbn {
@@ -348,6 +350,29 @@ pub fn judge_books(q: &BookQuery, candidates: &[BookCandidate]) -> MatchVerdict<
         return MatchVerdict::NoMatch;
     };
     if q.author.is_some() && book_title_similarity(&q.title, &best.title) >= CONFIDENT_MIN_TITLE {
+        return MatchVerdict::Confident(best.clone());
+    }
+    let exact_title: Vec<&BookCandidate> = candidates
+        .iter()
+        .filter(|candidate| {
+            book_title_similarity(&q.title, &candidate.title) >= CONFIDENT_MIN_TITLE
+        })
+        .collect();
+    let title_only_is_corroborated = q.author.is_none()
+        && !exact_title.is_empty()
+        && exact_title
+            .iter()
+            .all(|candidate| candidate.search_complete)
+        && exact_title
+            .iter()
+            .all(|candidate| !candidate.authors.is_empty())
+        && exact_title.iter().skip(1).all(|candidate| {
+            exact_title[0]
+                .authors
+                .iter()
+                .any(|author| names_overlap(author, &candidate.authors))
+        });
+    if title_only_is_corroborated {
         return MatchVerdict::Confident(best.clone());
     }
     scored.truncate(MAX_SUGGESTIONS);
@@ -758,6 +783,14 @@ mod tests {
             year: Some(1965),
             cover_url: None,
             by_isbn,
+            search_complete: false,
+        }
+    }
+
+    fn complete_book(title: &str, authors: &[&str], by_isbn: bool) -> BookCandidate {
+        BookCandidate {
+            search_complete: true,
+            ..book(title, authors, by_isbn)
         }
     }
 
@@ -789,6 +822,19 @@ mod tests {
         };
         assert!(matches!(
             judge_books(&q, &[book("Dune", &["Frank Herbert"], false)]),
+            MatchVerdict::Suggestions(_)
+        ));
+        let corroborated = complete_book("Dune", &["Frank Herbert"], false);
+        assert_eq!(
+            judge_books(&q, std::slice::from_ref(&corroborated)),
+            MatchVerdict::Confident(corroborated)
+        );
+        let conflicting = vec![
+            complete_book("Dune", &["Frank Herbert"], false),
+            complete_book("Dune", &["Brian Herbert"], false),
+        ];
+        assert!(matches!(
+            judge_books(&q, &conflicting),
             MatchVerdict::Suggestions(_)
         ));
         // An exact ISBN hit is enough.

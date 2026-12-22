@@ -110,12 +110,14 @@ from `prism_media::metadata_match`:
 
 | Verdict | Music | Books (Open Library) |
 | --- | --- | --- |
-| Confident: applied | Title similarity >= 0.95 (`(Original Mix)`-style labels ignored, remixes not), a shared artist, length within 5 s (when both are known); MusicBrainz also needs search score >= 90 | A confirmed ISBN, or title >= 0.95 by a shared author |
+| Confident: applied | Title similarity >= 0.95 (`(Original Mix)`-style labels ignored, remixes not), a shared artist, length within 5 s (when both are known); MusicBrainz also needs search score >= 90 | A confirmed ISBN, title >= 0.95 by a shared author, or a complete title search whose exact-title works all corroborate one author |
 | Suggestion: item goes to Pending | Title >= 0.6 with a shared artist, or >= 0.8 when the artist is unknown; top 3 kept | Same thresholds against the author |
 | No match | Anything else; nothing stored | Anything else |
 
-During a background scan, a title search without a known artist or author can only suggest a match. When one recording
-is on several releases, the artist's own single or album beats a compilation that repeats it.
+During a background scan, a title search without a known artist or author can apply only when the
+complete result set has exact-title works that all corroborate one author; incomplete, authorless or
+conflicting results can only suggest a match. When one recording is on several releases, the artist's
+own single or album beats a compilation that repeats it.
 
 **Import All** checks the name before upload. For EPUB and PDF it requires one exact title
 after normalization and, when the name gives an author, the same author. For an ambiguous
@@ -386,6 +388,24 @@ incomplete / 2 wrong to 80 correct / 4 incomplete / 0 wrong, while TMDB remained
 TMDB and 356 / 4 / 4 / 0 / 0 keyless. The corrected rows are the abbreviated `LOTR Two Towers`
 and `Terminator 2` folder cases. The updated baseline allows zero wrong answers in every kind
 and mode. The benchmark still counts incomplete, Pending and missing files separately.
+
+### Cycle 118 evidence
+
+The matcher regressions passed:
+
+```text
+cargo test --locked -p prism-media metadata_match::tests --lib
+```
+
+The full benchmark passed in both modes:
+
+```text
+cargo test --locked -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture
+```
+
+TMDB finished at 364 correct / 0 incomplete / 0 Pending / 0 wrong / 0 missing. Keyless finished
+at 360 correct / 4 incomplete / 0 Pending / 0 wrong / 0 missing. The four keyless movie rows have
+the expected missing-year metadata; no ebook row remains Pending and no wrong count increased.
 
 ## Provider etiquette
 
