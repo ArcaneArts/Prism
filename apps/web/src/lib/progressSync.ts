@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ProgressDto, UpdateProgressRequest } from "@prism/api-client";
-import { ProgressQueue, localProgressStorage, type FlushResult } from "@prism/player";
+import { ProgressQueue, localProgressStorage, type FlushResult, type ProgressTarget } from "@prism/player";
 import { invalidateMediaHomes } from "./queries";
 import { applyProgress } from "./serverEvents";
 import { prismClient, useAuthStore } from "./store";
@@ -32,31 +32,35 @@ function readRemembered(): RememberedProfile | null {
   }
 }
 
-let queue = new ProgressQueue(localProgressStorage(), (itemId, req) => prismClient.updateProgress(itemId, req));
-
-/** Tests: a queue over other storage or another sender. */
-export function setProgressQueueForTests(next: ProgressQueue): void {
-  queue = next;
-}
+const queue = new ProgressQueue(localProgressStorage(), (itemId, req) => prismClient.updateProgress(itemId, req));
+let confirmed: (RememberedProfile & { signal: AbortSignal }) | null = null;
 
 /** The session's profile, as last learned from the worker (`null` = the main profile). */
 export function rememberProgressProfile(profileId: string | null): void {
   const { serverUrl, user } = useAuthStore.getState();
   if (!user) return;
+  const profile = { serverUrl, userId: user.id, profileId };
+  confirmed = { ...profile, signal: prismClient.profileSignal };
   try {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify({ serverUrl, userId: user.id, profileId }));
-  } catch {
-    // Storage full or blocked: writes are filed under the main profile's owner below.
-  }
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+  } catch {}
 }
 
-/** Who queued writes belong to, or `null` when signed out. */
-export function progressOwner(): string | null {
+function progressTarget(): ProgressTarget | null {
   const { serverUrl, user } = useAuthStore.getState();
   if (!user) return null;
-  const known = readRemembered();
+  const signal = prismClient.profileSignal;
+  const known = confirmed?.signal === signal ? confirmed : readRemembered();
   const profile = known && known.serverUrl === serverUrl && known.userId === user.id ? known.profileId : null;
-  return `${serverUrl}|${user.id}|${profile ?? "main"}`;
+  return { owner: `${serverUrl}|${user.id}|${profile ?? "main"}`, profileKey: profile ?? user.id, signal };
+}
+
+export function progressOwner(): string | null {
+  return progressTarget()?.owner ?? null;
+}
+
+function stillActive(target: ProgressTarget): boolean {
+  return !target.signal.aborted && target.owner === progressOwner();
 }
 
 type SavedListener = (itemId: string, positionMs: number) => void;
@@ -70,13 +74,13 @@ export function onProgressSaved(listener: SavedListener): () => void {
 
 /** Fire and forget: the players report every few seconds and never wait on it. */
 export function saveProgress(itemId: string, req: UpdateProgressRequest, qc?: QueryClient): void {
-  const owner = progressOwner();
-  if (!owner) return;
+  const target = progressTarget();
+  if (!target) return;
   for (const listener of savedListeners) listener(itemId, req.position_ms);
   void queue
-    .write(owner, itemId, req)
+    .write(target, itemId, req)
     .then((kept) => {
-      if (kept?.stale && qc) adopt(qc, itemId, kept);
+      if (kept?.stale && qc && stillActive(target)) adopt(qc, itemId, kept);
     })
     .catch(() => {
       // The worker refused it for good (the item is gone or no longer allowed): nothing to keep.
@@ -85,9 +89,10 @@ export function saveProgress(itemId: string, req: UpdateProgressRequest, qc?: Qu
 
 /** Sends what was queued while offline. Runs on start, on reconnect and when the browser is back online. */
 export async function replayProgress(qc: QueryClient): Promise<FlushResult | null> {
-  const owner = progressOwner();
-  if (!owner || queue.pending(owner).length === 0) return null;
-  const result = await queue.flush(owner);
+  const target = progressTarget();
+  if (!target || confirmed?.signal !== target.signal || queue.pending(target.owner).length === 0) return null;
+  const result = await queue.flush(target);
+  if (!stillActive(target)) return null;
   for (const { itemId, progress } of result.stale) adopt(qc, itemId, progress);
   if (result.sent > 0) void invalidateMediaHomes(qc, false);
   return result;

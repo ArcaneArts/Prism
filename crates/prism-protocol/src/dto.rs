@@ -469,6 +469,8 @@ pub struct ProgressDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateProgressRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_profile_key: Option<Uuid>,
     pub position_ms: i64,
     pub percent_complete: f32,
     pub playback_rate: Option<f32>,

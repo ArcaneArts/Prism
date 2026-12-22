@@ -108,6 +108,17 @@ async fn state_is_per_profile_and_the_newest_write_wins() {
          Some(json!({"profile_id": kids_id, "pin": null}))).await;
     let main = h.token.clone();
 
+    for (token, wrong_key) in [(&kid, login.user.id), (&main, kids_id), (&main, Uuid::new_v4())] {
+        let rejected = h.http.put(format!("{}/api/v1/progress/{alpha}", h.base))
+            .bearer_auth(token)
+            .json(&json!({"position_ms": 14000, "percent_complete": 0.35, "expected_profile_key": wrong_key}))
+            .send().await.unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::CONFLICT);
+        assert_eq!(rejected.json::<Value>().await.unwrap()["code"], "progress_owner_changed");
+    }
+    assert!(held(&h, &main, alpha).await.is_none());
+    assert!(held(&h, &kid, alpha).await.is_none());
+
     // Progress: each profile's Continue Watching has only its own.
     progress(&h, &main, alpha, 30_000, None).await;
     progress(&h, &kid, beta, 40_000, None).await;

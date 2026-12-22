@@ -425,6 +425,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
         .put(format!("{base}/api/v1/progress/{}", epub_item.id))
         .bearer_auth(&admin.access_token)
         .json(&UpdateProgressRequest {
+            expected_profile_key: None,
             position_ms: 0,
             percent_complete: 0.45,
             playback_rate: Some(1.0),

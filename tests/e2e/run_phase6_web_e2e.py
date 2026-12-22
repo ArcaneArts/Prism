@@ -1785,7 +1785,7 @@ def main():
 
         page_errors: list[str] = []
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(headless=True, args=["--disable-audio-output"])
             ctx = {
                 "base": base, "api": api, "browser": browser, "tmp": tmp_dir, "library": library,
                 "media_dir": media_dir, "page_errors": page_errors, "worker_env": env,

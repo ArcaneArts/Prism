@@ -23,6 +23,12 @@ export interface ProgressQueueStorage {
   save(entries: QueuedProgress[]): void;
 }
 
+export interface ProgressTarget {
+  readonly owner: string;
+  readonly profileKey: string;
+  readonly signal: AbortSignal;
+}
+
 /** A queue kept in `localStorage` (or in memory where there's none). */
 export function localProgressStorage(key = "prism_progress_queue_v1"): ProgressQueueStorage {
   let memory: QueuedProgress[] = [];
@@ -76,8 +82,9 @@ export function memoryProgressStorage(initial: QueuedProgress[] = []): ProgressQ
  * (the item is gone, no longer allowed, a bad request) won't get better and is dropped.
  */
 export function isRetryableProgressError(err: unknown): boolean {
-  const status = (err as { status?: unknown } | null)?.status;
-  if (typeof status !== "number") return true;
+  if (typeof err !== "object" || !err || !("status" in err) || typeof err.status !== "number") return true;
+  const { status } = err;
+  if (status === 409) return "code" in err && err.code === "progress_owner_changed";
   return status === 401 || status === 408 || status === 429 || status >= 500;
 }
 
@@ -93,7 +100,7 @@ export interface FlushResult {
 const time = (q: QueuedProgress) => Date.parse(q.req.client_updated_at ?? "") || 0;
 
 export class ProgressQueue {
-  private flushing: Promise<FlushResult> | null = null;
+  private readonly flushing = new Map<string, { signal: AbortSignal; promise: Promise<FlushResult> }>();
 
   constructor(
     private readonly storage: ProgressQueueStorage,
@@ -113,10 +120,11 @@ export class ProgressQueue {
    * Sends one write stamped with this device's time. When the worker can't be reached it's
    * queued and `null` comes back; a write the worker refuses for good is thrown.
    */
-  async write(owner: string, itemId: string, req: UpdateProgressRequest): Promise<ProgressDto | null> {
+  async write(target: ProgressTarget, itemId: string, req: UpdateProgressRequest): Promise<ProgressDto | null> {
+    const { owner } = target;
     const stamped: UpdateProgressRequest = { ...req, client_updated_at: req.client_updated_at ?? this.now().toISOString() };
     try {
-      const kept = await this.send(itemId, stamped);
+      const kept = await this.sendFor(target, itemId, stamped);
       // Anything queued earlier for the item is older than what the worker now holds.
       this.remove({ owner, itemId, req: stamped });
       return kept;
@@ -134,28 +142,33 @@ export class ProgressQueue {
     this.storage.save([...all.filter((q) => q !== existing), entry]);
   }
 
-  /** Sends `owner`'s queued writes, oldest first, stopping while the worker is unreachable. */
-  flush(owner: string): Promise<FlushResult> {
-    // One flush at a time: a reconnect and an `online` event often arrive together.
-    if (!this.flushing) {
-      this.flushing = this.run(owner).finally(() => {
-        this.flushing = null;
-      });
-    }
-    return this.flushing;
+  flush(target: ProgressTarget): Promise<FlushResult> {
+    const { owner, signal } = target;
+    const running = this.flushing.get(owner);
+    if (running?.signal === signal) return running.promise;
+    const promise = this.run(target).finally(() => {
+      if (this.flushing.get(owner)?.promise === promise) this.flushing.delete(owner);
+    });
+    this.flushing.set(owner, { signal, promise });
+    return promise;
   }
 
-  private async run(owner: string): Promise<FlushResult> {
+  private sendFor(target: ProgressTarget, itemId: string, req: UpdateProgressRequest): Promise<ProgressDto> {
+    target.signal.throwIfAborted();
+    return this.send(itemId, { ...req, expected_profile_key: target.profileKey });
+  }
+
+  private async run(target: ProgressTarget): Promise<FlushResult> {
     const result: FlushResult = { sent: 0, dropped: 0, kept: 0, stale: [] };
-    const mine = this.pending(owner);
-    for (const [i, entry] of mine.entries()) {
+    const mine = this.pending(target.owner);
+    for (const [index, entry] of mine.entries()) {
       try {
-        const progress = await this.send(entry.itemId, entry.req);
+        const progress = await this.sendFor(target, entry.itemId, entry.req);
         result.sent++;
         if (progress.stale) result.stale.push({ itemId: entry.itemId, progress });
       } catch (err) {
-        if (isRetryableProgressError(err)) {
-          result.kept = mine.length - i;
+        if (target.signal.aborted || isRetryableProgressError(err)) {
+          result.kept = mine.length - index;
           break;
         }
         result.dropped++;

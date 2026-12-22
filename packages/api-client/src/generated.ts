@@ -2257,6 +2257,8 @@ export interface components {
             client_updated_at?: string | null;
             completed?: boolean | null;
             ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
+            /** Format: uuid */
+            expected_profile_key?: string | null;
             /** Format: float */
             percent_complete: number;
             /** Format: float */

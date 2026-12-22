@@ -1005,6 +1005,9 @@ pub async fn update_progress(
     Json(req): Json<UpdateProgressRequest>,
 ) -> AppResult<Json<ProgressDto>> {
     let scope = auth.scope(&state).await?;
+    if req.expected_profile_key.is_some_and(|key| key != scope.key()) {
+        return Err(PrismError::ProgressOwnerChanged.into());
+    }
     let item = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("item not found".into()))?;

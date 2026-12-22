@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ProgressDto, UpdateProgressRequest } from "@prism/api-client";
 import { ProgressQueue, isRetryableProgressError, memoryProgressStorage } from "./progressQueue";
 
+const main = { owner: "server|ana|main", profileKey: "ana", signal: new AbortController().signal };
+const kids = { owner: "server|ana|kids", profileKey: "kids", signal: new AbortController().signal };
+
 const req = (position_ms: number): UpdateProgressRequest => ({
   position_ms,
   percent_complete: 0.5,
@@ -49,7 +52,7 @@ describe("ProgressQueue", () => {
     const w = worker();
     const c = clock();
     const q = new ProgressQueue(memoryProgressStorage(), w.send, c.now);
-    expect((await q.write("me", "a", req(1000)))?.position_ms).toBe(1000);
+    expect((await q.write(main, "a", req(1000)))?.position_ms).toBe(1000);
     expect(w.received[0]?.req.client_updated_at).toBe("2026-12-16T10:00:00.000Z");
     expect(q.pending()).toEqual([]);
   });
@@ -60,12 +63,12 @@ describe("ProgressQueue", () => {
     const storage = memoryProgressStorage();
     const q = new ProgressQueue(storage, w.send, c.now);
     w.state.online = false;
-    expect(await q.write("me", "book", req(1000))).toBeNull();
+    expect(await q.write(main, "book", req(1000))).toBeNull();
     c.tick(5000);
-    await q.write("me", "song", req(200));
+    await q.write(main, "song", req(200));
     c.tick(5000);
-    await q.write("me", "book", req(3000)); // replaces the older write for the same item
-    expect(q.pending("me").map((p) => [p.itemId, p.req.position_ms])).toEqual([
+    await q.write(main, "book", req(3000)); // replaces the older write for the same item
+    expect(q.pending(main.owner).map((entry) => [entry.itemId, entry.req.position_ms])).toEqual([
       ["song", 200],
       ["book", 3000],
     ]);
@@ -74,7 +77,7 @@ describe("ProgressQueue", () => {
     const again = new ProgressQueue(storage, w.send, c.now);
     c.tick(60_000);
     w.state.online = true;
-    const result = await again.flush("me");
+    const result = await again.flush(main);
     expect(result).toMatchObject({ sent: 2, dropped: 0, kept: 0 });
     expect(w.received.map((r) => [r.itemId, r.req.position_ms, r.req.client_updated_at])).toEqual([
       ["song", 200, "2026-12-16T10:00:05.000Z"],
@@ -88,26 +91,26 @@ describe("ProgressQueue", () => {
     const c = clock();
     const q = new ProgressQueue(memoryProgressStorage(), w.send, c.now);
     w.state.online = false;
-    await q.write("me", "a", req(1));
+    await q.write(main, "a", req(1));
     c.tick(1);
-    await q.write("me", "b", req(2));
+    await q.write(main, "b", req(2));
     w.state.fail = () => httpError(503);
     w.state.online = true;
-    expect(await q.flush("me")).toMatchObject({ sent: 0, kept: 2 });
+    expect(await q.flush(main)).toMatchObject({ sent: 0, kept: 2 });
     w.state.fail = null;
-    expect(await q.flush("me")).toMatchObject({ sent: 2, kept: 0 });
+    expect(await q.flush(main)).toMatchObject({ sent: 2, kept: 0 });
   });
 
   it("drops writes the worker refuses for good", async () => {
     const w = worker();
     const q = new ProgressQueue(memoryProgressStorage(), w.send);
     w.state.online = false;
-    await q.write("me", "gone", req(1));
+    await q.write(main, "gone", req(1));
     w.state.online = true;
     w.state.fail = () => httpError(404);
-    expect(await q.flush("me")).toMatchObject({ sent: 0, dropped: 1, kept: 0 });
+    expect(await q.flush(main)).toMatchObject({ sent: 0, dropped: 1, kept: 0 });
     expect(q.pending()).toEqual([]);
-    await expect(q.write("me", "gone", req(2))).rejects.toThrow("404");
+    await expect(q.write(main, "gone", req(2))).rejects.toThrow("404");
     expect(q.pending()).toEqual([]);
   });
 
@@ -115,10 +118,10 @@ describe("ProgressQueue", () => {
     const w = worker();
     const q = new ProgressQueue(memoryProgressStorage(), w.send);
     w.state.online = false;
-    await q.write("me", "a", req(1000));
+    await q.write(main, "a", req(1000));
     w.state.online = true;
     w.state.staleFor.add("a");
-    const result = await q.flush("me");
+    const result = await q.flush(main);
     expect(result.stale).toEqual([{ itemId: "a", progress: dto(99_000, true) }]);
   });
 
@@ -127,12 +130,12 @@ describe("ProgressQueue", () => {
     const c = clock();
     const q = new ProgressQueue(memoryProgressStorage(), w.send, c.now);
     w.state.online = false;
-    await q.write("server|ana|main", "a", req(1));
-    await q.write("server|ana|kids", "b", req(2));
+    await q.write(main, "a", req(1));
+    await q.write(kids, "b", req(2));
     w.state.online = true;
-    await q.flush("server|ana|kids");
+    await q.flush(kids);
     expect(w.received.map((r) => r.itemId)).toEqual(["b"]);
-    expect(q.pending().map((p) => p.owner)).toEqual(["server|ana|main"]);
+    expect(q.pending().map((p) => p.owner)).toEqual([main.owner]);
   });
 
   it("forgets a queued write once a newer one for the item gets through", async () => {
@@ -140,22 +143,79 @@ describe("ProgressQueue", () => {
     const c = clock();
     const q = new ProgressQueue(memoryProgressStorage(), w.send, c.now);
     w.state.online = false;
-    await q.write("me", "a", req(1));
+    await q.write(main, "a", req(1));
     w.state.online = true;
     c.tick(1000);
-    await q.write("me", "a", req(2));
+    await q.write(main, "a", req(2));
     expect(q.pending()).toEqual([]);
   });
 
-  it("runs one flush at a time", async () => {
+  it("coalesces reconnects for the same owner and session", async () => {
     const w = worker();
     const q = new ProgressQueue(memoryProgressStorage(), w.send);
     w.state.online = false;
-    await q.write("me", "a", req(1));
+    await q.write(main, "a", req(1));
     w.state.online = true;
-    const [one, two] = await Promise.all([q.flush("me"), q.flush("me")]);
+    const [one, two] = await Promise.all([q.flush(main), q.flush({ ...main })]);
     expect(one).toBe(two);
     expect(w.received).toHaveLength(1);
+  });
+
+  it("starts the next profile immediately and stops the original batch after a delayed reply", async () => {
+    const old = new AbortController();
+    const storage = memoryProgressStorage([
+      { owner: main.owner, itemId: "first", req: req(1000) },
+      { owner: main.owner, itemId: "second", req: req(2000) },
+      { owner: kids.owner, itemId: "third", req: req(3000) },
+    ]);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const sent: Array<[string, string | null | undefined]> = [];
+    const queue = new ProgressQueue(storage, async (item, request) => {
+      sent.push([item, request.expected_profile_key]);
+      if (item === "first") await held;
+      return dto(request.position_ms);
+    });
+    const pending = queue.flush({ ...main, signal: old.signal });
+    old.abort();
+    const next = queue.flush(kids);
+    expect(sent).toEqual([["first", "ana"], ["third", "kids"]]);
+    expect(await next).toMatchObject({ sent: 1, kept: 0 });
+    release();
+    expect(await pending).toMatchObject({ sent: 1, kept: 1 });
+    expect(queue.pending().map((entry) => entry.itemId)).toEqual(["second"]);
+    expect(await queue.flush(main)).toMatchObject({ sent: 1, kept: 0 });
+    expect(sent).toEqual([["first", "ana"], ["third", "kids"], ["second", "ana"]]);
+  });
+
+  it("does not let a retired login clear a replacement flush for the same owner", async () => {
+    const old = new AbortController();
+    const releases: Array<() => void> = [];
+    const queue = new ProgressQueue(memoryProgressStorage(), async () => {
+      await new Promise<void>((resolve) => releases.push(resolve));
+      return dto(1000);
+    });
+    queue.enqueue({ owner: main.owner, itemId: "book", req: req(1000) });
+    const pending = queue.flush({ ...main, signal: old.signal });
+    old.abort();
+    const replacement = queue.flush(main);
+    expect(releases).toHaveLength(2);
+    releases[0]?.();
+    await pending;
+    expect(queue.flush(main)).toBe(replacement);
+    releases[1]?.();
+    await replacement;
+    expect(queue.pending()).toEqual([]);
+  });
+
+  it("keeps an owner conflict to retry but drops unrelated conflicts", async () => {
+    const backend = worker();
+    const queue = new ProgressQueue(memoryProgressStorage(), backend.send);
+    backend.state.fail = () => Object.assign(httpError(409), { code: "progress_owner_changed" });
+    expect(await queue.write(main, "book", req(1000))).toBeNull();
+    expect(await queue.flush(main)).toMatchObject({ sent: 0, dropped: 0, kept: 1 });
+    backend.state.fail = () => httpError(409);
+    expect(await queue.flush(main)).toMatchObject({ sent: 0, dropped: 1, kept: 0 });
   });
 
   it("treats no answer, 401, 408, 429 and 5xx as worth retrying", () => {

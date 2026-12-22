@@ -256,7 +256,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   newer position, so a phone or car that syncs late can't rewind a newer spot. A device clock
   ahead of the worker's counts as the worker's time. Writes made offline wait on the device (in
   local storage on the web and in the apps, in a file for CarPlay and Android Auto) and are sent
-  oldest first, only for the profile that made them.
+  oldest first, only for the profile that made them. The shared web client waits for
+  the worker to confirm the active profile before replay. It includes `expected_profile_key`
+  on each save (the account UUID for main, otherwise the profile UUID). If a switch
+  overtakes a save, the worker returns 409 `progress_owner_changed` and the client keeps
+  the write for the original profile. The session still determines access and ownership.
+  Older clients can omit the key but can't detect this race.
 
 ### Live updates
 

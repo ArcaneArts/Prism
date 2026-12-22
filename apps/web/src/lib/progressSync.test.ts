@@ -7,15 +7,19 @@ const session = vi.hoisted(() => ({
   online: true,
   sent: [] as Array<{ itemId: string; req: UpdateProgressRequest }>,
   staleAt: null as number | null,
+  controller: new AbortController(),
+  hold: null as Promise<void> | null,
 }));
 
 vi.mock("./store", () => ({
   useAuthStore: { getState: () => session.state },
   prismClient: {
+    get profileSignal() { return session.controller.signal; },
     updateProgress: async (itemId: string, req: UpdateProgressRequest) => {
       if (!session.online) throw new TypeError("Failed to fetch");
       session.sent.push({ itemId, req });
       const stale = session.staleAt !== null;
+      if (session.hold) await session.hold;
       return {
         position_ms: stale ? session.staleAt : req.position_ms,
         percent_complete: 0.5,
@@ -31,9 +35,7 @@ vi.mock("./store", () => ({
   },
 }));
 
-import { ProgressQueue, localProgressStorage } from "@prism/player";
-import { prismClient } from "./store";
-import { progressOwner, rememberProgressProfile, replayProgress, saveProgress, setProgressQueueForTests } from "./progressSync";
+import { progressOwner, rememberProgressProfile, replayProgress, saveProgress } from "./progressSync";
 
 const req = (position_ms: number): UpdateProgressRequest => ({
   position_ms,
@@ -57,7 +59,8 @@ beforeEach(() => {
   session.online = true;
   session.sent = [];
   session.staleAt = null;
-  setProgressQueueForTests(new ProgressQueue(localProgressStorage(), (id, r) => prismClient.updateProgress(id, r)));
+  session.controller = new AbortController();
+  session.hold = null;
 });
 
 describe("progressSync", () => {
@@ -94,6 +97,7 @@ describe("progressSync", () => {
   });
 
   it("shows the worker's newer position when a replayed write was stale", async () => {
+    rememberProgressProfile(null);
     session.online = false;
     saveProgress("song", req(1000));
     await settle();
@@ -105,5 +109,58 @@ describe("progressSync", () => {
     expect(result?.stale).toHaveLength(1);
     const home = qc.getQueryData<{ continue_listening: Array<{ progress: { position_ms: number } }> }>(["listen-home"]);
     expect(home?.continue_listening[0]?.progress.position_ms).toBe(50_000);
+  });
+
+  it("keeps the confirmed profile when another tab changes its saved profile", async () => {
+    rememberProgressProfile("kids");
+    localStorage.removeItem("prism_progress_profile_v1");
+    saveProgress("book", req(1000));
+    await settle();
+    expect(progressOwner()).toBe("https://prism.test|ana|kids");
+    expect(session.sent[0]?.req).toMatchObject({ expected_profile_key: "kids" });
+  });
+
+  it("waits for this session's profile before replaying an offline launch", async () => {
+    rememberProgressProfile("kids");
+    session.online = false;
+    saveProgress("book", req(1000));
+    await settle();
+    session.controller.abort();
+    session.controller = new AbortController();
+    session.online = true;
+    const cache = new QueryClient();
+    expect(progressOwner()).toBe("https://prism.test|ana|kids");
+    expect(await replayProgress(cache)).toBeNull();
+    rememberProgressProfile(null);
+    expect(await replayProgress(cache)).toBeNull();
+    expect(session.sent).toEqual([]);
+    rememberProgressProfile("kids");
+    expect(await replayProgress(cache)).toMatchObject({ sent: 1 });
+  });
+
+  it.each(["write", "replay"])("ignores a stale %s response after a new login to the same profile", async (operation) => {
+    rememberProgressProfile(null);
+    const cache = new QueryClient();
+    if (operation === "replay") {
+      session.online = false;
+      saveProgress("book", req(1000));
+      await settle();
+      session.online = true;
+    }
+    let release = () => {};
+    session.hold = new Promise<void>((resolve) => { release = resolve; });
+    session.staleAt = 50_000;
+    const pending = operation === "replay" ? replayProgress(cache) : saveProgress("book", req(1000), cache);
+    expect(session.sent).toHaveLength(1);
+    session.controller.abort();
+    session.controller = new AbortController();
+    rememberProgressProfile(null);
+    const home = { continue_listening: [{ id: "book", item_kind: "audiobook", client_tab: "listen", progress: null }] };
+    cache.setQueryData(["listen-home"], home);
+    release();
+    await pending;
+    await settle();
+    expect(cache.getQueryData(["listen-home"])).toEqual(home);
+    expect(cache.getQueryState(["listen-home"])?.isInvalidated).toBe(false);
   });
 });

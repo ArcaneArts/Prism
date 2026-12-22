@@ -297,6 +297,7 @@ async fn worker_rbac_passive_scan_immediate_pending_and_range_stream() {
         .put(format!("{base}/api/v1/progress/{item_id}"))
         .bearer_auth(&member_auth.access_token)
         .json(&UpdateProgressRequest {
+            expected_profile_key: Some(member_auth.user.id),
             position_ms: 45_000,
             percent_complete: 0.25,
             playback_rate: Some(1.0),

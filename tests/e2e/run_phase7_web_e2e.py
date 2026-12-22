@@ -83,6 +83,8 @@ def private_views(ctx, root):
     folder = root / "private-audio"
     tags = {"artist": "Orchid Hall", "title": "Private Tone", "album": "Private Record", "track": "1"}
     audio(folder / "Music" / tags["artist"] / tags["album"] / "01 Private Tone.mp3", 40, 440, tags=tags)
+    audio(folder / "Music" / tags["artist"] / tags["album"] / "02 Second Tone.mp3", 40, 660,
+          tags={**tags, "title": "Second Tone", "track": "2"})
     source = api("POST", "/api/v1/admin/sources", {
         "name": "Private audio", "driver_kind": "local_fs", "root_path_or_prefix": str(folder),
         "access_mode": "read_only", "watch_enabled": False,
@@ -92,7 +94,7 @@ def private_views(ctx, root):
         "sources": [{"source_id": source["id"], "priority": 0, "allow_uploads": False,
                      "include_globs": [], "exclude_globs": []}],
     })
-    api("POST", "/api/v1/me/profiles", {
+    profile = api("POST", "/api/v1/me/profiles", {
         "name": "Private profile", "avatar": None, "is_kids": False, "max_content_rating": None,
         "allow_unrated": True, "max_bitrate_bps": None, "pin": None,
     })
@@ -160,6 +162,66 @@ def private_views(ctx, root):
         restored = reopened_at(page, "prism-audio-element")
         assert restored["paused"] and abs(restored["t"] - heard) < 1.5
         print(f"[ok] Private views: isolated menu, page, media controls and queue; listener resumed paused at {restored['t']:.2f}s")
+    finally:
+        browser_ctx.close()
+    second = wait_until(lambda: listen_item(api, "track", "Second Tone"), 30, "second song")
+    return profile["id"], song["id"], second["id"]
+
+
+def interrupted_progress(ctx, profile_id, first, second):
+    browser_ctx, page, token = sign_in(ctx, "progress-switch")
+    api = ctx["api"]
+    held = []
+
+    def intercept(route):
+        if not held:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def position(item):
+        summary = api("GET", f"/api/v1/items/{item}", token=token)["summary"]
+        return (summary.get("progress") or {}).get("position_ms")
+
+    def select(name, active):
+        page.get_by_test_id("profile-switcher-btn").click()
+        page.get_by_test_id(f"profile-option-{name}").press("Enter")
+        expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", active)
+
+    try:
+        page.wait_for_function("() => localStorage.getItem('prism_progress_profile_v1') !== null")
+        page.route("**/api/v1/progress/*", intercept)
+        with page.expect_request(f"**/api/v1/progress/{first}"):
+            page.evaluate("""([profile, first, second]) => {
+                const {serverUrl, user} = JSON.parse(localStorage.getItem('prism_session_v1'));
+                const entry = (key, itemId, position_ms, age) => ({
+                    owner: `${serverUrl}|${user.id}|${key}`, itemId,
+                    req: {position_ms, percent_complete: position_ms / 40000,
+                          client_updated_at: new Date(Date.now() - age).toISOString()},
+                });
+                localStorage.setItem('prism_progress_queue_v1', JSON.stringify([
+                    entry('main', first, 14000, 200), entry('main', second, 22000, 100),
+                    entry(profile, second, 6000, 300),
+                ]));
+                window.dispatchEvent(new Event('online'));
+            }""", [profile_id, first, second])
+        select("Private profile", "Private profile")
+        assert api("GET", "/api/v1/me/restrictions", token=token)["profile_id"] == profile_id
+        page.wait_for_function("""() => {
+            const queue = JSON.parse(localStorage.getItem('prism_progress_queue_v1') || '[]');
+            return queue.length === 2 && queue.every(entry => entry.owner.endsWith('|main'));
+        }""", timeout=5000)
+        assert position(second) == 6000
+        with page.expect_response(f"**/api/v1/progress/{first}") as delayed:
+            held[0].continue_()
+        response = delayed.value
+        assert response.status == 409, f"delayed main PUT: {response.status}, private position: {position(first)}"
+        assert response.json()["code"] == "progress_owner_changed"
+        assert position(first) is None and position(second) == 6000
+        select("main", "main")
+        page.wait_for_function("() => !localStorage.getItem('prism_progress_queue_v1')", timeout=5000)
+        assert position(first) == 14000 and position(second) == 22000
+        print("[ok] Progress: delayed main PUT returned 409; private kept 6 s, main replayed 14 s and 22 s")
     finally:
         browser_ctx.close()
 
@@ -891,7 +953,8 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True, args=["--disable-audio-output"])
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
-                private_views(ctx, root)
+                progress_fixture = private_views(ctx, root)
+                interrupted_progress(ctx, *progress_fixture)
                 delayed_refresh(ctx)
                 delayed_car_link(ctx)
                 member_upload(ctx, root)

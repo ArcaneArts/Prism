@@ -7844,6 +7844,13 @@
               }
             ]
           },
+          "expected_profile_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "percent_complete": {
             "type": "number",
             "format": "float"
