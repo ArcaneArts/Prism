@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycle 126 verified Android first sync, repeat sync and removal against MinIO. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126 and 128 verified first sync, repairs and removal against MinIO. | Test account changes during sync, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
@@ -2903,3 +2903,30 @@ with 32,322 decoded samples and 6,250 ms saved on Android. Both audits passed.
 JVM tests. The four live cases ran in the fixtures above. On a phone and head unit,
 pause a remote track past link expiry, then seek. Check that playback continues at
 the requested time. Repeat with a synced track while disconnected after opening it.
+
+## Cycle 128: repair missing downloads without clearing the vault
+
+Both phone engines reported missing files as held. Dropping one library's entry
+could delete a file still needed by another. Both accepted another device's empty
+plan. iOS also removed a 3,000-byte copy when the reply omitted `files`.
+
+Sync now checks the device, file rows, unique IDs and total byte count before
+removing anything. It retains complete copies of the planned size, keeps shared
+objects while referenced and requests fresh authorization for repairs. Failed
+repairs don't count toward holdings. File size checks can't detect equal-size damage.
+
+`PRISM_P5_ONLY=offline_sync python3 -Bu tests/e2e/run_phase5_web_e2e.py` passed with
+cleanup. The fixture deleted one track and truncated the other to three bytes on
+each platform. Both engines restored both originals byte for byte from MinIO and
+reported two files. Pausing the rules cleared both vaults and reports. The Swift
+engine also resumed 131,072 bytes after interruption. Worker media bytes stayed flat.
+`swift test --package-path packages/mobile-native/ios/PrismNativeCore` passed 57
+standalone tests. `sh apps/mobile/scripts/build-android.sh` passed 56 and built the
+debug APK. Three Swift and four Android tests require the live fixtures. The generic
+iOS simulator build passed. These runs did not exercise OS scheduling on phones.
+
+`PRISM_SKIP_PHASE5=1 bash tests/e2e/run_phase6_acceptance.sh` passed independently.
+`bash tests/e2e/run_phase7_acceptance.sh --phase7-only` passed through P7.4 with
+real libmpv, then reached P7.5 including VideoToolbox and HDR. Listen timed out
+waiting 30 s for a playback session on Next after a denied segment. Both audits
+passed. The unskipped chain remains blocked at TVOS.4.

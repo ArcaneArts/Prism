@@ -33,9 +33,18 @@ public final class OfflineVault: @unchecked Sendable {
 
     /// Returns the vault file if a complete decrypted copy (matching the expected plaintext size) exists.
     public func existingCopy(for params: PrismDecryptionParams) -> URL? {
-        let url = fileURL(for: params)
-        guard let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber,
-              size.uint64Value == params.plaintextSize
+        completeFile(fileURL(for: params), bytes: params.plaintextSize)
+    }
+
+    public func contains(_ entry: OfflineManifestEntry) -> Bool {
+        guard let bytes = UInt64(exactly: entry.bytes) else { return false }
+        return completeFile(fileURL(forSourceObjectId: entry.sourceObjectId), bytes: bytes) != nil
+    }
+
+    private func completeFile(_ url: URL, bytes: UInt64) -> URL? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.size] as? NSNumber)?.uint64Value == bytes
         else { return nil }
         return url
     }

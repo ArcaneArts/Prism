@@ -1,6 +1,7 @@
 package art.arcane.prism.mobilenative
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -141,16 +142,19 @@ class OfflineSyncEngine(
     fun run(deviceId: String, shouldStop: () -> Boolean = { false }, onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }): OfflineSyncReport {
         val s = session() ?: return report(emptyList(), emptyList(), emptyList(), "not signed in", false)
         val plan = planFiles(s, deviceId)
-        val wanted = plan.map { it.mediaFileId }.toSet()
+        val wanted = plan.associate { it.mediaFileId to it.sizeBytes }
+        val entries = manifest.list()
+        val retained = entries.filter { wanted[it.mediaFileId] == it.bytes && vault.contains(it) }
+        val objects = retained.map { it.sourceObjectId }.toSet()
+        val held = retained.map { it.mediaFileId }.toSet()
         val removed = mutableListOf<String>()
-        for (entry in manifest.list().filter { it.mediaFileId !in wanted }) {
+        for (entry in entries.filter { it.mediaFileId !in held }) {
             if (shouldStop()) return finish(s, deviceId, emptyList(), removed, emptyList(), "stopped", false)
-            vault.remove(entry.sourceObjectId)
+            if (entry.sourceObjectId !in objects) vault.remove(entry.sourceObjectId)
             manifest.remove(entry.mediaFileId)
-            removed += entry.mediaFileId
+            if (entry.mediaFileId !in wanted) removed += entry.mediaFileId
         }
-        val held = manifest.list().map { it.mediaFileId }.toSet()
-        val todo = plan.filter { it.mediaFileId !in held }.distinctBy { it.mediaFileId }
+        val todo = plan.filter { it.mediaFileId !in held }
         val downloaded = mutableListOf<String>()
         val failed = mutableListOf<OfflineSyncFailure>()
         var retry = false
@@ -184,23 +188,42 @@ class OfflineSyncEngine(
         retry: Boolean,
     ): OfflineSyncReport {
         val files = JSONArray()
-        manifest.list().forEach { files.put(JSONObject().put("media_file_id", it.mediaFileId).put("size_bytes", it.bytes)) }
+        val held = manifest.list().filter(vault::contains)
+        held.forEach { files.put(JSONObject().put("media_file_id", it.mediaFileId).put("size_bytes", it.bytes)) }
         call(s, "POST", "/api/v1/offline/devices/${enc(deviceId)}/report", JSONObject().put("files", files))
-        return report(downloaded, removed, failed, stopped, retry)
+        return report(downloaded, removed, failed, stopped, retry, held)
     }
 
-    private fun report(downloaded: List<String>, removed: List<String>, failed: List<OfflineSyncFailure>, stopped: String?, retry: Boolean): OfflineSyncReport {
-        val held = manifest.list()
+    private fun report(
+        downloaded: List<String>, removed: List<String>, failed: List<OfflineSyncFailure>, stopped: String?, retry: Boolean,
+        held: List<ManifestEntry> = manifest.list().filter(vault::contains),
+    ): OfflineSyncReport {
         return OfflineSyncReport(downloaded, removed, failed, held.size, held.sumOf { it.bytes }, stopped, retry)
     }
 
     private fun planFiles(s: CarSession, deviceId: String): List<PlannedOfflineFile> {
         val plan = call(s, "GET", "/api/v1/offline/plan?device_id=${enc(deviceId)}", null)
-        val arr = plan.getJSONArray("files")
-        return (0 until arr.length()).map {
-            val f = arr.getJSONObject(it)
-            PlannedOfflineFile(f.getString("media_file_id"), f.getString("item_id"), f.getString("title"), f.getLong("size_bytes"), f.optBoolean("encrypted"))
+        fun invalid(): Nothing = throw TransientSyncException("Prism returned an invalid offline plan for this device")
+        fun byteCount(value: Any?): Long = when (value) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> invalid()
+        }.takeIf { it >= 0 } ?: invalid()
+        if (plan.opt("device_id") != deviceId) invalid()
+        var remaining = byteCount(plan.opt("total_bytes"))
+        val rows = plan.optJSONArray("files") ?: invalid()
+        val seen = mutableSetOf<String>()
+        val files = (0 until rows.length()).map { index ->
+            val row = rows.optJSONObject(index) ?: invalid()
+            val mediaFileId = row.opt("media_file_id") as? String ?: invalid()
+            val itemId = row.opt("item_id") as? String ?: invalid()
+            val size = byteCount(row.opt("size_bytes"))
+            if (mediaFileId.isBlank() || itemId.isBlank() || !seen.add(mediaFileId) || size > remaining) invalid()
+            remaining -= size
+            PlannedOfflineFile(mediaFileId, itemId, row.opt("title") as? String ?: invalid(), size, row.optBoolean("encrypted"))
         }
+        if (remaining != 0L) invalid()
+        return files
     }
 
     private fun download(deviceId: String, file: PlannedOfflineFile, shouldStop: () -> Boolean) {
@@ -237,7 +260,7 @@ class OfflineSyncEngine(
             decrypting.delete()
         }
         partial.delete()
-        manifest.put(ManifestEntry(file.mediaFileId, params.sourceObjectId, file.sizeBytes))
+        manifest.put(ManifestEntry(file.mediaFileId, params.sourceObjectId, params.plaintextSize))
     }
 
     /** Appends to `partial` from where it stopped (`Range: bytes=<have>-`). */
@@ -305,6 +328,8 @@ class OfflineSyncEngine(
                 throw IOException(message?.takeIf { it.isNotEmpty() } ?: "Prism answered $status")
             }
             return if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (error: JSONException) {
+            throw TransientSyncException("Prism returned an invalid offline response", error)
         } finally {
             conn.disconnect()
         }

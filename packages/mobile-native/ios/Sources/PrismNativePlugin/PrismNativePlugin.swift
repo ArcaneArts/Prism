@@ -172,9 +172,7 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let vault = vault!
         do {
-            try PrismOfflineSync.manifest().adopt(handed) {
-                FileManager.default.fileExists(atPath: vault.fileURL(forSourceObjectId: $0.sourceObjectId).path)
-            }
+            try PrismOfflineSync.manifest().adopt(handed, present: vault.contains)
         } catch {
             return call.reject("Couldn't save the offline manifest: \(error)", "OFFLINE_SYNC_CONFIG", error)
         }

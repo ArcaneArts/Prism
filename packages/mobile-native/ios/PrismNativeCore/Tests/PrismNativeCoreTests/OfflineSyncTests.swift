@@ -14,6 +14,7 @@ final class OfflineStubProtocol: URLProtocol {
     /// Ranged requests left before storage starts failing with 503 (nil: never).
     nonisolated(unsafe) static var rangesBeforeOutage: Int?
     nonisolated(unsafe) static var planStatus = 200
+    nonisolated(unsafe) static var planOverride: [String: Any]?
     nonisolated(unsafe) static var allowDownload = true
     static let lock = NSLock()
 
@@ -21,6 +22,7 @@ final class OfflineStubProtocol: URLProtocol {
         lock.withLock {
             plan = []; files = [:]; reports = []; ranges = []; rangesBeforeOutage = nil; planStatus = 200
             allowDownload = true
+            planOverride = nil
         }
     }
 
@@ -87,11 +89,13 @@ final class OfflineStubProtocol: URLProtocol {
             guard auth == "Bearer bg" else { return reply(401, ["message": "invalid token"]) }
             if method == "GET", path == "/api/v1/offline/plan" {
                 if Self.planStatus != 200 { return reply(Self.planStatus, ["message": "down"]) }
+                if let override = Self.planOverride { return reply(200, override) }
                 let files = Self.plan.compactMap { id -> [String: Any]? in
                     guard let f = Self.files[id] else { return nil }
                     return ["media_file_id": id, "item_id": "item-\(id)", "title": "Title \(id)", "size_bytes": f.plain.count]
                 }
-                return reply(200, ["files": files])
+                let total = files.reduce(0) { $0 + ($1["size_bytes"] as! Int) }
+                return reply(200, ["device_id": "dev-1", "total_bytes": total, "files": files])
             }
             if method == "POST", path == "/api/v1/offline/devices/dev-1/download" {
                 guard Self.allowDownload else { return reply(403, ["message": "Download revoked"]) }
@@ -186,6 +190,74 @@ final class OfflineSyncTests: XCTestCase {
         XCTAssertNotNil(vaultBytes("m2"))
         XCTAssertEqual(manifest.list().map(\.mediaFileId), ["m2"])
         XCTAssertEqual(OfflineStubProtocol.reports.last!.map { $0["media_file_id"] as! String }, ["m2"])
+    }
+
+    func testRepairsOnlyMissingOrTruncatedCopiesAndReportsFailedRepairsAsAbsent() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        try OfflineStubProtocol.add("m2", bytes: 4_000)
+        OfflineStubProtocol.plan = ["m1", "m2"]
+        _ = try await engine().run(deviceId: "dev-1")
+        try vault.remove(sourceObjectId: "obj-m1")
+        let repaired = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(repaired.downloaded, ["m1"])
+        XCTAssertEqual(vaultBytes("m1"), OfflineStubProtocol.files["m1"]?.plain)
+        try Data([42]).write(to: vault.fileURL(forSourceObjectId: "obj-m2"))
+        OfflineStubProtocol.allowDownload = false
+        let denied = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(denied.failed.map(\.error), ["Download revoked"])
+        XCTAssertEqual(denied.heldFiles, 1)
+        XCTAssertEqual(denied.heldBytes, 3_000)
+        XCTAssertEqual(OfflineStubProtocol.reports.last?.compactMap { $0["media_file_id"] as? String }, ["m1"])
+        OfflineStubProtocol.allowDownload = true
+        let retry = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(retry.downloaded, ["m2"])
+        XCTAssertEqual(vaultBytes("m2"), OfflineStubProtocol.files["m2"]?.plain)
+    }
+
+    func testAChangedSizeInThePlanReplacesAnIntactCopy() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        OfflineStubProtocol.plan = ["m1"]
+        _ = try await engine().run(deviceId: "dev-1")
+        try OfflineStubProtocol.add("m1", bytes: 4_000)
+        let report = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(report.downloaded, ["m1"])
+        XCTAssertEqual(report.heldBytes, 4_000)
+        XCTAssertEqual(vaultBytes("m1"), OfflineStubProtocol.files["m1"]?.plain)
+    }
+
+    func testAnotherDevicesPlanOrAnIncompletePlanCannotClearTheVault() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        OfflineStubProtocol.plan = ["m1"]
+        _ = try await engine().run(deviceId: "dev-1")
+        let row: [String: Any] = ["media_file_id": "m2", "item_id": "item-m2", "title": "Title m2", "size_bytes": 3_000]
+        let invalid: [[String: Any]] = [
+            ["device_id": "dev-1", "total_bytes": 0],
+            ["device_id": "dev-1", "total_bytes": 0, "files": [["media_file_id": "m2"]]],
+            ["device_id": "other", "total_bytes": 0, "files": []],
+            ["device_id": "dev-1", "total_bytes": 3_000, "files": []],
+            ["device_id": "dev-1", "total_bytes": 6_000, "files": [row, row]],
+        ]
+        for response in invalid {
+            OfflineStubProtocol.planOverride = response
+            do {
+                _ = try await engine().run(deviceId: "dev-1")
+                XCTFail("Accepted an invalid plan")
+            } catch is TransientSyncError {}
+            XCTAssertEqual(OfflineStubProtocol.reports.count, 1)
+            XCTAssertEqual(manifest.list().map(\.mediaFileId), ["m1"])
+            XCTAssertEqual(vaultBytes("m1")?.count, 3_000)
+        }
+    }
+
+    func testDroppingOneReferenceKeepsTheSharedVaultCopy() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        OfflineStubProtocol.plan = ["m1"]
+        _ = try await engine().run(deviceId: "dev-1")
+        try manifest.put(OfflineManifestEntry(mediaFileId: "another-library", sourceObjectId: "obj-m1", bytes: 3_000))
+        let report = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(report.removed, ["another-library"])
+        XCTAssertTrue(report.downloaded.isEmpty)
+        XCTAssertEqual(vaultBytes("m1"), OfflineStubProtocol.files["m1"]?.plain)
     }
 
     func testARevokedDownloadNeverFallsBackToPlayback() async throws {

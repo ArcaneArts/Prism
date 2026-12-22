@@ -42,7 +42,8 @@ screenshots for review.
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
     uploaded bytes and reports holdings. Both car players read a remote track and a vault copy without
     sending media through the worker. Android starts with no download folders and repeats sync
-    without downloading again. Pausing each rule clears the corresponding vault and report.
+    without downloading again. Both phones repair missing and truncated copies. Pausing each
+    rule clears the corresponding vault and report.
   * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
     authorized worker ranges. Denial, corruption and closing the player don't start another stream.
   * s3_ranges: Play and seek large encrypted files without downloading the whole object.
@@ -993,6 +994,18 @@ def run_live_phone(ctx, token, device_id, expect, tracks=None):
     return json.loads(out.read_text())
 
 
+def check_vault_repair(vault, paths, planned, uploads, sync):
+    assert set(paths) == set(planned)
+    for path in paths.values():
+        assert path.resolve().parent == vault.resolve() and path.is_file() and not path.is_symlink()
+    missing, truncated = paths.values()
+    missing.unlink()
+    truncated.write_bytes(b"cut")
+    sync()
+    for file_id, path in paths.items():
+        assert path.read_bytes() == uploads[planned[file_id]["item_id"]], f"{file_id} didn't recover the original"
+
+
 def android_offline_sync(ctx, playlist, planned, uploads):
     api = ctx["api"]
     device = "p5-android"
@@ -1029,6 +1042,10 @@ def android_offline_sync(ctx, playlist, planned, uploads):
     }, "CarEncryptedPlaybackLiveTest")
     for item_id, original in uploads.items():
         assert (root / item_id).read_bytes() == original[1024:1088]
+    paths = {entry["mediaFileId"]: root / "vault" / (entry["sourceObjectId"] + ".bin") for entry in entries}
+    check_vault_repair(root / "vault", paths, planned, uploads, lambda: run_android_live(root, env, "OfflineSyncLiveTest.download"))
+    assert held() == len(planned)
+    print("[ok] Android sync: replaced a missing file and a truncated file byte for byte")
     assert library_bytes(api, ctx["library"]["id"]) == before, "Android Auto used worker media bytes"
     print("[ok] Android Auto: MinIO and offline vault ranges after link expiry, 22 s seek, zero worker media bytes")
     api("PUT", f"{endpoint}/rules/{rule_id}", {**rule, "enabled": False})
@@ -1084,6 +1101,12 @@ def section_offline_sync(ctx):
     played = run_live_phone(ctx, companion["access_token"], device_id, "playback", items)
     for item in items:
         assert played[item["id"]]["range"] == uploads[item["id"]][1024:1088].hex()
+    paths = {entry["mediaFileId"]: Path(entry["path"]) for entry in got["vault"]}
+    check_vault_repair(ctx["tmp"] / "phone" / "vault", paths, planned, uploads,
+                       lambda: run_live_phone(ctx, companion["access_token"], device_id, "repair"))
+    device = next(row for row in api("GET", "/api/v1/offline/devices")["devices"] if row["device_id"] == device_id)
+    assert device["held_files"] == len(planned)
+    print("[ok] iOS sync: replaced a missing file and a truncated file byte for byte")
     assert library_bytes(api, ctx["library"]["id"]) == before, "encrypted car playback used worker media bytes"
     print("[ok] CarPlay: encrypted MinIO and vault playback at "
           f"{[played[item['id']]['positionMs'] for item in items]} ms, "

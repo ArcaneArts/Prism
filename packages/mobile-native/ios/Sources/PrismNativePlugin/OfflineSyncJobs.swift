@@ -148,7 +148,7 @@ public enum PrismOfflineSync {
             "wifiOnly": s?.wifiOnly ?? true,
             "chargingOnly": s?.chargingOnly ?? false,
             "deviceId": s?.deviceId ?? NSNull(),
-            "held": manifest().list().map { ["mediaFileId": $0.mediaFileId, "sourceObjectId": $0.sourceObjectId, "bytes": $0.bytes] },
+            "held": manifest().list().filter(vault().contains).map { ["mediaFileId": $0.mediaFileId, "sourceObjectId": $0.sourceObjectId, "bytes": $0.bytes] },
             "last": lastResult ?? NSNull(),
         ]
         if let scheduleError { out["scheduleError"] = scheduleError }

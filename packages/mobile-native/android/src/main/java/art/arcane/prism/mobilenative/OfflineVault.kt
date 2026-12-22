@@ -18,7 +18,12 @@ class OfflineVault(val directory: File) {
 
     /** Returns the vault file if a complete decrypted copy (matching the expected plaintext size) exists. */
     fun existingCopy(params: DecryptionParams): File? =
-        fileFor(params).takeIf { it.isFile && it.length() == params.plaintextSize }
+        completeFile(fileFor(params), params.plaintextSize)
+
+    fun contains(entry: ManifestEntry): Boolean =
+        completeFile(fileForSourceObjectId(entry.sourceObjectId), entry.bytes) != null
+
+    private fun completeFile(file: File, bytes: Long): File? = file.takeIf { it.isFile && it.length() == bytes }
 
     fun download(presignedUrl: String, params: DecryptionParams, tempDir: File = directory): File {
         if (!directory.isDirectory && !directory.mkdirs()) throw PrismCryptException("cannot create vault directory")

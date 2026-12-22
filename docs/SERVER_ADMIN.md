@@ -529,6 +529,12 @@ or keep it: enabled rules resume automatically if access returns.
 Use **Sync now** on desktop or phone to save decrypted copies in the device's vault.
 The web browser can manage rules but has no local vault.
 
+If a phone loses a downloaded file or saves only part of it, choose **Sync now**.
+The phone checks file sizes against the worker's plan and downloads missing or
+wrong-sized copies again. It asks the worker for Download permission each time.
+If the plan is incomplete or for a different device, the phone keeps its downloads
+and retries later. Pausing a rule still removes files no other rule needs.
+
 Phones can follow their plan with the app closed. Turn on Settings → Offline → "Sync with the
 app closed" on the phone. Android runs it with WorkManager about every 6 hours. iOS runs it as a
 background processing task when the system allows. It can be limited to Wi-Fi (the default) and

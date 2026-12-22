@@ -153,7 +153,7 @@ class PrismNativePlugin : Plugin() {
             }
         }.orEmpty()
         background(call, "OFFLINE_SYNC_CONFIG") {
-            OfflineSyncRunner.manifest(context).adopt(handed) { vault.fileForSourceObjectId(it.sourceObjectId).isFile }
+            OfflineSyncRunner.manifest(context).adopt(handed, vault::contains)
             OfflineSyncRunner.configure(context, settings)
             call.resolve(offlineSyncStatus())
         }
@@ -180,7 +180,7 @@ class PrismNativePlugin : Plugin() {
             .put("wifiOnly", s?.wifiOnly ?: true)
             .put("chargingOnly", s?.chargingOnly ?: false)
             .put("deviceId", s?.deviceId ?: JSONObject.NULL)
-            .put("held", JSONArray(OfflineSyncRunner.manifest(context).list().map {
+            .put("held", JSONArray(OfflineSyncRunner.manifest(context).list().filter(vault::contains).map {
                 JSONObject().put("mediaFileId", it.mediaFileId).put("sourceObjectId", it.sourceObjectId).put("bytes", it.bytes)
             }))
         out.put("last", OfflineSyncRunner.lastResult(context) ?: JSONObject.NULL)

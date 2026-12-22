@@ -7,6 +7,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -41,11 +42,13 @@ class OfflineSyncTest {
     private val fileKey = PrismCrypt.FileKey(key, salt, PrismCrypt.DEFAULT_CHUNK_SIZE)
     private val plain = mapOf("obj-1" to patternPlaintext(200_000), "obj-2" to ByteArray(90_000) { (it % 13).toByte() })
     private val cipher = plain.mapValues { PrismCrypt.encryptAll(fileKey, it.value) }
+    private val objects = mapOf("i1" to "obj-1", "i2" to "obj-2")
 
     @Volatile private var plan = listOf("m1" to "i1", "m2" to "i2", "m3" to "i3")
     /** Bytes of the next full download of each object to send before dropping the connection. */
     private val cutAt = HashMap<String, Int>()
     @Volatile private var planStatus = 200
+    @Volatile private var planOverride: JSONObject? = null
     @Volatile private var allowDownload = true
     private val downloadPath = "/api/v1/offline/devices/phone-1/download"
 
@@ -63,11 +66,16 @@ class OfflineSyncTest {
         when {
             path == "/api/v1/offline/plan" -> {
                 if (planStatus != 200) return json(planStatus, JSONObject().put("message", "restarting"))
+                planOverride?.let { return json(200, it) }
                 val files = JSONArray()
-                plan.forEach { (m, i) ->
-                    files.put(JSONObject().put("media_file_id", m).put("item_id", i).put("title", "Title $m").put("size_bytes", 1000).put("encrypted", m != "m3"))
+                var total = 0L
+                plan.forEach { (mediaId, item) ->
+                    val size = objects[item]?.let { plain.getValue(it).size } ?: 1000
+                    total += size
+                    files.put(JSONObject().put("media_file_id", mediaId).put("item_id", item).put("title", "Title $mediaId")
+                        .put("size_bytes", size).put("encrypted", item in objects))
                 }
-                json(200, JSONObject().put("device_id", "phone-1").put("files", files))
+                json(200, JSONObject().put("device_id", "phone-1").put("total_bytes", total).put("files", files))
             }
             path == downloadPath && req.method == "POST" -> {
                 if (!allowDownload) return json(403, JSONObject().put("message", "Download revoked"))
@@ -76,7 +84,7 @@ class OfflineSyncTest {
                 if (body.length() != 2 || (body.getString("media_file_id") to item) !in plan) {
                     return json(400, JSONObject().put("message", "Wrong file request"))
                 }
-                val obj = mapOf("i1" to "obj-1", "i2" to "obj-2")[item]
+                val obj = objects[item]
                 if (obj == null) {
                     json(400, JSONObject().put("message", "This file isn't on encrypted S3"))
                 } else {
@@ -192,7 +200,7 @@ class OfflineSyncTest {
         assertFalse(report.retry)
         assertNull(report.stoppedReason)
         assertEquals(2, report.heldFiles)
-        assertEquals(2000L, report.heldBytes)
+        assertEquals(290_000L, report.heldBytes)
         val reported = reports.last()
         assertEquals(setOf("m1", "m2"), (0 until reported.length()).map { reported.getJSONObject(it).getString("media_file_id") }.toSet())
         val downloads = requests.filter { it.path == downloadPath }.map { JSONObject(it.body).getString("media_file_id") }
@@ -203,6 +211,66 @@ class OfflineSyncTest {
         val again = engine().run("phone-1")
         assertTrue(again.downloaded.isEmpty())
         assertEquals(listOf("m3"), requests.filter { it.path == downloadPath }.map { JSONObject(it.body).getString("media_file_id") })
+    }
+
+    @Test fun repairsOnlyMissingOrTruncatedCopiesAndReportsFailedRepairsAsAbsent() {
+        plan = listOf("m1" to "i1", "m2" to "i2")
+        engine().run("phone-1")
+        assertTrue(vault.remove("obj-1"))
+        val repaired = engine().run("phone-1")
+        assertEquals(listOf("m1"), repaired.downloaded)
+        assertArrayEquals(plain["obj-1"], vaultBytes("obj-1"))
+        vault.fileForSourceObjectId("obj-2").writeBytes(byteArrayOf(42))
+        allowDownload = false
+        val denied = engine().run("phone-1")
+        assertEquals("Download revoked", denied.failed.single().error)
+        assertEquals(1, denied.heldFiles)
+        assertEquals(200_000L, denied.heldBytes)
+        assertEquals(1, reports.last().length())
+        assertEquals("m1", reports.last().getJSONObject(0).getString("media_file_id"))
+        allowDownload = true
+        assertEquals(listOf("m2"), engine().run("phone-1").downloaded)
+        assertArrayEquals(plain["obj-2"], vaultBytes("obj-2"))
+    }
+
+    @Test fun aChangedSizeInThePlanReplacesAnIntactCopy() {
+        plan = listOf("m1" to "i1")
+        engine().run("phone-1")
+        plan = listOf("m1" to "i2")
+        val report = engine().run("phone-1")
+        assertEquals(listOf("m1"), report.downloaded)
+        assertEquals(90_000L, report.heldBytes)
+        assertArrayEquals(plain["obj-2"], vaultBytes("obj-2"))
+        assertFalse(vault.fileForSourceObjectId("obj-1").exists())
+    }
+
+    @Test fun anotherDevicesPlanOrAnIncompletePlanCannotClearTheVault() {
+        plan = listOf("m1" to "i1")
+        engine().run("phone-1")
+        val row = JSONObject().put("media_file_id", "m2").put("item_id", "i2").put("title", "Title m2").put("size_bytes", 90_000)
+        for (response in listOf(
+            JSONObject().put("device_id", "other").put("total_bytes", 0).put("files", JSONArray()),
+            JSONObject().put("device_id", "phone-1").put("total_bytes", 0),
+            JSONObject().put("device_id", "phone-1").put("total_bytes", 0).put("files", JSONArray().put(JSONObject().put("media_file_id", "m2"))),
+            JSONObject().put("device_id", "phone-1").put("total_bytes", 90_000).put("files", JSONArray()),
+            JSONObject().put("device_id", "phone-1").put("total_bytes", 180_000).put("files", JSONArray().put(row).put(row)),
+        )) {
+            planOverride = response
+            assertThrows(TransientSyncException::class.java) { engine().run("phone-1") }
+            assertEquals(1, reports.size)
+            assertEquals("m1", manifest.list().single().mediaFileId)
+            assertArrayEquals(plain["obj-1"], vaultBytes("obj-1"))
+        }
+    }
+
+    @Test fun droppingOneReferenceKeepsTheSharedVaultCopy() {
+        plan = listOf("m1" to "i1")
+        engine().run("phone-1")
+        manifest.put(ManifestEntry("another-library", "obj-1", 200_000))
+        val report = engine().run("phone-1")
+        assertEquals(listOf("another-library"), report.removed)
+        assertTrue(report.downloaded.isEmpty())
+        assertArrayEquals(plain["obj-1"], vaultBytes("obj-1"))
     }
 
     @Test fun aRevokedDownloadNeverFallsBackToPlayback() {
@@ -273,7 +341,7 @@ class OfflineSyncTest {
     @Test fun adoptsTheWebLayersManifestOnlyForFilesThatExist() {
         vault.directory.mkdirs()
         vault.fileForSourceObjectId("obj-9").writeBytes(ByteArray(3))
-        manifest.adopt(listOf(ManifestEntry("m9", "obj-9", 3), ManifestEntry("m8", "obj-8", 3))) { vault.fileForSourceObjectId(it.sourceObjectId).isFile }
+        manifest.adopt(listOf(ManifestEntry("m9", "obj-9", 3), ManifestEntry("m8", "obj-8", 3), ManifestEntry("m7", "obj-9", 4)), vault::contains)
         assertEquals(listOf("m9"), manifest.list().map { it.mediaFileId })
         val s = OfflineSyncSettings(true, "phone-1", wifiOnly = false, chargingOnly = true)
         assertEquals(s, OfflineSyncSettings.fromJson(s.toJson()))
