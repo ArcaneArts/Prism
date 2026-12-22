@@ -48,6 +48,8 @@ pub(super) async fn identify_video(
     let tmdb_opt = build_tmdb_client(state).await?;
 
     let mut matched_any = false;
+    let mut excluded_sample = false;
+    let is_release_sample = super::extras::is_release_sample(obj);
     // An NFO with a TMDB id, or a `{tmdb-…}` tag, decides the match on its own.
     let mut settled = false;
     if let Some(nfo) = nfo_meta {
@@ -59,9 +61,16 @@ pub(super) async fn identify_video(
         }
     }
     // Bonus material belongs to the movie or show in its folder, whatever tags the folder has.
-    if !settled && parsed.looks_like_extra {
+    if !settled && (parsed.looks_like_extra || is_release_sample) {
         settled = true;
-        matched_any = super::extras::attach_extra(state, obj, pending_items).await?;
+        if is_release_sample
+            && super::extras::exclude_release_sample(state, obj.id, pending_items).await?
+        {
+            excluded_sample = true;
+            matched_any = true;
+        } else {
+            matched_any = super::extras::attach_extra(state, obj, pending_items).await?;
+        }
     }
     if !settled {
         if let Some(ref explicit_id) = parsed.explicit_tmdb_id {
@@ -161,7 +170,9 @@ pub(super) async fn identify_video(
     crate::fingerprinting::on_video_ingested(state, obj.id).await?;
     state.emit(ServerEvent::ItemProcessingUpdated {
         source_object_id: obj.id,
-        item_id: pending_items.first().map(|(id, _)| *id),
+        item_id: (!excluded_sample)
+            .then(|| pending_items.first().map(|(id, _)| *id))
+            .flatten(),
         state: final_state,
     });
 

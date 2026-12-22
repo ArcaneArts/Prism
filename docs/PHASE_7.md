@@ -2654,3 +2654,25 @@ set `libx264` veryfast to 500k plus stereo AAC at 160k. With a four-second HLS t
 three fMP4 segments lasted 10.417, 10.417 and 3.167 seconds. FFmpeg reported non-monotonic
 audio timestamps at both boundaries during decode. Recheck with the same source and measure
 the actual segment bytes and timestamps, not the requested encoder rates.
+
+## Cycle 117: keep release samples out of Pending without touching source media
+
+Passive scans now recognize release samples by their `Sample` path component and by normalized
+sample-only filenames such as `sample.mkv`, `heat-sample.mkv` and `joker.sample.mkv`, including
+generic samples inside TV season folders. The identifier removes only the automatic, unlocked
+`unclassified_video` Pending links and orphaned catalog items. It leaves the `source_object`,
+source path and underlying bytes intact, so a later scan or manual workflow can still see the
+original file.
+
+`cargo test --locked -p prism-worker-lib --test extras_missing_test -- --nocapture` passed 2/2.
+The regression covers a Downloads movie sample, a movie-folder sample and a TV season sample;
+each source object reached `ready`, had zero `media_files`, was absent from `/api/v1/pending`,
+and retained its exact 4 KiB fixture bytes. The full ignored identification benchmark also passed
+in both modes: TMDB 363 correct / 0 incomplete / 1 Pending / 0 wrong / 0 missing, and keyless
+359 correct / 4 incomplete / 1 Pending / 0 wrong / 0 missing across 364 fixtures. The one
+remaining Pending row is the title-only Discworld ebook corroboration case; the four keyless
+movie incompletes are expected missing-year metadata. `group_collections` was still queued when
+the benchmark scored results.
+
+Next: add general ebook title-only corroboration so an exact title without a corroborated author
+or equivalent identity remains reviewable, while duplicate or ambiguous titles stay in Pending.

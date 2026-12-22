@@ -332,6 +332,14 @@ async fn extras_missing_episodes_and_same_named_shows() {
     {
         touch(root, rel, i as u8 + 1);
     }
+    let release_samples = [
+        ("Downloads/Joker (2019)/Sample/joker.sample.mkv", 200_u8),
+        ("Movies/Heat (1995)/Sample/heat-sample.mkv", 201_u8),
+        ("TV/Breaking Bad/Season 01/sample.mkv", 202_u8),
+    ];
+    for (rel, fill) in release_samples {
+        touch(root, rel, fill);
+    }
 
     let tvmaze = start_tvmaze().await;
     let h = Harness::start_with(
@@ -361,14 +369,56 @@ async fn extras_missing_episodes_and_same_named_shows() {
             ("Trailer".to_string(), "Trailer".to_string()),
         ]
     );
-    let sample: String = sqlx::query_scalar(
-        "SELECT mi.item_kind FROM media_items mi JOIN media_files mf ON mf.item_id = mi.id
-         JOIN source_objects so ON so.id = mf.source_object_id WHERE so.filename = 'orbital-sample.mkv'",
-    )
-    .fetch_one(h.worker.state.db.pool())
-    .await
-    .unwrap();
-    assert_eq!(sample, "unclassified_video", "a release sample stays out");
+    let sample_paths: Vec<String> = release_samples
+        .iter()
+        .map(|(path, _)| (*path).to_string())
+        .collect();
+    let sample_rows: Vec<(String, String, i64)> =
+        wait_until("release samples to be excluded", || {
+            let paths = sample_paths.clone();
+            let pool = h.worker.state.db.pool().clone();
+            async move {
+                let rows = sqlx::query_as(
+                    "SELECT so.relative_path, so.processing_state, COUNT(mf.id)::BIGINT
+                 FROM source_objects so
+                 LEFT JOIN media_files mf ON mf.source_object_id = so.id
+                 WHERE so.relative_path = ANY($1)
+                 GROUP BY so.id, so.relative_path, so.processing_state
+                 ORDER BY so.relative_path",
+                )
+                .bind(&paths)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                (rows.len() == 3
+                    && rows
+                        .iter()
+                        .all(|(_, state, file_count)| state == "ready" && *file_count == 0))
+                .then_some(rows)
+            }
+        })
+        .await;
+    assert_eq!(
+        sample_rows
+            .iter()
+            .map(|(path, _, _)| path)
+            .collect::<Vec<_>>(),
+        sample_paths.iter().collect::<Vec<_>>()
+    );
+    for (rel, fill) in release_samples {
+        assert_eq!(std::fs::read(root.join(rel)).unwrap(), vec![fill; 4096]);
+    }
+    let pending: Value = h.get("/api/v1/pending").await;
+    for (rel, _) in release_samples {
+        assert!(
+            !pending
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["relative_path"] == rel),
+            "release sample remained in Pending: {rel}"
+        );
+    }
 
     // The show's featurette: an extra of the show, not one of its seasons.
     let starfall = wait_until("the show", async || item_id(&h, "series", "Starfall").await).await;

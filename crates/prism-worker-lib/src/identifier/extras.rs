@@ -12,6 +12,27 @@ use uuid::Uuid;
 
 use crate::state::WorkerState;
 
+pub(super) fn is_release_sample(obj: &catalog_repo::SourceObjectRow) -> bool {
+    let description = describe_extra(&obj.filename, &obj.relative_path);
+    if description.label == "Sample" {
+        return true;
+    }
+    let stem = obj
+        .filename
+        .rsplit_once('.')
+        .map(|(name, _)| name)
+        .unwrap_or(&obj.filename);
+    let normalized: String = stem
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    normalized == "sample"
+        || normalized
+            .strip_prefix("sample")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Files the object's items as extras of the one movie or show identified in their title folder,
 /// per library. Returns whether any was filed; with no identified movie or show there yet (or
 /// more than one), the extra waits.
@@ -63,6 +84,61 @@ pub(super) async fn attach_extra(
         }
     }
     Ok(attached)
+}
+
+/// Removes only the automatic pending catalog links for a release sample. The source object and
+/// its underlying file remain so a later scan still sees the original media untouched.
+pub(super) async fn exclude_release_sample(
+    state: &WorkerState,
+    source_object_id: Uuid,
+    pending_items: &[(Uuid, Uuid)],
+) -> Result<bool> {
+    if pending_items.is_empty() {
+        return Ok(false);
+    }
+    let item_ids: Vec<Uuid> = pending_items.iter().map(|(item_id, _)| *item_id).collect();
+    let mut tx = state
+        .db
+        .pool()
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin sample exclusion failed: {e}")))?;
+
+    let files = sqlx::query(
+        "DELETE FROM media_files mf
+         USING media_items mi
+         WHERE mf.source_object_id = $1
+           AND mf.item_id = ANY($2)
+           AND mi.id = mf.item_id
+           AND mi.item_kind = 'unclassified_video'
+           AND mi.client_tab = 'pending'
+           AND mi.identification_state IN ('pending', 'uncategorized')
+           AND mi.metadata_locked = FALSE",
+    )
+    .bind(source_object_id)
+    .bind(&item_ids)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("remove sample media files failed: {e}")))?;
+
+    let items = sqlx::query(
+        "DELETE FROM media_items mi
+         WHERE mi.id = ANY($1)
+           AND mi.item_kind = 'unclassified_video'
+           AND mi.client_tab = 'pending'
+           AND mi.identification_state IN ('pending', 'uncategorized')
+           AND mi.metadata_locked = FALSE
+           AND NOT EXISTS (SELECT 1 FROM media_files mf WHERE mf.item_id = mi.id)",
+    )
+    .bind(&item_ids)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("remove sample media items failed: {e}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit sample exclusion failed: {e}")))?;
+    Ok(files.rows_affected() > 0 || items.rows_affected() > 0)
 }
 
 /// The movie or show identified from files under `folder` in this library, when there is exactly
