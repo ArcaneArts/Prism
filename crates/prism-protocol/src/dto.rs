@@ -12,6 +12,8 @@ use uuid::Uuid;
 pub struct ApiErrorResponse {
     pub code: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocking_upload: Option<prism_core::BlockingUpload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

@@ -169,6 +169,7 @@ export function StorageList({
           <RemoveDialog
             title={`Remove ${removing.name}?`}
             testid="source-remove"
+            uploadTarget="source"
             onClose={() => setRemoving(null)}
             remove={async () => {
               const r = await prismClient.deleteSource(removing.id, removing.encrypt_s3);

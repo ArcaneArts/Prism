@@ -1,6 +1,7 @@
 import type { components } from "./generated";
 
 export type Schemas = components["schemas"];
+export type BlockingUpload = Schemas["BlockingUpload"];
 export type ServerInfoResponse = Schemas["ServerInfoResponse"];
 export type AuthResponse = Schemas["AuthResponse"];
 export type LoginRequest = Schemas["LoginRequest"];
@@ -212,11 +213,22 @@ export class PrismApiError extends Error {
   constructor(
     public readonly status: number,
     public readonly code: string,
-    message: string
+    message: string,
+    public readonly blockingUpload?: BlockingUpload,
   ) {
     super(message);
     this.name = "PrismApiError";
   }
+}
+
+function isBlockingUpload(value: unknown): value is BlockingUpload {
+  return typeof value === "object" && value !== null
+    && "upload_id" in value && typeof value.upload_id === "string"
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value.upload_id)
+    && "relative_path" in value && typeof value.relative_path === "string" && value.relative_path.trim() !== ""
+    && "username" in value && typeof value.username === "string" && value.username.trim() !== ""
+    && "source_name" in value && typeof value.source_name === "string" && value.source_name.trim() !== ""
+    && "expires_at" in value && typeof value.expires_at === "string" && Number.isFinite(Date.parse(value.expires_at));
 }
 
 function ambiguousUploadFailure(error: unknown): boolean {
@@ -419,14 +431,16 @@ export class PrismClient {
     if (!res.ok) {
       let code = "http_error";
       let message = `Request failed with status ${res.status}`;
-      try {
-        const err = (await res.json()) as { code?: string; message?: string };
-        if (err.code) code = err.code;
-        if (err.message) message = err.message;
-      } catch {
-        // ignore JSON parse failure
+      let blockingUpload: BlockingUpload | undefined;
+      const err: unknown = await res.json().catch(() => null);
+      if (typeof err === "object" && err !== null) {
+        if ("code" in err && typeof err.code === "string" && err.code) code = err.code;
+        if ("message" in err && typeof err.message === "string" && err.message) message = err.message;
+        if (res.status === 409 && code === "conflict" && "blocking_upload" in err && isBlockingUpload(err.blocking_upload)) {
+          blockingUpload = err.blocking_upload;
+        }
       }
-      throw new PrismApiError(res.status, code, message);
+      throw new PrismApiError(res.status, code, message, blockingUpload);
     }
 
     if (res.status === 204) {

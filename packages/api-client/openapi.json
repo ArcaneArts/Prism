@@ -472,6 +472,16 @@
           "message"
         ],
         "properties": {
+          "blocking_upload": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BlockingUpload"
+              }
+            ]
+          },
           "code": {
             "type": "string"
           },
@@ -842,6 +852,35 @@
           },
           "user": {
             "$ref": "#/components/schemas/UserDto"
+          }
+        }
+      },
+      "BlockingUpload": {
+        "type": "object",
+        "required": [
+          "upload_id",
+          "relative_path",
+          "username",
+          "source_name",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "relative_path": {
+            "type": "string"
+          },
+          "source_name": {
+            "type": "string"
+          },
+          "upload_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
           }
         }
       },

@@ -192,8 +192,21 @@ async fn account_removal_preserves_partial_uploads_until_admin_cancellation() {
     let delete = || worker.http.delete(&url).bearer_auth(&worker.token).send();
     let rejected = delete().await.unwrap();
     assert_eq!(rejected.status(), StatusCode::CONFLICT);
-    let message = rejected.text().await.unwrap();
+    let conflict: Value = rejected.json().await.unwrap();
+    let message = conflict["message"].as_str().unwrap();
     assert!(message.contains("disable") && message.contains(&upload.to_string()));
+    assert_eq!(conflict["code"], "conflict");
+    let session = catalog::get_upload_session(worker.worker.state.db.pool(), upload)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        conflict["blocking_upload"],
+        json!({
+            "upload_id": upload, "relative_path": "partial.mp4", "username": "member",
+            "source_name": "Uploads", "expires_at": session.expires_at
+        })
+    );
     assert_eq!(std::fs::read(&stage).unwrap(), b"part");
     worker
         .http
@@ -966,6 +979,24 @@ async fn a_session_cannot_outlive_its_grant_profile_attachment_or_expiry() {
             json!({"profile_id": kids["id"]}),
         )
         .await;
+    for token in [&importer.member, &worker.token] {
+        for path in [
+            format!("users/{}", importer.member_id),
+            format!("sources/{}", importer.source),
+        ] {
+            let denied = worker
+                .http
+                .delete(format!("{}/api/v1/admin/{path}", worker.base))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+            let body: Value = denied.json().await.unwrap();
+            assert!(body.get("blocking_upload").is_none());
+            assert!(!body.to_string().contains("test.mp4"));
+        }
+    }
     for method in [
         Method::HEAD,
         Method::PATCH,

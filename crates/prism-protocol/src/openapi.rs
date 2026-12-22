@@ -19,6 +19,7 @@ use crate::watch_party::*;
     ),
     components(schemas(
         ApiErrorResponse,
+        prism_core::BlockingUpload,
         ServerInfoResponse,
         BootstrapRequest,
         LoginRequest,

@@ -13,6 +13,12 @@ pub enum PrismError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    #[error("conflict: Finish or cancel upload {} before {action}", .upload.upload_id)]
+    UploadBlocksRemoval {
+        upload: Box<crate::BlockingUpload>,
+        action: &'static str,
+    },
+
     #[error("unauthorized: {0}")]
     Unauthorized(String),
 
@@ -57,7 +63,7 @@ impl PrismError {
         match self {
             Self::InvalidPath(_) => "invalid_path",
             Self::NotFound(_) => "not_found",
-            Self::Conflict(_) => "conflict",
+            Self::Conflict(_) | Self::UploadBlocksRemoval { .. } => "conflict",
             Self::Unauthorized(_) => "unauthorized",
             Self::Forbidden(_) => "forbidden",
             Self::BadRequest(_) => "bad_request",
@@ -79,7 +85,7 @@ impl PrismError {
             Self::Unauthorized(_) => 401,
             Self::Forbidden(_) => 403,
             Self::NotFound(_) => 404,
-            Self::Conflict(_) => 409,
+            Self::Conflict(_) | Self::UploadBlocksRemoval { .. } => 409,
             Self::RateLimited(_) => 429,
             Self::Provider(_) => 502,
             Self::NeedsCloudDownload(_) => 503,

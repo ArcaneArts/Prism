@@ -1311,6 +1311,54 @@ pub async fn can_read_trickplay(
     .map_err(|error| PrismError::Database(format!("can_read_trickplay failed: {error}")))
 }
 
+pub enum UploadParent {
+    Account(Uuid),
+    Source(Uuid),
+}
+
+pub async fn check_removal_uploads(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    parent: UploadParent,
+) -> Result<()> {
+    let (column, id, action) = match parent {
+        UploadParent::Account(id) => (
+            "user_id",
+            id,
+            "deleting this account. To revoke access now, disable the account.",
+        ),
+        UploadParent::Source(id) => (
+            "target_source_id",
+            id,
+            "removing this source. If it expired, wait for cleanup.",
+        ),
+    };
+    let blocked = sqlx::query_as(&format!(
+        "SELECT upload.id, upload.relative_path, users.username, sources.name, upload.expires_at
+         FROM upload_sessions upload
+         JOIN users ON users.id = upload.user_id
+         JOIN sources ON sources.id = upload.target_source_id
+         WHERE upload.{column} = $1 AND upload.state IN ('pending', 'uploading', 'finalizing')
+         ORDER BY upload.created_at, upload.id LIMIT 1"
+    ))
+    .bind(id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|err| PrismError::Database(format!("check unfinished uploads: {err}")))?;
+    if let Some((upload_id, relative_path, username, source_name, expires_at)) = blocked {
+        return Err(PrismError::UploadBlocksRemoval {
+            upload: Box::new(prism_core::BlockingUpload {
+                upload_id,
+                relative_path,
+                username,
+                source_name,
+                expires_at,
+            }),
+            action,
+        });
+    }
+    Ok(())
+}
+
 pub async fn upload_name_taken(
     executor: impl PgExecutor<'_>,
     source_id: Uuid,

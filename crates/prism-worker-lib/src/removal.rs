@@ -10,6 +10,7 @@
 //! unreadable, so the caller must say it accepts that.
 
 use prism_core::{PrismError, Result};
+use prism_db::repos::catalog::{check_removal_uploads, UploadParent};
 use tracing::info;
 use uuid::Uuid;
 
@@ -83,19 +84,7 @@ pub async fn remove_source(
         ));
     }
 
-    if let Some(upload) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM upload_sessions WHERE target_source_id = $1
-         AND state IN ('pending', 'uploading', 'finalizing') LIMIT 1",
-    )
-    .bind(source_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db("check source uploads"))?
-    {
-        return Err(PrismError::Conflict(format!(
-            "Finish or cancel upload {upload} before removing this source. If it expired, wait for cleanup."
-        )));
-    }
+    check_removal_uploads(&mut tx, UploadParent::Source(source_id)).await?;
 
     // The items that play a file from this source, and the albums, seasons and shows above them.
     let items: Vec<Uuid> = sqlx::query_scalar(

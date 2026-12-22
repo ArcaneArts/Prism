@@ -153,6 +153,7 @@ export interface components {
             type: "audio_time";
         };
         ApiErrorResponse: {
+            blocking_upload?: null | components["schemas"]["BlockingUpload"];
             code: string;
             message: string;
         };
@@ -260,6 +261,15 @@ export interface components {
             refresh_token: string;
             relay_linkage?: null | components["schemas"]["RelayLinkageBundle"];
             user: components["schemas"]["UserDto"];
+        };
+        BlockingUpload: {
+            /** Format: date-time */
+            expires_at: string;
+            relative_path: string;
+            source_name: string;
+            /** Format: uuid */
+            upload_id: string;
+            username: string;
         };
         BookshelfDetailResponse: {
             items: components["schemas"]["MediaItemSummaryDto"][];

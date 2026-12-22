@@ -348,7 +348,16 @@ async fn interrupted_publication(recovery: Recovery, encrypted: bool) {
                 .await
                 .unwrap();
             assert_eq!(remove.status(), StatusCode::CONFLICT);
-            assert!(remove.text().await.unwrap().contains("upload"));
+            let conflict: Value = remove.json().await.unwrap();
+            assert!(conflict["message"].as_str().unwrap().contains("upload"));
+            assert_eq!(
+                conflict["blocking_upload"],
+                json!({
+                    "upload_id": upload, "relative_path": "multipart.mp4", "username": "admin",
+                    "source_name": "Encrypted S3", "expires_at": session.expires_at
+                })
+            );
+            assert!(!conflict.to_string().contains(path.as_str()));
             let cancelled = worker
                 .http
                 .delete(format!("{}/api/v1/uploads/{upload}", worker.base))

@@ -1,5 +1,34 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PrismClient } from "./client";
+import { PrismClient, type BlockingUpload } from "./client";
+
+describe("admin upload conflicts", () => {
+  const client = new PrismClient({ baseUrl: "http://worker" });
+  const upload = {
+    upload_id: "01234567-89ab-cdef-0123-456789abcdef", relative_path: "films/movie.mp4",
+    username: "alex", source_name: "Drive", expires_at: "2026-12-25T00:00:00Z",
+  } satisfies BlockingUpload;
+  const message = `Finish or cancel upload ${upload.upload_id}`;
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reports an actionable conflict without triggering cancellation", async () => {
+    const send = vi.fn(async () => Response.json({ code: "conflict", message, blocking_upload: upload }, { status: 409 }));
+    vi.stubGlobal("fetch", send);
+    await expect(client.deleteSource("source")).rejects.toMatchObject({ status: 409, message, blockingUpload: upload });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [403, upload], [409, undefined], [409, null], [409, { ...upload, upload_id: "../user" }],
+    [409, { ...upload, username: 42 }], [409, { ...upload, relative_path: "" }],
+    [409, { ...upload, source_name: null }], [409, { ...upload, expires_at: "invalid" }],
+  ] as const)("keeps ordinary errors for HTTP %i without usable details", async (status, details) => {
+    vi.stubGlobal("fetch", async () => Response.json({ code: "conflict", message, blocking_upload: details }, { status }));
+    await expect(client.deleteUser("user")).rejects.toMatchObject({ status, message, blockingUpload: undefined });
+  });
+});
 
 const bytes = new Uint8Array([1, 2, 3, 4]);
 const acknowledged = (offset: string) => new Response(null, {

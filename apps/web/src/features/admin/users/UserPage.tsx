@@ -99,6 +99,7 @@ export function UserPage({ id }: { id: string }) {
         <RemoveDialog
           title={`Delete ${user.display_name}?`}
           testid="user-remove"
+          uploadTarget="account"
           onClose={close}
           remove={async () => {
             await prismClient.deleteUser(user.id);

@@ -1,3 +1,4 @@
+use super::catalog::{check_removal_uploads, UploadParent};
 use chrono::{DateTime, Utc};
 use prism_core::{LibraryAccessLevel, PrismError, Result};
 use sqlx::{FromRow, PgPool};
@@ -219,19 +220,7 @@ pub async fn delete_user(pool: &PgPool, id: Uuid) -> Result<()> {
     if owner {
         return Err(PrismError::Forbidden("cannot delete owner account".into()));
     }
-    if let Some(upload) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM upload_sessions WHERE user_id = $1
-         AND state IN ('pending', 'uploading', 'finalizing') LIMIT 1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|err| PrismError::Database(format!("check account uploads: {err}")))?
-    {
-        return Err(PrismError::Conflict(format!(
-            "Finish or cancel upload {upload} before deleting this account. To revoke access now, disable the account."
-        )));
-    }
+    check_removal_uploads(&mut tx, UploadParent::Account(id)).await?;
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)

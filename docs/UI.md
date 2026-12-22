@@ -36,6 +36,9 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   shows **offline** and a recovery hint on that row. A successful scan clears the hint, even
   when started from the CLI. The library reports partial scans instead of claiming success.
   Storage no longer attached to a library appears under the grid. A user's row opens their page.
+  When an upload blocks removal of storage or a user, the dialog names the file, uploader,
+  destination and expiry. **Cancel upload…** asks for confirmation with **Keep upload** focused.
+  Canceling the transfer closes the dialog. Removing the user or storage is a separate action.
 - Library and user pages are detail pages: the window takes the chosen color, else the
   picture's, else the app's violet. Libraries and users each carry an optional picture and
   color, set in `AppearanceDialog` (`POST /api/v1/images` stores the picture). Your own picture,

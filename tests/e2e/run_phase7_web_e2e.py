@@ -385,6 +385,139 @@ def member_upload(ctx, root):
     print("[ok] Member upload: targets, read-only reset, dropped chunks and confirmations, exact bytes, empty file")
 
 
+def admin_upload_recovery(ctx, root):
+    api = ctx["api"]
+    folder = root / "Delivery"
+    folder.mkdir()
+    source = api("POST", "/api/v1/admin/sources", {
+        "name": folder.name, "driver_kind": "local_fs", "root_path_or_prefix": str(folder),
+        "access_mode": "read_write", "watch_enabled": False,
+    })["id"]
+    library = api("POST", "/api/v1/admin/libraries", {
+        "name": "Transfers", "content_type": "mixed",
+        "sources": [{"source_id": source, "priority": 0, "allow_uploads": True, "include_globs": [], "exclude_globs": []}],
+    })["id"]
+    account = api("POST", "/api/v1/admin/users", {
+        "username": "courier", "display_name": "Courier", "password": "courier-test-pass", "is_admin": False,
+    })["id"]
+    user_path = f"/api/v1/admin/users/{account}"
+    source_path = f"/api/v1/admin/sources/{source}"
+    api("PUT", user_path + "/permissions", {
+        "permissions": [{"library_id": library, "access_level": "read_write", "can_delete": False, "can_download": False}],
+    })
+    member = api("POST", "/api/v1/auth/login", {
+        "username": "courier", "password": "courier-test-pass", "device_id": "desk", "device_name": "Desk", "platform": "web",
+    })["access_token"]
+
+    def begin(name, size=0):
+        upload = api("POST", "/api/v1/uploads", {
+            "target_library_id": library, "target_source_id": source, "relative_path": name, "plaintext_size_bytes": size,
+        }, token=member)
+        return f"/api/v1/uploads/{upload['upload_id']}"
+
+    first = "recordings/" + "abandoned" * 12 + ".srt"
+    pending = begin(first, 8)
+    saved = begin("finished.srt", 4)
+    last = begin("still-open.srt")
+    browser_ctx, page, _ = sign_in(ctx, "recovery", touch=True)
+    for path, data in [(pending, b"part"), (saved, b"done")]:
+        written = browser_ctx.request.patch(ctx["base"] + path, data=data, headers={
+            "Authorization": f"Bearer {member}", "Upload-Offset": "0",
+        })
+        assert written.status == 204, written.status
+    stages = folder / ".prism-tmp"
+    assert sorted(stage.read_bytes() for stage in stages.iterdir()) == [b"", b"done", b"part"]
+    deletes = []
+    page.on("request", lambda req: deletes.append(urlparse(req.url).path) if req.method == "DELETE" else None)
+    go(page, "admin", "users")
+    page.get_by_test_id("user-row-courier").click()
+    page.get_by_test_id("user-delete").click()
+    dialog = page.get_by_test_id("user-remove-dialog")
+    with page.expect_response("**" + user_path) as rejected:
+        page.get_by_test_id("user-remove-confirm").click()
+    assert rejected.value.status == 409, rejected.value.status
+    expect(dialog).to_contain_text(first)
+    expect(dialog).to_contain_text("Delivery")
+    expect(dialog).to_contain_text("disable the account")
+    review = dialog.get_by_role("button", name="Cancel upload…")
+    expect(review).to_be_focused()
+    capture(page, dialog, "removal-blocked")
+    page.keyboard.press("Enter")
+    confirm = page.get_by_test_id("cancel-upload-dialog")
+    expect(confirm).to_contain_text(first)
+    expect(confirm).to_contain_text("start over")
+    expect(confirm.get_by_role("button", name="Keep upload")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(review).to_be_focused()
+    assert deletes == [user_path], deletes
+    review.tap()
+    cancel = confirm.get_by_role("button", name="Cancel upload", exact=True)
+    page.route("**" + pending, lambda route: route.fulfill(status=503), times=1)
+    cancel.tap()
+    expect(confirm).to_contain_text("503")
+    assert sorted(stage.read_bytes() for stage in stages.iterdir()) == [b"", b"done", b"part"]
+    capture(page, confirm, "removal-retry")
+    def lose_cancellation(route):
+        assert route.fetch().status == 204
+        route.abort("connectionreset")
+
+    retry = confirm.get_by_role("button", name="Retry cancellation")
+    page.route("**" + pending, lose_cancellation, times=1)
+    retry.click()
+    expect(confirm).to_contain_text("Connection lost")
+    assert sorted(stage.read_bytes() for stage in stages.iterdir()) == [b"", b"done"]
+    retry.click()
+    expect(confirm).to_have_count(0)
+    expect(dialog).to_have_count(0)
+    assert deletes == [user_path, pending, pending, pending], deletes
+    assert sorted(stage.read_bytes() for stage in stages.iterdir()) == [b"", b"done"]
+    assert api("GET", user_path)["username"] == "courier"
+    assert not (folder / first).exists()
+
+    go(page, "admin", "libraries")
+    page.get_by_test_id("library-card-Transfers").click()
+    remove_source = page.get_by_test_id("source-remove-Delivery")
+    remove_source.click()
+    dialog = page.get_by_test_id("source-remove-dialog")
+    remove = page.get_by_test_id("source-remove-confirm")
+    remove.click()
+    expect(dialog).to_contain_text("finished.srt")
+    expect(dialog).to_contain_text("courier")
+    dialog.get_by_role("button", name="Cancel upload…").click()
+    api("POST", saved + "/complete", {}, token=member)
+    cancel.click()
+    expect(confirm).to_contain_text("already be saved")
+    expect(cancel).to_have_count(0)
+    confirm.get_by_role("button", name="Done", exact=True).click()
+    assert (folder / "finished.srt").read_bytes() == b"done"
+    assert deletes[-2:] == [source_path, saved], deletes
+    remove_source.click()
+    remove.click()
+    expect(dialog).to_contain_text("still-open.srt")
+    dialog.get_by_role("button", name="Cancel upload…").click()
+    cancel.click()
+    expect(confirm).to_have_count(0)
+    expect(dialog).to_have_count(0)
+    assert deletes[-2:] == [source_path, last], deletes
+    assert not list(stages.iterdir())
+    assert any(row["id"] == source for row in api("GET", "/api/v1/admin/sources"))
+    remove_source.click()
+    remove.click()
+    expect(remove_source).to_have_count(0)
+    assert not any(row["id"] == source for row in api("GET", "/api/v1/admin/sources"))
+    assert (folder / "finished.srt").read_bytes() == b"done"
+    go(page, "admin", "users")
+    page.get_by_test_id("user-row-courier").click()
+    page.get_by_test_id("user-delete").click()
+    page.get_by_test_id("user-remove-confirm").click()
+    page.get_by_test_id("user-row-admin").wait_for()
+    assert api("GET", user_path, raw=True)[0] == 404
+    assert deletes == [user_path, pending, pending, pending, source_path, saved, source_path, last, source_path, user_path], deletes
+    page.unroute_all(behavior="wait")
+    browser_ctx.close()
+    print("[ok] Admin: confirmed upload cancellation, retry, concurrent publication and separate account/storage removal")
+
+
 def transcode_settings(ctx):
     endpoint = "/api/v1/admin/settings/transcode"
     preferences = ["auto", "software", "prefer_videotoolbox", "prefer_nvenc", "prefer_qsv", "prefer_vaapi", "prefer_amf"]
@@ -550,6 +683,7 @@ def main():
                 browser = playwright.chromium.launch(headless=True)
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
                 member_upload(ctx, root)
+                admin_upload_recovery(ctx, root)
                 transcode_settings(ctx)
                 assert not ctx["page_errors"], ctx["page_errors"]
                 browser.close()

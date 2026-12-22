@@ -591,6 +591,7 @@ async fn transcode_asset(
             Json(ApiErrorResponse {
                 code: code.into(),
                 message: message.to_owned(),
+                blocking_upload: None,
             }),
         )
             .into_response());

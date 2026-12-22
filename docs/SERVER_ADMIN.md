@@ -186,11 +186,15 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin
     can cancel an unfinished session after revocation or expiry.
-  - Removing a source or deleting an uploader returns 409 with an upload ID while
-    a session still needs its staging data or encryption key. Finish the upload or
-    cancel it with `DELETE /api/v1/uploads/{id}`, then retry removal. If the file
-    was already published, retry completion instead. For an expired session, wait
-    for cleanup to finish. Confirming key deletion doesn't bypass this protection.
+  - Removing a source or deleting an uploader returns 409 while an upload needs its
+    staging data or encryption key. Admin shows the oldest unfinished upload. Let it
+    finish or choose **Cancel upload…** and confirm to discard its partial file. If
+    the reply is lost, **Retry cancellation** targets the same upload. Start removal
+    again when ready. To revoke access immediately, disable the account instead.
+    The `blocking_upload` field contains `upload_id`, `relative_path`, `username`,
+    `source_name` and `expires_at`. Use `DELETE /api/v1/uploads/{id}` to cancel by
+    API. If the file was already published, retry completion instead. For an expired
+    session, wait for cleanup. Confirming key deletion doesn't bypass this protection.
   - Upload sessions expire 24 hours after creation. At startup and once a minute the
     worker queues up to 64 expired sessions for cleanup. Each job removes only that
     session's staged file or S3 multipart upload. Pausing jobs delays cleanup. A storage

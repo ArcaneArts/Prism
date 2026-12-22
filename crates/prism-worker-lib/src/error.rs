@@ -20,6 +20,10 @@ impl IntoResponse for AppError {
         let body = ApiErrorResponse {
             code: self.0.error_code().to_string(),
             message: self.0.to_string(),
+            blocking_upload: match self.0 {
+                PrismError::UploadBlocksRemoval { upload, .. } => Some(*upload),
+                _ => None,
+            },
         };
         (status, Json(body)).into_response()
     }

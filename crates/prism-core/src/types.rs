@@ -377,6 +377,15 @@ impl CipherSuite {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct BlockingUpload {
+    pub upload_id: uuid::Uuid,
+    pub relative_path: String,
+    pub username: String,
+    pub source_name: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UploadState {

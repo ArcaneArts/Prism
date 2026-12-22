@@ -177,6 +177,17 @@ async fn restart_removes_only_the_expired_local_stage() {
     assert_eq!(std::fs::read(stage).unwrap(), b"part");
     let remove = remove_source(&worker, source).send().await.unwrap();
     assert_eq!(remove.status(), StatusCode::CONFLICT);
+    let conflict: serde_json::Value = remove.json().await.unwrap();
+    assert_eq!(
+        conflict["blocking_upload"],
+        json!({
+            "upload_id": abandoned.id, "relative_path": "original.mp4", "username": "admin",
+            "source_name": "Upload", "expires_at": abandoned.expires_at
+        })
+    );
+    assert!(!conflict
+        .to_string()
+        .contains(folder.path().to_str().unwrap()));
     assert_eq!(std::fs::read(stage).unwrap(), b"part");
     assert_eq!(
         remove_source(&worker, worker.source.id)
@@ -355,6 +366,10 @@ async fn minio_abort_failures_can_retry_and_expiry_reclaims_parts() {
     expire(&worker, expired.id).await;
     let remove = remove_source(&worker, source).send().await.unwrap();
     assert_eq!(remove.status(), StatusCode::CONFLICT);
+    let conflict: prism_protocol::ApiErrorResponse = remove.json().await.unwrap();
+    let blocker = conflict.blocking_upload.unwrap();
+    assert_eq!(blocker.upload_id, expired.id);
+    assert!(blocker.expires_at < chrono::Utc::now());
     assert_eq!(driver.list_upload_parts(&pending).await.unwrap().len(), 1);
     let worker = restart(worker).await;
     wait_for_cleanup(&worker, expired.id).await;
