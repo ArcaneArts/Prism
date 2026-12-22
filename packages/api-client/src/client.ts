@@ -219,6 +219,19 @@ export class PrismApiError extends Error {
   }
 }
 
+function ambiguousUploadFailure(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof PrismApiError && [502, 503, 504].includes(error.status));
+}
+
+function uploadOffset(response: Response, ...expected: number[]): number {
+  const value = response.headers.get("Upload-Offset");
+  const offset = Number(value);
+  if (!value || !/^\d+$/.test(value) || !Number.isSafeInteger(offset) || !expected.includes(offset)) {
+    throw new PrismApiError(409, "upload_offset_changed", "The worker reported an unexpected upload offset.");
+  }
+  return offset;
+}
+
 export class PrismClient {
   private activeBaseUrl: string;
   private relayUrl: string | null;
@@ -326,7 +339,8 @@ export class PrismClient {
 
   private async fetchWithDirectOrRelay(
     path: string,
-    init: RequestInit
+    init: RequestInit,
+    onDirectFailure: "relay" | "throw" = "relay"
   ): Promise<Response> {
     const canRelay = Boolean(
       this.relayUrl && this.relayLinkageKeyId && this.relayLinkageKey
@@ -336,7 +350,7 @@ export class PrismClient {
       try {
         return await fetch(`${this.activeBaseUrl}${path}`, init);
       } catch (err) {
-        if (init.signal?.aborted || !canRelay) throw err;
+        if (init.signal?.aborted || !canRelay || onDirectFailure === "throw") throw err;
         // Direct connection failed -> fall back automatically to configured 1:1 relay
         this.usingRelay = true;
       }
@@ -659,35 +673,56 @@ export class PrismClient {
       `/api/v1/uploads/${encodeURIComponent(uploadId)}/parts/${partNumber}/presign`
     );
   }
+  private async uploadTransfer(
+    path: string,
+    chunk: { offset: number; body: Blob } | null,
+    retryOnAuth = true
+  ): Promise<Response> {
+    const headers = new Headers();
+    const token = this.config.getAccessToken?.();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    if (chunk) {
+      headers.set("Upload-Offset", String(chunk.offset));
+      headers.set("Content-Type", "application/octet-stream");
+    }
+    const response = await this.fetchWithDirectOrRelay(path, {
+      method: chunk ? "PATCH" : "HEAD", headers, body: chunk?.body, cache: "no-store",
+    }, chunk ? "throw" : "relay");
+    if (response.status === 401 && retryOnAuth && await this.reauthenticate()) {
+      return this.uploadTransfer(path, chunk, false);
+    }
+    if (!response.ok) {
+      const operation = chunk ? "Chunk upload" : "Checking upload progress";
+      throw new PrismApiError(response.status, "upload_chunk_failed", `${operation} failed (${response.status})`);
+    }
+    return response;
+  }
+
   async patchUploadChunk(
     uploadId: string,
     offset: number,
     chunk: Uint8Array
   ): Promise<{ offset: number; etag: string }> {
-    const headers: Record<string, string> = {
-      "Upload-Offset": String(offset),
-      "Content-Type": "application/octet-stream",
-    };
-    const token = this.config.getAccessToken?.();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const body = new Blob([
-      chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength) as ArrayBuffer,
-    ]);
-    const res = await fetch(
-      `${this.activeBaseUrl}/api/v1/uploads/${encodeURIComponent(uploadId)}`,
-      {
-        method: "PATCH",
-        headers,
-        body,
+    const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}`;
+    const end = offset + chunk.byteLength;
+    const body = new Blob([chunk.slice()]);
+    for (let attempt = 0; ; attempt++) {
+      let response: Response;
+      try {
+        response = await this.uploadTransfer(path, { offset, body });
+      } catch (error) {
+        const delayedCommit = attempt === 1 && error instanceof PrismApiError && error.status === 409;
+        if (!delayedCommit && !ambiguousUploadFailure(error)) throw error;
+        const confirmed = uploadOffset(await this.uploadTransfer(path, null), offset, end);
+        if (confirmed === end) return { offset: end, etag: "" };
+        if (attempt === 1) throw error;
+        continue;
       }
-    );
-    if (!res.ok) {
-      throw new PrismApiError(res.status, "upload_chunk_failed", `Chunk upload failed (${res.status})`);
+      return {
+        offset: uploadOffset(response, end),
+        etag: (response.headers.get("ETag") ?? "").replaceAll('"', ""),
+      };
     }
-    return {
-      offset: Number(res.headers.get("Upload-Offset") ?? offset + chunk.byteLength),
-      etag: (res.headers.get("ETag") ?? "").replaceAll('"', ""),
-    };
   }
   async completeUpload(
     uploadId: string,
@@ -697,8 +732,7 @@ export class PrismClient {
     try {
       return await this.request("POST", path, req);
     } catch (error) {
-      const gatewayFailure = error instanceof PrismApiError && [502, 503, 504].includes(error.status);
-      if (!(error instanceof TypeError || error instanceof SyntaxError || gatewayFailure)) throw error;
+      if (!(error instanceof SyntaxError || ambiguousUploadFailure(error))) throw error;
       return this.request("POST", path, req);
     }
   }

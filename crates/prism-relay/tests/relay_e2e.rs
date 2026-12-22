@@ -3,6 +3,82 @@ use prism_crypto::sign_relay_challenge;
 use prism_protocol::{AuthResponse, BootstrapRequest, LoginRequest, RelaySettingsDto, UserDto};
 use prism_relay::{RelayConfig, RelayHandle};
 use prism_worker_lib::PrismWorkerHandle;
+use reqwest::{Method, StatusCode};
+use serde_json::{json, Value};
+
+async fn upload_through_relay(http: &reqwest::Client, base: &str, relay: &str, bearer: &str) {
+    let folder = tempfile::tempdir().unwrap();
+    let request = |method, route: &str| {
+        http.request(method, format!("{base}/api/v1/{route}"))
+            .header("Origin", "https://client.example")
+            .header("X-Prism-Relay-Token", relay)
+            .bearer_auth(bearer)
+    };
+    let post = |route: &str, body: Value| {
+        let pending = request(Method::POST, route).json(&body);
+        async move {
+            pending
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let source = post(
+        "admin/sources",
+        json!({
+            "name": "Uploads", "driver_kind": "local_fs", "root_path_or_prefix": folder.path(),
+            "access_mode": "read_write", "watch_enabled": false
+        }),
+    )
+    .await;
+    let library = post(
+        "admin/libraries",
+        json!({
+            "name": "Media", "content_type": "mixed",
+            "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [],
+                         "exclude_globs": [], "allow_uploads": true}]
+        }),
+    )
+    .await;
+    let chunk_size = 5 * 1024 * 1024;
+    let mut original = vec![0x5a; chunk_size];
+    original.extend_from_slice(b"tail");
+    let session = post(
+        "uploads",
+        json!({
+            "target_library_id": library["id"], "target_source_id": source["id"],
+            "relative_path": "remote.srt", "plaintext_size_bytes": original.len()
+        }),
+    )
+    .await;
+    let route = format!("uploads/{}", session["upload_id"].as_str().unwrap());
+    for (offset, end) in [(0, chunk_size), (chunk_size, original.len())] {
+        let response = request(Method::PATCH, &route)
+            .header("Content-Type", "application/octet-stream")
+            .header("Upload-Offset", offset)
+            .body(original[offset..end].to_vec())
+            .send()
+            .await
+            .unwrap();
+        let progress = request(Method::HEAD, &route).send().await.unwrap();
+        for result in [response, progress] {
+            assert_eq!(result.status(), StatusCode::NO_CONTENT);
+            assert_eq!(result.headers()["upload-offset"], end.to_string());
+            assert!(result.headers()["access-control-expose-headers"]
+                .to_str()
+                .unwrap()
+                .split(',')
+                .any(|name| name.trim().eq_ignore_ascii_case("upload-offset")));
+        }
+    }
+    post(&format!("{route}/complete"), json!({"parts": []})).await;
+    assert!(std::fs::read(folder.path().join("remote.srt")).unwrap() == original);
+}
 
 #[tokio::test]
 async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
@@ -164,6 +240,7 @@ async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
         .await
         .unwrap();
     assert_eq!(me.username, "admin");
+    upload_through_relay(&http, &relay_base, relay_tok, &mobile_auth.access_token).await;
 
     // 6. Revoking mobile session removes its linkage key from relay -> relay rejects subsequent calls!
     http.post(format!("{relay_base}/api/v1/auth/logout"))

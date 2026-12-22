@@ -137,7 +137,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   - For a local folder, send one nonempty `PATCH` at a time with `Upload-Offset` set to
     the next byte. The default chunk is 5 MiB, with a 16 MiB maximum. After a disconnect
     or offset conflict (409), `HEAD /api/v1/uploads/{id}` returns the committed offset.
-    Resume there, even after a worker restart. Finish only after sending the declared
+    Resume there, even after a worker restart. On a lost connection or HTTP 502–504,
+    Import checks the offset first, using the relay if the worker is unreachable.
+    It skips a committed chunk or retries an unsaved chunk once. Any other offset stops
+    the upload. An empty local file needs no PATCH. Finish only after sending the declared
     length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
     If the staging file lost bytes or the digest differs, cancel and start again.
     The worker reads the staged file once to record its own digest before moving it.

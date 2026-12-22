@@ -149,6 +149,53 @@ def member_upload(ctx, root):
     assert offsets == ["0", str(chunk_size)], offsets
     assert (root / "Inbox" / clip.name).read_bytes() == original
     assert (root / "Inbox" / renamed).read_bytes() == replacement
+    page.unroute("**/api/v1/uploads/*/complete", lose_first_reply)
+    row.get_by_role("button", name="Remove").click()
+    offsets.clear()
+    confirmed = []
+    committed = []
+
+    def interrupt_chunks(route):
+        if route.request.method == "HEAD":
+            response = route.fetch()
+            assert response.status == 204, response.status
+            confirmed.append(response.headers["upload-offset"])
+            route.fulfill(response=response)
+        elif route.request.method == "PATCH":
+            offset = route.request.headers["upload-offset"]
+            if offset == str(chunk_size) and offsets.count(offset) == 1:
+                route.abort("connectionreset")
+                return
+            response = route.fetch()
+            assert response.status == 204, response.status
+            committed.append(offset)
+            if offset == "0":
+                route.abort("connectionreset")
+            else:
+                route.fulfill(response=response)
+        else:
+            route.continue_()
+
+    page.route("**/api/v1/uploads/*", interrupt_chunks)
+    interrupted = root / "mystery_clip_02.mp4"
+    interrupted.write_bytes(replacement)
+    page.get_by_test_id("import-file-input").set_input_files(interrupted)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    upload.click()
+    page.get_by_test_id(f"import-done-{interrupted.name}").wait_for(timeout=15_000)
+    assert offsets == ["0", str(chunk_size), str(chunk_size)], offsets
+    assert confirmed == [str(chunk_size), str(chunk_size)], confirmed
+    assert committed == ["0", str(chunk_size)], committed
+    assert (root / "Inbox" / interrupted.name).read_bytes() == replacement
+    page.unroute("**/api/v1/uploads/*", interrupt_chunks)
+    offsets.clear()
+    empty = root / "mystery_clip_03.srt"
+    empty.touch()
+    page.get_by_test_id("import-file-input").set_input_files(empty)
+    page.get_by_text("Upload anyway", exact=True).click(timeout=10_000)
+    upload.click()
+    page.get_by_test_id(f"import-done-{empty.name}").wait_for(timeout=15_000)
+    assert not offsets and (root / "Inbox" / empty.name).read_bytes() == b""
     grant([])
     go(page, "settings", "general")
     go(page, "settings", "import")
@@ -156,7 +203,7 @@ def member_upload(ctx, root):
     expect(upload).to_be_disabled()
     assert not admin_calls, admin_calls
     browser_ctx.close()
-    print("[ok] Member upload: 503 retry, allowed targets, defaults, stale selection, byte-exact multi-chunk copies, read-only reset")
+    print("[ok] Member upload: targets, read-only reset, dropped chunks and confirmations, exact bytes, empty file")
 
 
 def transcode_settings(ctx):

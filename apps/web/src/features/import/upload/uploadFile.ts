@@ -47,8 +47,8 @@ export async function uploadFile(
   onProgress(35);
 
   const receipts: { part_number: number; etag: string }[] = [];
-  const partSize = Math.max(sess.chunk_size_bytes, 5 * 1024 * 1024);
-  const totalParts = Math.max(1, Math.ceil(payload.length / partSize));
+  const partSize = sess.chunk_size_bytes;
+  const totalParts = Math.max(sess.direct_s3_multipart ? 1 : 0, Math.ceil(payload.length / partSize));
   for (let i = 0; i < totalParts; i++) {
     const start = i * partSize;
     const slice = payload.slice(start, Math.min(payload.length, start + partSize));
@@ -59,8 +59,7 @@ export async function uploadFile(
       if (!res.ok) throw new Error(`Direct S3 part ${partNumber} failed (${res.status})`);
       receipts.push({ part_number: partNumber, etag: (res.headers.get("etag") ?? "").replaceAll('"', "") });
     } else {
-      const res = await prismClient.patchUploadChunk(sess.upload_id, start, slice);
-      receipts.push({ part_number: partNumber, etag: res.etag });
+      await prismClient.patchUploadChunk(sess.upload_id, start, slice);
     }
     onProgress(35 + Math.round(((i + 1) / totalParts) * 55));
   }
