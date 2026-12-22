@@ -73,6 +73,66 @@ pub fn audio_streams(probe: &Value) -> Vec<AudioStreamDto> {
         .collect()
 }
 
+const RELEASE_YEAR_TAGS: &[&str] = &[
+    "year",
+    "release_year",
+    "releaseyear",
+    "release_date",
+    "releasedate",
+    "original_release_year",
+    "originalreleaseyear",
+    "original_release_date",
+    "originalreleasedate",
+];
+
+fn parse_year(value: &Value) -> Option<i32> {
+    let text = if let Some(text) = value.as_str() {
+        text.trim().to_string()
+    } else if let Some(year) = value.as_i64() {
+        year.to_string()
+    } else {
+        return None;
+    };
+    text.split(|character: char| !character.is_ascii_digit())
+        .find_map(|part| {
+            (part.len() == 4)
+                .then(|| part.parse::<i32>().ok())
+                .flatten()
+                .filter(|year| (1800..=2100).contains(year))
+        })
+}
+
+fn year_from_tags(tags: &Value) -> Option<i32> {
+    tags.as_object()?.iter().find_map(|(key, value)| {
+        let normalized = key.to_ascii_lowercase().replace('-', "_");
+        RELEASE_YEAR_TAGS
+            .contains(&normalized.as_str())
+            .then(|| parse_year(value))
+            .flatten()
+    })
+}
+
+pub fn embedded_release_year(probe: &Value) -> Option<i32> {
+    if let Some(year) = probe
+        .get("format")
+        .and_then(|format| format.get("tags"))
+        .and_then(year_from_tags)
+    {
+        return Some(year);
+    }
+
+    probe.get("streams")?.as_array()?.iter().find_map(|stream| {
+        (stream.get("codec_type").and_then(Value::as_str) == Some("video")
+            && stream
+                .get("disposition")
+                .and_then(|disposition| disposition.get("attached_pic"))
+                .and_then(Value::as_i64)
+                != Some(1))
+        .then(|| stream.get("tags").and_then(year_from_tags))
+        .flatten()
+    })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SubtitleStreamInfo {
     pub index: i32,
@@ -205,7 +265,9 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_streams, hdr_source, HdrFormat, HdrSource, VideoColorSpace};
+    use super::{
+        audio_streams, embedded_release_year, hdr_source, HdrFormat, HdrSource, VideoColorSpace,
+    };
     use serde_json::json;
 
     #[test]
@@ -257,5 +319,31 @@ mod tests {
             [false, true, false]
         );
         assert!(audio_streams(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn embedded_release_year_uses_explicit_release_tags_only() {
+        assert_eq!(
+            embedded_release_year(&json!({
+                "format": {"tags": {"RELEASE_DATE": "2009-10-23"}}
+            })),
+            Some(2009)
+        );
+        assert_eq!(
+            embedded_release_year(&json!({
+                "format": {"tags": {"creation_time": "2009-10-23T00:00:00Z"}},
+                "streams": [{
+                    "codec_type": "video",
+                    "tags": {"YEAR": "2004"}
+                }]
+            })),
+            Some(2004)
+        );
+        assert_eq!(
+            embedded_release_year(&json!({
+                "format": {"tags": {"creation_time": "2009-10-23T00:00:00Z"}}
+            })),
+            None
+        );
     }
 }

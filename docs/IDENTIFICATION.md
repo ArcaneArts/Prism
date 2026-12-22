@@ -36,7 +36,10 @@ When tags leave gaps, the name fills them.
     folder title. It must start with that title or spell out a leading acronym and end
     with the rest of the folder title. Prism keeps the folder as a fallback. Stacked files
     and names with episode, part, disc or edition labels keep the folder title first.
-    `{tmdb-…}`, `[imdbid-tt…]` and `[tvdbid-…]` tags give the id.
+    `{tmdb-…}`, `[imdbid-tt…]` and `[tvdbid-…]` tags give the id. When the name and folder leave
+    the year blank, an explicit `year`, `release_year`, `release_date`, or equivalent
+    original-release tag in the container or picture stream can supply it. Creation timestamps
+    are not treated as release years, and runtime or title alone never invents one.
   - **Extras** are read from extras folders (`Featurettes/`, `Behind The Scenes/`, …), suffixes
     (`-trailer`, `-featurette`, `-commentary`) and anime tags (`NCOP`, `NCED`); see "Extras and
     missing episodes" below. Samples, files in personal folders (`Home Videos`, `DCIM`,
@@ -228,7 +231,9 @@ with the same confidence rules, which brings the show's poster and backdrop and 
 title, summary and still. A movie is filed as a movie under its parsed title and year (`avatar.mp4`
 becomes "Avatar") so it never shows as a file name, unless it is in an extras folder
 (`Featurettes/`, `Behind the Scenes/`, ...), next to a show's episodes, or shorter than 40 minutes
-with no year. It has no poster until a TMDB key is set and the library is rescanned (Rescan all).
+with no year. Explicit release-year tags from the local media probe are also honored without a
+provider; creation timestamps are ignored. It has no poster until a TMDB key is set and the
+library is rescanned (Rescan all).
 
 ## 4. Pending
 
@@ -406,6 +411,31 @@ cargo test --locked -p prism-worker-lib --test identification_bench_test -- --ig
 TMDB finished at 364 correct / 0 incomplete / 0 Pending / 0 wrong / 0 missing. Keyless finished
 at 360 correct / 4 incomplete / 0 Pending / 0 wrong / 0 missing. The four keyless movie rows have
 the expected missing-year metadata; no ebook row remains Pending and no wrong count increased.
+
+### Cycle 119 evidence
+
+Video identification now recovers a year from explicit local release metadata when the parsed name
+does not provide one. The extractor accepts case-insensitive `year`, `release_year`,
+`release_date`, and original-release variants from the container or the first picture stream. It
+rejects `creation_time`, arbitrary dates and values outside the supported four-digit range, so
+runtime, title and file timestamps still cannot fabricate a release year. This applies before
+NFO, explicit-id and keyless name filing while preserving existing NFO values.
+
+The focused regressions passed:
+
+```text
+cargo test -p prism-media probe::tests::embedded_release_year_uses_explicit_release_tags_only --lib
+cargo test -p prism-worker-lib --lib identifier::video::tests -- --nocapture
+cargo clippy -p prism-media -p prism-worker-lib --all-targets -- -D warnings
+```
+
+The full ignored identification benchmark passed in both modes with no baseline change:
+TMDB finished at 364 correct / 0 incomplete / 0 Pending / 0 wrong / 0 missing, and keyless at
+360 correct / 4 incomplete / 0 Pending / 0 wrong / 0 missing across 364 fixtures. The four
+keyless movie rows (`Moon`, `Primer`, `Ratatouille`, and `The Departed`) contain neither a year
+in their path/name nor explicit release metadata, so they remain incomplete rather than being
+guessed from a provider-free heuristic. `group_collections` was still queued when the benchmark
+scored results.
 
 ## Provider etiquette
 

@@ -10,8 +10,9 @@ use std::path::Path;
 use prism_core::{ItemKind, PrismError, ProcessingState, Result};
 use prism_db::repos::catalog as catalog_repo;
 use prism_media::{
-    comparable_title, movie_runtime_plausible, parse_nfo_xml, parse_video_filename,
-    score_candidate, select_confident_match_for, MediaProbeResult, NfoMetadata, ParsedVideoName,
+    comparable_title, embedded_release_year, movie_runtime_plausible, parse_nfo_xml,
+    parse_video_filename, score_candidate, select_confident_match_for, MediaProbeResult,
+    NfoMetadata, ParsedVideoName,
 };
 use prism_protocol::{IdentifyCandidateDto, IdentifyItemRequest, ServerEvent};
 use tracing::{debug, warn};
@@ -24,6 +25,12 @@ use crate::state::WorkerState;
 
 /// Most names searched for one file: its own, its folder's and their numeral spellings.
 const MAX_TITLE_QUERIES: usize = 4;
+
+fn adopt_embedded_release_year(parsed: &mut ParsedVideoName, probe: Option<&MediaProbeResult>) {
+    if parsed.year.is_none() {
+        parsed.year = probe.and_then(|probe| embedded_release_year(&probe.raw_json));
+    }
+}
 
 /// Identifies the object's pending items from TMDB and records the outcome. With `hand_off` (a
 /// cloud-only video identified by name only) its content work is then handed to the cloud lane.
@@ -45,6 +52,7 @@ pub(super) async fn identify_video(
     };
 
     let mut parsed = parse_video_filename(&obj.filename, Some(&obj.relative_path));
+    adopt_embedded_release_year(&mut parsed, probe_opt);
     let tmdb_opt = build_tmdb_client(state).await?;
 
     let mut matched_any = false;
@@ -941,7 +949,10 @@ async fn is_in_tv_only_library_or_show_folder(
 
 #[cfg(test)]
 mod tests {
+    use super::adopt_embedded_release_year;
     use super::{display_title, in_extras_folder, readable_name};
+    use prism_media::{parse_video_filename, MediaProbeResult};
+    use serde_json::json;
 
     #[test]
     fn unidentified_videos_read_without_extension_or_separators() {
@@ -966,5 +977,20 @@ mod tests {
             "TV Shows/Trueblood/Featurettes/Making Of.mkv"
         ));
         assert!(!in_extras_folder("Movies/avatar.mp4"));
+    }
+
+    #[test]
+    fn embedded_release_year_fills_missing_video_year_without_overwriting_filename_year() {
+        let probe = MediaProbeResult {
+            raw_json: json!({"format": {"tags": {"release_date": "2009-10-23"}}}),
+            ..Default::default()
+        };
+        let mut missing = parse_video_filename("Moon.mkv", None);
+        adopt_embedded_release_year(&mut missing, Some(&probe));
+        assert_eq!(missing.year, Some(2009));
+
+        let mut named = parse_video_filename("Moon.2010.mkv", None);
+        adopt_embedded_release_year(&mut named, Some(&probe));
+        assert_eq!(named.year, Some(2010));
     }
 }

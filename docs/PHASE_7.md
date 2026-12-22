@@ -2689,3 +2689,28 @@ TMDB 364 correct / 0 incomplete / 0 Pending / 0 wrong / 0 missing, and keyless 3
 4 incomplete / 0 Pending / 0 wrong / 0 missing across 364 fixtures. The four keyless movie
 incompletes are the existing missing-year metadata cases; `group_collections` was still queued
 when the benchmark scored results.
+
+## Cycle 119: recover explicit local movie release years
+
+Video identification now uses a conservative provider-independent signal when a filename and its
+folders omit a year. It accepts case-insensitive `year`, `release_year`, `release_date`, and
+original-release variants from ffprobe's container tags or the first picture stream. It ignores
+`creation_time`, arbitrary dates and out-of-range values, so runtime and title still cannot invent
+metadata. The recovered year participates before NFO, explicit-id and keyless name filing, while
+an NFO-provided year remains authoritative.
+
+The focused probe regression passed, the existing video identifier tests passed 4/4, and strict
+clippy passed for `prism-media` and `prism-worker-lib`:
+
+```text
+cargo test -p prism-media probe::tests::embedded_release_year_uses_explicit_release_tags_only --lib
+cargo test -p prism-worker-lib --lib identifier::video::tests -- --nocapture
+cargo clippy -p prism-media -p prism-worker-lib --all-targets -- -D warnings
+```
+
+The full ignored identification benchmark passed with no baseline change. TMDB remained at 364
+correct / 0 incomplete / 0 Pending / 0 wrong / 0 missing; keyless remained at 360 correct / 4
+incomplete / 0 Pending / 0 wrong / 0 missing across 364 fixtures. `Moon`, `Primer`, `Ratatouille`
+and `The Departed` still have no year in their names or explicit release metadata, so they remain
+honest incomplete results instead of being guessed. `group_collections` was still queued when
+the benchmark scored results.

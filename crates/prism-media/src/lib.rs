@@ -52,7 +52,7 @@ pub use openlibrary::OpenLibraryClient;
 pub use parser::{describe_extra, parse_video_filename, ExtraDescription, ParsedVideoName};
 pub use pdf_title::is_opaque_name;
 pub use podcast_name::{clean_episode_title, parse_podcast_path, ParsedPodcastName};
-pub use probe::{probe_local_file, MediaProbeResult, SubtitleStreamInfo};
+pub use probe::{embedded_release_year, probe_local_file, MediaProbeResult, SubtitleStreamInfo};
 pub use tmdb::{
     comparable_title, movie_runtime_plausible, normalize_title, score_candidate,
     select_confident_match, select_confident_match_for, ExternalIdSource, TmdbClient,
