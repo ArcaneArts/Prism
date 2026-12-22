@@ -17,6 +17,9 @@ use crate::driver::{
     UploadHandle,
 };
 
+mod publication;
+pub use publication::StagedUpload;
+
 const STAGING_DIR_NAME: &str = ".prism-tmp";
 
 /// Raw, unencrypted root-jailed local filesystem driver.
@@ -142,16 +145,28 @@ impl LocalFsDriver {
 }
 
 fn check_staged_file(path: &Path) -> Result<fs::Metadata> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|err| PrismError::Storage(format!("inspect staged file: {err}")))?;
-    if !meta.is_file() {
+    let meta = inspect_file(path)?
+        .ok_or_else(|| PrismError::Conflict("upload staging file is missing".into()))?;
+    if !is_private_file(&meta) {
         return Err(PrismError::Forbidden("invalid upload staging file".into()));
     }
-    #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
-        return Err(PrismError::Forbidden("linked upload staging file".into()));
-    }
     Ok(meta)
+}
+
+fn inspect_file(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(PrismError::Storage(format!("inspect upload file: {err}"))),
+    }
+}
+
+fn is_private_file(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(meta) != 1 {
+        return false;
+    }
+    meta.is_file()
 }
 
 fn metadata_to_object_meta(rel_path: RelPath, meta: &fs::Metadata) -> ObjectMeta {
@@ -440,7 +455,10 @@ impl StorageDriver for LocalFsDriver {
             .iter()
             .try_fold(0u64, |size, part| size.checked_add(part.size_bytes))
             .ok_or_else(|| PrismError::BadRequest("upload size overflow".into()))?;
-        self.publish_staged(handle, total, None).await
+        self.verify_staged(handle, total, None)
+            .await?
+            .publish()
+            .await
     }
 
     async fn abort_upload(&self, handle: &UploadHandle) -> Result<()> {
@@ -475,53 +493,4 @@ fn vanished_child(err: &walkdir::Error) -> bool {
         && err
             .io_error()
             .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound)
-}
-
-impl LocalFsDriver {
-    pub async fn publish_staged(
-        &self,
-        handle: &UploadHandle,
-        expected_size: u64,
-        expected_hash: Option<blake3::Hash>,
-    ) -> Result<ObjectMeta> {
-        let this = self.clone();
-        let staging = self.staging_path(handle)?;
-        let rel = handle.relative_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let target = this.resolve_target_for_write(&rel)?;
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    PrismError::Storage(format!("failed to create parent dirs: {e}"))
-                })?;
-            }
-            let meta = check_staged_file(&staging)?;
-            if meta.len() != expected_size {
-                return Err(PrismError::Conflict(
-                    "staged upload length changed; restart upload".into(),
-                ));
-            }
-            if let Some(expected) = expected_hash {
-                let mut hasher = blake3::Hasher::new();
-                fs::File::open(&staging)
-                    .and_then(|file| hasher.update_reader(file))
-                    .map_err(|err| PrismError::Storage(format!("hash staged upload: {err}")))?;
-                if hasher.finalize() != expected {
-                    return Err(PrismError::Conflict("upload checksum mismatch".into()));
-                }
-            }
-            let mut staged = tempfile::TempPath::try_from_path(staging)
-                .map_err(|err| PrismError::Storage(format!("open staged path: {err}")))?;
-            staged.disable_cleanup(true);
-            staged.persist_noclobber(target).map_err(|err| {
-                if err.error.kind() == std::io::ErrorKind::AlreadyExists {
-                    PrismError::Conflict("upload destination already exists".into())
-                } else {
-                    PrismError::Storage(format!("publish staged file: {}", err.error))
-                }
-            })?;
-            Ok(metadata_to_object_meta(rel, &meta))
-        })
-        .await
-        .map_err(|e| PrismError::Internal(format!("blocking commit error: {e}")))?
-    }
 }

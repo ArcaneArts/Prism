@@ -51,6 +51,11 @@ fn upload_handle(session: &catalog_repo::UploadSessionRow) -> prism_core::Result
     })
 }
 
+fn local_digest(bytes: &[u8]) -> prism_core::Result<blake3::Hash> {
+    blake3::Hash::from_slice(bytes)
+        .map_err(|_| PrismError::Database("invalid local upload digest".into()))
+}
+
 async fn require_main_profile(state: &WorkerState, auth: &AuthUser) -> AppResult<()> {
     if auth.active_profile_id(state).await?.is_some() {
         return Err(PrismError::Forbidden("switch to the main profile to upload".into()).into());
@@ -448,11 +453,34 @@ async fn finalize_upload(
     let reserve = || catalog_repo::UploadPublication::begin(state.db.pool(), &session);
     let (publication, meta) = match driver {
         ResolvedDriver::Local(local) => {
-            let publication = reserve().await?;
-            let meta = local
-                .publish_staged(&handle, session.plaintext_size_bytes as u64, expected_hash)
+            let size = session.plaintext_size_bytes as u64;
+            if let Some(bytes) = &session.local_publication_digest {
+                let recorded = local_digest(bytes)?;
+                if expected_hash.is_some_and(|expected| expected != recorded) {
+                    return Err(PrismError::Conflict("upload checksum mismatch".into()).into());
+                }
+                let publication = reserve().await?;
+                let meta = match local.published_upload(&handle, size, recorded).await? {
+                    Some(meta) => meta,
+                    None => {
+                        local
+                            .verify_staged(&handle, size, Some(recorded))
+                            .await?
+                            .publish()
+                            .await?
+                    }
+                };
+                (publication, meta)
+            } else {
+                let staged = local.verify_staged(&handle, size, expected_hash).await?;
+                catalog_repo::record_local_upload_digest(
+                    state.db.pool(),
+                    &session,
+                    staged.digest().as_bytes(),
+                )
                 .await?;
-            (publication, meta)
+                (reserve().await?, staged.publish().await?)
+            }
         }
         ResolvedDriver::S3(s3) => {
             let completion = Multipart::for_session(&session)?

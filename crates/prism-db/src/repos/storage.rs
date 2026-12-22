@@ -96,14 +96,14 @@ pub async fn list_upload_targets(pool: &PgPool, user_id: Uuid) -> Result<Vec<Upl
         .map_err(|err| PrismError::Database(format!("list upload targets: {err}")))
 }
 
-pub async fn upload_target(
-    pool: &PgPool,
+pub async fn upload_target<'executor>(
+    executor: impl sqlx::Executor<'executor, Database = sqlx::Postgres>,
     user_id: Uuid,
     library_id: Option<Uuid>,
     source_id: Uuid,
 ) -> Result<UploadTarget> {
     upload_targets_query(user_id, library_id, Some(source_id))
-        .fetch_optional(pool)
+        .fetch_optional(executor)
         .await
         .map_err(|err| PrismError::Database(format!("resolve upload target: {err}")))?
         .ok_or_else(|| PrismError::Forbidden("uploads are not allowed to this destination".into()))

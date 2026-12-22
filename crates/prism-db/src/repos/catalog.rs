@@ -197,6 +197,7 @@ pub struct UploadSessionRow {
     pub chunk_size_bytes: i32,
     pub conflict_policy: String,
     pub staging_handle: Option<String>,
+    pub local_publication_digest: Option<Vec<u8>>,
     pub pre_identified_metadata: Option<serde_json::Value>,
     pub wrapped_file_key: Option<Vec<u8>>,
     pub file_salt: Option<Vec<u8>>,
@@ -408,28 +409,34 @@ async fn insert_object(
 }
 
 #[derive(FromRow)]
-pub struct S3ScanEntry {
+pub struct UploadScanEntry {
     pub storage_key: String,
     pub relative_path: String,
     pub chunk_size_bytes: Option<i32>,
 }
 
-pub async fn s3_scan_entries(pool: &PgPool, source_id: Uuid) -> Result<Vec<S3ScanEntry>> {
+pub async fn upload_scan_entries(
+    pool: &PgPool,
+    source_id: Uuid,
+    s3: bool,
+) -> Result<Vec<UploadScanEntry>> {
     sqlx::query_as(
         r#"
         SELECT storage_key, relative_path, NULL::integer AS chunk_size_bytes
         FROM upload_sessions
         WHERE target_source_id = $1 AND state IN ('pending', 'uploading', 'finalizing')
+          AND ($2 OR local_publication_digest IS NOT NULL)
         UNION ALL
         SELECT obj.storage_key, obj.relative_path, keys.chunk_size_bytes
         FROM source_objects obj JOIN file_encryption_keys keys ON keys.source_object_id = obj.id
-        WHERE obj.source_id = $1
+        WHERE obj.source_id = $1 AND $2
         "#,
     )
     .bind(source_id)
+    .bind(s3)
     .fetch_all(pool)
     .await
-    .map_err(|err| PrismError::Database(format!("load S3 scan paths: {err}")))
+    .map_err(|err| PrismError::Database(format!("load upload scan paths: {err}")))
 }
 
 pub async fn get_source_object(pool: &PgPool, id: Uuid) -> Result<Option<SourceObjectRow>> {
@@ -1364,7 +1371,7 @@ pub async fn try_create_upload_session(
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'pending', $16)
         RETURNING id, user_id, target_library_id, target_source_id, relative_path, storage_key,
                   plaintext_size_bytes, ciphertext_size_bytes, received_bytes, chunk_size_bytes,
-                  conflict_policy, staging_handle, pre_identified_metadata, wrapped_file_key,
+                  conflict_policy, staging_handle, local_publication_digest, pre_identified_metadata, wrapped_file_key,
                   file_salt, encryption_chunk_size, state, error_message, expires_at, created_at
         "#,
     )
@@ -1395,6 +1402,29 @@ pub async fn try_create_upload_session(
 
 pub struct UploadMutation {
     tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+pub async fn record_local_upload_digest(
+    pool: &PgPool,
+    session: &UploadSessionRow,
+    digest: &[u8; 32],
+) -> Result<()> {
+    let recorded = sqlx::query(
+        "UPDATE upload_sessions SET local_publication_digest = $2, updated_at = NOW()
+         WHERE id = $1 AND state IN ('pending', 'uploading') AND target_library_id = $3
+           AND received_bytes = plaintext_size_bytes AND expires_at > clock_timestamp()
+           AND (local_publication_digest IS NULL OR local_publication_digest = $2)",
+    )
+    .bind(session.id)
+    .bind(digest.as_slice())
+    .bind(session.target_library_id)
+    .execute(pool)
+    .await
+    .map_err(|error| PrismError::Database(format!("record local upload digest: {error}")))?;
+    if recorded.rows_affected() == 0 {
+        return Err(PrismError::Conflict("upload changed or expired".into()));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1470,6 +1500,7 @@ impl UploadMutation {
 pub struct UploadCleanup<'session> {
     change: UploadMutation,
     session: &'session UploadSessionRow,
+    pub local_publication_digest: Option<Vec<u8>>,
 }
 
 impl<'session> UploadCleanup<'session> {
@@ -1482,8 +1513,8 @@ impl<'session> UploadCleanup<'session> {
             .begin()
             .await
             .map_err(|err| PrismError::Database(format!("begin upload cleanup: {err}")))?;
-        let locked = sqlx::query(
-            "SELECT id FROM upload_sessions WHERE id = $1 AND state IN ('pending', 'uploading')
+        let locked = sqlx::query_scalar(
+            "SELECT local_publication_digest FROM upload_sessions WHERE id = $1 AND state IN ('pending', 'uploading')
                AND ($2 OR expires_at <= clock_timestamp()) FOR UPDATE",
         )
         .bind(session.id)
@@ -1491,9 +1522,10 @@ impl<'session> UploadCleanup<'session> {
         .fetch_optional(&mut *tx)
         .await
         .map_err(|err| PrismError::Database(format!("lock upload for cleanup: {err}")))?;
-        Ok(locked.map(|_| Self {
+        Ok(locked.map(|local_publication_digest| Self {
             change: UploadMutation { tx },
             session,
+            local_publication_digest,
         }))
     }
 
@@ -1536,11 +1568,18 @@ pub struct UploadPublication {
 
 impl UploadPublication {
     pub async fn begin(pool: &PgPool, session: &UploadSessionRow) -> Result<Self> {
-        let change = UploadMutation::begin(
+        let mut change = UploadMutation::begin(
             pool,
             session,
             UploadState::Completed,
             session.stored_size_bytes(),
+        )
+        .await?;
+        super::storage::upload_target(
+            &mut *change.tx,
+            session.user_id,
+            session.target_library_id,
+            session.target_source_id,
         )
         .await?;
         Self::prepare(change, session).await
@@ -1602,7 +1641,7 @@ pub async fn get_upload_session(pool: &PgPool, id: Uuid) -> Result<Option<Upload
         r#"
         SELECT id, user_id, target_library_id, target_source_id, relative_path, storage_key,
                plaintext_size_bytes, ciphertext_size_bytes, received_bytes, chunk_size_bytes,
-               conflict_policy, staging_handle, pre_identified_metadata, wrapped_file_key,
+               conflict_policy, staging_handle, local_publication_digest, pre_identified_metadata, wrapped_file_key,
                file_salt, encryption_chunk_size, state, error_message, expires_at, created_at
         FROM upload_sessions
         WHERE id = $1

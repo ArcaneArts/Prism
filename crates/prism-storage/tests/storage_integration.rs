@@ -98,6 +98,56 @@ async fn local_staging_cannot_redirect_writes_or_publish_private_files() {
 }
 
 #[tokio::test]
+async fn local_recovery_requires_a_consumed_stage_and_matching_regular_file() {
+    let root = tempfile::tempdir().unwrap();
+    let driver = LocalFsDriver::new(root.path()).unwrap();
+    let path = RelPath::parse("film.mp4").unwrap();
+    let handle = driver.begin_upload(&path).await.unwrap();
+    let target = root.path().join("film.mp4");
+    let stage = std::path::Path::new(&handle.backend_handle);
+    std::fs::write(stage, b"original").unwrap();
+    let verified = driver.verify_staged(&handle, 8, None).await.unwrap();
+    let digest = verified.digest();
+    let recover = || driver.published_upload(&handle, 8, digest);
+    std::fs::write(&target, b"original").unwrap();
+    assert!(recover().await.unwrap().is_none());
+    assert!(matches!(
+        verified.publish().await,
+        Err(PrismError::Conflict(_))
+    ));
+    assert!(recover().await.unwrap().is_none());
+    std::fs::remove_file(&target).unwrap();
+    let verified = driver.verify_staged(&handle, 8, None).await.unwrap();
+    std::fs::rename(stage, root.path().join("old")).unwrap();
+    std::fs::write(stage, b"replaced").unwrap();
+    assert!(matches!(
+        verified.publish().await,
+        Err(PrismError::Conflict(_))
+    ));
+    assert!(!target.exists());
+    assert!(driver
+        .verify_staged(&handle, 8, Some(digest))
+        .await
+        .is_err());
+    driver.abort_upload(&handle).await.unwrap();
+    assert!(recover().await.unwrap().is_none());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.path().join("old"), &target).unwrap();
+        assert!(recover().await.unwrap().is_none());
+        std::fs::remove_file(&target).unwrap();
+        std::fs::hard_link(root.path().join("old"), &target).unwrap();
+        assert!(recover().await.unwrap().is_none());
+        std::fs::remove_file(&target).unwrap();
+    }
+    std::fs::rename(root.path().join("old"), &target).unwrap();
+    assert_eq!(recover().await.unwrap().unwrap().relative_path, path);
+    std::fs::write(&target, b"replaced").unwrap();
+    assert!(recover().await.unwrap().is_none());
+    assert_eq!(std::fs::read(target).unwrap(), b"replaced");
+}
+
+#[tokio::test]
 async fn local_fs_driver_conformance_and_symlink_jail() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();

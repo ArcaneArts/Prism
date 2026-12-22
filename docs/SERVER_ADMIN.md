@@ -140,6 +140,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     Resume there, even after a worker restart. Finish only after sending the declared
     length. Local completion also accepts `expected_blake3` as a 64-digit hex digest.
     If the staging file lost bytes or the digest differs, cancel and start again.
+    The worker reads the staged file once to record its own digest before moving it.
+    If the move succeeded but the catalog save failed, retry `/complete` on the same
+    session. The worker checks that the stage is gone and the saved file still has
+    the same length and digest. It never overwrites a replacement.
   - For S3, grant the worker `s3:ListMultipartUploadParts` and `s3:AbortMultipartUpload`.
     Expose `ETag` in bucket CORS. Use `chunk_size_bytes` to split the stored bytes, including the
     encryption header and tags. The default grows beyond 5 MiB to fit 10,000 parts.
@@ -164,8 +168,9 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     worker queues up to 64 expired sessions for cleanup. Each job removes only that
     session's staged file or S3 multipart upload. Pausing jobs delays cleanup. A storage
     failure leaves the session open for cancellation, not for resuming an expired transfer.
-    Names stay reserved until cleanup finishes. If S3 already published the object,
-    cancellation returns 409. Expiry saves the matching object and its key, then scans
+    Names stay reserved until cleanup finishes. If the local drive or S3 already
+    published the file, cancellation returns 409. Expiry saves the matching object
+    and any encryption key, then scans
     the source using its current library attachments. It doesn't replay manual matches.
     After four failed attempts, restore storage access and retry **Cleaning up uploads**
     in Import activity. You can also repeat `DELETE /api/v1/uploads/{id}`.

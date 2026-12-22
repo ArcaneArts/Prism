@@ -1,6 +1,7 @@
 use prism_core::{PrismError, Result};
 use prism_db::repos::catalog::{self, UploadCancellation, UploadCleanup, UploadSessionRow};
 use prism_db::repos::storage;
+use prism_storage::StorageDriver;
 use uuid::Uuid;
 
 use crate::state::{ResolvedDriver, WorkerState};
@@ -39,19 +40,34 @@ pub(super) async fn cancel(
         }
         return Err(PrismError::Conflict("upload is no longer open".into()));
     };
-    driver.as_driver().abort_upload(&handle).await?;
-    if let ResolvedDriver::S3(s3) = driver {
-        if let Some(object) = s3
-            .published_upload(&handle, session.stored_size_bytes() as u64)
-            .await?
-        {
-            return match reason {
-                UploadCancellation::Requested => Err(PrismError::Conflict(
-                    "upload already published; retry completion".into(),
-                )),
-                UploadCancellation::Expired => cleanup.recover(object.etag_or_mtime).await,
+    let size = session.stored_size_bytes() as u64;
+    let published = match driver {
+        ResolvedDriver::Local(local) => {
+            let published = match &cleanup.local_publication_digest {
+                Some(bytes) => {
+                    local
+                        .published_upload(&handle, size, super::local_digest(bytes)?)
+                        .await?
+                }
+                None => None,
             };
+            if published.is_none() {
+                local.abort_upload(&handle).await?;
+            }
+            published
         }
+        ResolvedDriver::S3(s3) => {
+            s3.abort_upload(&handle).await?;
+            s3.published_upload(&handle, size).await?
+        }
+    };
+    if let Some(object) = published {
+        return match reason {
+            UploadCancellation::Requested => Err(PrismError::Conflict(
+                "upload already published; retry completion".into(),
+            )),
+            UploadCancellation::Expired => cleanup.recover(object.etag_or_mtime).await,
+        };
     }
     cleanup.abort().await
 }

@@ -32,6 +32,16 @@ fn attachment(source: Uuid, enabled: bool) -> Value {
 }
 
 impl Importer {
+    async fn restart(mut self) -> Self {
+        let config = (*self.worker.worker.state.config).clone();
+        self.worker.worker.shutdown().await;
+        self.worker.worker = prism_worker_lib::PrismWorkerHandle::start(config, None)
+            .await
+            .unwrap();
+        self.worker.base = format!("http://{}", self.worker.worker.local_addr);
+        self
+    }
+
     async fn start() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let read_only = folder.path().join("read-only");
@@ -257,6 +267,11 @@ async fn local_chunks_reject_bad_offsets_and_incomplete_publication() {
         checked(b"wrong").await.unwrap().status(),
         StatusCode::CONFLICT
     );
+    let row = catalog::get_upload_session(importer.worker.worker.state.db.pool(), upload)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.local_publication_digest.is_none());
     assert!(!destination.exists());
     assert_eq!(
         checked(b"gooddata").await.unwrap().status(),
@@ -268,18 +283,13 @@ async fn local_chunks_reject_bad_offsets_and_incomplete_publication() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_chunks_resume_at_the_acknowledged_offset_after_restart() {
-    let mut importer = Importer::start().await;
+    let importer = Importer::start().await;
     importer.attach(true).await;
     let prefix = vec![35; 5 * 1024 * 1024];
     let upload = importer.begin("large.mp4", prefix.len() + 4).await;
     let response = importer.patch(upload, &["0"], &prefix).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let config = (*importer.worker.worker.state.config).clone();
-    importer.worker.worker.shutdown().await;
-    importer.worker.worker = prism_worker_lib::PrismWorkerHandle::start(config, None)
-        .await
-        .unwrap();
-    importer.worker.base = format!("http://{}", importer.worker.worker.local_addr);
+    let importer = importer.restart().await;
     let head = importer
         .request(&importer.member, upload, Method::HEAD, &[])
         .await;
@@ -303,6 +313,193 @@ async fn local_chunks_resume_at_the_acknowledged_offset_after_restart() {
     let saved = std::fs::read(importer.folder.path().join("large.mp4")).unwrap();
     assert!(saved.starts_with(&prefix));
     assert_eq!(&saved[prefix.len()..], tail);
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoked_during_local_verification_does_not_publish() {
+    let importer = Importer::start().await;
+    importer.attach(true).await;
+    let upload = importer.begin("limited.mp4", 4).await;
+    assert_eq!(
+        importer.patch(upload, &["0"], b"data").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let pool = importer.worker.worker.state.db.pool();
+    sqlx::raw_sql(
+        "CREATE FUNCTION revoke_after_hash() RETURNS TRIGGER LANGUAGE plpgsql AS $$
+         BEGIN
+             UPDATE user_library_permissions SET access_level = 'read'
+             WHERE user_id = NEW.user_id AND library_id = NEW.target_library_id;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER revoke_after_hash AFTER UPDATE OF local_publication_digest ON upload_sessions
+         FOR EACH ROW EXECUTE FUNCTION revoke_after_hash();",
+    ).execute(pool).await.unwrap();
+    let complete = || importer.request(&importer.member, upload, Method::POST, &[]);
+    assert_eq!(complete().await.status(), StatusCode::FORBIDDEN);
+    let target = importer.folder.path().join("limited.mp4");
+    assert!(!target.exists());
+    let stage = importer.staged_path(upload).await;
+    assert_eq!(std::fs::read(&stage).unwrap(), b"data");
+    importer.grant("read_write").await;
+    std::fs::write(&stage, b"edit").unwrap();
+    assert_eq!(complete().await.status(), StatusCode::CONFLICT);
+    assert!(!target.exists());
+    std::fs::write(&stage, b"data").unwrap();
+    assert_eq!(complete().await.status(), StatusCode::CREATED);
+    assert_eq!(std::fs::read(target).unwrap(), b"data");
+    importer.worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_local_publish_retries_without_stealing_another_file() {
+    let importer = Importer::start().await;
+    importer
+        .worker
+        .worker
+        .state
+        .jobs_paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    importer.attach(true).await;
+    let pool = importer.worker.worker.state.db.pool();
+    sqlx::query("ALTER TABLE source_objects ADD CONSTRAINT stop_after_publish CHECK (etag_or_mtime IS NULL)")
+        .execute(pool).await.unwrap();
+    let mut uploads = Vec::new();
+    for name in ["movie.mp4", "replaced.mp4", "expired.mp4"] {
+        let upload = importer.begin(name, 8).await;
+        assert_eq!(
+            importer.patch(upload, &["0"], b"original").await.status(),
+            StatusCode::NO_CONTENT
+        );
+        let result = importer
+            .request(&importer.member, upload, Method::POST, &[])
+            .await;
+        assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            std::fs::read(importer.folder.path().join(name)).unwrap(),
+            b"original"
+        );
+        uploads.push(upload);
+    }
+    sqlx::query("ALTER TABLE source_objects DROP CONSTRAINT stop_after_publish")
+        .execute(pool)
+        .await
+        .unwrap();
+    let [movie, replaced, expired]: [Uuid; 3] = uploads.try_into().unwrap();
+    sqlx::query("UPDATE upload_sessions SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1")
+        .bind(expired)
+        .execute(pool)
+        .await
+        .unwrap();
+    scanner::scan_source(&importer.worker.worker.state, importer.source)
+        .await
+        .unwrap();
+    let claimed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM source_objects WHERE source_id = $1")
+            .bind(importer.source)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(claimed, 0, "scan claimed unpublished files");
+    let importer = importer.restart().await;
+    let destination = importer.folder.path().join("replaced.mp4");
+    std::fs::remove_file(&destination).unwrap();
+    std::fs::write(&destination, b"new file").unwrap();
+    let request = |upload, method| importer.request(&importer.member, upload, method, &[]);
+    assert_eq!(
+        request(replaced, Method::POST).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(replaced, Method::DELETE).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(std::fs::read(destination).unwrap(), b"new file");
+    assert_eq!(
+        request(movie, Method::DELETE).await.status(),
+        StatusCode::CONFLICT
+    );
+    importer.grant("read").await;
+    assert_eq!(
+        request(movie, Method::POST).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    importer.grant("read_write").await;
+    let wrong_hash = importer
+        .worker
+        .http
+        .post(format!(
+            "{}/api/v1/uploads/{movie}/complete",
+            importer.worker.base
+        ))
+        .bearer_auth(&importer.member)
+        .json(&json!({"expected_blake3": blake3::hash(b"new file").to_hex().to_string()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_hash.status(), StatusCode::CONFLICT);
+    let retry = request(movie, Method::POST).await;
+    assert_eq!(
+        retry.status(),
+        StatusCode::CREATED,
+        "{}",
+        retry.text().await.unwrap()
+    );
+    assert_eq!(
+        request(expired, Method::POST).await.status(),
+        StatusCode::CONFLICT
+    );
+    let pool = importer.worker.worker.state.db.pool();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let row = catalog::get_upload_session(pool, expired)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(row.state, "aborted");
+            if row.state == "completed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    scanner::scan_source(&importer.worker.worker.state, importer.source)
+        .await
+        .unwrap();
+    for name in ["movie.mp4", "expired.mp4"] {
+        let entries = sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT files.id, items.title FROM attached_media_files files JOIN media_items items ON items.id = files.item_id
+             WHERE files.source_id = $1 AND files.relative_path = $2",
+        ).bind(importer.source).bind(name).fetch_all(pool).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1 == "Curated title", name == "movie.mp4");
+        let bytes = importer
+            .worker
+            .http
+            .get(format!(
+                "{}/api/v1/stream/{}",
+                importer.worker.base, entries[0].0
+            ))
+            .bearer_auth(&importer.member)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        assert_eq!(bytes.as_ref(), b"original");
+    }
+    assert_eq!(
+        std::fs::read_dir(importer.folder.path().join(".prism-tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
     importer.worker.worker.shutdown().await;
 }
 

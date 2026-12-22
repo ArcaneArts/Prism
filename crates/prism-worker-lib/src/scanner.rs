@@ -146,14 +146,15 @@ async fn scan_source_into(
 
     let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
     let mut newly_discovered = 0u64;
-    let mut s3_entries = HashMap::new();
-    if source.driver_kind == "s3" {
-        for entry in catalog_repo::s3_scan_entries(state.db.pool(), source_id).await? {
-            if let Some(chunk_size) = entry.chunk_size_bytes {
-                s3_entries.insert(entry.storage_key, Some((entry.relative_path, chunk_size)));
-            } else {
-                s3_entries.entry(entry.storage_key).or_insert(None);
-            }
+    let mut uploads = HashMap::new();
+    for entry in
+        catalog_repo::upload_scan_entries(state.db.pool(), source_id, source.driver_kind == "s3")
+            .await?
+    {
+        if let Some(chunk_size) = entry.chunk_size_bytes {
+            uploads.insert(entry.storage_key, Some((entry.relative_path, chunk_size)));
+        } else {
+            uploads.entry(entry.storage_key).or_insert(None);
         }
     }
 
@@ -165,7 +166,7 @@ async fn scan_source_into(
             crate::activity::step(Some(&format!("Checking {} of {total} files", n + 1)));
         }
         let storage_key = obj.relative_path.as_str();
-        let (relative_path, size_bytes) = match s3_entries.get(storage_key) {
+        let (relative_path, size_bytes) = match uploads.get(storage_key) {
             Some(Some((logical, chunk_size))) => {
                 let Ok(size) =
                     prism_crypto::plaintext_size_for_ciphertext(obj.size_bytes, *chunk_size as u32)
