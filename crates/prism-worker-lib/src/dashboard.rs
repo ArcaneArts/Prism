@@ -331,15 +331,25 @@ impl LivePlayback {
             .collect()
     }
 
+    pub(crate) fn native_hls_grant(&self, session_id: Uuid) -> Option<(Uuid, Vec<u8>)> {
+        let opened = self.native_playback(session_id)?;
+        opened
+            .via_relay
+            .then_some((opened.auth_session_id, opened.native_hls_hash?))
+    }
+
+    fn native_playback(&self, session_id: Uuid) -> Option<OpenedPlayback> {
+        let opened = self.live_session(session_id)?;
+        (opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) > Utc::now()).then_some(opened)
+    }
+
     pub(crate) fn native_hls_session(
         &self,
         session_id: Uuid,
         token: &str,
     ) -> Option<OpenedPlayback> {
-        let opened = self.live_session(session_id)?;
-        if opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) <= Utc::now()
-            || opened.native_hls_hash.as_ref()? != &prism_crypto::hash_token(token)
-        {
+        let opened = self.native_playback(session_id)?;
+        if opened.native_hls_hash.as_ref()? != &prism_crypto::hash_token(token) {
             return None;
         }
         Some(opened)

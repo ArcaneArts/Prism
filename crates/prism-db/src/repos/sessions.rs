@@ -275,6 +275,18 @@ pub async fn is_session_active(pool: &PgPool, session_id: Uuid) -> Result<bool> 
     Ok(active.unwrap_or(false))
 }
 
+pub async fn linked_sessions(pool: &PgPool, sessions: &[Uuid]) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT s.id FROM sessions s JOIN relay_linkage_keys k ON k.id = s.relay_linkage_key_id
+         WHERE s.id = ANY($1) AND s.revoked_at IS NULL AND s.expires_at > NOW()
+           AND k.revoked_at IS NULL",
+    )
+    .bind(sessions)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err("find linked playback sessions"))
+}
+
 pub async fn list_active_relay_keys(pool: &PgPool) -> Result<Vec<RelayLinkageKeyRow>> {
     sqlx::query_as::<_, RelayLinkageKeyRow>(
         r#"

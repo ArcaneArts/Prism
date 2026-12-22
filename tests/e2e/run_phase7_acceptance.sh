@@ -32,13 +32,13 @@ PRISM_TEST_MINIO_ENDPOINT="http://127.0.0.1:$MINIO_PORT" \
 PRISM_TEST_MINIO_ACCESS_KEY=prismminio PRISM_TEST_MINIO_SECRET_KEY=prismminiosecret \
   cargo test --locked -p prism-worker-lib --test source_attachment_test --test upload_access_test \
     --test multipart_upload_test --test upload_cleanup_test --test remote_transcode_test \
-    --test audio_selection_test -- --test-threads=2
+    --test audio_selection_test --test launch_and_renew_test -- --test-threads=2
 docker rm -fv "$MINIO_ID" >/dev/null
 disk_check 'after overlapping sources and uploads'
 
 echo '=== P7.3b: live player authorization and expiry ==='
 cargo test --locked -p prism-worker-lib --lib dashboard::players
-cargo test --locked -p prism-worker-lib --test launch_and_renew_test players::
+cargo test --locked -p prism-relay --test relay_e2e
 cargo test --locked -p prism-worker-lib --test watch_party_access_test
 
 echo '=== P7.4: desktop decode, window pixels and player bridge ==='
@@ -62,6 +62,7 @@ cargo build --locked --manifest-path "$desktop" --example mpv_bridge
 
 echo '=== P7.5: embedded worker, Chromium, WebKit, real libmpv and MinIO ==='
 build_acceptance_worker
+cargo build --locked -p prism-relay --bin prism-relay
 cargo build --locked -p prism-cli --bin prism
 run_browser() {
   echo "--- $*"

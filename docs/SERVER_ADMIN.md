@@ -706,6 +706,14 @@ If native browser playback fails, Watch and Listen check that same link once
 for the worker's error. If the worker doesn't respond within three seconds,
 the player handles the browser error instead. Stop cancels the check.
 
+For native HLS through a relay, update both the worker and relay. Open the
+conversion through an authenticated relay connection. Its private URL then
+allows a player to read that conversion's playlists and segments without
+adding headers. A link opened directly on the worker won't work through
+the relay. Reconnecting the same worker restores active links. API clients
+must authenticate to the relay again after the tunnel reconnects. Use
+HTTPS and omit private playback paths from the relay's proxy logs too.
+
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264
 or Opus instead of AAC, Watch can request one compatible replacement. This

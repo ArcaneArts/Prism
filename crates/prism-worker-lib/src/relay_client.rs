@@ -66,13 +66,6 @@ pub fn spawn_relay_publisher(
                     let (mut ws_sink, mut ws_read) = ws_stream.split();
                     let router = build_router(state.clone());
 
-                    // Immediately sync active linkage keys
-                    if let Ok(sync_msg) = build_sync_keys_msg(&state).await {
-                        if let Ok(json) = serde_json::to_string(&sync_msg) {
-                            let _ = ws_sink.send(Message::Text(json.into())).await;
-                        }
-                    }
-
                     let mut sync_tick = tokio::time::interval(Duration::from_millis(500));
                     let mut last_keys_snapshot = String::new();
 
@@ -90,14 +83,9 @@ pub fn spawn_relay_publisher(
                                     let _ = ws_sink.close().await;
                                     break;
                                 }
-                                if let Ok(sync_msg) = build_sync_keys_msg(&state).await {
-                                    if let Ok(json) = serde_json::to_string(&sync_msg) {
-                                        if json != last_keys_snapshot {
-                                            last_keys_snapshot = json.clone();
-                                            if ws_sink.send(Message::Text(json.into())).await.is_err() {
-                                                break;
-                                            }
-                                        }
+                                if let Some(update) = keys_update(&state, &mut last_keys_snapshot).await {
+                                    if ws_sink.send(update).await.is_err() {
+                                        break;
                                     }
                                 }
                             }
@@ -106,6 +94,13 @@ pub fn spawn_relay_publisher(
                                     Some(Ok(Message::Text(txt))) => {
                                         if let Ok(RelayTunnelMessage::HttpRequest { req_id, method, path_and_query, headers, body_b64 }) = serde_json::from_str::<RelayTunnelMessage>(&txt) {
                                             let resp_msg = dispatch_local_http(&router, req_id, &method, &path_and_query, headers, &body_b64).await;
+                                            if method == "POST" && path_and_query.split('?').next() == Some("/api/v1/playback/session") {
+                                                if let Some(update) = keys_update(&state, &mut last_keys_snapshot).await {
+                                                    if ws_sink.send(update).await.is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                            }
                                             if let Ok(json) = serde_json::to_string(&resp_msg) {
                                                 if ws_sink.send(Message::Text(json.into())).await.is_err() {
                                                     break;
@@ -181,15 +176,48 @@ fn to_worker_ws_url(relay_url: &str) -> String {
     format!("{ws_base}/_relay/worker/connect")
 }
 
+async fn keys_update(state: &WorkerState, previous: &mut String) -> Option<Message> {
+    let snapshot = match build_sync_keys_msg(state).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            warn!(%error, "could not sync relay access");
+            return None;
+        }
+    };
+    let json = serde_json::to_string(&snapshot).ok()?;
+    if *previous == json {
+        return None;
+    }
+    previous.clone_from(&json);
+    Some(Message::Text(json.into()))
+}
+
 async fn build_sync_keys_msg(state: &WorkerState) -> prism_core::Result<RelayTunnelMessage> {
     let active = sessions_repo::list_active_relay_keys(state.db.pool()).await?;
     let keys = active
         .into_iter()
         .map(|k| (k.key_id, hex::encode(k.key_hash)))
         .collect();
+    let mut grants = Vec::new();
+    for (id, _) in state.transcoder.active_sessions().await {
+        if let Some((sign_in, hash)) = state.live.native_hls_grant(id) {
+            grants.push((id, sign_in, hash));
+        }
+    }
+    let mut native_hls = std::collections::BTreeMap::new();
+    if !grants.is_empty() {
+        let sessions: Vec<_> = grants.iter().map(|(_, sign_in, _)| *sign_in).collect();
+        let linked = sessions_repo::linked_sessions(state.db.pool(), &sessions).await?;
+        for (id, sign_in, hash) in grants {
+            if linked.contains(&sign_in) {
+                native_hls.insert(id, hash);
+            }
+        }
+    }
     Ok(RelayTunnelMessage::SyncKeys {
         worker_id: state.identity.worker_id().to_string(),
         keys,
+        native_hls,
     })
 }
 

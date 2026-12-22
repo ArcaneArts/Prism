@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -34,32 +34,73 @@ pub struct RelayConfig {
     pub worker_secret: String,
 }
 
-type WorkerTunnelSlot = Arc<RwLock<Option<(String, mpsc::Sender<RelayTunnelMessage>)>>>;
+struct WorkerTunnel {
+    id: Uuid,
+    tx: mpsc::Sender<RelayTunnelMessage>,
+    keys: HashMap<String, Vec<u8>>,
+    native_hls: BTreeMap<Uuid, Vec<u8>>,
+    client_tokens: HashMap<String, (String, Instant)>,
+}
+
+impl WorkerTunnel {
+    fn permits(&self, req: &Request<Body>) -> bool {
+        if let Some(token) = req.headers().get("X-Prism-Relay-Token") {
+            return token
+                .to_str()
+                .ok()
+                .and_then(|value| self.client_tokens.get(value))
+                .is_some_and(|(key, expiry)| {
+                    *expiry > Instant::now() && self.keys.contains_key(key)
+                });
+        }
+        if !matches!(*req.method(), Method::GET | Method::HEAD) || req.uri().query().is_some() {
+            return false;
+        }
+        let Some(path) = req.uri().path().strip_prefix("/api/v1/transcode/") else {
+            return false;
+        };
+        let Some((id, rest)) = path.split_once("/native/") else {
+            return false;
+        };
+        let Some((token, asset)) = rest.split_once('/') else {
+            return false;
+        };
+        let Ok(id) = Uuid::parse_str(id) else {
+            return false;
+        };
+        let Some((stem, "m3u8" | "mp4" | "m4s")) = asset.rsplit_once('.') else {
+            return false;
+        };
+        if stem.is_empty()
+            || !stem
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return false;
+        }
+        self.native_hls
+            .get(&id)
+            .is_some_and(|hash| bool::from(hash.ct_eq(&prism_crypto::hash_token(token))))
+    }
+}
 
 #[derive(Clone)]
 struct RelayState {
     worker_secret: String,
-    /// Strictly 1 worker per relay: holds the active outbound tunnel sender.
-    worker_tx: WorkerTunnelSlot,
-    /// Synced allowed client linkage key hashes: `key_id -> BLAKE3(linkage_key)` (32 bytes).
-    allowed_keys: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+    tunnel: Arc<RwLock<Option<WorkerTunnel>>>,
     /// Pending HTTP requests awaiting worker response over the tunnel.
     pending: Arc<Mutex<HashMap<Uuid, oneshot::Sender<RelayTunnelMessage>>>>,
     /// Short-lived issued challenge nonces for client linkage verification.
     nonces: Arc<Mutex<HashMap<String, Instant>>>,
-    /// Verified client relay session tokens (for convenient browser/app reuse).
-    client_tokens: Arc<RwLock<HashMap<String, (String, Instant)>>>,
 }
 
 impl RelayState {
     fn new(worker_secret: String) -> Self {
         Self {
             worker_secret,
-            worker_tx: Arc::new(RwLock::new(None)),
-            allowed_keys: Arc::new(RwLock::new(HashMap::new())),
+            tunnel: Arc::new(RwLock::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             nonces: Arc::new(Mutex::new(HashMap::new())),
-            client_tokens: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }
@@ -123,8 +164,9 @@ fn build_relay_router(state: RelayState) -> Router {
 }
 
 async fn relay_health(State(state): State<RelayState>) -> Json<serde_json::Value> {
-    let connected = state.worker_tx.read().await.is_some();
-    let key_count = state.allowed_keys.read().await.len();
+    let tunnel = state.tunnel.read().await;
+    let connected = tunnel.is_some();
+    let key_count = tunnel.as_ref().map_or(0, |worker| worker.keys.len());
     Json(serde_json::json!({
         "ok": true,
         "worker_connected": connected,
@@ -164,10 +206,14 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
     let (mut ws_sink, mut ws_stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<RelayTunnelMessage>(256);
 
-    {
-        let mut guard = state.worker_tx.write().await;
-        *guard = Some((worker_id.clone(), tx));
-    }
+    let id = Uuid::now_v7();
+    *state.tunnel.write().await = Some(WorkerTunnel {
+        id,
+        tx,
+        keys: HashMap::new(),
+        native_hls: BTreeMap::new(),
+        client_tokens: HashMap::new(),
+    });
     info!(worker_id = %worker_id, "1:1 worker connected to prism-relay");
 
     let send_task = tokio::spawn(async move {
@@ -185,18 +231,29 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
             Message::Text(txt) => {
                 if let Ok(msg) = serde_json::from_str::<RelayTunnelMessage>(&txt) {
                     match msg {
-                        RelayTunnelMessage::SyncKeys { keys, .. } => {
+                        RelayTunnelMessage::SyncKeys {
+                            keys, native_hls, ..
+                        } => {
                             let mut map = HashMap::new();
                             for (kid, hash_hex) in keys {
                                 if let Ok(bytes) = hex::decode(hash_hex) {
                                     map.insert(kid, bytes);
                                 }
                             }
-                            let mut allowed = state.allowed_keys.write().await;
-                            // Revoke any cached relay client tokens whose key_id was removed!
-                            let mut tokens = state.client_tokens.write().await;
-                            tokens.retain(|_, (kid, _)| map.contains_key(kid));
-                            *allowed = map;
+                            let mut slot = state.tunnel.write().await;
+                            let Some(tunnel) = slot.as_mut().filter(|tunnel| tunnel.id == id)
+                            else {
+                                break;
+                            };
+                            let now = Instant::now();
+                            tunnel.client_tokens.retain(|_, (key, expiry)| {
+                                *expiry > now
+                                    && map
+                                        .get(key)
+                                        .is_some_and(|hash| Some(hash) == tunnel.keys.get(key))
+                            });
+                            tunnel.keys = map;
+                            tunnel.native_hls = native_hls;
                         }
                         RelayTunnelMessage::HttpResponse { req_id, .. } => {
                             if let Some(waiter) = state.pending.lock().await.remove(&req_id) {
@@ -214,8 +271,8 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
 
     send_task.abort();
     {
-        let mut guard = state.worker_tx.write().await;
-        if guard.as_ref().is_some_and(|(id, _)| id == &worker_id) {
+        let mut guard = state.tunnel.write().await;
+        if guard.as_ref().is_some_and(|tunnel| tunnel.id == id) {
             *guard = None;
         }
     }
@@ -266,11 +323,15 @@ async fn authenticate_client_linkage(
             .into_response();
     }
 
-    let stored_hash = {
-        let map = state.allowed_keys.read().await;
-        map.get(&req.key_id).cloned()
+    let mut slot = state.tunnel.write().await;
+    let Some(tunnel) = slot.as_mut() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "target prism-worker is offline",
+        )
+            .into_response();
     };
-    let Some(hash) = stored_hash else {
+    let Some(hash) = tunnel.keys.get(&req.key_id) else {
         return (
             StatusCode::FORBIDDEN,
             "unknown or revoked client linkage key",
@@ -285,7 +346,7 @@ async fn authenticate_client_linkage(
         return (StatusCode::BAD_REQUEST, "invalid proof_hex").into_response();
     };
 
-    if !verify_relay_challenge(&hash, &nonce_bytes, &proof_bytes) {
+    if !verify_relay_challenge(hash, &nonce_bytes, &proof_bytes) {
         return (
             StatusCode::FORBIDDEN,
             "linkage key proof verification failed",
@@ -296,7 +357,7 @@ async fn authenticate_client_linkage(
     let mut tok_bytes = [0u8; 24];
     rand::rngs::OsRng.fill_bytes(&mut tok_bytes);
     let relay_session_token = hex::encode(tok_bytes);
-    state.client_tokens.write().await.insert(
+    tunnel.client_tokens.insert(
         relay_session_token.clone(),
         (req.key_id, Instant::now() + Duration::from_secs(3600)),
     );
@@ -308,42 +369,23 @@ async fn authenticate_client_linkage(
 }
 
 async fn forward_client_request(State(state): State<RelayState>, req: Request<Body>) -> Response {
-    // 1. Gate every client request with verified linkage-key proof (unlinked traffic NEVER reaches worker!)
-    let session_tok = req
-        .headers()
-        .get("X-Prism-Relay-Token")
-        .and_then(|v| v.to_str().ok())
-        .map(ToString::to_string);
-
-    let authorized = if let Some(tok) = session_tok {
-        let tokens = state.client_tokens.read().await;
-        let allowed = state.allowed_keys.read().await;
-        tokens
-            .get(&tok)
-            .is_some_and(|(kid, exp)| *exp > Instant::now() && allowed.contains_key(kid))
-    } else {
-        false
-    };
-
-    if !authorized {
-        return (
-            StatusCode::FORBIDDEN,
-            "relay requires valid client linkage authentication (POST /_relay/auth)",
-        )
-            .into_response();
-    }
-
-    // 2. Forward to the single 1:1 connected worker
-    let worker_tx = {
-        let guard = state.worker_tx.read().await;
-        guard.as_ref().map(|(_, tx)| tx.clone())
-    };
-    let Some(tx) = worker_tx else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "target prism-worker is offline",
-        )
-            .into_response();
+    let tx = {
+        let slot = state.tunnel.read().await;
+        let Some(tunnel) = slot.as_ref() else {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "target prism-worker is offline",
+            )
+                .into_response();
+        };
+        if !tunnel.permits(&req) {
+            return (
+                StatusCode::FORBIDDEN,
+                "relay requires valid client linkage authentication (POST /_relay/auth)",
+            )
+                .into_response();
+        }
+        tunnel.tx.clone()
     };
 
     let method = req.method().to_string();
