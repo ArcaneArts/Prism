@@ -269,8 +269,10 @@ class PrismNativePlugin : Plugin() {
     @PluginMethod
     fun clearCarSession(call: PluginCall) {
         CarBridge.session = null
+        CarBridge.onAccountChange?.invoke()
         background(call, "CAR_SIGN_OUT") {
             CarAccount.auth(context).signOut()
+            CarBridge.onAccountChange?.invoke()
             call.resolve()
         }
     }
@@ -293,8 +295,10 @@ class PrismNativePlugin : Plugin() {
         val linkKey = call.getString("linkKey") ?: return call.reject("linkKey is required", "INVALID_ARGUMENT")
         val expires = call.getInt("expiresInSecs") ?: 900
         val creds = CarCredentials(baseUrl, refresh, call.getString("deviceId"), linkKey)
+        CarBridge.onAccountChange?.invoke()
         background(call, "CAR_LINK") {
             CarAccount.auth(context).link(creds, access, expires.toLong())
+            CarBridge.onAccountChange?.invoke()
             call.resolve()
         }
     }

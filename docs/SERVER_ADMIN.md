@@ -563,11 +563,11 @@ player keeps its local URL and position. If access changed or the file was repla
 reopen the track. Raw S3 links in the car still expire without renewal.
 
 Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
-every pause, skip, seek and track end. CarPlay starts subsequent songs at zero and keeps
-book and podcast positions. If a file needs conversion, CarPlay uses the worker's scoped
+every pause, skip, seek and track end. Both car players start subsequent songs at zero and
+keep book and podcast positions. If a file needs conversion, they use the worker's scoped
 native HLS link. A seek outside the available audio releases the old conversion and opens
-the same file at the requested point. If the link is missing, update the worker. Android
-Auto still requires direct playback when the app is closed.
+the same file at the requested point. The car shows the full track clock, not the length
+of the converted portion. If the link is missing, update the worker.
 
 ## 13. Playback links and resume on launch
 

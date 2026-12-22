@@ -12,7 +12,7 @@ import java.net.URLEncoder
  */
 
 /** Who the head unit browses as: the signed-in app's worker, token and offline device id. */
-data class CarSession(val baseUrl: String, val accessToken: String, val deviceId: String?)
+data class CarSession(val baseUrl: String, val accessToken: String, val deviceId: String?, val linkKey: String? = null)
 
 data class CarNode(
     /** Pass back as `node` for a folder; the item id for something playable. */
@@ -27,7 +27,10 @@ data class CarNode(
     val itemKind: String?,
     val durationMs: Long?,
     val progressMs: Long?,
-)
+) {
+    val queuedStartMs: Long?
+        get() = progressMs?.takeIf { itemKind == "audiobook" || itemKind == "podcast_episode" }
+}
 
 data class CarPage(val node: String, val title: String, val children: List<CarNode>)
 
@@ -53,6 +56,7 @@ class CarBrowseClient(
         try {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("Authorization", "Bearer ${s.accessToken}")
             conn.setRequestProperty("Accept", "application/json")
             val status = conn.responseCode
@@ -115,17 +119,21 @@ class CarBrowseClient(
  * album and the album plays from track 3.
  */
 class CarLibrary(private val client: CarBrowseClient) {
+    @Volatile private var generation = 0L
     private val pages = LinkedHashMap<String, CarPage>()
     private val parentOf = HashMap<String, String>()
     private val nodes = HashMap<String, CarNode>()
 
-    @Synchronized
     fun children(parentId: String): List<CarNode> {
+        val requested = generation
         val page = client.browse(parentId)
-        pages[parentId] = page
-        for (c in page.children) {
-            nodes[c.id] = c
-            parentOf[c.id] = parentId
+        synchronized(this) {
+            if (requested != generation) throw CarBrowseException.NotSignedIn()
+            pages[parentId] = page
+            for (child in page.children) {
+                nodes[child.id] = child
+                parentOf[child.id] = parentId
+            }
         }
         return page.children
     }
@@ -148,6 +156,7 @@ class CarLibrary(private val client: CarBrowseClient) {
 
     @Synchronized
     fun clear() {
+        generation++
         pages.clear()
         parentOf.clear()
         nodes.clear()
@@ -166,6 +175,7 @@ object CarBridge {
 
     @Volatile var session: CarSession? = null
     @Volatile var playListener: PlayListener? = null
+    @Volatile var onAccountChange: (() -> Unit)? = null
 
     /** False when the app isn't running to take the queue (it plays in the app's web player). */
     fun play(items: List<CarNode>, startIndex: Int, startPositionMs: Long?): Boolean {
@@ -185,7 +195,7 @@ object CarBridge {
                 .put("itemKind", n.itemKind ?: "track")
                 .put("durationMs", n.durationMs ?: JSONObject.NULL)
             // Resume where this profile left off, unless the car asked for a position.
-            val resume = if (i == start && startPositionMs != null && startPositionMs > 0) startPositionMs else n.progressMs
+            val resume = if (i == start) startPositionMs ?: n.progressMs else n.queuedStartMs
             if (resume != null && resume > 0) o.put("startPositionMs", resume)
             arr.put(o)
         }

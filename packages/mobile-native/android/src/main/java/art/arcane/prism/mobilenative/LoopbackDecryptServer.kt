@@ -141,6 +141,11 @@ class LoopbackDecryptServer(
     fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String, windowBytes: Long = 1L shl 20): String =
         add(Registration({ reader }, size, windowBytes, contentType))
 
+    fun unregister(url: String) {
+        val prefix = "http://127.0.0.1:$port/stream/"
+        if (url.startsWith(prefix)) registrations.remove(url.removePrefix(prefix))
+    }
+
     private fun add(reg: Registration): String {
         val p = port
         if (p == 0) throw PrismCryptException("loopback server is not running")
@@ -200,8 +205,8 @@ class LoopbackDecryptServer(
                 val firstEnd = windowEnd(range.start, range.end, chunk)
                 val firstWindow = try {
                     reader.read(range.start, firstEnd + 1)
-                } catch (e: Exception) {
-                    writeText(out, 502, "Bad Gateway", "loopback read failed: ${e.message}")
+                } catch (_: Exception) {
+                    writeText(out, 502, "Bad Gateway", "loopback read failed")
                     return
                 }
                 val headers = linkedMapOf(

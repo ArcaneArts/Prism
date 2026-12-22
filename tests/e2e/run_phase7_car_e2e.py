@@ -1,4 +1,4 @@
-"""Play direct and converted audio with the CarPlay AVPlayer and a real companion session."""
+"""Exercise the native car players with separate companion sessions and one conversion slot."""
 
 import os
 import subprocess
@@ -35,6 +35,31 @@ def exercise(api, media, env, output):
     assert progress["position_ms"] == saved and not progress["completed"], progress
     assert abs(progress["percent_complete"] - saved / 24_000) < 0.01, progress
     print(f"[ok] CarPlay: direct MP3, 128 kbps cap, {saved} ms saved, rewind, forward, end, stop, revoke")
+    android = api("POST", "/api/v1/auth/companion", {
+        "device_id": "android-live", "device_name": "Android Auto", "platform": "android",
+    })
+    root = output.parent
+    mobile = ROOT / "apps/mobile"
+    subprocess.run(["pnpm", "exec", "cap", "sync", "android"], cwd=mobile, env=env, check=True, timeout=60)
+    subprocess.run([
+        "./gradlew", "--no-daemon", "--console=plain", ":prism-mobile-native:testDebugUnitTest",
+        "--tests", "*.CarPlaybackLiveTest",
+    ], cwd=mobile / "android", env={
+        **env, "ANDROID_HOME": env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or str(Path.home() / "Library/Android/sdk"),
+        "PRISM_ANDROID_BUILD_DIR": str(root / "android"), "ORG_GRADLE_PROJECT_kotlin.project.persistent.dir": str(root / "kotlin"),
+        "PRISM_LIVE_ANDROID_DIR": str(root), "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TRACK": track,
+        "PRISM_LIVE_DIRECT_TRACK": direct, "PRISM_LIVE_ACCESS_TOKEN": android["access_token"],
+    }, check=True, timeout=240)
+    saved = int((root / "android-position-ms").read_text())
+    progress = api("GET", f"/api/v1/items/{track}")["summary"]["progress"]
+    assert saved == 6_250 and progress["position_ms"] == saved and not progress["completed"], progress
+    assert abs(progress["percent_complete"] - saved / 24_000) < 0.01, progress
+    pcm = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-xerror", "-i", str(root / "converted.mp4"), "-map", "0:a:0",
+        "-ac", "1", "-ar", "16000", "-f", "s16le", "-",
+    ], timeout=15)
+    assert len(pcm) > 32_000 and any(pcm), len(pcm)
+    print(f"[ok] Android Auto: Media3 HLS, {len(pcm) // 2} decoded samples, {saved} ms saved, Next, stop, revoke")
 
 
 def main():

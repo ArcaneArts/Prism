@@ -2,9 +2,11 @@ package art.arcane.prism.mobilenative
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.Closeable
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 
 /**
  * Car playback with the app closed: the car's own worker session, playback sessions turned into
@@ -77,13 +79,14 @@ class CarAuth(
         val creds = store.load() ?: return null
         val token = accessToken
         if (token != null && clock() < expiresAtMs - REFRESH_MARGIN_MS) {
-            return CarSession(creds.baseUrl, token, creds.deviceId)
+            return CarSession(creds.baseUrl, token, creds.deviceId, creds.linkKey)
         }
         val conn = URL(creds.baseUrl.trimEnd('/') + "/api/v1/auth/refresh").openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.requestMethod = "POST"
+            conn.instanceFollowRedirects = false
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json")
             conn.outputStream.use { it.write(JSONObject().put("refresh_token", creds.refreshToken).toString().toByteArray()) }
@@ -99,7 +102,7 @@ class CarAuth(
             store.save(creds.copy(refreshToken = body.getString("refresh_token")))
             accessToken = body.getString("access_token")
             expiresAtMs = clock() + body.optLong("expires_in_secs", 900) * 1000
-            return CarSession(creds.baseUrl, accessToken!!, creds.deviceId)
+            return CarSession(creds.baseUrl, accessToken!!, creds.deviceId, creds.linkKey)
         } finally {
             conn.disconnect()
         }
@@ -123,6 +126,7 @@ class CarAuth(
                 conn.connectTimeout = timeoutMs
                 conn.readTimeout = timeoutMs
                 conn.requestMethod = "POST"
+                conn.instanceFollowRedirects = false
                 conn.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
                 conn.responseCode
             } finally {
@@ -139,12 +143,34 @@ class CarAuth(
 class CarPlaybackException(message: String) : Exception(message)
 
 /** What to hand ExoPlayer for one item. */
-data class CarSource(val url: String, val durationMs: Long?, val mediaFileId: String, val delivery: String)
+class CarSource(
+    val url: String,
+    val durationMs: Long?,
+    val mediaFileId: String,
+    val delivery: String,
+    val ownerKey: String,
+    val streamStartMs: Long = 0,
+    private val retire: () -> Unit = {},
+) : Closeable {
+    val converted get() = delivery == "worker_hls"
+
+    fun relativePosition(absoluteMs: Long) = (absoluteMs - streamStartMs).coerceAtLeast(0)
+
+    private var closed = false
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        retire()
+    }
+}
 
 /** Registers byte sources with the loopback server; an interface so tests can stand in. */
 interface CarLoopback {
     fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String
     fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String): String
+    fun unregister(url: String)
 }
 
 /**
@@ -162,33 +188,62 @@ class CarPlaybackClient(
     private val progressQueue: ProgressQueue? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    fun open(itemId: String, startPositionMs: Long?): CarSource {
-        val s = session() ?: throw CarBrowseException.NotSignedIn()
+    private fun sessionFor(ownerKey: String) = session()?.takeIf {
+        owner == null || (it.linkKey == ownerKey && owner.invoke() == ownerKey)
+    }
+
+    fun open(itemId: String, startPositionMs: Long?, mediaFileId: String? = null): CarSource {
+        val ownerKey = owner?.invoke().orEmpty()
+        val s = sessionFor(ownerKey) ?: throw CarBrowseException.NotSignedIn()
         val req = JSONObject()
             .put("item_id", itemId)
-            .put("media_file_id", JSONObject.NULL)
+            .put("media_file_id", mediaFileId ?: JSONObject.NULL)
             .put("start_position_ms", startPositionMs ?: JSONObject.NULL)
             .put("audio_stream_index", JSONObject.NULL)
             .put("subtitle_stream_index", JSONObject.NULL)
             .put("capabilities", CAPABILITIES)
         val res = call(s, "POST", "/api/v1/playback/session", req)
         val delivery = res.getString("delivery")
-        val streamUrl = res.getString("stream_url")
         val duration = if (res.isNull("duration_ms")) null else res.optLong("duration_ms")
+        val base = s.baseUrl.trimEnd('/')
+        fun currentSession(): CarSession? = sessionFor(ownerKey)?.takeIf { it.baseUrl.trimEnd('/') == base }
+        if (delivery == "worker_hls") {
+            val id = runCatching { UUID.fromString(res.getString("session_id")) }.getOrNull()
+                ?: throw CarPlaybackException("Update the Prism worker to play converted audio in the car.")
+            val path = "/api/v1/transcode/$id"
+            fun release() {
+                runCatching { currentSession()?.let { call(it, "DELETE", path) } }
+            }
+            try {
+                val link = res.optString("native_hls_url")
+                val offset = res.optLong("stream_start_ms", -1)
+                if (!link.matches(Regex("$path/native/[A-Za-z0-9_-]+/index\\.m3u8")) || offset < 0) {
+                    throw CarPlaybackException("Update the Prism worker to play converted audio in the car.")
+                }
+                if (owner?.invoke().orEmpty() != ownerKey) throw CarBrowseException.NotSignedIn()
+                return CarSource(base + link, duration, res.getString("media_file_id"), delivery, ownerKey, offset, ::release)
+            } catch (error: Exception) {
+                release()
+                throw error
+            }
+        }
+        if (owner?.invoke().orEmpty() != ownerKey) throw CarBrowseException.NotSignedIn()
+        val streamUrl = res.getString("stream_url")
         val fileId = res.getString("media_file_id")
         val url = when (delivery) {
             "s3_direct" -> {
                 val dec = res.optJSONObject("decryption")
-                if (dec == null) streamUrl else loopback.registerEncrypted(streamUrl, DecryptionParams.fromMap(dec.toMap()))
+                if (dec == null) return CarSource(streamUrl, duration, fileId, delivery, ownerKey)
+                loopback.registerEncrypted(streamUrl, DecryptionParams.fromMap(dec.toMap()))
             }
             "worker_stream" -> {
-                val abs = absolute(s.baseUrl, streamUrl)
-                val reader = WorkerStreamReader(abs, session, timeoutMs)
+                if (streamUrl != "/api/v1/stream/$fileId") throw CarPlaybackException("Invalid worker stream.")
+                val reader = WorkerStreamReader(base + streamUrl, ::currentSession, timeoutMs)
                 loopback.registerReader(reader, reader.size(), "application/octet-stream")
             }
-            else -> throw CarPlaybackException("This file needs a transcode, which car playback doesn't do yet.")
+            else -> throw CarPlaybackException("Unsupported playback method.")
         }
-        return CarSource(url, duration, fileId, delivery)
+        return CarSource(url, duration, fileId, delivery, ownerKey) { loopback.unregister(url) }
     }
 
     /**
@@ -203,10 +258,11 @@ class CarPlaybackClient(
         playbackRate: Float,
         completed: Boolean,
         recordedAtMs: Long = clock(),
+        sourceOwner: String = owner?.invoke().orEmpty(),
     ) {
         val percent = if (durationMs != null && durationMs > 0) (positionMs.toDouble() / durationMs).coerceIn(0.0, 1.0) else 0.0
         val entry = PendingProgress(
-            owner = owner?.invoke().orEmpty(),
+            owner = sourceOwner,
             itemId = itemId,
             positionMs = positionMs,
             percentComplete = if (completed) 1.0 else percent,
@@ -235,21 +291,24 @@ class CarPlaybackClient(
     }
 
     private fun send(entry: PendingProgress) {
-        val s = session() ?: throw CarBrowseException.NotSignedIn()
+        val s = sessionFor(entry.owner) ?: throw CarBrowseException.NotSignedIn()
         call(s, "PUT", "/api/v1/progress/${entry.itemId}", entry.body())
     }
 
-    private fun call(s: CarSession, method: String, path: String, body: JSONObject): JSONObject {
+    private fun call(s: CarSession, method: String, path: String, body: JSONObject? = null): JSONObject {
         val conn = URL(s.baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
             conn.requestMethod = method
-            conn.doOutput = true
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("Authorization", "Bearer ${s.accessToken}")
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "application/json")
-            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (body != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
             val status = conn.responseCode
             if (status == 401) throw CarBrowseException.NotSignedIn()
             val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -273,9 +332,6 @@ class CarPlaybackClient(
                 .put("supports_s3_direct_decrypt", true)
                 .put("max_bitrate_bps", JSONObject.NULL)
 
-        fun absolute(baseUrl: String, path: String): String =
-            if (path.startsWith("http://") || path.startsWith("https://")) path else baseUrl.trimEnd('/') + path
-
         private fun JSONObject.toMap(): Map<String, Any?> = keys().asSequence().associateWith { if (isNull(it)) null else get(it) }
     }
 }
@@ -292,7 +348,7 @@ class WorkerStreamReader(
         try {
             val status = conn.responseCode
             if (status == 401) throw CarBrowseException.NotSignedIn()
-            conn.inputStream.use { it.readBytes() }
+            conn.inputStream.close()
             val total = conn.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
             return when {
                 status == 206 && total != null -> total
@@ -323,6 +379,7 @@ class WorkerStreamReader(
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
         conn.useCaches = false
+        conn.instanceFollowRedirects = false
         conn.setRequestProperty("Authorization", "Bearer ${s.accessToken}")
         conn.setRequestProperty("Range", range)
         return conn

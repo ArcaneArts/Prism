@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122 and 123 verified CarPlay's AVPlayer engine on macOS with HLS, local MP3, encrypted MinIO and synced files. | Implement Android Auto HLS. Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–124 verified CarPlay's AVPlayer engine on macOS with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycle 125 verified Media3 HLS and local playback under Robolectric. | Test Android Auto storage expiry. Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
@@ -2833,3 +2833,34 @@ including overlapping reads, token rotation, denied renewals, profile changes, o
 replacement and bounded retries. The three live tests ran separately above. The iOS
 Simulator build passed with the existing CoreSimulator version warning. Raw links and
 physical head units were not tested here.
+
+## Cycle 125: play converted audio in Android Auto
+
+With the app closed, the Kotlin client refused the same 256 kbps song that CarPlay
+converted for a 128 kbps Kids profile. The car now opens each item before Media3 picks
+the decoder. Only ExoPlayer sees the scoped stream URL. The session keeps the original
+queue, full duration and file position. Waiting for readiness before correcting the
+initial seek fixed a 6,250 ms start that landed at 8,270 ms. The final clock keeps
+the worker's 24,033 ms duration instead of reverting to the 24,000 ms browse estimate.
+
+`python3 -Bu tests/e2e/run_phase7_car_e2e.py` ran Media3 with Robolectric API 35
+against a disposable worker with one conversion slot. It started at 8 s, rewound to
+3.25 s while paused, sought to 22.5 s and checked manual and automatic Next at zero.
+The worker saved 6,250 ms after rapid replacements. FFmpeg decoded 32,322 mono samples
+at 16 kHz from the scoped init and first fragment. The test checked retired links on
+replacement, queue end, stop and logout, then a denied reopen. The fixture audit passed.
+
+`sh apps/mobile/scripts/build-android.sh` built the debug APK and passed 46 standalone
+JVM tests. Two separate live runs repeated the Android results. CarPlay saved 8,537 ms
+and 8,523 ms on the same capped song.
+
+Hardware check: connect a linked phone to Android Auto with the app closed. Play a
+capped song, rewind, advance and disconnect. Check audible playback, the full clock,
+the next song starting at zero and an empty conversion list. Robolectric does not
+verify phone audio output, the car display or foreground service survival.
+
+The unskipped `bash tests/e2e/run_phase7_acceptance.sh` at `4d1ec87` passed Phases 1–3
+and Phase 4 through TVOS.3. TVOS.4 exited 70: Xcode could not find the Apple TV 4K
+third-generation 1080p simulator. CoreSimulator was 1171.7.0 and the build requires
+1215.3.0. Phase 4 cleaned up 783,136 KiB. The separate Phase 4 web run and audit passed.
+Final acceptance still needs a compatible simulator and a full run without skips.

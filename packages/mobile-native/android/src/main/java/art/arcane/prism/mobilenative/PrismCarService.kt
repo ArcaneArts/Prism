@@ -53,25 +53,40 @@ class PrismCarService : MediaLibraryService() {
         loopback = CarNativePlayback.Loopback(File(filesDir, "prism-offline-vault"))
         // Progress made with no signal is kept on the phone and sent once the worker answers again.
         val playback = CarPlaybackClient(
-            carSession,
+            { auth.session() },
             loopback,
             owner = { auth.linkKey() },
             progressQueue = ProgressQueue(FilePendingProgressStore(File(filesDir, "prism-pending-progress.json"))),
         )
-        native = CarNativePlayback(this, playback, reports)
+        native = CarNativePlayback(CarNativePlayback.engine(this), playback, reports)
         reports.execute { runCatching { playback.replayProgress() } }
-        player = CarPlayer(Looper.getMainLooper(), library) { items, start, position -> main.post { playNatively(items, start, position) } }
+        player = CarPlayer(Looper.getMainLooper(), library) { items, start, position ->
+            main.post {
+                if (library.node(items[start].mediaId) === items[start].localConfiguration?.tag) playNatively(items, start, position)
+            }
+        }
+        CarBridge.onAccountChange = {
+            library.clear()
+            main.post {
+                if (session != null) {
+                    native.clearMediaItems()
+                    session?.player = player
+                }
+            }
+        }
         player.onNowPlaying(BackgroundAudioService.nowPlaying())
         BackgroundAudioService.nowPlayingListener = { info -> main.post { onWebNowPlaying(info) } }
         session = MediaLibrarySession.Builder(this, player, Callback()).setId("PrismCar").build()
     }
 
-    private fun playingNatively(): Boolean = session?.player === native.player
+    private fun playingNatively(): Boolean = session?.player === native
 
     private fun playNatively(items: List<MediaItem>, startIndex: Int, startPositionMs: Long?) {
         val s = session ?: return
-        if (s.player !== native.player) s.player = native.player
-        native.play(items, startIndex, startPositionMs)
+        if (s.player !== native) s.player = native
+        native.setMediaItems(items, startIndex, startPositionMs ?: C.TIME_UNSET)
+        native.prepare()
+        native.play()
     }
 
     /** The web player is playing again: it owns playback, and the car mirrors it. */
@@ -90,18 +105,19 @@ class PrismCarService : MediaLibraryService() {
      * foreground slot. Native playback needs its own, or Android stops the service.
      */
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-        if (session.player === native.player) super.onUpdateNotification(session, startInForegroundRequired)
+        if (session.player === native) super.onUpdateNotification(session, startInForegroundRequired)
     }
 
     override fun onDestroy() {
         BackgroundAudioService.nowPlayingListener = null
+        CarBridge.onAccountChange = null
         session?.let {
             it.player = player
             it.release()
         }
         native.release()
         player.release()
-        loopback.stop()
+        reports.execute { loopback.stop() }
         session = null
         io.shutdownNow()
         reports.shutdown()
@@ -180,7 +196,7 @@ class PrismCarService : MediaLibraryService() {
         ): ListenableFuture<MutableList<MediaItem>> = Futures.immediateFuture(resolve(mediaItems).toMutableList())
 
         private fun resolve(items: List<MediaItem>): List<MediaItem> =
-            items.map { library.node(it.mediaId)?.let(::toMediaItem) ?: it }
+            items.mapNotNull { library.node(it.mediaId)?.takeIf(CarNode::playable)?.let(::toMediaItem) }
     }
 
     /** Where to start: what the car asked for, else where this profile left off. */
@@ -224,16 +240,16 @@ class PrismCarService : MediaLibraryService() {
                 .setMediaType(mediaType(CarMediaKind.of(node)))
             node.artworkUrl?.let { meta.setArtworkUri(Uri.parse(it)) }
             node.durationMs?.let { meta.setDurationMs(it) }
-            if (node.progressMs != null && node.durationMs != null && node.durationMs > 0) {
+            val progress = node.queuedStartMs
+            if (progress != null && node.durationMs != null && node.durationMs > 0) {
                 // Android Auto draws a progress bar from this extra.
                 meta.setExtras(Bundle().apply {
-                    putDouble("androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE", node.progressMs.toDouble() / node.durationMs)
+                    putDouble("androidx.media.MediaItem.Extras.COMPLETION_PERCENTAGE", progress.toDouble() / node.durationMs)
                     putInt("android.media.extra.PLAYBACK_STATUS", 1)
                 })
             }
             val item = MediaItem.Builder().setMediaId(node.id).setMediaMetadata(meta.build())
-            // ExoPlayer opens this when it plays natively; the web hand-off ignores it.
-            if (node.playable) item.setUri(CarNativePlayback.uriFor(node.itemId ?: node.id))
+            if (node.playable) item.setUri(CarNativePlayback.uriFor(node.itemId ?: node.id)).setTag(node)
             return item.build()
         }
     }

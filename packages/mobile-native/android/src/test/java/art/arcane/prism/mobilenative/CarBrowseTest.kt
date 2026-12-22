@@ -96,6 +96,21 @@ class CarBrowseTest {
         CarBrowseClient({ CarSession("$base/", token, device) })
 
     @Test
+    fun aLateBrowseCannotRepopulateTheLibraryAfterSignOut() {
+        lateinit var library: CarLibrary
+        library = CarLibrary(CarBrowseClient({
+            library.clear()
+            CarSession(base, "tok-1", "phone")
+        }))
+        try {
+            library.children("album:$album")
+            fail("returned stale album")
+        } catch (_: CarBrowseException.NotSignedIn) {}
+        assertNull(library.node(t1))
+        assertTrue(library.queueFor(t2).first.isEmpty())
+    }
+
+    @Test
     fun rootListsTheSixBranchesInOrder() {
         val root = client().browse(CarBrowseClient.ROOT)
         assertEquals("Prism", root.title)
@@ -201,6 +216,11 @@ class CarBrowseTest {
         // A position from the car wins over saved progress.
         val explicit = CarBridge.playItemsPayload(tracks, 1, 5_000)
         assertEquals(5_000L, explicit.getJSONArray("items").getJSONObject(1).getLong("startPositionMs"))
+        val queue = tracks + listOf("audiobook", "podcast_episode").map { tracks[1].copy(itemKind = it) }
+        val following = CarBridge.playItemsPayload(queue, 0, null).getJSONArray("items")
+        assertFalse(following.getJSONObject(1).has("startPositionMs"))
+        assertEquals(60_000L, following.getJSONObject(3).getLong("startPositionMs"))
+        assertEquals(60_000L, following.getJSONObject(4).getLong("startPositionMs"))
         // With the app's web layer gone there's nobody to play it.
         assertFalse(CarBridge.play(tracks, 0, null))
     }

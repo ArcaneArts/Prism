@@ -42,6 +42,14 @@ class CarPlaybackTest {
     /** What progress reports get back. */
     @Volatile private var progressStatus = 200
     private val media = ByteArray(300_000) { (it * 31 % 251).toByte() }
+    private val conversionId = "47683f27-9dff-4ac3-93e2-40f09b40a517"
+    private val conversion = "/api/v1/transcode/$conversionId"
+    private val nativePath = "$conversion/native/aB_-22/index.m3u8"
+    private open class UnusedLoopback : CarLoopback {
+        override fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String = error("unexpected S3")
+        override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String): String = error("unexpected stream")
+        override fun unregister(url: String) = Unit
+    }
 
     private fun handle(req: Req): Triple<Int, Map<String, String>, ByteArray> {
         val bearer = req.headers["authorization"]?.removePrefix("Bearer ")
@@ -60,7 +68,8 @@ class CarPlaybackTest {
                 Triple(204, emptyMap(), ByteArray(0))
             }
             bearer != accessToken -> unauthorized()
-            req.method == "POST" && req.path == "/api/v1/playback/session" -> {
+            req.method == "DELETE" && req.path.endsWith(conversion) -> Triple(204, emptyMap(), ByteArray(0))
+            req.method == "POST" && req.path.endsWith("/api/v1/playback/session") -> {
                 val body = JSONObject(req.body)
                 assertTrue(body.getJSONObject("capabilities").getBoolean("supports_s3_direct_decrypt"))
                 val res = JSONObject().put("session_id", "s1").put("duration_ms", 180_000).put("subtitles", org.json.JSONArray())
@@ -74,7 +83,18 @@ class CarPlaybackTest {
                                 .put("file_salt_b64", "AAAAAAAAAAAAAAAAAAAAAA==").put("file_key_b64", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
                         )
                     "plain-s3" -> res.put("media_file_id", "f-s3").put("delivery", "s3_direct").put("stream_url", "https://bucket.example/plain?sig=1").put("decryption", JSONObject.NULL)
-                    else -> res.put("media_file_id", "f-hls").put("delivery", "worker_hls").put("stream_url", "/api/v1/transcode/x/index.m3u8")
+                    else -> {
+                        res.put("session_id", conversionId).put("media_file_id", "f-hls").put("delivery", "worker_hls")
+                            .put("stream_url", "$conversion/index.m3u8").put("stream_start_ms", 7_000)
+                        when (body.getString("item_id")) {
+                            "missing" -> Unit
+                            "foreign" -> res.put("native_hls_url", "https://other.example$nativePath")
+                            "another-session" -> res.put("native_hls_url", nativePath.replace(conversionId, "different"))
+                            "traversal" -> res.put("native_hls_url", nativePath.replace("aB_-22", "%2e%2e"))
+                            "query" -> res.put("native_hls_url", "$nativePath?extra=true")
+                            else -> res.put("native_hls_url", nativePath)
+                        }
+                    }
                 }
                 json(200, res)
             }
@@ -199,6 +219,7 @@ class CarPlaybackTest {
         loopback.start()
         try {
             val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
+                override fun unregister(url: String) = loopback.unregister(url)
                 override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = fail("not encrypted") as String
                 override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) =
                     loopback.registerReader(reader, size, contentType, windowBytes = 65_536)
@@ -222,36 +243,28 @@ class CarPlaybackTest {
             assertEquals(1, rotations)
             val streamTokens = requests.filter { it.path == "/api/v1/stream/f-local" }.map { it.headers["authorization"] }.toSet()
             assertEquals(setOf("Bearer a0", "Bearer a1"), streamTokens)
+            source.close()
+            assertEquals(404, get(source.url, "bytes=0-99").first)
         } finally {
             loopback.stop()
         }
     }
 
-    @Test fun encryptedS3GoesToTheDecryptorAndTranscodesAreRefused() {
+    @Test fun encryptedS3GoesToTheDecryptorAndSignInIsRequired() {
         val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
         val registered = CopyOnWriteArrayList<Pair<String, DecryptionParams>>()
-        val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
+        val client = CarPlaybackClient({ auth.session() }, object : UnusedLoopback() {
             override fun registerEncrypted(presignedUrl: String, params: DecryptionParams): String {
                 registered += presignedUrl to params
                 return "http://127.0.0.1:1/stream/enc"
             }
-            override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = fail("not a worker stream") as String
         })
         assertEquals("http://127.0.0.1:1/stream/enc", client.open("encrypted", null).url)
         assertEquals("https://bucket.example/obj?sig=1", registered.single().first)
         assertEquals("obj-1", registered.single().second.sourceObjectId)
         assertEquals(10L, registered.single().second.plaintextSize)
         assertEquals("https://bucket.example/plain?sig=1", client.open("plain-s3", null).url)
-        try {
-            client.open("needs-transcode", null)
-            fail("a transcode isn't playable in the car yet")
-        } catch (e: CarPlaybackException) {
-            assertTrue(e.message!!.contains("transcode"))
-        }
-        val none = CarPlaybackClient({ null }, object : CarLoopback {
-            override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = ""
-            override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = ""
-        })
+        val none = CarPlaybackClient({ null }, UnusedLoopback())
         try {
             none.open("local", null)
             fail("no session")
@@ -259,12 +272,73 @@ class CarPlaybackTest {
         }
     }
 
+    @Test fun scopedConversionUsesFileTimeAndClosesWithFreshCredentials() {
+        val clock = Clock()
+        val auth = CarAuth(MemoryStore(null), clock).apply { link(creds(), "a0", 900) }
+        val client = CarPlaybackClient({ auth.session() }, UnusedLoopback(), owner = auth::linkKey)
+        client.open("converted", 8_000, "f-hls").use { source ->
+            assertEquals(base + nativePath, source.url)
+            assertEquals(1_000L, source.relativePosition(8_000))
+            assertEquals(180_000L, source.durationMs)
+            assertEquals("f-hls", JSONObject(requests.single().body).getString("media_file_id"))
+            clock.now += 3_600_000
+            source.close()
+        }
+        val release = requests.single { it.method == "DELETE" }
+        assertEquals(conversion, release.path)
+        assertEquals("Bearer a1", release.headers["authorization"])
+    }
+
+    @Test fun conversionStaysOnItsWorkerAndRejectsUnscopedLinks() {
+        var session = CarSession("$base/prism/", "a0", null)
+        val client = CarPlaybackClient({ session }, UnusedLoopback())
+        val source = client.open("converted", null)
+        assertEquals("$base/prism$nativePath", source.url)
+        val invalid = listOf("missing", "foreign", "another-session", "traversal", "query")
+        for (item in invalid) {
+            try {
+                client.open(item, null)
+                fail("accepted $item link")
+            } catch (_: CarPlaybackException) {}
+        }
+        session = session.copy(baseUrl = "$base/another")
+        source.close()
+        assertEquals(List(invalid.size) { "/prism$conversion" }, requests.filter { it.method == "DELETE" }.map { it.path })
+    }
+
+    @Test fun sourceAndQueuedProgressCannotFollowAnotherProfile() {
+        var profile = "main"
+        val store = MemoryPendingProgressStore()
+        val client = queuedCar(store) { profile }
+        val source = client.open("converted", null)
+        profile = "kids"
+        client.reportProgress("converted", 9_000, source.durationMs, 1f, false, sourceOwner = source.ownerKey)
+        source.close()
+        assertEquals(listOf("main"), ProgressQueue(store).pending().map { it.owner })
+        assertNull(client.replayProgress())
+        assertEquals(1, requests.size)
+        profile = "main"
+        assertEquals(ProgressFlush(sent = 1), client.replayProgress())
+        assertEquals(9_000, JSONObject(progressPuts().single().body).getInt("position_ms"))
+        assertTrue(ProgressQueue(store).pending().isEmpty())
+    }
+
+    @Test fun changedCredentialsCannotBeUsedDuringAnOpenOrAReport() {
+        val client = CarPlaybackClient({ CarSession(base, "a0", "car", "kids") }, UnusedLoopback(), owner = { "main" })
+        try {
+            client.open("converted", null)
+            fail("used another profile's token")
+        } catch (_: CarBrowseException.NotSignedIn) {}
+        try {
+            client.reportProgress("converted", 5_000, 10_000, 1f, false)
+            fail("reported to another profile")
+        } catch (_: CarBrowseException.NotSignedIn) {}
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun progressReportsMatchTheWebPlayer() {
         val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
-        val client = CarPlaybackClient({ auth.session() }, object : CarLoopback {
-            override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = ""
-            override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = ""
-        })
+        val client = CarPlaybackClient({ auth.session() }, UnusedLoopback())
         client.reportProgress("book-1", 45_000, 180_000, 1.25f, completed = false)
         client.reportProgress("book-1", 180_000, 180_000, 1f, completed = true)
         client.reportProgress("stream-1", 12_000, null, 1f, completed = false)
@@ -294,11 +368,8 @@ class CarPlaybackTest {
     private fun queuedCar(store: PendingProgressStore, owner: () -> String?): CarPlaybackClient {
         val auth = CarAuth(MemoryStore(null), Clock()).apply { link(creds(), "a0", 900) }
         return CarPlaybackClient(
-            { auth.session() },
-            object : CarLoopback {
-                override fun registerEncrypted(presignedUrl: String, params: DecryptionParams) = ""
-                override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String) = ""
-            },
+            { auth.session()?.copy(linkKey = owner()) },
+            UnusedLoopback(),
             timeoutMs = 2_000,
             owner = owner,
             progressQueue = ProgressQueue(store),
