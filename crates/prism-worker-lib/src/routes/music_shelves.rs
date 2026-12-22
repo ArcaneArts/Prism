@@ -54,8 +54,8 @@ impl From<ArtistRow> for ArtistSummaryDto {
 }
 
 /// Album artists in these libraries, `only` one of them when given.
-async fn artist_rows(
-    state: &WorkerState,
+async fn artist_rows<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
     libraries: &[Uuid],
     restrictions: &ContentRestrictions,
     only: Option<&str>,
@@ -91,20 +91,20 @@ async fn artist_rows(
     .bind(limit)
     .bind(rank)
     .bind(unrated)
-    .fetch_all(state.db.pool())
+    .fetch_all(executor)
     .await
     .map_err(|e| PrismError::Database(format!("list artists: {e}")))?;
     Ok(rows)
 }
 
 /// The artists shelf for these libraries.
-pub(crate) async fn artists(
-    state: &WorkerState,
+pub(crate) async fn artists<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
     libraries: &[Uuid],
     restrictions: &ContentRestrictions,
 ) -> AppResult<Vec<ArtistSummaryDto>> {
     Ok(
-        artist_rows(state, libraries, restrictions, None, ARTIST_LIMIT)
+        artist_rows(executor, libraries, restrictions, None, ARTIST_LIMIT)
             .await?
             .into_iter()
             .map(Into::into)
@@ -193,7 +193,7 @@ pub async fn get_artist(
         viewer.libraries.retain(|library| *library == only);
     }
     let artist = artist_rows(
-        &state,
+        state.db.pool(),
         &viewer.libraries,
         &viewer.restrictions,
         Some(&q.name),
@@ -264,7 +264,14 @@ pub async fn list_artists(
 ) -> AppResult<Json<Vec<ArtistSummaryDto>>> {
     let libraries = browse_libraries(&state, &auth, q.library_id).await?;
     let restrictions = auth.restrictions(&state).await?;
-    let rows = artist_rows(&state, &libraries, &restrictions, None, BROWSE_LIMIT).await?;
+    let rows = artist_rows(
+        state.db.pool(),
+        &libraries,
+        &restrictions,
+        None,
+        BROWSE_LIMIT,
+    )
+    .await?;
     Ok(Json(rows.into_iter().map(Into::into).collect()))
 }
 

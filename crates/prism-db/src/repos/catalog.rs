@@ -882,8 +882,8 @@ pub async fn get_media_file_for_source_object(
     .map_err(|e| PrismError::Database(format!("get_media_file_for_source_object failed: {e}")))
 }
 
-pub async fn list_pending_objects_for_libraries(
-    pool: &PgPool,
+pub async fn list_pending_objects_for_libraries<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
     library_ids: &[Uuid],
 ) -> Result<Vec<PendingJoinedRow>> {
     if library_ids.is_empty() {
@@ -933,7 +933,7 @@ pub async fn list_pending_objects_for_libraries(
         "#,
     )
     .bind(library_ids)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(|e| PrismError::Database(format!("list_pending_objects failed: {e}")))
 }

@@ -35,6 +35,86 @@ fn tagged(dir: &std::path::Path, file: &str, artist: &str, album: &str, title: &
 }
 
 #[tokio::test]
+async fn listen_home_does_not_mix_shelves_across_a_scan() {
+    scan_while_home_waits(
+        "LOCK TABLE playlists IN ACCESS EXCLUSIVE MODE",
+        "%FROM playlists p%",
+    )
+    .await;
+    scan_while_home_waits(
+        "LOCK TABLE playback_progress IN ACCESS EXCLUSIVE MODE",
+        "%FROM playback_progress pp%",
+    )
+    .await;
+}
+
+async fn scan_while_home_waits(lock: &str, blocked_query: &str) {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let pool = worker.worker.state.db.pool();
+    let mut barrier = pool.begin().await.unwrap();
+    sqlx::query(lock).execute(&mut *barrier).await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    let scan = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+             WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE $2)",
+        )
+        .bind(blocker)
+        .bind(blocked_query)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tagged(
+            media.path(),
+            "01.mp3",
+            "Neon Fields",
+            "Night Drive",
+            "Overpass",
+            "1",
+        );
+        worker.scan().await;
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM source_objects WHERE processing_state = 'ready')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        barrier.commit().await.unwrap();
+    };
+    let before: ListenHomeResponse = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(worker.get("/api/v1/listen/home"), scan).0
+    })
+    .await
+    .expect("Listen home and the scan should both complete");
+    let after: ListenHomeResponse = worker.get("/api/v1/listen/home").await;
+    worker.worker.shutdown().await;
+    let counts = |home: &ListenHomeResponse| {
+        (
+            home.recent_albums.len(),
+            home.recent_tracks.len(),
+            home.artists.len(),
+        )
+    };
+    assert_eq!(counts(&before), (0, 0, 0));
+    assert_eq!(counts(&after), (1, 1, 1));
+    assert_eq!(after.artists[0].track_count, 1);
+    assert_eq!(
+        after.recent_tracks[0].parent_id,
+        Some(after.recent_albums[0].id)
+    );
+}
+
+#[tokio::test]
 async fn music_home_lists_artists_and_recently_used_playlists() {
     let media = tempfile::tempdir().unwrap();
     let music = media.path().join("Music");

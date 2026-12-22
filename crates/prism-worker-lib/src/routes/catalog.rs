@@ -52,8 +52,8 @@ async fn ensure_item_allowed_for_scope(
 }
 
 /// Unidentified objects carry no rating, so restricted profiles never see the pending queue.
-async fn visible_pending_count(
-    state: &WorkerState,
+async fn visible_pending_count<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
     restrictions: &ContentRestrictions,
     lib_ids: &[Uuid],
 ) -> AppResult<i64> {
@@ -61,7 +61,7 @@ async fn visible_pending_count(
         return Ok(0);
     }
     Ok(
-        catalog_repo::list_pending_objects_for_libraries(state.db.pool(), lib_ids)
+        catalog_repo::list_pending_objects_for_libraries(executor, lib_ids)
             .await?
             .len() as i64,
     )
@@ -280,7 +280,7 @@ pub async fn watch_home(
 
     let restrictions = auth.restrictions(&state).await?;
     let (rank, unrated) = restrictions.sql_binds();
-    let pending_count = visible_pending_count(&state, &restrictions, &lib_ids).await?;
+    let pending_count = visible_pending_count(state.db.pool(), &restrictions, &lib_ids).await?;
 
     if lib_ids.is_empty() {
         return Ok(Json(WatchHomeResponse {
@@ -525,7 +525,6 @@ pub async fn listen_home(
 
     let restrictions = auth.restrictions(&state).await?;
     let (rank, unrated) = restrictions.sql_binds();
-    let pending_count = visible_pending_count(&state, &restrictions, &lib_ids).await?;
     if lib_ids.is_empty() {
         return Ok(Json(ListenHomeResponse {
             continue_listening: vec![],
@@ -533,12 +532,19 @@ pub async fn listen_home(
             recent_tracks: vec![],
             recent_audiobooks: vec![],
             recent_audio_podcasts: vec![],
-            pending_count,
+            pending_count: 0,
             recent_playlists: crate::routes::music_shelves::recent_playlists(&state, &auth).await?,
             artists: vec![],
         }));
     }
 
+    let mut snapshot = state
+        .db
+        .pool()
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .map_err(|error| PrismError::Database(format!("start Listen snapshot: {error}")))?;
+    let pending_count = visible_pending_count(&mut *snapshot, &restrictions, &lib_ids).await?;
     let continue_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
         r#"
         SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
@@ -563,12 +569,12 @@ pub async fn listen_home(
     .bind(&lib_ids)
     .bind(rank)
     .bind(unrated)
-    .fetch_all(state.db.pool())
+    .fetch_all(&mut *snapshot)
     .await
     .map_err(|e| PrismError::Database(format!("listen_home continue failed: {e}")))?;
 
     let album_rows = fetch_tab_items(
-        state.db.pool(),
+        &mut *snapshot,
         &lib_ids,
         "listen",
         "album",
@@ -577,7 +583,7 @@ pub async fn listen_home(
     )
     .await?;
     let track_rows = fetch_tab_items(
-        state.db.pool(),
+        &mut *snapshot,
         &lib_ids,
         "listen",
         "track",
@@ -586,7 +592,7 @@ pub async fn listen_home(
     )
     .await?;
     let audiobook_rows = fetch_tab_items(
-        state.db.pool(),
+        &mut *snapshot,
         &lib_ids,
         "listen",
         "audiobook",
@@ -595,7 +601,7 @@ pub async fn listen_home(
     )
     .await?;
     let podcast_rows = fetch_tab_items(
-        state.db.pool(),
+        &mut *snapshot,
         &lib_ids,
         "listen",
         "podcast_episode",
@@ -603,6 +609,13 @@ pub async fn listen_home(
         &restrictions,
     )
     .await?;
+
+    let artists =
+        crate::routes::music_shelves::artists(&mut *snapshot, &lib_ids, &restrictions).await?;
+    snapshot
+        .commit()
+        .await
+        .map_err(|error| PrismError::Database(format!("finish Listen snapshot: {error}")))?;
 
     // One enrichment pass over every shelf, then split back by shelf length.
     let shelves = [
@@ -632,7 +645,7 @@ pub async fn listen_home(
         recent_audio_podcasts,
         pending_count,
         recent_playlists: crate::routes::music_shelves::recent_playlists(&state, &auth).await?,
-        artists: crate::routes::music_shelves::artists(&state, &lib_ids, &restrictions).await?,
+        artists,
     }))
 }
 
@@ -651,7 +664,7 @@ pub async fn read_home(
     }
 
     let restrictions = auth.restrictions(&state).await?;
-    let pending_count = visible_pending_count(&state, &restrictions, &lib_ids).await?;
+    let pending_count = visible_pending_count(state.db.pool(), &restrictions, &lib_ids).await?;
     if lib_ids.is_empty() {
         return Ok(Json(ReadHomeResponse {
             currently_reading: vec![],
@@ -699,8 +712,8 @@ pub async fn read_home(
     }))
 }
 
-async fn fetch_tab_items(
-    pool: &sqlx::PgPool,
+async fn fetch_tab_items<'db>(
+    executor: impl sqlx::PgExecutor<'db>,
     lib_ids: &[Uuid],
     tab: &str,
     kind: &str,
@@ -728,7 +741,7 @@ async fn fetch_tab_items(
     .bind(limit)
     .bind(rank)
     .bind(unrated)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
     .map_err(|e| PrismError::Database(format!("fetch_tab_items failed: {e}")))?;
     Ok(rows)
