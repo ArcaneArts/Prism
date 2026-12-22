@@ -301,10 +301,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Disconnecting before AirPlay loads keeps the previous position, speed and play state. If
   this browser can't decode the original video, **Play through worker** uses the receiver's
   last position, speed and pause state. Disconnecting alone doesn't start a conversion.
-- Listen sends Now Playing details and controls to the browser's Media Session on web and
-  desktop, and to the native Now Playing center on phones. On web and desktop, the HTML
-  video player takes over the Media Session until you close it. While watching, the audio
-  bar doesn't accept keyboard focus or appear as a second player in the device picker.
+- Listen sends Now Playing details to the browser and native apps. Desktop media keys
+  follow the foreground player, including HTML video and mpv. Stop pauses a video in
+  place. Next and Previous leave the paused music queue alone until you close Watch.
+  In Listen, Stop clears Now Playing. While watching, the audio bar doesn't accept
+  keyboard focus or appear as a second player in the device picker.
 - While casting to Chromecast, `CastActiveBar` replaces the local video stage (or sits in the
   expanded audio sheet) with the receiver name, play/pause, scrub slider, 5 s progress heartbeats
   to the worker, and `Stop`. Disconnecting revokes the signed worker cast link and hands the
@@ -407,7 +408,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   If the request fails and the room is still live, retry without losing your chat
   draft or leaving playback. After confirmation, the video stays paused with solo
   controls. **Audio only** and automatic skips are unavailable in the room.
-- Browser media keys follow the same rules as the room buttons. Play, pause, stop
+- Browser and desktop media keys follow the same rules as the room buttons. Play, pause, stop
   (pause) and seek affect everyone. Only the host can use them unless the host opens
   controls to guests. They do nothing while connecting, reconnecting or in a closed room.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`

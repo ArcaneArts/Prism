@@ -1,3 +1,4 @@
+import type { RemoteCommandTarget } from "@prism/mobile-native";
 import type {
   NativeMpvBridge,
   NativeMpvEventPayload,
@@ -89,8 +90,12 @@ export function initDesktopBridge(): void {
       }),
     removeOfflineCopy: (sourceObjectId) => tauri.invoke<void>("remove_offline_copy", { sourceObjectId }),
     pickLocalFolder: () => tauri.invoke<string | null>("pick_local_folder"),
-    updateNowPlaying: (title, artist, playing) =>
-      tauri.invoke<void>("update_now_playing", { title, artist, playing }),
+    updateNowPlaying: (title, artist, playing, extras) =>
+      tauri.invoke<void>("update_now_playing", {
+        title, artist, playing,
+        durationMs: extras?.durationMs ? Math.round(extras.durationMs) : null,
+        positionMs: extras?.positionMs == null ? null : Math.max(0, Math.round(extras.positionMs)),
+      }),
     clearNowPlaying: () => tauri.invoke<void>("clear_now_playing"),
     mpv: createTauriMpvBridge(tauri),
   };
@@ -133,6 +138,35 @@ function installTitleBar(tauri: TauriInternals): void {
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null;
+}
+
+export function listenForDesktopCommands(target: RemoteCommandTarget) {
+  if (typeof window === "undefined" || window.__PRISM_PLATFORM__?.runtime !== "desktop") return;
+  const onKey = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
+    const key: unknown = event.detail;
+    if (!isRecord(key)) return;
+    switch (key.action) {
+      case "play":
+      case "pause":
+      case "toggle":
+      case "next":
+      case "previous":
+      case "stop":
+        target[key.action]();
+        break;
+      case "seek":
+        if (typeof key.positionMs === "number" && Number.isSafeInteger(key.positionMs) && key.positionMs >= 0) {
+          target.seekTo(key.positionMs);
+        }
+        break;
+      case "seekBy":
+        if (typeof key.deltaMs === "number" && Number.isSafeInteger(key.deltaMs)) target.seekBy(key.deltaMs);
+        break;
+    }
+  };
+  window.addEventListener("prism:media-key", onKey);
+  return () => window.removeEventListener("prism:media-key", onKey);
 }
 
 function isNativeMpvTrack(val: unknown): val is NativeMpvTrackPayload {

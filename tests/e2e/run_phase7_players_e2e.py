@@ -7,9 +7,9 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect
 
-from player_ui import MEDIA_KEYS
+from player_ui import MEDIA_KEYS, desktop_key
 from run_phase6_web_e2e import FILM, LONG_ALBUM, audio, go, listen_item, play_until, sign_in, wait_until, webm
-from run_phase7_audio_e2e import hear, run_media_test, take_request
+from run_phase7_audio_e2e import attach_meter, hear, run_media_test, take_request
 from run_phase7_listen_e2e import SESSION, attach_listen_meter
 from run_phase7_web_e2e import capture
 
@@ -264,6 +264,64 @@ def playback_focus(ctx, _items):
     print(f"[ok] Late song stayed paused behind Watch; Audio only continued the movie at {actual:.3f}s")
 
 
+def desktop_controls(ctx, _items):
+    browser, page, _ = sign_in(ctx, "desktop-keys")
+    page.add_init_script("""{
+        window.__TAURI_INTERNALS__ = {async invoke(command, args) {
+            if (command === 'update_now_playing') window.nowPlaying = args;
+            if (command === 'clear_now_playing') window.nowPlaying = null;
+        }};
+    }""")
+    page.reload(wait_until="networkidle")
+    clock = page.get_by_test_id("prism-audio-element")
+    video = page.get_by_test_id("prism-video-element")
+
+    def metadata(title, playing):
+        page.wait_for_function("""([title, playing]) =>
+            window.nowPlaying?.title === title && window.nowPlaying.playing === playing""",
+                               arg=[title, playing], timeout=4000)
+
+    start_album(page)
+    attach_meter(clock)
+    hear(clock, 290)
+    metadata(SONG, True)
+    desktop_key(page, "toggle")
+    wait_until(lambda: clock.evaluate("audio => audio.paused"), 3, "desktop toggle paused music")
+    metadata(SONG, False)
+    desktop_key(page, "seek", positionMs=12250)
+    wait_until(lambda: clock.evaluate("audio => Math.abs(audio.currentTime - 12.25) < .05"), 3, "absolute music seek")
+    desktop_key(page, "seekBy", deltaMs=-2250)
+    wait_until(lambda: clock.evaluate("audio => Math.abs(audio.currentTime - 10) < .05"), 3, "relative music seek")
+    page.wait_for_function("Math.abs(nowPlaying.positionMs - 10000) < 50 && nowPlaying.durationMs >= 60000", timeout=3000)
+    desktop_key(page, "play")
+    play_until(page, "prism-audio-element", 10.2)
+    start_movie(page)
+    metadata(FILM, True)
+    position = clock.evaluate("audio => audio.currentTime")
+    desktop_key(page, "pause")
+    metadata(FILM, False)
+    desktop_key(page, "seek", positionMs=14250)
+    wait_until(lambda: video.evaluate("video => video.paused && Math.abs(video.currentTime - 14.25) < .05"),
+               3, "desktop seek paused video")
+    page.wait_for_function("Math.abs(nowPlaying.positionMs - 14250) < 50", timeout=3000)
+    desktop_key(page, "next")
+    desktop_key(page, "toggle")
+    play_until(page, "prism-video-element", 14.5)
+    page.get_by_test_id("close-player-btn").click()
+    metadata(SONG, False)
+    assert clock.evaluate("audio => audio.paused && audio.currentTime") == position
+    desktop_key(page, "next")
+    hear(clock, 580)
+    metadata(SECOND, True)
+    desktop_key(page, "previous")
+    hear(clock, 290)
+    desktop_key(page, "stop")
+    expect(clock).to_have_count(0)
+    assert page.evaluate("window.nowPlaying === null")
+    browser.close()
+    print("[ok] Desktop keys and Now Playing followed the song, video, paused queue, Next, Previous and Stop")
+
+
 def discovery(ctx, _items):
     api = ctx["api"]
     first, source, _ = sign_in(ctx, "source")
@@ -358,6 +416,7 @@ def discovery(ctx, _items):
     print("[ok] Remote video at 20s, closing the movie and leaving the page withdrew both players")
     move_queue(ctx)
     playback_focus(ctx, _items)
+    desktop_controls(ctx, _items)
 
 
 if __name__ == "__main__":

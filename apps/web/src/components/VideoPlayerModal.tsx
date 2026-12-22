@@ -171,7 +171,8 @@ export function VideoPlayerModal({
   const { releaseAirPlaySource } = casting;
   const posterId = detailQuery.data?.summary.poster_artifact_id ?? null;
   const transport = !partyRoom ? "solo" : watchParty.kind === "live" ? watchParty.controller : "blocked";
-  useVideoMediaSession(mpvEngine || (workerRetry && !casting.airplayActive) ? null : videoEl, {
+  const sessionPlayer = wantMpv ? mpvEngine : videoEl;
+  useVideoMediaSession(casting.castState.active || (workerRetry && !casting.airplayActive) ? null : sessionPlayer, {
     title,
     subtitle: detailQuery.data?.summary.subtitle ?? null,
     artworkUrl: posterId ? prismClient.absoluteUrl(`/api/v1/artifacts/${posterId}`) : null,

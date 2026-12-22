@@ -9,6 +9,11 @@ MEDIA_KEYS = """(() => {
 })()"""
 
 
+def desktop_key(page, action, **args):
+    page.evaluate("detail => window.dispatchEvent(new CustomEvent('prism:media-key', {detail}))",
+                  {"action": action, **args})
+
+
 def check_contrast(page, controls):
     def measure(field):
         return field.evaluate("""async control => {

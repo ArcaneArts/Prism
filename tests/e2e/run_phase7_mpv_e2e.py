@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from player_ui import check_contrast
+from player_ui import check_contrast, desktop_key
 from run_phase7_audio_e2e import (
     FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie,
     remote_seek, run_movie_test, sign_in, take_request, wait_until,
@@ -30,6 +30,8 @@ localStorage.setItem('prism.player.engine', 'mpv');
 let polling = false;
 let active = false;
 async function invoke(command, args) {
+    if (command === 'update_now_playing') window.nowPlaying = args;
+    if (command === 'clear_now_playing') window.nowPlaying = null;
     if (command !== 'events' && !command.startsWith('mpv_')) return false;
     if (command === 'mpv_load') active = true;
     if (command === 'mpv_stop') active = false;
@@ -161,6 +163,18 @@ def markers(ctx, item_id):
         wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 200, 8, "playing recap", 0.05)
         toggle.click()
         wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "paused")
+        page.wait_for_function("title => window.nowPlaying?.title === title && !nowPlaying.playing",
+                               arg=FILM, timeout=4000)
+        desktop_key(page, "seek", positionMs=1500)
+        landed(1500)
+        desktop_key(page, "seekBy", deltaMs=-500)
+        landed(1000)
+        page.wait_for_function("Math.abs(nowPlaying.positionMs - 1000) < 100", timeout=3000)
+        desktop_key(page, "toggle")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms")) > 1200, 3, "mpv resumed from media key")
+        desktop_key(page, "stop")
+        wait_until(lambda: toggle.get_attribute("aria-label") == "Play", 3, "mpv stopped at current frame")
+        print("[ok] Desktop controls sought to 1500 and 1000 ms in mpv, resumed and paused")
         page.get_by_test_id("skip-recap-btn").click(timeout=3000)
         landed(3000)
         button = page.get_by_test_id("skip-intro-btn")

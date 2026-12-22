@@ -75,6 +75,8 @@ describe("publishMediaSession", () => {
 });
 
 describe("videoMediaSessionTarget", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   function video() {
     return Object.assign(new EventTarget(), {
       src: "video.m3u8", currentTime: 2, duration: 8, paused: true,
@@ -106,6 +108,33 @@ describe("videoMediaSessionTarget", () => {
     expect(reopen).not.toHaveBeenCalled();
     expect(media.play).not.toHaveBeenCalled();
     expect(media.pause).not.toHaveBeenCalled();
+  });
+
+  it("routes desktop keys through room permissions even without a browser Media Session", () => {
+    const shell = Object.assign(new EventTarget(), { __PRISM_PLATFORM__: { runtime: "desktop" } });
+    vi.stubGlobal("window", shell);
+    const send = (detail: unknown) => shell.dispatchEvent(new CustomEvent("prism:media-key", { detail }));
+    const media = video();
+    const room = { requestPlay: vi.fn(), requestPause: vi.fn(), requestSeek: vi.fn() };
+    const release = installMediaSessionHandlers(videoMediaSessionTarget(media, room), null);
+    send({ action: "toggle" });
+    send({ action: "seekBy", deltaMs: -500 });
+    send({ action: "seek", positionMs: "2500" });
+    send({ action: "seekBy", deltaMs: Infinity });
+    send({ action: "stop" });
+    release?.();
+    send({ action: "play" });
+    expect(room.requestPlay).toHaveBeenCalledOnce();
+    expect(room.requestSeek.mock.calls).toEqual([[1500]]);
+    expect(room.requestPause).toHaveBeenCalledOnce();
+    const reconnecting = installMediaSessionHandlers(videoMediaSessionTarget(media, "blocked"), null);
+    send({ action: "play" });
+    send({ action: "seek", positionMs: 4000 });
+    expect(media.play).not.toHaveBeenCalled();
+    expect(media.currentTime).toBe(2);
+    expect(room.requestPlay).toHaveBeenCalledOnce();
+    expect(room.requestSeek).toHaveBeenCalledOnce();
+    reconnecting?.();
   });
 
   it("only drives the element in solo mode", () => {

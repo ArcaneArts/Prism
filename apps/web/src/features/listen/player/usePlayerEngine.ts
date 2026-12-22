@@ -495,6 +495,11 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
     onPlay: (event) => {
       if (suspendLocal) event.currentTarget.pause();
     },
+    onSeeked: () => {
+      if (ownsSession && !castActive && loadedItemRef.current === currentItem.id) {
+        publishNowPlaying(currentItem, isPlaying, currentItem.durationMs);
+      }
+    },
     onTimeUpdate: (e) => {
       if (loadedItemRef.current !== currentItem?.id || e.currentTarget.error || !e.currentTarget.readyState || e.currentTarget.seeking) return;
       const fileMs = Math.floor(mediaPositionMs(e.currentTarget));

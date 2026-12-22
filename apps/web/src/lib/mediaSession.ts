@@ -5,8 +5,10 @@
  */
 import type { RemoteCommandTarget } from "@prism/mobile-native";
 import { mediaDurationMs, mediaPositionMs, seekMediaMs, type WatchPartySyncController } from "@prism/player";
+import { listenForDesktopCommands } from "./desktopBridge";
 
-export type VideoTransport = "solo" | "blocked" | Pick<WatchPartySyncController, "requestPlay" | "requestPause" | "requestSeek">;
+type VideoControls = Pick<WatchPartySyncController, "requestPlay" | "requestPause" | "requestSeek">;
+export type VideoTransport = "solo" | "blocked" | VideoControls;
 
 export function videoMediaSessionTarget(
   media: Pick<HTMLVideoElement, "src" | "currentTime" | "duration" | "paused" | "play" | "pause">,
@@ -17,17 +19,28 @@ export function videoMediaSessionTarget(
     requestPause: () => media.pause(),
     requestSeek: (positionMs: number) => seekMediaMs(media, positionMs),
   } : transport === "blocked" ? null : transport;
+  return videoCommands({
+    get playing() { return !media.paused; },
+    get positionMs() { return mediaPositionMs(media); },
+    get durationMs() { return mediaDurationMs(media); },
+  }, controls);
+}
+
+export function videoCommands(
+  clock: Pick<MediaSessionInfo, "playing" | "positionMs" | "durationMs">,
+  controls: VideoControls | null,
+): RemoteCommandTarget {
   const play = () => controls?.requestPlay();
   const pause = () => controls?.requestPause();
   const seekTo = (positionMs: number) => {
     if (!Number.isFinite(positionMs)) return;
-    controls?.requestSeek(Math.max(0, Math.min(positionMs, mediaDurationMs(media) ?? positionMs)));
+    controls?.requestSeek(Math.max(0, Math.min(positionMs, clock.durationMs ?? positionMs)));
   };
   return {
     play, pause, seekTo,
-    toggle: () => media.paused ? play() : pause(),
+    toggle: () => clock.playing ? pause() : play(),
     stop: pause,
-    seekBy: (deltaMs) => seekTo(mediaPositionMs(media) + deltaMs),
+    seekBy: (deltaMs) => seekTo(clock.positionMs + deltaMs),
     next: () => {},
     previous: () => {},
   };
@@ -94,7 +107,8 @@ export function publishMediaSession(info: MediaSessionInfo | null, env = browser
 
 /** Routes the session's buttons (and the receiver's remote) to the player. */
 export function installMediaSessionHandlers(target: RemoteCommandTarget, env = browserSession()) {
-  if (!env) return;
+  const stopDesktop = listenForDesktopCommands(target);
+  if (!env) return stopDesktop;
   const installed: string[] = [];
   let active = true;
   const set = (action: string, fn: (d: { seekTime?: number; seekOffset?: number }) => void) => {
@@ -119,6 +133,7 @@ export function installMediaSessionHandlers(target: RemoteCommandTarget, env = b
   });
   return () => {
     active = false;
+    stopDesktop?.();
     for (const action of installed) env.session.setActionHandler(action, null);
   };
 }

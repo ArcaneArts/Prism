@@ -1,6 +1,52 @@
 import { useLayoutEffect } from "react";
-import { mediaDurationMs, mediaPositionMs } from "@prism/player";
-import { installMediaSessionHandlers, publishMediaSession, videoMediaSessionTarget, type VideoTransport } from "../../lib/mediaSession";
+import { mediaDurationMs, mediaPositionMs, type PlayerEngine } from "@prism/player";
+import { errorText, toast } from "@prism/ui";
+import {
+  installMediaSessionHandlers, publishMediaSession, videoCommands, videoMediaSessionTarget,
+  type MediaSessionInfo, type VideoTransport,
+} from "../../lib/mediaSession";
+
+function publishVideo(info: MediaSessionInfo | null) {
+  publishMediaSession(info);
+  const platform = window.__PRISM_PLATFORM__;
+  if (platform?.runtime !== "desktop") return;
+  const update = info
+    ? platform.updateNowPlaying?.(info.title, info.artist, info.playing, info)
+    : platform.clearNowPlaying?.();
+  void update?.catch(() => {});
+}
+
+function bindMpv(engine: PlayerEngine, details: Pick<MediaSessionInfo, "title" | "artist" | "artworkUrl">) {
+  const info: MediaSessionInfo = {
+    ...details, album: null, playing: false, positionMs: 0, durationMs: null, playbackRate: 1,
+  };
+  const unsubscribe = engine.subscribe((event) => {
+    switch (event.kind) {
+      case "position": {
+        const jumped = Math.abs(info.positionMs - event.positionMs) > 1000;
+        info.positionMs = event.positionMs;
+        if (info.playing && !jumped) return;
+        break;
+      }
+      case "duration": info.durationMs = event.durationMs; break;
+      case "paused": info.playing = !event.paused; break;
+      case "rate": info.playbackRate = event.rate; break;
+      default: return;
+    }
+    publishVideo(info);
+  });
+  const showError = (error: unknown) => toast(errorText(error), "error");
+  const release = installMediaSessionHandlers(videoCommands(info, {
+    requestPlay: () => void engine.play().catch(showError),
+    requestPause: () => void engine.pause().catch(showError),
+    requestSeek: (positionMs) => void engine.seek(positionMs).catch(showError),
+  }));
+  return () => {
+    unsubscribe();
+    release?.();
+    publishVideo(null);
+  };
+}
 
 /**
  * While a video plays, the Media Session (and through Safari, an AirPlay receiver) shows its title
@@ -8,16 +54,20 @@ import { installMediaSessionHandlers, publishMediaSession, videoMediaSessionTarg
  * Listen.
  */
 export function useVideoMediaSession(
-  el: HTMLVideoElement | null,
+  el: HTMLVideoElement | PlayerEngine | null,
   info: { title: string; subtitle: string | null; artworkUrl: string | null },
   transport: VideoTransport,
 ) {
   const { title, subtitle, artworkUrl } = info;
   useLayoutEffect(() => {
     if (!el) return;
+    if ("subscribe" in el) {
+      if (transport === "solo") return bindMpv(el, { title, artist: subtitle, artworkUrl });
+      return;
+    }
     const release = installMediaSessionHandlers(videoMediaSessionTarget(el, transport));
     const publish = () =>
-      publishMediaSession(transport === "blocked" ? null : {
+      publishVideo(transport === "blocked" ? null : {
         title,
         artist: subtitle,
         album: null,
@@ -33,7 +83,7 @@ export function useVideoMediaSession(
     return () => {
       events.forEach((e) => el.removeEventListener(e, publish));
       release?.();
-      publishMediaSession(null);
+      publishVideo(null);
     };
   }, [el, title, subtitle, artworkUrl, transport]);
 }

@@ -26,7 +26,7 @@ pub struct DesktopAppState {
     pub worker_dir: PathBuf,
     pub bind_addr: SocketAddr,
     pub loopback: Arc<Mutex<Option<LoopbackDecryptorServer>>>,
-    pub media_controls: Arc<std::sync::Mutex<OsMediaControls>>,
+    media_controls: std::sync::Mutex<OsMediaControls>,
     mpv: std::sync::Mutex<DesktopMpvState>,
     pub worker_url: Arc<std::sync::RwLock<String>>,
     pub loopback_url: Arc<std::sync::RwLock<String>>,
@@ -206,9 +206,11 @@ fn update_now_playing(
     title: String,
     artist: Option<String>,
     playing: bool,
+    duration_ms: Option<u64>,
+    position_ms: Option<u64>,
 ) -> Result<(), String> {
     if let Ok(mut mc) = state.media_controls.lock() {
-        mc.set_now_playing(&title, artist.as_deref(), playing);
+        mc.set_now_playing(&title, artist.as_deref(), playing, duration_ms, position_ms);
     }
     Ok(())
 }
@@ -221,12 +223,16 @@ fn clear_now_playing(state: State<'_, DesktopAppState>) {
 }
 
 fn emit_mpv_event(app: &AppHandle, event: &MpvEvent) {
-    let _ = app.emit("prism:mpv-event", event);
+    emit_player_event(app, "prism:mpv-event", event);
+}
+
+fn emit_player_event(app: &AppHandle, name: &'static str, event: &impl serde::Serialize) {
+    let _ = app.emit(name, event);
     if let Some(w) = app.get_webview_window("main")
         && let Ok(json) = serde_json::to_string(event)
     {
         let _ = w.eval(format!(
-            "window.dispatchEvent(new CustomEvent('prism:mpv-event', {{ detail: {json} }}))"
+            "window.dispatchEvent(new CustomEvent('{name}', {{ detail: {json} }}))"
         ));
     }
 }
@@ -742,18 +748,12 @@ pub fn run() {
             let loopback_url = format!("http://{}", loopback.local_addr);
             info!(%worker_url, %loopback_url, data = %worker_dir.display(), start_in_tray, "Prism desktop services ready");
 
-            let mc_handle = app_handle.clone();
-            let media_controls = OsMediaControls::try_new(move |evt| {
-                let name = format!("{evt:?}");
-                let _ = mc_handle.emit("prism:media-key", name);
-            });
-
             app.manage(DesktopAppState {
                 worker_daemon: Arc::new(Mutex::new(Some(daemon))),
                 worker_dir: worker_dir.clone(),
                 bind_addr,
                 loopback: Arc::new(Mutex::new(Some(loopback))),
-                media_controls: Arc::new(std::sync::Mutex::new(media_controls)),
+                media_controls: std::sync::Mutex::default(),
                 mpv: std::sync::Mutex::default(),
                 worker_url: Arc::new(std::sync::RwLock::new(worker_url)),
                 loopback_url: Arc::new(std::sync::RwLock::new(loopback_url)),
@@ -770,6 +770,11 @@ pub fn run() {
             });
             exit_on_termination_signals(app_handle.clone());
             create_main_window(app)?;
+            if let Some(window) = app.get_webview_window("main")
+                && let Ok(mut controls) = app.state::<DesktopAppState>().media_controls.lock()
+            {
+                *controls = OsMediaControls::try_new(&window);
+            }
 
             // Show window only if NOT launched with `--tray`
             if !start_in_tray {
