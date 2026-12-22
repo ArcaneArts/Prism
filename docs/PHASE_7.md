@@ -16,7 +16,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycles 104–107 recovered interrupted publication, unfinished filing, lost completion replies and dropped chunks. Cycles 108–111 bounded browser uploads and verified retry, cancellation, profile isolation and admin recovery during removal. | Test mixed imports over relay, device background transfers and competing scans during playback. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits. Cycle 97 hardened generic music names, placeholder tags and guessed single albums. Cycle 98 normalized slugged and series ebook names. Cycle 99 preferred descriptive movie filenames over abbreviated same-year folders without regressing the catalog. Cycle 118 added complete title-only ebook corroboration while retaining Pending for incomplete or conflicting authors. The full benchmark now has 364 correct / 0 incomplete / 0 Pending / 0 wrong with TMDB and 360 / 4 / 0 / 0 keyless; all 25 ebook cases and all 54 music tracks are correct in both modes. | Resolve expected keyless movie year gaps and repeat both full modes after identification changes. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–120 verified complete vs partial book searches, explicit release years, music review and AcoustID tag checks. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2714,3 +2714,30 @@ incomplete / 0 Pending / 0 wrong / 0 missing across 364 fixtures. `Moon`, `Prime
 and `The Departed` still have no year in their names or explicit release metadata, so they remain
 honest incomplete results instead of being guessed. `group_collections` was still queued when
 the benchmark scored results.
+
+## Cycle 120: distinguish titled songs from unnamed recordings
+
+Phase 3 stopped at `fingerprint_identify_test`: the scanner treated an embedded song title
+like a bare filename, and unclassified recordings lost their voting evidence. An embedded
+title now suffices to file a song. Generic recordings stay playable in Pending without a
+fictional artist. A descriptive filename alone can get suggestions for review. AcoustID
+jobs check the current file's identity tags before lookup, even for a single admin request.
+
+`fingerprint_identify_test` saw one lookup across two backfill jobs and no further lookup
+for a new title-only arrival or its explicit analysis. Manual acceptance retained the item ID.
+`online_match_test` passed 10/10, including a whole and a truncated title-only book search.
+The audio ingest, media fingerprint, duplicate, identification, shelf and review tests passed,
+as did strict all-target clippy for `prism-media` and `prism-worker-lib`.
+
+`PRISM_P6_ONLY=review_tools python3 -Bu tests/e2e/run_phase6_web_e2e.py` filed three songs by
+group and individual acceptance. The full `run_phase3_web_e2e.py` passed with one mock AcoustID
+lookup, 24 unchanged source files and a 74.2 MiB working set. Watch Together peaked at 56 ms
+spread, with zero worker media requests for encrypted S3. The cleanup audit passed.
+
+Before and after `identification_bench_test -- --ignored --nocapture`, both modes had zero
+unexpected Pending, wrong or missing results. Correct counts in both: audiobook 23, comic 7,
+ebook 25, episode 78, extra 14, ignore 24, expected Pending 36, podcast 16, subtitle 3, track 54.
+Movies: TMDB 84 correct (364/364 overall); keyless 80 correct and four missing years (360/364).
+No other kind had incomplete results. Each music catalog got one additional title search per
+mode. One collection grouping job remained queued at scoring. The next rescan regression is
+an extra probe after a second library attaches to a source containing a release sample.

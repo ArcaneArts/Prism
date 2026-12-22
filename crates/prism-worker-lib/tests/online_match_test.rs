@@ -136,7 +136,8 @@ async fn books(
             json!([{ "key": "/works/OL1W", "title": "The Secret Garden", "author_name": ["Frances Hodgson Burnett"] }])
         }
     };
-    Json(json!({ "docs": docs }))
+    let total = if title == "The Hobbit" { 2 } else { 1 };
+    Json(json!({ "numFound": total, "docs": docs }))
 }
 
 async fn cover(
@@ -205,7 +206,7 @@ where
 }
 
 async fn wait_for_enrichment(worker: &Harness, count: usize) {
-    wait_until("book enrichment", || async {
+    wait_until("metadata enrichment", || async {
         let jobs: Vec<Value> = worker.get("/api/v1/admin/jobs").await;
         let lookups: Vec<_> = jobs
             .iter()
@@ -219,6 +220,69 @@ async fn wait_for_enrichment(worker: &Harness, count: usize) {
             .then_some(())
     })
     .await;
+}
+
+#[tokio::test]
+async fn complete_title_search_confirms_a_book_without_an_embedded_author() {
+    let media = tempfile::tempdir().unwrap();
+    let books = media.path().join("Books");
+    std::fs::create_dir_all(&books).unwrap();
+    write_pdf(&books.join("scan_0001.pdf"), &[(24, "Dune")], &[]);
+    let (mock, seen) = start_mock().await;
+    let worker = Harness::start(media.path(), Some(&mock)).await;
+    worker.scan().await;
+    wait_for_enrichment(&worker, 1).await;
+
+    let read: ReadHomeResponse = worker.get("/api/v1/read/home").await;
+    assert_eq!(read.all_books.len(), 1);
+    let book: MediaItemDetailDto = worker
+        .get(&format!("/api/v1/items/{}", read.all_books[0].id))
+        .await;
+    assert_eq!(book.summary.title, "Dune");
+    assert_eq!(book.external_ids["openlibrary"], "OL893415W");
+    assert_eq!(book.summary.year, Some(1965));
+    assert_eq!(
+        book.summary.author_or_artist.as_deref(),
+        Some("Frank Herbert")
+    );
+    assert!(book.summary.poster_artifact_id.is_some());
+    let pending: Vec<PendingObjectDto> = worker.get("/api/v1/pending").await;
+    assert!(pending.is_empty(), "{pending:?}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn descriptive_filenames_get_review_suggestions_but_recording_names_stay_private() {
+    let media = tempfile::tempdir().unwrap();
+    let music = media.path().join("Music/Downloads");
+    std::fs::create_dir_all(&music).unwrap();
+    write_mp3(&music.join("Fly Away.mp3"), &[]);
+    write_mp3(&music.join("Voice 001.mp3"), &[]);
+    let (mock, seen) = start_mock().await;
+    let worker = Harness::start(media.path(), Some(&mock)).await;
+    worker.scan().await;
+    wait_for_enrichment(&worker, 2).await;
+
+    let pending: Vec<PendingObjectDto> = worker.get("/api/v1/pending").await;
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    for row in &pending {
+        assert_eq!(row.item_kind, Some(prism_core::ItemKind::UnclassifiedAudio));
+        assert_eq!(row.guess_artist, None);
+        if row.filename == "Fly Away.mp3" {
+            let suggestion = row.top_suggestion.as_ref().expect("catalog suggestion");
+            assert_eq!(suggestion.external_id, "rec-flyaway");
+            assert!(suggestion.evidence.starts_with("Only MusicBrainz"));
+        } else {
+            assert_eq!(row.filename, "Voice 001.mp3");
+            assert_eq!(row.suggestion_count, 0);
+        }
+    }
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "one search and its retry: {requests:?}");
+    assert!(requests
+        .iter()
+        .all(|(_, query, _)| query.contains("Fly Away")));
+    worker.worker.shutdown().await;
 }
 
 #[tokio::test]
@@ -343,7 +407,7 @@ async fn music_and_books_are_matched_online_or_sent_to_pending() {
     );
 
     // Plausible: in Pending with the candidate, still filed where ingest put it.
-    let pending: Vec<PendingObjectDto> = wait_until("two in Pending", || async {
+    let pending: Vec<PendingObjectDto> = wait_until("three in Pending", || async {
         let p: Vec<PendingObjectDto> = h.get("/api/v1/pending").await;
         (p.len() >= 3).then_some(p)
     })

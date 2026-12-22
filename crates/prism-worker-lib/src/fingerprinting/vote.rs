@@ -71,11 +71,13 @@ pub(crate) async fn reconcile(state: &WorkerState, source_object_id: Uuid) -> Re
     }
     let Some(track): Option<TrackRow> = sqlx::query_as(
         "SELECT i.id, i.title, mt.artist_name, i.duration_ms,
-                (NOT i.metadata_locked AND i.identification_state IN ('matched', 'uncategorized')) AS automatic
+                (i.item_kind = 'track' AND NOT i.metadata_locked
+                 AND i.identification_state IN ('matched', 'uncategorized')) AS automatic
          FROM media_files mf JOIN media_items i ON i.id = mf.item_id
          LEFT JOIN music_track_details mt ON mt.item_id = i.id
-         WHERE mf.source_object_id = $1 AND i.item_kind = 'track'
-         ORDER BY mf.part_index NULLS FIRST LIMIT 1",
+         WHERE mf.source_object_id = $1 AND (i.item_kind = 'track'
+            OR (i.item_kind = 'unclassified_audio' AND i.identification_state = 'uncategorized'))
+         ORDER BY (i.item_kind = 'track') DESC, mf.part_index NULLS FIRST, mf.id LIMIT 1",
     )
     .bind(source_object_id)
     .fetch_optional(pool)

@@ -15,42 +15,40 @@ fn raw_to_bytes(raw: &[u32]) -> Vec<u8> {
     raw.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
 
-/// Background job: Chromaprint fingerprint + AcoustID lookup for one audio object. With
-/// `check_tags` (library backfill) the file's tags are read first: tagged music is left alone,
-/// untagged music is flagged into Pending before the lookup.
-pub async fn run_audio_job(
-    state: &WorkerState,
-    source_object_id: Uuid,
-    check_tags: bool,
-) -> Result<()> {
+/// Check the actual file before lookup, even if it was untagged when the job was queued.
+pub async fn run_audio_job(state: &WorkerState, source_object_id: Uuid) -> Result<()> {
     let settings = feature_settings(state).await?;
     if !settings.acoustid_enabled {
         return Ok(());
     }
     let pool = state.db.pool();
-    if check_tags {
-        let Some(file) = primary_file_for_object(state, source_object_id).await? else {
-            return Ok(());
-        };
-        let materialized = materialize_media_file(state, &file).await?;
-        let path = materialized.path().to_path_buf();
-        let scan = tokio::task::spawn_blocking(move || prism_media::scan_audio_file(&path))
-            .await
-            .map_err(|e| PrismError::Internal(format!("tag scan task panicked: {e}")))??;
-        drop(materialized);
-        if scan.title.is_some() || scan.artist.is_some() || scan.album_artist.is_some() {
-            return Ok(());
-        }
-        let items: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT i.id FROM media_files mf JOIN media_items i ON i.id = mf.item_id
-             WHERE mf.source_object_id = $1 AND i.item_kind = 'track'",
-        )
-        .bind(source_object_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| PrismError::Database(format!("untagged track items: {e}")))?;
-        flag_for_identification(state, source_object_id, &items).await?;
+    let items: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.id FROM media_files mf JOIN media_items i ON i.id = mf.item_id
+         WHERE mf.source_object_id = $1 AND mf.role = 'primary'
+           AND i.item_kind IN ('track', 'unclassified_audio')
+           AND NOT i.metadata_locked AND i.identification_state IN ('matched', 'uncategorized')",
+    )
+    .bind(source_object_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| PrismError::Database(format!("untagged track items: {e}")))?;
+    if items.is_empty() {
+        return Ok(());
     }
+    let Some(file) = primary_file_for_object(state, source_object_id).await? else {
+        return Ok(());
+    };
+    let materialized = materialize_media_file(state, &file).await?;
+    let path = materialized.path().to_path_buf();
+    let tagged = tokio::task::spawn_blocking(move || {
+        prism_media::scan_audio_file(&path).map(|scan| scan.has_music_identity_tags())
+    })
+    .await
+    .map_err(|e| PrismError::Internal(format!("tag scan task panicked: {e}")))??;
+    if tagged {
+        return Ok(());
+    }
+    flag_for_identification(state, source_object_id, &items).await?;
     let stored = fp_repo::get_fingerprint(pool, source_object_id, "chromaprint")
         .await?
         .filter(|f| f.algorithm_version == CHROMAPRINT_ALGORITHM_VERSION && f.encoded.is_some());
@@ -60,15 +58,10 @@ pub async fn run_audio_job(
             (f.duration_ms.unwrap_or(0) / 1000) as u32,
         ),
         None => {
-            let Some(file) = primary_file_for_object(state, source_object_id).await? else {
-                return Ok(());
-            };
-            let materialized = materialize_media_file(state, &file).await?;
             let path = materialized.path().to_path_buf();
             let print = tokio::task::spawn_blocking(move || acoustid::chromaprint_file(&path))
                 .await
                 .map_err(|e| PrismError::Internal(format!("chromaprint task panicked: {e}")))??;
-            drop(materialized);
             fp_repo::upsert_fingerprint(
                 pool,
                 source_object_id,
@@ -84,6 +77,7 @@ pub async fn run_audio_job(
         }
     };
 
+    drop(materialized);
     let client = AcoustIdClient::new(
         settings.acoustid_base_url.clone(),
         settings.acoustid_api_key.clone().unwrap_or_default(),

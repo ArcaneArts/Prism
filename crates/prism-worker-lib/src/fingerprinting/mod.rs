@@ -69,19 +69,7 @@ pub async fn feature_settings(state: &WorkerState) -> Result<FeatureSettingsDto>
 // ---- Job scheduling ----------------------------------------------------------------------------
 
 async fn enqueue(state: &WorkerState, job: JobType, source_object_id: Uuid) -> Result<bool> {
-    enqueue_payload(
-        state,
-        job,
-        json!({ "source_object_id": source_object_id.to_string() }),
-    )
-    .await
-}
-
-async fn enqueue_payload(
-    state: &WorkerState,
-    job: JobType,
-    payload: serde_json::Value,
-) -> Result<bool> {
+    let payload = json!({ "source_object_id": source_object_id });
     jobs_repo::enqueue_job_unless_pending(state.db.pool(), job, payload, "source_object_id").await
 }
 
@@ -94,8 +82,7 @@ pub async fn on_video_ingested(state: &WorkerState, source_object_id: Uuid) -> R
     Ok(())
 }
 
-/// Untagged music (no title and no artist tags) is still imported and playable by filename; with
-/// AcoustID on it is also listed in Pending and fingerprinted for suggestions.
+/// With AcoustID enabled, request suggestions for music already scanned for identity tags.
 pub async fn on_untagged_tracks(
     state: &WorkerState,
     source_object_id: Uuid,
@@ -174,36 +161,22 @@ pub async fn queue_analysis(state: &WorkerState, only: Option<Uuid>) -> Result<i
         }
     }
     if settings.acoustid_enabled {
-        // Music imported before AcoustID was enabled: tracks that may be untagged (the ingest
-        // placeholder artist and no provider id) are queued with `check_tags`; the job re-reads
-        // the tags and only flags + fingerprints files with no title / artist / album artist.
         let maybe_untagged: Vec<Uuid> = sqlx::query_scalar(
             "SELECT DISTINCT mf.source_object_id FROM media_items i
-             JOIN music_track_details t ON t.item_id = i.id
              JOIN media_files mf ON mf.item_id = i.id AND mf.role = 'primary'
-             WHERE i.item_kind = 'track' AND i.identification_state = 'matched' AND i.metadata_locked = FALSE
-               AND t.artist_name = $1 AND i.external_ids = '{}'::jsonb",
+             JOIN source_objects so ON so.id = mf.source_object_id
+             LEFT JOIN music_track_details t ON t.item_id = i.id
+             WHERE so.detected_kind = 'audio' AND NOT so.is_missing AND NOT i.metadata_locked
+               AND i.item_kind IN ('track', 'unclassified_audio')
+               AND ((i.identification_state = 'matched' AND t.artist_name = $1 AND i.external_ids = '{}'::jsonb)
+                 OR (i.identification_state = 'uncategorized' AND NOT EXISTS (
+                     SELECT 1 FROM identify_suggestions s WHERE s.source_object_id = so.id AND s.provider = 'acoustid')))",
         )
         .bind(UNKNOWN_ARTIST)
         .fetch_all(pool)
         .await
         .map_err(|e| PrismError::Database(format!("untagged track backfill: {e}")))?;
-        for so in maybe_untagged {
-            let payload = json!({ "source_object_id": so.to_string(), "check_tags": true });
-            queued += enqueue_payload(state, JobType::FingerprintAudio, payload).await? as i64;
-        }
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT DISTINCT so.id FROM source_objects so
-             JOIN media_files mf ON mf.source_object_id = so.id
-             JOIN media_items i ON i.id = mf.item_id
-             WHERE so.detected_kind = 'audio' AND so.is_missing = FALSE
-               AND i.identification_state IN ('pending', 'uncategorized')
-               AND NOT EXISTS (SELECT 1 FROM identify_suggestions s WHERE s.source_object_id = so.id)",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(|e| PrismError::Database(format!("acoustid backfill: {e}")))?;
-        for id in ids {
+        for id in maybe_untagged {
             queued += enqueue(state, JobType::FingerprintAudio, id).await? as i64;
         }
     }

@@ -122,6 +122,9 @@ pub async fn run_job(state: &WorkerState, item_id: Uuid, tagged: bool) -> Result
             // Once the track's names are settled, its lyrics.
             lyrics::enqueue(state, &[item_id]).await
         }
+        "unclassified_audio" if !prism_media::is_generic_audio_title(&item.title) => {
+            music::match_track(state, item_id, &item, false).await
+        }
         "ebook" => match_ebook(state, item_id, &item).await,
         "audiobook" => listen::match_audiobook(state, item_id).await,
         "podcast_episode" => listen::match_podcast(state, item_id).await,

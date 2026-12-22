@@ -61,13 +61,14 @@ When tags leave gaps, the name fills them.
   (`[Premiere]`, `(Official Video)`) but keeps versions (Remix, Edit, Live). Generic recording
   names such as `Track 07`, `Recording 12`, `New Recording 3`, `Voice 001`, timestamp-style names
   and hash-like names are not treated as titles. Placeholder tags such as `Unknown Artist`,
-  `Unknown Album` and generic track titles are dropped. If no trustworthy artist/title remains,
-  the item stays `unclassified_audio` in Pending instead of becoming an `Unknown Artist` single.
+  `Unknown Album` and generic track titles are dropped. A real embedded title can stand alone.
+  A generic name or a filename-only title without an artist stays `unclassified_audio` in
+  Pending. Online matching can suggest recordings for a descriptive title, but the worker
+  does not search music catalogs for generic recording names.
 - **Music albums:** an album tag names the album. Without one, an `Artist/Album/` layout or a
   folder of numbered tracks (`01 Title`) is an album. Anything else, like a download folder of
   songs by different artists, is not: each track is its own single by its artist, as streaming
-  services show singles, until online matching finds the release it came from. Tracks with no
-  title and artist tags, or no artist at all, stay eligible for AcoustID. Disc and part folders
+  services show singles, until online matching finds the release it came from. Disc and part folders
   such as `CD1`, `CD2` and `Disc 2` are ignored when deriving an artist or album, and compound
   track numbers such as `1-01` are parsed without becoming part of the title. A filename-derived
   single or album can be replaced by online matching when the embedded tags omitted the album;
@@ -117,9 +118,10 @@ from `prism_media::metadata_match`:
 | Suggestion: item goes to Pending | Title >= 0.6 with a shared artist, or >= 0.8 when the artist is unknown; top 3 kept | Same thresholds against the author |
 | No match | Anything else; nothing stored | Anything else |
 
-During a background scan, a title search without a known artist or author can apply only when the
-complete result set has exact-title works that all corroborate one author; incomplete, authorless or
-conflicting results can only suggest a match. When one recording is on several releases, the artist's
+During a background scan, a music catalog search without a known artist can only suggest a match.
+For a book without a known author, the complete result set must have exact-title works that all
+corroborate one author. Incomplete, authorless or conflicting results can only suggest a match.
+When one recording is on several releases, the artist's
 own single or album beats a compilation that repeats it.
 
 **Import All** checks the name before upload. For EPUB and PDF it requires one exact title
@@ -159,9 +161,10 @@ Audiobooks, podcasts and lyrics are looked up on the same lane, with no keys:
   (`fetch_lyrics`, claimed after matching). A miss is asked again after 30 days. Lyrics in the file
   always win.
 
-AcoustID fingerprinting (it needs an AcoustID API key) and video keyframe hashing are opt-in and
-add suggestions the same way. Accepting a music suggestion in Pending applies it like a confident
-match, album and cover included.
+AcoustID fingerprinting (requires an API key) and video keyframe hashing are opt-in. Before
+an AcoustID lookup, the worker checks the file again, including during backfill and individual
+admin requests. A usable title, artist or album-artist tag rules out the lookup. Accepting a
+music suggestion in Pending keeps the item ID and applies the match, album and cover included.
 
 ### Music: the vote across sources
 
@@ -178,7 +181,8 @@ the file (`prism_media::metadata_match::tally_opinions`):
   more than 10 s off, keeps 30 % of its score when no catalog backs it. One the file neither
   backs nor contradicts keeps 75 %.
 - When the fingerprint and a catalog agree (>= 0.9 after the vote) and the file does not say
-  otherwise, the catalog entry is applied automatically and the file leaves Pending.
+  otherwise, Prism can apply the catalog entry automatically to a track. For unclassified
+  audio the vote ranks suggestions, but you choose whether to turn the recording into a track.
 
 Each suggestion's evidence names the sources that agree ("The AcoustID fingerprint + Deezer + the
 file name agree") or says the fingerprint stands alone and what the file says instead.

@@ -144,8 +144,6 @@ async fn ingest_audio(
         from_contents,
     };
 
-    // Music with no title and artist tags, or no artist at all: AcoustID candidates (when
-    // enabled).
     let mut untagged_tracks: Vec<Uuid> = Vec::new();
     // Music missing an artist tag, an album or a cover: looked up in the online catalogs. A track
     // whose tags name it keeps its names and only gains what is missing.
@@ -174,7 +172,8 @@ async fn ingest_audio(
 
         match cls {
             OwnedMediaClassification::MusicTrack => {
-                if ingest_music_track(&ctx, item_id, library_id).await? {
+                ingest_music_track(&ctx, item_id, library_id).await?;
+                if !scan.has_music_identity_tags() {
                     untagged_tracks.push(item_id);
                 }
                 if needs_lookup {
@@ -257,14 +256,12 @@ fn untagged_album_artist(parsed: &ParsedAudioName, artist: &str, folder: &str) -
     }
 }
 
-fn should_leave_music_pending(title: &str, artist: Option<&str>) -> bool {
-    artist.is_none_or(prism_media::is_placeholder_audio_tag) || is_generic_audio_title(title)
+fn should_leave_music_pending(title: &str, artist: &str, has_title_tag: bool) -> bool {
+    is_generic_audio_title(title)
+        || (!has_title_tag && prism_media::is_placeholder_audio_tag(artist))
 }
 
-/// Files a track under its album (created on first sight). Returns true when the file has
-/// neither a title nor an artist tag, or no artist could be found at all, i.e. it is a candidate
-/// for audio fingerprinting.
-async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid) -> Result<bool> {
+async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid) -> Result<()> {
     let AudioCtx {
         state,
         obj,
@@ -273,7 +270,6 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         fallback_title,
         ..
     } = *ctx;
-    let untagged = scan.title.is_none() && scan.artist.is_none() && scan.album_artist.is_none();
     // Tags win; the file's name and folders fill whatever they leave out.
     let mut parsed = parse_audio_filename(&obj.relative_path);
     // No artist tag, but a title tag like `Artist - Title`: that tag is the better source.
@@ -302,7 +298,7 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         .or_else(|| parsed.artist.clone())
         .unwrap_or_else(|| UNKNOWN_ARTIST.into());
 
-    if should_leave_music_pending(&title, Some(&artist)) {
+    if should_leave_music_pending(&title, &artist, scan.title.is_some()) {
         let previous_parent: Option<Uuid> = sqlx::query_as::<_, (Option<Uuid>,)>(
             "SELECT parent_id FROM media_items
              WHERE id = $1 AND metadata_locked = FALSE AND identification_state <> 'manual'",
@@ -343,7 +339,7 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
             library_id,
             title,
         });
-        return Ok(true);
+        return Ok(());
     }
     let parent_folder = Path::new(&obj.relative_path)
         .parent()
@@ -437,8 +433,7 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         library_id,
         title,
     });
-    // No artist from tags or name: only the audio itself can say what it is.
-    Ok(untagged || artist == UNKNOWN_ARTIST)
+    Ok(())
 }
 
 /// The lock key of an album; held while finding, creating, filling or emptying it.
@@ -627,20 +622,26 @@ mod tests {
     }
 
     #[test]
-    fn generic_music_stays_pending_without_an_artist() {
-        assert!(should_leave_music_pending("Track 07", None));
+    fn generic_music_stays_pending_but_an_embedded_title_can_stand_alone() {
+        for title in ["Track 07", "New Recording 3", "Voice 001"] {
+            assert!(should_leave_music_pending(title, UNKNOWN_ARTIST, false));
+            assert!(should_leave_music_pending(title, "A Band", true));
+        }
         assert!(should_leave_music_pending(
-            "New Recording 3",
-            Some("Unknown Artist")
-        ));
-        assert!(should_leave_music_pending(
-            "Voice 001",
-            Some("Unknown Artist")
+            "Inertia Creeps",
+            UNKNOWN_ARTIST,
+            false
         ));
         assert!(!should_leave_music_pending(
             "Inertia Creeps",
-            Some("Massive Attack")
+            UNKNOWN_ARTIST,
+            true
         ));
-        assert!(!should_leave_music_pending("Song", Some("Various Artists")));
+        assert!(!should_leave_music_pending(
+            "Inertia Creeps",
+            "Massive Attack",
+            false
+        ));
+        assert!(!should_leave_music_pending("Song", "Various Artists", true));
     }
 }

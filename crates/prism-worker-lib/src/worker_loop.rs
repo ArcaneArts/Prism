@@ -308,12 +308,7 @@ async fn execute_job(state: &WorkerState, job: &jobs_repo::JobRow) -> prism_core
                 .and_then(|s| Uuid::parse_str(s).ok())
             {
                 if job.job_type == "fingerprint_audio" {
-                    let check_tags = job
-                        .payload
-                        .get("check_tags")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    crate::fingerprinting::run_audio_job(state, so_id, check_tags).await?;
+                    crate::fingerprinting::run_audio_job(state, so_id).await?;
                 } else {
                     crate::fingerprinting::run_keyframe_job(state, so_id).await?;
                 }

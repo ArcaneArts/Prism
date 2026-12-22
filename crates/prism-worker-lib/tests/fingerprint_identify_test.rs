@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::extract::{Path as AxPath, Query};
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
-use prism_core::WorkerRuntimeConfig;
+use prism_core::{IdentificationState, ItemKind, ProcessingState, WorkerRuntimeConfig};
 use prism_media::acoustid::{chromaprint_file, decode_fingerprint, fingerprint_similarity};
 use prism_protocol::{
     AuthResponse, IdentifySuggestionsResponse, MediaItemDetailDto, PendingObjectDto,
@@ -114,6 +114,22 @@ fn ffmpeg(args: &[&str]) {
         "ffmpeg {args:?}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn titled_song(path: &Path, title: &str) {
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=523:duration=8",
+        "-metadata",
+        &format!("title={title}"),
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "64k",
+        path.to_str().unwrap(),
+    ]);
 }
 
 /// A 20 s H.264 "original" from a lavfi source, plus a silent-safe sine audio track.
@@ -316,19 +332,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         media.join("Music/track01.mp3").to_str().unwrap(),
     ]);
     // Has a title tag but no artist: tagged music is never sent to AcoustID.
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=523:duration=8",
-        "-metadata",
-        "title=Titled Song",
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "64k",
-        media.join("Music/titled.mp3").to_str().unwrap(),
-    ]);
+    titled_song(&media.join("Music/titled.mp3"), "Titled Song");
 
     let reference = chromaprint_file(&wav).unwrap().raw;
     let acoustid_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -420,7 +424,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
 
     // ---- Off by default: ingestion runs, no fingerprinting happens -----------------------------
     let pending: Vec<PendingObjectDto> = wait_for(
-        "VID_0042 uncategorized, 2 movies, track imported",
+        "VID_0042 uncategorized, 2 movies, generic track pending",
         120,
         || async {
             let p: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
@@ -440,15 +444,25 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
                     None,
                 )
                 .await;
-            let vid_ready = pending_named(&p, "VID_0042.webm")
-                .is_some_and(|o| format!("{:?}", o.processing_state) == "Uncategorized");
-            (vid_ready && movies.len() == 2 && tracks.len() == 2).then_some(p)
+            let video = pending_named(&p, "VID_0042.webm")?;
+            let song = pending_named(&p, "track01.mp3")?;
+            (video.processing_state == ProcessingState::Uncategorized
+                && song.processing_state == ProcessingState::Ready
+                && movies.len() == 2
+                && tracks.len() == 1
+                && tracks[0]["title"] == "Titled Song")
+                .then_some(p)
         },
     )
     .await;
+    let generic = pending_named(&pending, "track01.mp3").unwrap();
+    assert_eq!(generic.item_kind, Some(ItemKind::UnclassifiedAudio));
+    assert_eq!(generic.suggestion_count, 0);
+    assert_eq!(generic.guess_artist, None);
+    let original_id = generic.item_id.unwrap();
     assert!(
-        pending_named(&pending, "track01.mp3").is_none(),
-        "untagged music is not pending while AcoustID is off"
+        pending_named(&pending, "titled.mp3").is_none(),
+        "a legitimate title tag is not pending"
     );
     let vid = pending_named(&pending, "VID_0042.webm").unwrap().clone();
     assert_eq!(vid.suggestion_count, 0);
@@ -627,7 +641,8 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         "{}",
         rec.evidence
     );
-    assert!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+    assert_eq!(track.item_id, Some(original_id));
+    assert_eq!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     // Read-only users see suggestions but cannot apply them; restricted callers get 404.
     let bob_view: IdentifySuggestionsResponse = api
         .ok(
@@ -698,6 +713,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         )
         .await;
     let track_item = applied["item_ids"][0].as_str().unwrap().to_string();
+    assert_eq!(track_item, original_id.to_string());
     let d: MediaItemDetailDto = api
         .ok(
             Method::GET,
@@ -707,6 +723,8 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         )
         .await;
     assert_eq!(d.summary.title, "Glass Harbor");
+    assert_eq!(d.summary.item_kind, ItemKind::Track);
+    assert_eq!(d.summary.identification_state, IdentificationState::Manual);
     assert_eq!(d.external_ids["musicbrainz"], RECORDING_ID);
     let meta = d.track_meta.expect("track meta");
     assert_eq!(meta.artist_name.as_deref(), Some("The Tidelines"));
@@ -732,6 +750,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
 
     // ---- New arrivals: a stubborn copy and its reference in the same scan (order-independent) ----
     reencode_video(&copper_original, &media.join("Unsorted/VID_0099.webm"));
+    titled_song(&media.join("Music/new.mp3"), "New Arrival");
     std::fs::create_dir_all(media.join("Movies/Copper Valley (2021)")).unwrap();
     std::fs::copy(
         &copper_original,
@@ -740,7 +759,11 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     .unwrap();
     let mut before = before;
     let mut added = snapshot(&media);
-    added.retain(|e| e.0.contains("Copper Valley") || e.0.contains("VID_0099"));
+    added.retain(|entry| {
+        entry.0.contains("Copper Valley")
+            || entry.0.contains("VID_0099")
+            || entry.0.ends_with("/new.mp3")
+    });
     before.extend(added);
     before.sort();
     let st = api
@@ -777,6 +800,57 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         "{:?}",
         copper.suggestions
     );
+
+    let pool = handle.state.db.pool();
+    let arrival = wait_for("new title-only song probed", 60, || async {
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT so.id FROM source_objects so JOIN jobs j ON j.payload->>'source_object_id' = so.id::text
+             WHERE so.relative_path = 'Music/new.mp3' AND j.job_type = 'probe_object' AND j.state = 'succeeded'",
+        )
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    let tracks: Vec<Value> = api
+        .ok(
+            Method::GET,
+            &a,
+            &format!("/api/v1/libraries/{lib_id}/items?kind=track"),
+            None,
+        )
+        .await;
+    assert_eq!(tracks.len(), 3);
+    assert!(tracks.iter().any(|song| song["title"] == "New Arrival"));
+    let pending: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
+    assert!(pending_named(&pending, "new.mp3").is_none());
+    let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
+    assert_eq!(
+        jobs.iter()
+            .filter(|job| job["job_type"] == "fingerprint_audio")
+            .count(),
+        2
+    );
+    let request: Value = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/admin/fingerprints/analyze",
+            Some(json!({"source_object_id": arrival})),
+        )
+        .await;
+    assert_eq!(request["queued"], 1);
+    wait_for("individual tag check", 60, || async {
+        let jobs: Vec<Value> = api.ok(Method::GET, &a, "/api/v1/admin/jobs", None).await;
+        (jobs
+            .iter()
+            .filter(|job| job["job_type"] == "fingerprint_audio" && job["state"] == "succeeded")
+            .count()
+            == 3)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(acoustid_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // Disabling a helper stops new analysis.
     api.ok::<Value>(

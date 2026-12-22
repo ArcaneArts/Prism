@@ -50,6 +50,12 @@ pub struct AudioScanResult {
     pub is_audiobook_hint: bool,
 }
 
+impl AudioScanResult {
+    pub fn has_music_identity_tags(&self) -> bool {
+        self.title.is_some() || self.artist.is_some() || self.album_artist.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AudiobookSidecarMeta {
     pub title: Option<String>,

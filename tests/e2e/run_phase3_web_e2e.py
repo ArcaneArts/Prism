@@ -1571,11 +1571,16 @@ def main():
                 movies = {m["title"] for m in api("GET", f"/api/v1/libraries/{lib['id']}/items?kind=movie")}
                 tracks = {t["title"] for t in api("GET", f"/api/v1/libraries/{lib['id']}/items?kind=track")}
                 vid = pending.get("VID_0042.webm")
-                ready = vid and vid["processing_state"] == "uncategorized"
-                return pending if ready and "Glacier Run" in movies and "track01" in tracks else None
+                song = pending.get("track01.mp3")
+                ready = vid and vid["processing_state"] == "uncategorized" and song and song["processing_state"] == "ready"
+                if ready and "Glacier Run" in movies:
+                    assert "track01" not in tracks, tracks
+                    return pending
 
             pending = wait_until(stubborn_ingested, 120, "Glacier Run identified, VID_0042 uncategorized, track01 imported")
-            assert "track01.mp3" not in pending, "untagged music stays out of Pending while AcoustID is off"
+            generic = pending["track01.mp3"]
+            assert generic["item_kind"] == "unclassified_audio" and generic["item_id"], generic
+            assert generic["suggestion_count"] == 0 and not generic["guess_artist"], generic
             assert pending["VID_0042.webm"]["suggestion_count"] == 0 and ACOUSTID["hits"] == 0
             off = api("GET", "/api/v1/admin/settings/features")
             assert not off["acoustid_enabled"] and not off["keyframe_hashing_enabled"], off
@@ -1605,6 +1610,7 @@ def main():
                 return p if v and t and v["suggestion_count"] > 0 and t["suggestion_count"] > 0 else None
 
             pending = wait_until(suggested, 120, "fingerprint suggestions for VID_0042 and track01")
+            assert pending["track01.mp3"]["item_id"] == generic["item_id"]
             go(alice, "settings", "import")
             alice.get_by_test_id("pending-refresh-btn").click()
             alice.get_by_test_id("pending-suggestions-VID_0042.webm").wait_for(timeout=10_000)
@@ -1632,6 +1638,7 @@ def main():
             rec.click()
             alice.get_by_test_id("pending-row-track01.mp3").wait_for(state="detached", timeout=15_000)
             d = api("GET", f"/api/v1/items/{pending['track01.mp3']['item_id']}")
+            assert d["summary"]["item_kind"] == "track" and d["summary"]["identification_state"] == "manual", d
             assert d["summary"]["title"] == "Glass Harbor" and d["external_ids"].get("musicbrainz") == RECORDING_ID, d
             assert d["track_meta"]["artist_name"] == "The Tidelines" and d["track_meta"]["album_name"] == "Low Water", d["track_meta"]
             assert ACOUSTID["hits"] >= 1
