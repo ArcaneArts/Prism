@@ -42,8 +42,9 @@ When tags leave gaps, the name fills them.
     are not treated as release years, and runtime or title alone never invents one.
   - **Extras** are read from extras folders (`Featurettes/`, `Behind The Scenes/`, …), suffixes
     (`-trailer`, `-featurette`, `-commentary`) and anime tags (`NCOP`, `NCED`); see "Extras and
-    missing episodes" below. Samples, files in personal folders (`Home Videos`, `DCIM`,
-    `Screen Recordings`) and recordings (`Zoom Meeting 2021-03-04`) wait in Pending.
+    missing episodes" below. Release samples leave Pending after identification. Files in
+    personal folders (`Home Videos`, `DCIM`, `Screen Recordings`) and recordings
+    (`Zoom Meeting 2021-03-04`) wait in Pending.
   - **Titles compare** with accents folded, apostrophes dropped, `&` read as `and`, and sequel
     numerals alike (`II` = `2`), so "Pans Labyrinth", "Amelie" and "Rocky 2" match.
 - **Audiobooks:** `prism_media::parse_audiobook_path` reads `Author/Title/` and
@@ -223,6 +224,12 @@ file name agree") or says the fingerprint stands alone and what the file says in
   without its trailing extras and season folders). A folder holding two titles, or none yet,
   leaves the extra in Pending, and it is attached when a title there is matched, by a scan or by
   hand. Samples are never attached.
+- Prism recognizes a `Sample` folder, a `-sample` or `.sample` suffix, and names such as
+  `sample.mkv` or `sample-02.mp4`. A year in `Sample (2010).mkv` isn't a sample number.
+  Each library remembers the exclusion for that file version. Another scan won't recreate
+  the Pending item or queue another probe. Replacing the file, attaching a new library or
+  adding a local `.nfo` with a TMDB ID triggers identification again. A title alone in the
+  sidecar doesn't override the exclusion. Manual matches, locked items and original files stay intact.
 - Extras take their parent's rating, so Kids limits apply, and stay out of search and child lists.
 - Missing episodes: each provider season's episode list is cached for a week
   (`provider_season_episodes`). `GET /api/v1/items/{id}/missing-episodes` (a show or a season)

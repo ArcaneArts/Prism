@@ -32,6 +32,15 @@ fn adopt_embedded_release_year(parsed: &mut ParsedVideoName, probe: Option<&Medi
     }
 }
 
+pub(crate) async fn local_nfo(video: &Path) -> Option<NfoMetadata> {
+    let sidecar = video.with_extension("nfo");
+    if !tokio::fs::symlink_metadata(&sidecar).await.ok()?.is_file() {
+        return None;
+    }
+    let xml = crate::cloud_files::read_small_text(&sidecar).await?;
+    parse_nfo_xml(&xml)
+}
+
 /// Identifies the object's pending items from TMDB and records the outcome. With `hand_off` (a
 /// cloud-only video identified by name only) its content work is then handed to the cloud lane.
 pub(super) async fn identify_video(
@@ -44,9 +53,7 @@ pub(super) async fn identify_video(
 ) -> Result<()> {
     // Check optional local .nfo sidecar first
     let nfo_meta = if let Some(lp) = local_full {
-        crate::cloud_files::read_small_text(&lp.with_extension("nfo"))
-            .await
-            .and_then(|xml| parse_nfo_xml(&xml))
+        local_nfo(lp).await
     } else {
         None
     };
@@ -56,8 +63,6 @@ pub(super) async fn identify_video(
     let tmdb_opt = build_tmdb_client(state).await?;
 
     let mut matched_any = false;
-    let mut excluded_sample = false;
-    let is_release_sample = super::extras::is_release_sample(obj);
     // An NFO with a TMDB id, or a `{tmdb-…}` tag, decides the match on its own.
     let mut settled = false;
     if let Some(nfo) = nfo_meta {
@@ -69,16 +74,12 @@ pub(super) async fn identify_video(
         }
     }
     // Bonus material belongs to the movie or show in its folder, whatever tags the folder has.
-    if !settled && (parsed.looks_like_extra || is_release_sample) {
+    if !settled && super::extras::is_release_sample(obj) {
+        return super::extras::exclude_release_sample(state, obj, pending_items).await;
+    }
+    if !settled && parsed.looks_like_extra {
         settled = true;
-        if is_release_sample
-            && super::extras::exclude_release_sample(state, obj.id, pending_items).await?
-        {
-            excluded_sample = true;
-            matched_any = true;
-        } else {
-            matched_any = super::extras::attach_extra(state, obj, pending_items).await?;
-        }
+        matched_any = super::extras::attach_extra(state, obj, pending_items).await?;
     }
     if !settled {
         if let Some(ref explicit_id) = parsed.explicit_tmdb_id {
@@ -178,9 +179,7 @@ pub(super) async fn identify_video(
     crate::fingerprinting::on_video_ingested(state, obj.id).await?;
     state.emit(ServerEvent::ItemProcessingUpdated {
         source_object_id: obj.id,
-        item_id: (!excluded_sample)
-            .then(|| pending_items.first().map(|(id, _)| *id))
-            .flatten(),
+        item_id: pending_items.first().map(|(id, _)| *id),
         state: final_state,
     });
 

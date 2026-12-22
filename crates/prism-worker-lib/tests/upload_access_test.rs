@@ -1219,9 +1219,10 @@ async fn shared_source_does_not_share_manual_metadata_or_return_sibling_ids() {
             .unwrap();
         assert_ne!(other.title, "Curated title");
         assert_ne!(other.identification_state, "manual");
-        if rows
-            .iter()
-            .all(|row| row.video_codec.as_deref() == Some("h264"))
+        if other.identification_state != "pending"
+            && rows
+                .iter()
+                .all(|row| row.video_codec.as_deref() == Some("h264"))
         {
             break;
         }

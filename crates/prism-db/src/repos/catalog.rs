@@ -580,15 +580,64 @@ pub async fn ensure_pending_item_for_object(
         return Ok(link);
     }
 
+    let tx = lock_discovered_object(pool, object.id).await?;
+    ensure_link_under_lock(tx, library_id, object).await
+}
+
+pub async fn scan_item_link(
+    pool: &PgPool,
+    library_id: Uuid,
+    object: &SourceObjectRow,
+    discovery: Discovery,
+) -> Result<Option<ItemLinkState>> {
+    if discovery != Discovery::Unchanged || object.detected_kind != "video" {
+        let (_, _, link) = ensure_pending_item_for_object(pool, library_id, object).await?;
+        return Ok(Some(link));
+    }
+    if let Some((_, _, link)) = existing_item_for_object(pool, library_id, object.id).await? {
+        return Ok(Some(link));
+    }
+    let mut tx = lock_discovered_object(pool, object.id).await?;
+    let excluded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM release_sample_exclusions
+         WHERE source_object_id = $1 AND library_id = $2 AND size_bytes = $3
+           AND etag_or_mtime IS NOT DISTINCT FROM $4)",
+    )
+    .bind(object.id)
+    .bind(library_id)
+    .bind(object.size_bytes)
+    .bind(&object.etag_or_mtime)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| PrismError::Database(format!("check release sample failed: {error}")))?;
+    if excluded {
+        return Ok(None);
+    }
+    let (_, _, link) = ensure_link_under_lock(tx, library_id, object).await?;
+    Ok(Some(link))
+}
+
+async fn lock_discovered_object(
+    pool: &PgPool,
+    object_id: Uuid,
+) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| PrismError::Database(format!("begin pending item failed: {error}")))?;
     sqlx::query("SELECT id FROM source_objects WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(object.id)
+        .bind(object_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| PrismError::Database(format!("lock discovered object failed: {error}")))?;
+    Ok(tx)
+}
+
+async fn ensure_link_under_lock(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    library_id: Uuid,
+    object: &SourceObjectRow,
+) -> Result<(Uuid, Uuid, ItemLinkState)> {
     if let Some(link) = existing_item_for_object(&mut *tx, library_id, object.id).await? {
         tx.commit().await.map_err(|error| {
             PrismError::Database(format!("release discovered object failed: {error}"))
@@ -625,6 +674,9 @@ pub async fn ensure_pending_item_for_object(
 
     sqlx::query(
         r#"
+        WITH cleared AS (
+            DELETE FROM release_sample_exclusions WHERE source_object_id = $3 AND library_id = $5
+        )
         INSERT INTO media_files (id, item_id, source_object_id, role, is_default)
         VALUES ($1, $2, $3, $4, TRUE)
         "#,
@@ -633,6 +685,7 @@ pub async fn ensure_pending_item_for_object(
     .bind(item_id)
     .bind(object.id)
     .bind(MediaFileRole::Primary.as_str())
+    .bind(library_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| PrismError::Database(format!("insert media_file failed: {e}")))?;

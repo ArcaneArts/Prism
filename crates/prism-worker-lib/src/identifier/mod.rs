@@ -30,6 +30,7 @@ mod video;
 
 pub use episodes::missing_episodes;
 pub(crate) use extras::adopt_waiting_extras;
+pub(crate) use video::local_nfo;
 
 pub use apply::apply_identification_to_item;
 pub(crate) use apply::attach_genres;

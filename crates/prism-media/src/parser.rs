@@ -195,6 +195,7 @@ regex!(
 );
 regex!(bracket_group_regex, r"[\[\(\{]([^\[\]\(\)\{\}]*)[\]\)\}]");
 regex!(crc_regex, r"^[0-9A-Fa-f]{8}$");
+regex!(sample_name_regex, r"(?i)^sample(?:[\s._-]*[0-9]+)?$");
 regex!(
     group_noise_regex,
     r"(?i)\b(?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|hdr10\+?|hdr|bd|bdrip|brrip|blu-?ray|web-?dl|webrip|web|remux|hdtv|dvdrip|dvd|x26[45]|h\.?26[45]|hevc|avc|av1|aac|ac3|eac3|flac|opus|dts|truehd|atmos|10bit|8bit|hi10p?|dual[\s._-]?audio|multi[\s._-]?subs?|subbed|dubbed)\b|\d{3,4}x\d{3,4}"
@@ -557,6 +558,14 @@ pub fn describe_extra(filename: &str, relative_path: &str) -> ExtraDescription {
         dirs.pop();
     }
     let title_folder = dirs.join("/");
+
+    if sample_name_regex().is_match(stem.trim()) && !has_title_year(stem) {
+        return ExtraDescription {
+            label: "Sample".into(),
+            title: "Sample".into(),
+            title_folder,
+        };
+    }
 
     if let Some(c) = anime_extra_label_regex().captures(&work) {
         let tag: String = c[1]
@@ -2023,6 +2032,34 @@ mod tests {
         assert_eq!(us_title.country, None);
         assert_eq!(p("ALL OF US S01E01.mkv").country, None);
         assert_eq!(p("Movies/Us (2019)/Us (2019).mkv").country, None);
+    }
+
+    #[test]
+    fn sample_numbers_are_not_release_years() {
+        for name in [
+            "sample.mkv",
+            "SAMPLE-02.mp4",
+            "sample3.mkv",
+            "Heat (1995).sample.mkv",
+        ] {
+            assert_eq!(
+                describe_extra(name, &format!("Movies/Heat (1995)/{name}")).label,
+                "Sample",
+                "{name}"
+            );
+        }
+        for name in [
+            "Sample (2010).mkv",
+            "Sample.1992.mp4",
+            "Sample 日本語.mkv",
+            "Sample Life.mkv",
+        ] {
+            assert_ne!(describe_extra(name, name).label, "Sample", "{name}");
+        }
+        assert_eq!(
+            describe_extra("Clip.mkv", "Film/Sample/Clip.mkv").label,
+            "Sample"
+        );
     }
 
     #[test]

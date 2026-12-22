@@ -16,7 +16,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycles 104–107 recovered interrupted publication, unfinished filing, lost completion replies and dropped chunks. Cycles 108–111 bounded browser uploads and verified retry, cancellation, profile isolation and admin recovery during removal. | Test mixed imports over relay, device background transfers and competing scans during playback. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–120 verified complete vs partial book searches, explicit release years, music review and AcoustID tag checks. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2741,3 +2741,30 @@ Movies: TMDB 84 correct (364/364 overall); keyless 80 correct and four missing y
 No other kind had incomplete results. Each music catalog got one additional title search per
 mode. One collection grouping job remained queued at scoring. The next rescan regression is
 an extra probe after a second library attaches to a source containing a release sample.
+
+## Cycle 121: keep excluded samples out of repeat scans
+
+Removing an automatic Pending link looked like a new attachment on the next scan.
+Migration 0022 records the excluded file version per library in the same transaction as
+removing the link. Replacing the file or adding a local NFO with a TMDB ID triggers a new
+probe. A title alone doesn't. Locked sibling items still serve the original byte range.
+The shared upload test also caught `Sample (2010).mkv` being discarded as a numbered clip.
+The parser now distinguishes a year from a sample number and preserves non-ASCII titles.
+
+`source_attachment_test` saw one completed probe and zero queued on repeated scans, down
+from one queued. After adding a second library, the film and clip each had two completed
+probes and none queued, down from one extra job. All 17 parser tests, three database tests
+including a populated upgrade, and 49 worker tests passed with disposable Postgres and MinIO.
+Worker suites: `source_attachment`, `extras_missing`, `pending_sidecars`, `reidentify`,
+`removal`, `remote_transcode`, `upload_access`, `multipart_upload` and `upload_cleanup`
+with the `_test` suffix. The cleanup audit and strict all-target clippy for `prism-media`,
+`prism-db` and `prism-worker-lib` passed.
+
+`cargo test --locked -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture`
+gave identical before and after rows. Both modes got audiobook 23, comic 7, ebook 25, episode 78,
+extra 14, ignore 24, expected Pending 36, podcast 16, subtitle 3 and track 54 correct. TMDB got
+84 movies correct, 364/364 overall. Keyless got 80 movies correct, 360/364 overall, with four
+missing years. No other incomplete results, unexpected Pending, wrong or missing items. One
+collection job was queued per mode at the first post-change scoring and none on repeat.
+TMDB/keyless took 18/18 s before, 27/36 s after and 51/80 s on repeat. An intermediate run
+took 16/18 s. The job counts improved, but these timings don't establish a throughput gain.

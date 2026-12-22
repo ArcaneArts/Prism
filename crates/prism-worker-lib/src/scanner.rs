@@ -9,7 +9,7 @@ use prism_storage::ObjectMeta;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::state::WorkerState;
+use crate::state::{ResolvedDriver, WorkerState};
 
 /// Processing states that mean a file was never fully read and identified.
 fn unfinished(processing_state: &str) -> bool {
@@ -88,9 +88,13 @@ pub(crate) async fn scan_library(
 async fn list_objects(
     state: &WorkerState,
     source: &storage_repo::SourceRow,
-) -> Result<Vec<ObjectMeta>> {
+) -> Result<(ResolvedDriver, Vec<ObjectMeta>)> {
     let listing = match state.resolve_source_driver(source).await {
-        Ok(driver) => driver.as_driver().list_prefix(&RelPath::root()).await,
+        Ok(driver) => driver
+            .as_driver()
+            .list_prefix(&RelPath::root())
+            .await
+            .map(|objects| (driver, objects)),
         Err(err) => Err(err),
     };
     match listing {
@@ -121,6 +125,20 @@ async fn list_objects(
     }
 }
 
+async fn has_explicit_nfo(driver: &ResolvedDriver, storage_key: &str) -> Result<bool> {
+    let ResolvedDriver::Local(local) = driver else {
+        return Ok(false);
+    };
+    let path = match local.resolve_existing(&RelPath::parse(storage_key)?) {
+        Ok(path) => path,
+        Err(PrismError::NotFound(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    Ok(crate::identifier::local_nfo(&path)
+        .await
+        .is_some_and(|meta| meta.tmdb_id.is_some()))
+}
+
 /// Fast passive source scan:
 /// 1. Lists all files in the source (local FS or S3 prefix) without ever moving or renaming files.
 /// 2. Immediately inserts/updates `source_objects` and links pending `media_items` in every
@@ -142,7 +160,7 @@ async fn scan_source_into(
         .ok_or_else(|| PrismError::NotFound(format!("source {source_id} not found")))?;
 
     crate::activity::step(Some("Listing files"));
-    let objects = list_objects(state, &source).await?;
+    let (driver, objects) = list_objects(state, &source).await?;
 
     let attached_libs = storage_repo::list_libraries_for_source(state.db.pool(), source_id).await?;
     let mut newly_discovered = 0u64;
@@ -203,17 +221,31 @@ async fn scan_source_into(
         let playable = detected_kind.needs_probe();
         let mut created_link = false;
         let mut awaiting_probe = false;
+        let mut linked = false;
         if playable {
-            if let Some(ids) = &mut seen {
-                ids.push(so_row.id);
-            }
+            let mut explicit_nfo = None;
             for library in &attached_libs {
-                let (_, _, link) = catalog_repo::ensure_pending_item_for_object(
-                    state.db.pool(),
-                    library.id,
-                    &so_row,
-                )
-                .await?;
+                let link =
+                    catalog_repo::scan_item_link(state.db.pool(), library.id, &so_row, discovery)
+                        .await?;
+                let link = if let Some(link) = link {
+                    link
+                } else {
+                    if explicit_nfo.is_none() {
+                        explicit_nfo = Some(has_explicit_nfo(&driver, storage_key).await?);
+                    }
+                    if explicit_nfo != Some(true) {
+                        continue;
+                    }
+                    catalog_repo::ensure_pending_item_for_object(
+                        state.db.pool(),
+                        library.id,
+                        &so_row,
+                    )
+                    .await?
+                    .2
+                };
+                linked = true;
                 match link {
                     ItemLinkState::Created => created_link = true,
                     ItemLinkState::AwaitingProbe => awaiting_probe = true,
@@ -238,7 +270,10 @@ async fn scan_source_into(
             subtitles.push(so_row.clone());
         }
 
-        if playable {
+        if linked {
+            if let Some(ids) = &mut seen {
+                ids.push(so_row.id);
+            }
             let payload = || serde_json::json!({ "source_object_id": so_row.id });
             if discovery == Discovery::Inserted {
                 jobs_repo::enqueue_job(state.db.pool(), JobType::ProbeObject, payload()).await?;

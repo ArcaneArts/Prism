@@ -13,24 +13,7 @@ use uuid::Uuid;
 use crate::state::WorkerState;
 
 pub(super) fn is_release_sample(obj: &catalog_repo::SourceObjectRow) -> bool {
-    let description = describe_extra(&obj.filename, &obj.relative_path);
-    if description.label == "Sample" {
-        return true;
-    }
-    let stem = obj
-        .filename
-        .rsplit_once('.')
-        .map(|(name, _)| name)
-        .unwrap_or(&obj.filename);
-    let normalized: String = stem
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    normalized == "sample"
-        || normalized
-            .strip_prefix("sample")
-            .is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()))
+    describe_extra(&obj.filename, &obj.relative_path).label == "Sample"
 }
 
 /// Files the object's items as extras of the one movie or show identified in their title folder,
@@ -90,12 +73,9 @@ pub(super) async fn attach_extra(
 /// its underlying file remain so a later scan still sees the original media untouched.
 pub(super) async fn exclude_release_sample(
     state: &WorkerState,
-    source_object_id: Uuid,
+    obj: &catalog_repo::SourceObjectRow,
     pending_items: &[(Uuid, Uuid)],
-) -> Result<bool> {
-    if pending_items.is_empty() {
-        return Ok(false);
-    }
+) -> Result<()> {
     let item_ids: Vec<Uuid> = pending_items.iter().map(|(item_id, _)| *item_id).collect();
     let mut tx = state
         .db
@@ -104,24 +84,45 @@ pub(super) async fn exclude_release_sample(
         .await
         .map_err(|e| PrismError::Database(format!("begin sample exclusion failed: {e}")))?;
 
-    let files = sqlx::query(
-        "DELETE FROM media_files mf
-         USING media_items mi
-         WHERE mf.source_object_id = $1
-           AND mf.item_id = ANY($2)
-           AND mi.id = mf.item_id
-           AND mi.item_kind = 'unclassified_video'
-           AND mi.client_tab = 'pending'
-           AND mi.identification_state IN ('pending', 'uncategorized')
-           AND mi.metadata_locked = FALSE",
+    let current = sqlx::query(
+        "UPDATE source_objects SET processing_state = 'ready', processing_error = NULL, updated_at = NOW()
+         WHERE id = $1 AND size_bytes = $2 AND etag_or_mtime IS NOT DISTINCT FROM $3",
     )
-    .bind(source_object_id)
+    .bind(obj.id)
+    .bind(obj.size_bytes)
+    .bind(&obj.etag_or_mtime)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| PrismError::Database(format!("mark release sample ready failed: {e}")))?;
+    if current.rows_affected() == 0 {
+        return Ok(());
+    }
+
+    sqlx::query(
+        "WITH eligible AS (
+             SELECT id, library_id FROM media_items
+             WHERE id = ANY($2) AND item_kind = 'unclassified_video' AND client_tab = 'pending'
+               AND identification_state IN ('pending', 'uncategorized') AND NOT metadata_locked
+             FOR UPDATE
+         ), removed AS (
+             DELETE FROM media_files mf USING eligible
+             WHERE mf.source_object_id = $1 AND mf.item_id = eligible.id
+             RETURNING eligible.library_id
+         )
+         INSERT INTO release_sample_exclusions (source_object_id, library_id, size_bytes, etag_or_mtime)
+         SELECT DISTINCT $1::uuid, library_id, $3::bigint, $4::text FROM removed
+         ON CONFLICT (source_object_id, library_id) DO UPDATE
+         SET size_bytes = EXCLUDED.size_bytes, etag_or_mtime = EXCLUDED.etag_or_mtime",
+    )
+    .bind(obj.id)
     .bind(&item_ids)
+    .bind(obj.size_bytes)
+    .bind(&obj.etag_or_mtime)
     .execute(&mut *tx)
     .await
     .map_err(|e| PrismError::Database(format!("remove sample media files failed: {e}")))?;
 
-    let items = sqlx::query(
+    sqlx::query(
         "DELETE FROM media_items mi
          WHERE mi.id = ANY($1)
            AND mi.item_kind = 'unclassified_video'
@@ -138,7 +139,12 @@ pub(super) async fn exclude_release_sample(
     tx.commit()
         .await
         .map_err(|e| PrismError::Database(format!("commit sample exclusion failed: {e}")))?;
-    Ok(files.rows_affected() > 0 || items.rows_affected() > 0)
+    state.emit(ServerEvent::ItemProcessingUpdated {
+        source_object_id: obj.id,
+        item_id: None,
+        state: ProcessingState::Ready,
+    });
+    Ok(())
 }
 
 /// The movie or show identified from files under `folder` in this library, when there is exactly

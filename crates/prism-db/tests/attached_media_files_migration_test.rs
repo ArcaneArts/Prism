@@ -91,6 +91,34 @@ async fn upgrade(url: &str) {
         visible().fetch_all(&mut *transaction).await.unwrap(),
         inventory
     );
+    through(21).run(&mut *transaction).await.unwrap();
+    through(22).run(&mut *transaction).await.unwrap();
+    assert_eq!(
+        visible().fetch_all(&mut *transaction).await.unwrap(),
+        inventory
+    );
+    let exclusions =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM release_sample_exclusions");
+    assert_eq!(exclusions().fetch_one(&mut *transaction).await.unwrap(), 0);
+    sqlx::query(
+        "INSERT INTO release_sample_exclusions (source_object_id, library_id, size_bytes)
+         SELECT source_objects.id, libraries.id, 1024 FROM source_objects CROSS JOIN libraries",
+    )
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(exclusions().fetch_one(&mut *transaction).await.unwrap(), 2);
+    sqlx::query("DELETE FROM libraries WHERE name = 'A'")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    assert_eq!(exclusions().fetch_one(&mut *transaction).await.unwrap(), 1);
+    sqlx::query("DELETE FROM source_objects WHERE id = $1")
+        .bind(inventory[1].2)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    assert_eq!(exclusions().fetch_one(&mut *transaction).await.unwrap(), 0);
     transaction.rollback().await.unwrap();
 }
 

@@ -226,6 +226,12 @@ async fn late_attachment_recovers_after_linking_before_the_probe_was_queued() {
     worker.scan().await;
     worker.scan().await;
     let pending: Vec<prism_protocol::PendingObjectDto> = worker.get("/api/v1/pending").await;
+    let samples: Vec<_> = pending
+        .iter()
+        .filter(|entry| entry.filename == "sample.mkv")
+        .map(|entry| entry.library_id)
+        .collect();
+    assert_eq!(samples, [Some(other)]);
     let second = pending
         .iter()
         .find(|entry| entry.library_id == Some(other) && entry.filename == "Orbit Run (2024).mkv")
@@ -246,8 +252,25 @@ async fn late_attachment_recovers_after_linking_before_the_probe_was_queued() {
 
     state.jobs_paused.store(false, Ordering::Relaxed);
     wait_for_probes(&worker, 4).await;
+    state.jobs_paused.store(true, Ordering::Relaxed);
     worker.scan().await;
+    let probes: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT so.filename, j.state, count(*) FROM jobs j
+         JOIN source_objects so ON j.payload->>'source_object_id' = so.id::text
+         WHERE j.job_type = 'probe_object' GROUP BY so.filename, j.state ORDER BY 1, 2",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        probes,
+        [
+            ("Orbit Run (2024).mkv".into(), "succeeded".into(), 2),
+            ("sample.mkv".into(), "succeeded".into(), 2),
+        ]
+    );
     assert_eq!(probe_counts(&worker).await, (4, 0));
+    state.jobs_paused.store(false, Ordering::Relaxed);
     let (identified, sibling) = movie(&worker, other).await;
     assert_eq!(identified, second);
     assert_ne!(file, sibling);
@@ -265,6 +288,90 @@ async fn late_attachment_recovers_after_linking_before_the_probe_was_queued() {
         (StatusCode::PARTIAL_CONTENT, original[4..68].to_vec())
     );
     assert_eq!(std::fs::read(path).unwrap(), original);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sample_exclusion_survives_rescans_but_not_replacement_or_explicit_nfo() {
+    let media = tempfile::tempdir().unwrap();
+    let sample = media.path().join("sample.mkv");
+    let original = write_movie(&sample);
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    worker.scan().await;
+    wait_for_probes(&worker, 1).await;
+    let nfo = sample.with_extension("nfo");
+    std::fs::write(&nfo, "<movie><title>Unconfirmed</title></movie>").unwrap();
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    worker.scan().await;
+    worker.scan().await;
+    assert_eq!(probe_counts(&worker).await, (1, 0));
+    let pending: Vec<prism_protocol::PendingObjectDto> = worker.get("/api/v1/pending").await;
+    assert!(pending.is_empty(), "{pending:?}");
+    assert_eq!(std::fs::read(&sample).unwrap(), original);
+
+    let replacement = write_clip(&sample, "240x136", 4, &[]);
+    worker.scan().await;
+    worker.scan().await;
+    assert_eq!(probe_counts(&worker).await, (1, 1));
+    state.jobs_paused.store(false, Ordering::Relaxed);
+    wait_for_probes(&worker, 2).await;
+    worker.scan().await;
+    assert_eq!(probe_counts(&worker).await, (2, 0));
+
+    std::fs::write(
+        &nfo,
+        "<movie><title>Field Sample</title><tmdbid>1111</tmdbid></movie>",
+    )
+    .unwrap();
+    worker.scan().await;
+    wait_for_probes(&worker, 3).await;
+    let (item, file) = movie(&worker, worker.library.id).await;
+    let detail: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{item}")).await;
+    assert_eq!(detail.summary.title, "Field Sample");
+    assert_eq!(detail.external_ids["tmdb"], "1111");
+    worker.scan().await;
+    assert_eq!(movie(&worker, worker.library.id).await, (item, file));
+    assert_eq!(probe_counts(&worker).await, (3, 0));
+    assert_eq!(std::fs::read(sample).unwrap(), replacement);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn excluding_a_shared_sample_preserves_the_other_librarys_locked_item() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    let original = write_movie(&media.path().join("sample.mkv"));
+    let other = share_source(&worker, "Automatic").await;
+    worker.scan().await;
+    let locked: Uuid = sqlx::query_scalar(
+        "UPDATE media_items SET metadata_locked = TRUE, title = 'Keep me'
+         WHERE library_id = $1 RETURNING id",
+    )
+    .bind(worker.library.id)
+    .fetch_one(state.db.pool())
+    .await
+    .unwrap();
+    state.jobs_paused.store(false, Ordering::Relaxed);
+    wait_for_probes(&worker, 1).await;
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    worker.scan().await;
+    assert_eq!(probe_counts(&worker).await, (1, 0));
+    let excluded: Vec<Uuid> =
+        sqlx::query_scalar("SELECT library_id FROM release_sample_exclusions")
+            .fetch_all(state.db.pool())
+            .await
+            .unwrap();
+    assert_eq!(excluded, [other]);
+    let detail: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{locked}")).await;
+    assert_eq!(detail.summary.title, "Keep me");
+    let playback = open(&worker, locked, "mkv").await;
+    assert_eq!(
+        range(&worker, &playback.stream_url).await,
+        (StatusCode::PARTIAL_CONTENT, original[4..68].to_vec())
+    );
     worker.worker.shutdown().await;
 }
 
