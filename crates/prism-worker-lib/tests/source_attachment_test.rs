@@ -5,7 +5,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::Harness;
-use prism_protocol::{CastLinkResponse, OfflinePlanResponse, PlaybackSessionResponse};
+use prism_core::RelPath;
+use prism_db::repos::storage;
+use prism_protocol::{
+    CastLinkResponse, MediaItemDetailDto, OfflinePlanResponse, PlaybackSessionResponse,
+};
 use reqwest::{StatusCode, Url};
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout};
@@ -147,6 +151,10 @@ async fn share_source(worker: &Harness, name: &str) -> Uuid {
 }
 
 fn write_movie(path: &std::path::Path) -> Vec<u8> {
+    write_movie_at_size(path, "160x90")
+}
+
+fn write_movie_at_size(path: &std::path::Path, size: &str) -> Vec<u8> {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("movie.mkv");
     assert!(Command::new("ffmpeg")
@@ -157,7 +165,7 @@ fn write_movie(path: &std::path::Path) -> Vec<u8> {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=160x90:rate=24:duration=3",
+            &format!("testsrc2=size={size}:rate=24:duration=3"),
             "-f",
             "lavfi",
             "-i",
@@ -298,6 +306,190 @@ async fn attachment_during_a_probe_gets_the_stream_details_it_missed() {
     wait_for_probes(&worker, 2).await;
     assert_eq!(movie(&worker, worker.library.id).await.0, first);
     assert_ne!(movie(&worker, other).await.0, first);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn replacing_a_movie_in_overlapping_folders_recovers_after_a_queue_failure() {
+    replace_in_overlapping_sources(None).await;
+}
+
+#[tokio::test]
+async fn replacing_a_movie_in_overlapping_prefixes_recovers_after_a_queue_failure() {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("Skipping overlapping S3 prefixes: set PRISM_TEST_MINIO_ENDPOINT");
+        return;
+    };
+    replace_in_overlapping_sources(Some(&endpoint)).await;
+}
+
+async fn replace_in_overlapping_sources(endpoint: Option<&str>) {
+    let media = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let fixtures = tempfile::tempdir().unwrap();
+    let clip = fixtures.path().join("fixture.mkv");
+    let original = write_movie(&clip);
+    let intermediate = write_movie_at_size(&clip, "240x136");
+    let latest = write_movie_at_size(&clip, "320x180");
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    let connection = if let Some(endpoint) = endpoint {
+        let source =
+            common::unattached_minio_source(&worker, endpoint, "prism-replace", "private").await;
+        Some(source["storage_connection_id"].clone())
+    } else {
+        std::fs::create_dir_all(folder.path().join("Shared/Movies")).unwrap();
+        None
+    };
+    let mut routes = Vec::new();
+    let mut libraries = Vec::new();
+    for prefix in ["Shared", "Shared/Movies"] {
+        let request = match &connection {
+            Some(id) => json!({
+                "name":prefix, "driver_kind":"s3", "storage_connection_id":id,
+                "root_path_or_prefix":prefix, "encrypt_s3":false,
+                "access_mode":"read_only", "watch_enabled":false
+            }),
+            None => json!({
+                "name":prefix, "driver_kind":"local_fs", "root_path_or_prefix":folder.path().join(prefix),
+                "access_mode":"read_only", "watch_enabled":false
+            }),
+        };
+        let source = worker.post("/api/v1/admin/sources", request).await;
+        let mut attachment = worker.library.sources[0].clone();
+        attachment.source_id = serde_json::from_value(source["id"].clone()).unwrap();
+        routes.push(format!(
+            "/api/v1/admin/sources/{}/scan",
+            attachment.source_id
+        ));
+        let library = worker
+            .post(
+                "/api/v1/admin/libraries",
+                json!({
+                    "name":prefix, "content_type":"movies", "sources":[attachment]
+                }),
+            )
+            .await;
+        libraries.push(serde_json::from_value::<Uuid>(library["id"].clone()).unwrap());
+    }
+    let sources = storage::list_library_sources(pool, libraries[1])
+        .await
+        .unwrap();
+    let nested = storage::get_source(pool, sources[0].source_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let location = state.resolve_source_driver(&nested).await.unwrap();
+    let driver = location.as_driver();
+    let path = RelPath::parse("Orbit Run (2024).mkv").unwrap();
+    driver.put_bytes(&path, original.into()).await.unwrap();
+    for route in &routes {
+        worker.post(route, json!({})).await;
+    }
+    wait_for_probes(&worker, 2).await;
+    let mut originals = Vec::new();
+    for library in libraries {
+        let (item, file) = movie(&worker, library).await;
+        originals.push((library, item, file));
+    }
+    sqlx::query("UPDATE media_items SET title = 'My edit', metadata_locked = TRUE WHERE id = $1")
+        .bind(originals[0].1)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    driver.delete(&path).await.unwrap();
+    driver.put_bytes(&path, intermediate.into()).await.unwrap();
+    sqlx::query("ALTER TABLE jobs ADD CONSTRAINT reject_probe CHECK (job_type <> 'probe_object' OR state <> 'queued') NOT VALID")
+        .execute(pool).await.unwrap();
+    let failed = worker
+        .http
+        .post(format!("{}{}", worker.base, routes[0]))
+        .bearer_auth(&worker.token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE jobs DROP CONSTRAINT reject_probe")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    for route in &routes {
+        let scan = worker.post(route, json!({})).await;
+        assert_eq!(scan["newly_discovered"], 1);
+    }
+    let recovered = probe_counts(&worker).await;
+    let delayed = sqlx::query(
+        "UPDATE jobs SET attempts = 3, error_message = 'previous version', run_after = NOW() + interval '8 minutes'
+         WHERE job_type = 'probe_object' AND state = 'queued'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(delayed.rows_affected(), 2);
+    driver.delete(&path).await.unwrap();
+    driver
+        .put_bytes(&path, latest.clone().into())
+        .await
+        .unwrap();
+    for route in &routes {
+        worker.post(route, json!({})).await;
+        worker.post(route, json!({})).await;
+    }
+    let coalesced = probe_counts(&worker).await;
+    assert_eq!((recovered, coalesced), ((2, 2), (2, 2)));
+    let fresh: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM jobs WHERE job_type = 'probe_object' AND state = 'queued'
+           AND attempts = 0 AND error_message IS NULL AND run_after <= NOW()",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(fresh, 2);
+    state.jobs_paused.store(false, Ordering::Relaxed);
+    wait_for_probes(&worker, 4).await;
+    for route in &routes {
+        let scan = worker.post(route, json!({})).await;
+        assert_eq!(scan["newly_discovered"], 0);
+    }
+    assert_eq!(probe_counts(&worker).await, (4, 0));
+    for (library, item, file) in originals {
+        assert_eq!(movie(&worker, library).await, (item, file));
+        let detail: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{item}")).await;
+        assert_eq!(detail.files.len(), 1);
+        assert_eq!(detail.files[0].width, Some(320));
+        assert_eq!(detail.files[0].height, Some(180));
+        assert_eq!(detail.files[0].size_bytes, latest.len() as i64);
+        let response = worker
+            .http
+            .get(format!("{}/api/v1/stream/{file}", worker.base))
+            .bearer_auth(&worker.token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), latest);
+    }
+    let locked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM media_items WHERE metadata_locked AND title = 'My edit'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(locked, 1);
+    assert_eq!(driver.list_prefix(&RelPath::root()).await.unwrap().len(), 1);
+    assert_eq!(
+        driver
+            .read_range(&path, 0..latest.len() as u64)
+            .await
+            .unwrap()
+            .as_ref(),
+        latest
+    );
     worker.worker.shutdown().await;
 }
 

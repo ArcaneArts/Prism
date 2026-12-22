@@ -154,6 +154,10 @@ pub enum DetectedKind {
 }
 
 impl DetectedKind {
+    pub fn needs_probe(self) -> bool {
+        matches!(self, Self::Video | Self::Audio | Self::Ebook)
+    }
+
     /// The kind for a file name: [`Self::from_extension`], except that names that are never
     /// media (`.DS_Store`, AppleDouble `._` copies, `Thumbs.db`, `desktop.ini`, other dotfiles)
     /// are [`Self::Other`] whatever their extension.

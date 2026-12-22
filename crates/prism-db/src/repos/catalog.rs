@@ -227,6 +227,13 @@ fn same_file_version(stored: Option<&str>, seen: Option<&str>) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discovery {
+    Inserted,
+    Replaced,
+    Unchanged,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_discovered_object(
     pool: &PgPool,
@@ -238,7 +245,7 @@ pub async fn upsert_discovered_object(
     ciphertext_size_bytes: Option<i64>,
     etag_or_mtime: Option<&str>,
     detected_kind: DetectedKind,
-) -> Result<(SourceObjectRow, bool)> {
+) -> Result<(SourceObjectRow, Discovery)> {
     let existing = sqlx::query_as::<_, SourceObjectRow>(
         r#"
         SELECT id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
@@ -278,28 +285,47 @@ pub async fn upsert_discovered_object(
         if changed || row.is_missing {
             let updated = sqlx::query_as::<_, SourceObjectRow>(
                 r#"
-                UPDATE source_objects
-                SET size_bytes = $2,
-                    ciphertext_size_bytes = COALESCE($3, ciphertext_size_bytes),
-                    etag_or_mtime = $4,
-                    is_missing = FALSE,
-                    updated_at = NOW()
-                WHERE id = $1
-                RETURNING id, source_id, relative_path, storage_key, filename, size_bytes, ciphertext_size_bytes,
-                          etag_or_mtime, content_fingerprint, media_hashes, mime_type, detected_kind,
-                          processing_state, processing_error, is_missing, discovered_at, updated_at
+                WITH updated AS (
+                    UPDATE source_objects
+                    SET size_bytes = $2,
+                        ciphertext_size_bytes = COALESCE($3, ciphertext_size_bytes),
+                        etag_or_mtime = $4,
+                        is_missing = FALSE,
+                        updated_at = NOW()
+                    WHERE id = $1
+                    RETURNING *
+                ), refreshed AS (
+                    UPDATE jobs SET run_after = NOW(), attempts = 0, error_message = NULL,
+                                    progress_pct = 0, started_at = NULL
+                    FROM updated
+                    WHERE $5 AND jobs.job_type = 'probe_object' AND jobs.state = 'queued'
+                      AND jobs.payload->>'source_object_id' = updated.id::text
+                    RETURNING jobs.id
+                ), queued AS (
+                    INSERT INTO jobs (id, job_type, payload)
+                    SELECT $6, 'probe_object', jsonb_build_object('source_object_id', updated.id)
+                    FROM updated WHERE $5 AND NOT EXISTS (SELECT 1 FROM refreshed)
+                )
+                SELECT * FROM updated
                 "#,
             )
             .bind(row.id)
             .bind(size_bytes)
             .bind(ciphertext_size_bytes)
             .bind(etag_or_mtime)
+            .bind(changed && detected_kind.needs_probe())
+            .bind(prism_core::new_id())
             .fetch_one(pool)
             .await
             .map_err(|e| PrismError::Database(format!("update source_object failed: {e}")))?;
-            return Ok((updated, changed));
+            let discovery = if changed {
+                Discovery::Replaced
+            } else {
+                Discovery::Unchanged
+            };
+            return Ok((updated, discovery));
         }
-        return Ok((row, false));
+        return Ok((row, Discovery::Unchanged));
     }
 
     let inserted = insert_object(
@@ -315,7 +341,7 @@ pub async fn upsert_discovered_object(
     )
     .await?;
     if let Some(inserted) = inserted {
-        return Ok((inserted, true));
+        return Ok((inserted, Discovery::Inserted));
     }
 
     let theirs = sqlx::query_as::<_, SourceObjectRow>(
@@ -328,7 +354,7 @@ pub async fn upsert_discovered_object(
     .await
     .map_err(|err| PrismError::Database(format!("source_object lookup failed: {err}")))?
     .ok_or_else(|| PrismError::Conflict("file belongs to another object".into()))?;
-    Ok((theirs, false))
+    Ok((theirs, Discovery::Unchanged))
 }
 
 #[allow(clippy::too_many_arguments)]

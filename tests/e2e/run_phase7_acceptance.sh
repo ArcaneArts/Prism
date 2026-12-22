@@ -26,6 +26,15 @@ cargo test --locked -p prism-transcode
 cargo test --locked -p prism-worker-lib --test perf_probe_test -- --ignored --nocapture
 disk_check 'after catalog probe'
 
+echo '=== P7.3a: overlapping sources, upload recovery and remote playback ==='
+start_minio
+PRISM_TEST_MINIO_ENDPOINT="http://127.0.0.1:$MINIO_PORT" \
+PRISM_TEST_MINIO_ACCESS_KEY=prismminio PRISM_TEST_MINIO_SECRET_KEY=prismminiosecret \
+  cargo test --locked -p prism-worker-lib --test source_attachment_test --test upload_access_test \
+    --test multipart_upload_test --test remote_transcode_test -- --test-threads=2
+docker rm -fv "$MINIO_ID" >/dev/null
+disk_check 'after overlapping sources and uploads'
+
 echo '=== P7.4: desktop decode, window pixels and player bridge ==='
 desktop=apps/desktop/src-tauri/Cargo.toml
 (

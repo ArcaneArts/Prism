@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use prism_core::{DetectedKind, JobType, PrismError, RelPath, Result};
-use prism_db::repos::catalog::ItemLinkState;
+use prism_db::repos::catalog::{Discovery, ItemLinkState};
 use prism_db::repos::{catalog as catalog_repo, jobs as jobs_repo, storage as storage_repo};
 use prism_protocol::ServerEvent;
 use prism_storage::ObjectMeta;
@@ -182,7 +182,7 @@ async fn scan_source_into(
         // `.DS_Store`, `._` copies, partial downloads and the like are `Other`: indexed, never Pending.
         let detected_kind = DetectedKind::from_file_name(filename);
 
-        let (so_row, is_new_or_changed) = catalog_repo::upsert_discovered_object(
+        let (so_row, discovery) = catalog_repo::upsert_discovered_object(
             state.db.pool(),
             source_id,
             relative_path,
@@ -199,10 +199,7 @@ async fn scan_source_into(
         )
         .await?;
 
-        let playable = matches!(
-            detected_kind,
-            DetectedKind::Video | DetectedKind::Audio | DetectedKind::Ebook
-        );
+        let playable = detected_kind.needs_probe();
         let mut created_link = false;
         let mut awaiting_probe = false;
         if playable {
@@ -224,7 +221,7 @@ async fn scan_source_into(
             }
         }
 
-        if is_new_or_changed {
+        if discovery != Discovery::Unchanged {
             newly_discovered += 1;
             state.emit(ServerEvent::SourceFileDiscovered {
                 source_id,
@@ -242,7 +239,7 @@ async fn scan_source_into(
 
         if playable {
             let payload = || serde_json::json!({ "source_object_id": so_row.id });
-            if is_new_or_changed {
+            if discovery == Discovery::Inserted {
                 jobs_repo::enqueue_job(state.db.pool(), JobType::ProbeObject, payload()).await?;
             } else if created_link {
                 jobs_repo::enqueue_debounced_job(
@@ -253,7 +250,9 @@ async fn scan_source_into(
                     0,
                 )
                 .await?;
-            } else if awaiting_probe || unfinished(&so_row.processing_state) {
+            } else if discovery == Discovery::Unchanged
+                && (awaiting_probe || unfinished(&so_row.processing_state))
+            {
                 jobs_repo::enqueue_job_unless_pending(
                     state.db.pool(),
                     JobType::ProbeObject,
