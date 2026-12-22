@@ -258,11 +258,8 @@ pub async fn leave_watch_party(
     Path(room_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     let member = member_room(&state, &auth, room_id).await?;
-    let _change = member.room.membership_change.lock().await;
-    member.check_membership(&*member.room.engine.lock().await)?;
-    wp_repo::mark_member_left(state.db.pool(), room_id, member.scope).await?;
     member
-        .run(&state, |engine, now| {
+        .change_access(&state, |engine, now| {
             Ok(engine.remove_member(auth.user.id, now))
         })
         .await?;
@@ -275,9 +272,8 @@ pub async fn close_watch_party(
     Path(room_id): Path<Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
     let member = member_room(&state, &auth, room_id).await?;
-    let _change = member.room.membership_change.lock().await;
     member
-        .run(&state, |engine, _| {
+        .change_access(&state, |engine, _| {
             if engine.host() != auth.user.id {
                 return Err(PrismError::Forbidden(
                     "only the host can end the watch party".into(),
@@ -351,6 +347,51 @@ impl MemberRoom {
                 op(engine, now)
             })
             .await
+    }
+
+    async fn change_access(
+        &self,
+        state: &WorkerState,
+        op: impl FnOnce(&mut RoomEngine, i64) -> prism_core::Result<Vec<Effect>>,
+    ) -> prism_core::Result<()> {
+        let _change = self.room.membership_change.lock().await;
+        let mut current = self.room.engine.lock().await;
+        self.check_membership(&current)?;
+        let mut next = current.clone();
+        let effects = op(&mut next, now_ms())?;
+        let pool = state.db.pool();
+        let room_id = self.room.id;
+        let result = if !next.is_member(self.scope.user_id) {
+            let departure = if next.is_closed() {
+                wp_repo::Departure::LastMember
+            } else if next.host() != current.host() {
+                wp_repo::Departure::TransferTo(next.host())
+            } else {
+                wp_repo::Departure::Member
+            };
+            wp_repo::leave_room(pool, room_id, self.scope, departure).await
+        } else if next.is_closed() {
+            wp_repo::close_room(pool, room_id).await
+        } else if next.host() != current.host() {
+            wp_repo::set_host(pool, room_id, next.host()).await
+        } else if next.control_mode() != current.control_mode() {
+            wp_repo::set_control_mode(pool, room_id, next.control_mode().as_str()).await
+        } else {
+            Ok(())
+        };
+        result.map_err(|error| match error {
+            PrismError::Database(_) => {
+                tracing::warn!(%room_id, %error, "could not save watch party access");
+                PrismError::Database("Could not save the watch party change. Try again.".into())
+            }
+            other => other,
+        })?;
+        *current = next;
+        state
+            .watch_parties
+            .publish(state, &self.room, current, effects, now_ms())
+            .await;
+        Ok(())
     }
 
     async fn authorize(
@@ -503,6 +544,25 @@ async fn handle_socket(
                             }
                         }
                         Err(e) => tracing::warn!("watch party chat persist failed: {e}"),
+                    }
+                }
+                WatchPartyClientMessage::SetControlMode { .. }
+                | WatchPartyClientMessage::TransferHost { .. } => {
+                    match member
+                        .change_access(&state, |engine, now| Ok(engine.handle(user, &msg, now)))
+                        .await
+                    {
+                        Ok(()) => {}
+                        Err(PrismError::Database(message)) => {
+                            let error = WatchPartyServerMessage::Error {
+                                code: "storage_error".into(),
+                                message,
+                            };
+                            if !send_json(&mut socket, &error).await {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
                     }
                 }
                 other => {

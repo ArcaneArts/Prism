@@ -959,9 +959,30 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     assert_eq!(chat.len(), 2);
     assert_eq!(chat[0].payload["text"], "popcorn ready");
     assert_eq!(chat[1].event_type, "reaction");
-    watch_party::mark_member_left(pool, room.id, profiles::ProfileScope::main(f.admin))
-        .await
-        .unwrap();
+    assert!(matches!(
+        watch_party::leave_room(
+            pool,
+            room.id,
+            guest,
+            watch_party::Departure::TransferTo(Uuid::nil()),
+        )
+        .await,
+        Err(PrismError::NotFound(_))
+    ));
+    assert_eq!(
+        watch_party::visible_room_ids(pool, rotated.id, guest, None)
+            .await
+            .unwrap(),
+        vec![room.id]
+    );
+    watch_party::leave_room(
+        pool,
+        room.id,
+        profiles::ProfileScope::main(f.admin),
+        watch_party::Departure::Member,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         watch_party::list_members(pool, room.id, true)
             .await
@@ -969,7 +990,14 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
             .len(),
         1
     );
+    watch_party::leave_room(pool, room.id, guest, watch_party::Departure::LastMember)
+        .await
+        .unwrap();
+    let closed = watch_party::get_room(pool, room.id).await.unwrap().unwrap();
+    assert!(closed.closed_at.is_some());
     watch_party::close_room(pool, room.id).await.unwrap();
+    let retried = watch_party::get_room(pool, room.id).await.unwrap().unwrap();
+    assert_eq!(retried.closed_at, closed.closed_at);
     assert!(watch_party::visible_room_ids(pool, rotated.id, guest, None)
         .await
         .unwrap()

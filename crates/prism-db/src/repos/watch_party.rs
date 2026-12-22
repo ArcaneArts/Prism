@@ -206,7 +206,19 @@ pub async fn upsert_member(
     .ok_or_else(|| PrismError::Conflict("leave this watch party on the other profile first".into()))
 }
 
-pub async fn mark_member_left(pool: &PgPool, room_id: Uuid, scope: ProfileScope) -> Result<()> {
+pub enum Departure {
+    Member,
+    TransferTo(Uuid),
+    LastMember,
+}
+
+pub async fn leave_room(
+    pool: &PgPool,
+    room_id: Uuid,
+    scope: ProfileScope,
+    departure: Departure,
+) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(db_err("leave_room"))?;
     let result = sqlx::query(
         "UPDATE watch_party_members SET left_at = NOW() WHERE room_id = $1 AND user_id = $2
          AND profile_id IS NOT DISTINCT FROM $3 AND left_at IS NULL",
@@ -214,15 +226,20 @@ pub async fn mark_member_left(pool: &PgPool, room_id: Uuid, scope: ProfileScope)
     .bind(room_id)
     .bind(scope.user_id)
     .bind(scope.profile_id)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
-    .map_err(db_err("mark_member_left"))?;
+    .map_err(db_err("leave_room"))?;
     if result.rows_affected() == 0 {
         return Err(PrismError::Forbidden(
             "watch party membership changed".into(),
         ));
     }
-    Ok(())
+    match departure {
+        Departure::Member => {}
+        Departure::TransferTo(successor) => transfer_host(&mut tx, room_id, successor).await?,
+        Departure::LastMember => close_room(&mut *tx, room_id).await?,
+    }
+    tx.commit().await.map_err(db_err("leave_room"))
 }
 
 pub(super) async fn leave_profile_rooms(
@@ -326,12 +343,15 @@ async fn transfer_host(
 }
 
 pub async fn set_control_mode(pool: &PgPool, room_id: Uuid, control_mode: &str) -> Result<()> {
-    sqlx::query("UPDATE watch_party_rooms SET control_mode = $2, updated_at = NOW() WHERE id = $1")
+    let updated = sqlx::query("UPDATE watch_party_rooms SET control_mode = $2, updated_at = NOW() WHERE id = $1 AND closed_at IS NULL")
         .bind(room_id)
         .bind(control_mode)
         .execute(pool)
         .await
         .map_err(db_err("set_control_mode"))?;
+    if updated.rows_affected() == 0 {
+        return Err(PrismError::NotFound(format!("watch party {room_id}")));
+    }
     Ok(())
 }
 
@@ -362,13 +382,16 @@ pub async fn save_room_state(
 }
 
 pub async fn close_room(connection: impl sqlx::PgExecutor<'_>, room_id: Uuid) -> Result<()> {
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE watch_party_rooms SET status = 'closed', closed_at = COALESCE(closed_at, NOW()), updated_at = NOW() WHERE id = $1",
     )
     .bind(room_id)
     .execute(connection)
     .await
     .map_err(db_err("close_room"))?;
+    if updated.rows_affected() == 0 {
+        return Err(PrismError::NotFound(format!("watch party {room_id}")));
+    }
     Ok(())
 }
 

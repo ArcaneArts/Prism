@@ -199,24 +199,29 @@ impl WatchPartyHub {
     where
         F: FnOnce(&mut RoomEngine, i64) -> Result<Vec<Effect>>,
     {
-        let (effects, snapshot) = {
-            let mut engine = room.engine.lock().await;
-            let now = now_ms();
-            let fx = op(&mut engine, now)?;
-            let snapshot = (
-                engine.state(),
-                engine.members(),
-                engine.projected_position(now),
-            );
-            // Fan-out happens under the engine lock so messages are totally ordered per room.
-            emit_effects(room, &fx, &snapshot.0, &snapshot.1, now);
-            (fx, snapshot)
-        };
-        persist_effects(state, room, &effects, &snapshot.0, snapshot.2).await;
+        let mut engine = room.engine.lock().await;
+        let now = now_ms();
+        let effects = op(&mut engine, now)?;
+        self.publish(state, room, engine, effects, now).await;
+        Ok(())
+    }
+
+    pub(crate) async fn publish(
+        &self,
+        state: &WorkerState,
+        room: &LiveRoom,
+        engine: tokio::sync::MutexGuard<'_, RoomEngine>,
+        effects: Vec<Effect>,
+        now: i64,
+    ) {
+        let snapshot = engine.state();
+        let position = engine.projected_position(now);
+        emit_effects(room, &effects, &snapshot, &engine.members(), now);
+        drop(engine);
         if effects.contains(&Effect::Close) {
             self.remove(room.id).await;
         }
-        Ok(())
+        persist_effects(state, room, &effects, &snapshot, position).await;
     }
 
     /// Spawns the periodic ticker (barrier timeouts, auto-end, member presence refresh).
@@ -332,7 +337,7 @@ async fn persist_effects(
     position_now: i64,
 ) {
     let pool = state.db.pool();
-    if effects.contains(&Effect::Persist) {
+    if effects.contains(&Effect::Persist) && !effects.contains(&Effect::Close) {
         // Persist the *current* position so a restart resumes where the room actually is.
         if let Err(e) = wp_repo::save_room_state(
             pool,
@@ -345,9 +350,6 @@ async fn persist_effects(
         .await
         {
             tracing::warn!("watch party {}: failed to persist state: {e}", room.id);
-        }
-        if let Err(e) = sync_host_and_mode(state, room.id, snapshot).await {
-            tracing::warn!("watch party {}: failed to persist host/mode: {e}", room.id);
         }
     }
     for fx in effects {
@@ -368,27 +370,6 @@ async fn persist_effects(
             .await;
         }
     }
-    if effects.contains(&Effect::Close) {
-        let _ = wp_repo::close_room(pool, room.id).await;
-    }
-}
-
-async fn sync_host_and_mode(
-    state: &WorkerState,
-    room_id: Uuid,
-    snapshot: &prism_protocol::WatchPartyStateDto,
-) -> Result<()> {
-    let pool = state.db.pool();
-    let row = wp_repo::get_room(pool, room_id).await?;
-    if let Some(row) = row {
-        if row.host_user_id != snapshot.host_user_id {
-            wp_repo::set_host(pool, room_id, snapshot.host_user_id).await?;
-        }
-        if row.control_mode != snapshot.control_mode.as_str() {
-            wp_repo::set_control_mode(pool, room_id, snapshot.control_mode.as_str()).await?;
-        }
-    }
-    Ok(())
 }
 
 pub fn chat_row_to_dto(

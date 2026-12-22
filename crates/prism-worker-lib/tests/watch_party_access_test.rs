@@ -112,6 +112,42 @@ impl Party {
             .unwrap();
     }
 
+    async fn fail_access_writes(&self) {
+        sqlx::raw_sql(
+            "CREATE OR REPLACE FUNCTION reject_access() RETURNS trigger AS $$
+             BEGIN RAISE EXCEPTION 'simulated room storage failure'; END $$ LANGUAGE plpgsql;
+             CREATE TRIGGER reject_access BEFORE UPDATE ON watch_party_rooms
+             FOR EACH ROW WHEN (OLD.closed_at IS DISTINCT FROM NEW.closed_at
+                OR NEW.status = 'closed' OR OLD.host_user_id <> NEW.host_user_id
+                OR OLD.control_mode <> NEW.control_mode) EXECUTE FUNCTION reject_access()",
+        )
+        .execute(self.server.worker.state.db.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn resume_access_writes(&self) {
+        sqlx::query("DROP TRIGGER reject_access ON watch_party_rooms")
+            .execute(self.server.worker.state.db.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn exit_as_host(&self, end: bool) -> StatusCode {
+        let url = format!("{}/api/v1/watch-party/{}", self.server.base, self.room.id);
+        let request = if end {
+            self.server.http.delete(url)
+        } else {
+            self.server.http.post(format!("{url}/leave"))
+        };
+        request
+            .bearer_auth(&self.server.token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
     async fn join_as_kids(&self) -> String {
         let profile: Value = self.post("me/profiles", json!({
             "name": "Kids", "is_kids": true, "max_content_rating": "PG", "allow_unrated": false
@@ -216,6 +252,137 @@ async fn expect_closed(socket: &mut Socket) {
 
 async fn send(socket: &mut Socket, event: Value) {
     socket.send(Message::text(event.to_string())).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_room_end_keeps_sockets_live_until_a_durable_retry() {
+    let party = Party::start().await;
+    let mut guest = party.open(&party.guest.access_token).await;
+    party.fail_access_writes().await;
+    let response = party.exit_as_host(true).await;
+    let joined = party.join().await.status();
+    assert_eq!(
+        (response, joined),
+        (StatusCode::INTERNAL_SERVER_ERROR, StatusCode::OK)
+    );
+    send(&mut guest, json!({"type":"chat", "text":"still here"})).await;
+    assert_eq!(
+        next_non_presence(&mut guest).await["message"]["text"],
+        "still here"
+    );
+    party.resume_access_writes().await;
+    assert_eq!(party.exit_as_host(true).await, StatusCode::OK);
+    expect_closed(&mut guest).await;
+    let state = &party.server.worker.state;
+    assert!(state
+        .watch_parties
+        .get_loaded(party.room.id)
+        .await
+        .is_none());
+    assert!(state
+        .watch_parties
+        .get_or_load(state, party.room.id)
+        .await
+        .is_err());
+    assert_eq!(party.join().await.status(), StatusCode::NOT_FOUND);
+    party.server.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_host_departure_rolls_back_membership_and_succession() {
+    let party = Party::start().await;
+    let state = &party.server.worker.state;
+    let mut guest = party.open(&party.guest.access_token).await;
+    party.fail_access_writes().await;
+    let response = party.exit_as_host(false).await;
+    let members = watch_party::list_members(state.db.pool(), party.room.id, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        (response, members.len()),
+        (StatusCode::INTERNAL_SERVER_ERROR, 2)
+    );
+    let room = state.watch_parties.get_loaded(party.room.id).await.unwrap();
+    assert_eq!(
+        room.dto().await.state.host_user_id,
+        party.room.state.host_user_id
+    );
+    party.resume_access_writes().await;
+    assert_eq!(party.exit_as_host(false).await, StatusCode::OK);
+    assert_eq!(
+        next_non_presence(&mut guest).await["state"]["host_user_id"],
+        json!(party.guest.user.id)
+    );
+    let stored = watch_party::get_room(state.db.pool(), party.room.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.host_user_id, party.guest.user.id);
+    party.fail_access_writes().await;
+    let leave = format!("watch-party/{}/leave", party.room.id);
+    assert_eq!(
+        party.post(&leave, json!({})).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        watch_party::list_members(state.db.pool(), party.room.id, true)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    party.resume_access_writes().await;
+    party.leave().await;
+    expect_closed(&mut guest).await;
+    assert_eq!(party.join().await.status(), StatusCode::NOT_FOUND);
+    party.server.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_permission_changes_never_reach_the_room() {
+    let party = Party::start().await;
+    let mut host = party.open(&party.server.token).await;
+    let mut guest = party.open(&party.guest.access_token).await;
+    party.fail_access_writes().await;
+    let changes = [
+        json!({"type":"set_control_mode", "mode":"host_only"}),
+        json!({"type":"transfer_host", "user_id":party.guest.user.id}),
+    ];
+    for change in &changes {
+        send(&mut host, change.clone()).await;
+        let reply = next_non_presence(&mut host).await;
+        assert_eq!(reply["type"], "error", "{reply}");
+        assert_eq!(reply["code"], "storage_error");
+        assert!(!reply.to_string().contains("simulated"));
+    }
+    send(&mut guest, json!({"type":"chat", "text":"still open"})).await;
+    assert_eq!(
+        next_non_presence(&mut guest).await["message"]["text"],
+        "still open"
+    );
+    party.resume_access_writes().await;
+    for change in changes {
+        send(&mut host, change).await;
+        let event = next_non_presence(&mut guest).await;
+        assert_eq!(event["type"], "state");
+        let stored = watch_party::get_room(party.server.worker.state.db.pool(), party.room.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event["state"]["host_user_id"], json!(stored.host_user_id));
+        assert_eq!(event["state"]["control_mode"], stored.control_mode);
+    }
+    drop((host, guest));
+    let state = &party.server.worker.state;
+    state.watch_parties.remove(party.room.id).await;
+    let restored: WatchPartyRoomDto = party
+        .server
+        .get(&format!("/api/v1/watch-party/{}", party.room.id))
+        .await;
+    assert_eq!(restored.state.host_user_id, party.guest.user.id);
+    assert_eq!(restored.state.control_mode.as_str(), "host_only");
+    assert_eq!(party.exit_as_host(true).await, StatusCode::FORBIDDEN);
+    party.server.worker.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
