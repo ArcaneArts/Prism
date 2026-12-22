@@ -32,6 +32,10 @@ When tags leave gaps, the name fills them.
   - **Films.** The year is the last one after a title (`Blade.Runner.2049.2017`, `1917.2019`).
     Stacked parts (`- cd1`, `- pt2`) are parts of one film. A `Title (Year)` folder names the film,
     and a file name that says nothing (`movie`, `VIDEO_TS`, `title_t00`) uses the folder alone.
+    A filename with the same year can lead if it adds at least two words to a multiword
+    folder title. It must start with that title or spell out a leading acronym and end
+    with the rest of the folder title. Prism keeps the folder as a fallback. Stacked files
+    and names with episode, part, disc or edition labels keep the folder title first.
     `{tmdb-…}`, `[imdbid-tt…]` and `[tvdbid-…]` tags give the id.
   - **Extras** are read from extras folders (`Featurettes/`, `Behind The Scenes/`, …), suffixes
     (`-trailer`, `-featurette`, `-commentary`) and anime tags (`NCOP`, `NCED`); see "Extras and
@@ -358,6 +362,21 @@ in both modes, and the complete catalog results are 360 / 0 / 4 / 0 / 0 with TMD
 354 / 4 / 4 / 2 / 0 keyless. Music remains 54 / 0 / 0 / 0 / 0 in both modes. The one ebook
 Pending row is the intentionally ambiguous `Discworld 01` case; the other remaining rows are
 expected ignored sample video files and keyless movie year/title gaps.
+
+### Cycle 99 evidence
+
+The parser regressions passed:
+
+```text
+cargo test -p prism-media parser::tests --lib
+```
+
+The full benchmark passed in both modes. Keyless movie results improved from 78 correct / 4
+incomplete / 2 wrong to 80 correct / 4 incomplete / 0 wrong, while TMDB remained at 84 correct /
+0 incomplete / 0 Pending / 0 wrong. The complete catalog finished at 360 / 0 / 4 / 0 / 0 with
+TMDB and 356 / 4 / 4 / 0 / 0 keyless. The corrected rows are the abbreviated `LOTR Two Towers`
+and `Terminator 2` folder cases. The updated baseline allows zero wrong answers in every kind
+and mode. The benchmark still counts incomplete, Pending and missing files separately.
 
 ## Provider etiquette
 

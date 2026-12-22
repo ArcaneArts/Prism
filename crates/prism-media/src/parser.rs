@@ -278,6 +278,10 @@ regex!(
     r"(?i)(?:[\s._\-]+(?:cd|dvd|disc|disk|pt)[\s._\-]*(\d{1,2})|[\s._\-]*part(\d{1,2}))\s*$"
 );
 regex!(
+    movie_version_regex,
+    r"\b(?:(?:episode|ep|part|pt|disc|disk|cd|dvd)\d*|cut|edition|version|extended|remastered|theatrical|unrated|uncut|dubbed|subbed|dual audio)\b"
+);
+regex!(
     article_suffix_regex,
     r"(?i)^(.+?),\s*(the|a|an)\s*($|\s+-\s+.*$|:.*$)"
 );
@@ -1380,6 +1384,42 @@ fn movie_name_parts(work: &str) -> (String, Option<i32>, Option<i32>) {
     }
 }
 
+fn prefer_movie_filename_over_folder(folder_title: &str, file_title: &str) -> bool {
+    let folder = comparable_title(folder_title);
+    let file = comparable_title(file_title);
+    let folder_words: Vec<_> = folder.split_whitespace().collect();
+    let file_words: Vec<_> = file.split_whitespace().collect();
+    if folder_words.len() < 2
+        || file_words.len() < folder_words.len() + 2
+        || movie_version_regex().is_match(&file)
+    {
+        return false;
+    }
+    if file_words.starts_with(&folder_words) {
+        return true;
+    }
+
+    let Some(acronym) = folder_title.split_whitespace().next() else {
+        return false;
+    };
+    if acronym.len() < 3 || !acronym.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return false;
+    }
+    let Some(expansion) = file_words.strip_suffix(&folder_words[1..]) else {
+        return false;
+    };
+    let matches_initials = |words: &[&str]| {
+        words
+            .iter()
+            .filter_map(|word| word.chars().next())
+            .eq(folder_words[0].chars())
+    };
+    let matches_series = |words: &[&str]| {
+        matches_initials(words) || words.strip_prefix(&["the"]).is_some_and(matches_initials)
+    };
+    matches_series(expansion) || expansion.strip_suffix(&["the"]).is_some_and(matches_series)
+}
+
 fn movie_from_name(
     work: &str,
     dirs: &[&str],
@@ -1392,12 +1432,17 @@ fn movie_from_name(
     let edition = detect_edition(work);
     let (file_title, file_year, part_number) = movie_name_parts(work);
 
-    // A film in its own `Title (Year)` folder: the folder names it (Jellyfin reads it the same
-    // way), and the file's name is the fallback. A folder whose year disagrees with the file's
-    // isn't this film's.
     let folder = movie_folder(dirs).filter(|_| !looks_like_extra);
     let generic = is_generic_file_title(&file_title);
     let (clean_title, alternate_titles, year) = match folder {
+        Some((ftitle, Some(fyear)))
+            if file_year == Some(fyear)
+                && part_number.is_none()
+                && !generic
+                && prefer_movie_filename_over_folder(&ftitle, &file_title) =>
+        {
+            (file_title, vec![ftitle], file_year)
+        }
         Some((ftitle, Some(fyear))) if file_year.is_none_or(|y| (y - fyear).abs() <= 1) => {
             let alternates = if generic {
                 Vec::new()
@@ -1841,6 +1886,27 @@ mod tests {
     }
 
     #[test]
+    fn movie_folders_require_corroborated_expansions() {
+        for (folder, filename) in [
+            ("HEAT", "Another Movie 1995"),
+            ("東京", "Another Movie 1995"),
+            ("Red River", "The River Runs Red 1995"),
+            ("ABC Red River", "The Long Road To Red River 1995"),
+            ("Red River", "Red River Beyond The Hills"),
+            ("Red River", "Red River Beyond The Hills 1996"),
+            ("Red River", "Red River Special Edition 1995"),
+            ("Red River", "Red River Directors Cut 1995"),
+            ("Red River", "Red River Part Two 1995"),
+            ("Red River", "Red River Disc1 Main Feature 1995"),
+            ("Red River", "Red River Beyond The Hills 1995 - cd1"),
+        ] {
+            let path = format!("Movies/{folder} (1995)/{filename}.mkv");
+            let parsed = p(&path);
+            assert_eq!(parsed.clean_title, folder, "{path}");
+        }
+    }
+
+    #[test]
     fn scene_names_release_groups_and_years() {
         for (path, title, year) in [
             (
@@ -1893,6 +1959,41 @@ mod tests {
         let heat = p("Movies/Heat (1995)/Heat (1995) - 2160p.mkv");
         assert_eq!(heat.inferred_kind, ItemKind::Movie);
         assert_eq!(heat.clean_title, "Heat");
+    }
+
+    #[test]
+    fn movie_filenames_expand_matching_same_year_folders() {
+        for (path, title, year, alternate) in [
+            (
+                "Movies/Terminator 2 (1991)/Terminator.2.Judgment.Day.1991.Extended.Edition.mkv",
+                "Terminator 2 Judgment Day",
+                1991,
+                "Terminator 2",
+            ),
+            (
+                "Movies/LOTR Two Towers (2002)/The.Lord.of.the.Rings.The.Two.Towers.2002.Extended.mkv",
+                "The Lord of the Rings The Two Towers",
+                2002,
+                "LOTR Two Towers",
+            ),
+            (
+                "Movies/RED RIVER (1995)/Red.River.Beyond.the.Hills.1995.mkv",
+                "Red River Beyond the Hills",
+                1995,
+                "RED RIVER",
+            ),
+            (
+                "Movies/ABC Red River (1995)/A.Blue.Cloud.Red.River.1995.mkv",
+                "A Blue Cloud Red River",
+                1995,
+                "ABC Red River",
+            ),
+        ] {
+            let parsed = p(path);
+            assert_eq!(parsed.clean_title, title, "{path}");
+            assert_eq!(parsed.year, Some(year), "{path}");
+            assert_eq!(parsed.alternate_titles, [alternate], "{path}");
+        }
     }
 
     #[test]

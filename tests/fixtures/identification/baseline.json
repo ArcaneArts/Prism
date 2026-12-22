@@ -7,9 +7,8 @@
       "correct": 7
     },
     "ebook": {
-      "correct": 22,
-      "pending": 1,
-      "wrong": 2
+      "correct": 24,
+      "pending": 1
     },
     "episode": {
       "correct": 78
@@ -22,13 +21,11 @@
       "pending": 3
     },
     "movie": {
-      "correct": 78,
-      "incomplete": 4,
-      "wrong": 2
+      "correct": 80,
+      "incomplete": 4
     },
     "pending": {
-      "correct": 30,
-      "wrong": 6
+      "correct": 36
     },
     "podcast": {
       "correct": 16
@@ -37,9 +34,7 @@
       "correct": 3
     },
     "track": {
-      "correct": 44,
-      "pending": 2,
-      "wrong": 8
+      "correct": 54
     }
   },
   "tmdb": {
@@ -50,9 +45,8 @@
       "correct": 7
     },
     "ebook": {
-      "correct": 22,
-      "pending": 1,
-      "wrong": 2
+      "correct": 24,
+      "pending": 1
     },
     "episode": {
       "correct": 78
@@ -68,8 +62,7 @@
       "correct": 84
     },
     "pending": {
-      "correct": 30,
-      "wrong": 6
+      "correct": 36
     },
     "podcast": {
       "correct": 16
@@ -78,9 +71,7 @@
       "correct": 3
     },
     "track": {
-      "correct": 44,
-      "pending": 2,
-      "wrong": 8
+      "correct": 54
     }
   }
 }
