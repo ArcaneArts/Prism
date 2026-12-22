@@ -67,6 +67,22 @@
   --tint-ink: #09090b;
 }
 
+.prism-watch-room {
+  color-scheme: dark;
+  --color-background: var(--color-zinc-900);
+  --color-foreground: var(--color-zinc-50);
+  --color-secondary: var(--color-zinc-800);
+  --color-secondary-foreground: var(--color-zinc-100);
+  --color-muted: var(--color-zinc-900);
+  --color-muted-foreground: var(--color-zinc-400);
+  --color-accent: var(--color-zinc-800);
+  --color-accent-foreground: var(--color-zinc-50);
+  --color-border: var(--color-zinc-700);
+  --color-input: var(--color-zinc-700);
+  --color-control: var(--color-zinc-700);
+  --color-ok: var(--color-emerald-300);
+}
+
 /*
  * Chart colors (Admin → Dashboard). Categorical slots stepped and validated for each theme's
  * surface (scripts/validate_palette.js from the dataviz skill: CVD ΔE ≥ 8, contrast ≥ 3:1).

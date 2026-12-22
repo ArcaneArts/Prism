@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { Crown, Pause, Play, Send, Users, Wifi, WifiOff } from "lucide-react";
 import { mediaPositionMs } from "@prism/player";
 import { Badge, Button, Input, Switch } from "@prism/ui";
+import { prismClient } from "../lib/store";
 import type { WatchPartyConnection } from "../lib/useWatchParty";
 
 const REACTIONS = ["👍", "😂", "😮", "❤️"];
@@ -19,17 +21,41 @@ interface WatchPartyPanelProps {
   connection: WatchPartyConnection;
   onClose: () => void;
   video: HTMLVideoElement | null;
-  onLeave: () => void;
-  onEnd: () => void;
+  onExited: () => void;
+}
+
+type ExitAction = "leave" | "end";
+
+async function exitParty({ roomId, action, scope }: { roomId: string; action: ExitAction; scope: AbortSignal }) {
+  scope.throwIfAborted();
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timeout = window.setTimeout(abort, 12_000);
+  scope.addEventListener("abort", abort, { once: true });
+  try {
+    if (action === "end") await prismClient.closeWatchParty(roomId, request.signal);
+    else await prismClient.leaveWatchParty(roomId, request.signal);
+  } finally {
+    window.clearTimeout(timeout);
+    scope.removeEventListener("abort", abort);
+  }
 }
 
 /** Watch Together sidebar: invite code, members, buffering barrier, shared controls, chat. */
-export function WatchPartyPanel({ connection, onClose, ...controls }: WatchPartyPanelProps) {
+export function WatchPartyPanel({ connection, onClose, onExited, video }: WatchPartyPanelProps) {
+  const exit = useMutation({ mutationFn: exitParty, networkMode: "always", retry: false });
+  const submit = (action: ExitAction) => {
+    if (connection.kind !== "live" || exit.isPending) return;
+    const scope = prismClient.profileSignal;
+    exit.mutate({ action, roomId: connection.snapshot.room.id, scope }, {
+      onSuccess: () => { if (!scope.aborted) onExited(); },
+    });
+  };
   const state = connection.kind === "live" ? connection.snapshot.state : null;
   const status = { connecting: "Connecting", reconnecting: "Reconnecting", closed: "Closed", live: "Live" }[connection.kind];
   return (
     <aside
-      className="w-full md:w-80 shrink-0 flex flex-col gap-3 border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-950/90 p-4 overflow-y-auto"
+      className="w-full md:w-80 max-h-[calc(100%-9rem)] md:max-h-none shrink-0 flex flex-col gap-3 border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-950/90 p-4 overflow-y-auto"
       data-testid="watch-party-panel"
       data-status={state?.status ?? connection.kind}
       data-version={state?.version}
@@ -44,7 +70,24 @@ export function WatchPartyPanel({ connection, onClose, ...controls }: WatchParty
         </Badge>
       </div>
       {connection.kind === "live" ? (
-        <LiveRoom {...connection} {...controls} />
+        <>
+          <LiveRoom {...connection} video={video} />
+          {exit.isError && (
+            <p role="alert" className="text-xs text-red-300">
+              {exit.variables.action === "end" ? "Could not end the party. Try again." : "Could not leave the party. Try again."}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={exit.isPending} onClick={() => submit("leave")} data-testid="wp-leave-btn">
+              {exit.isPending && exit.variables.action === "leave" ? "Leaving…" : "Leave party"}
+            </Button>
+            {connection.snapshot.isHost && (
+              <Button variant="destructive" size="sm" disabled={exit.isPending} onClick={() => submit("end")} data-testid="wp-end-btn">
+                {exit.isPending && exit.variables.action === "end" ? "Ending…" : "End for everyone"}
+              </Button>
+            )}
+          </div>
+        </>
       ) : connection.kind === "closed" ? (
         <>
           <p role="status" className="text-sm" data-testid="wp-closed">{connection.reason}</p>
@@ -57,10 +100,9 @@ export function WatchPartyPanel({ connection, onClose, ...controls }: WatchParty
   );
 }
 
-type LiveRoomProps = Extract<WatchPartyConnection, { kind: "live" }> &
-  Pick<WatchPartyPanelProps, "video" | "onLeave" | "onEnd">;
+type LiveRoomProps = Extract<WatchPartyConnection, { kind: "live" }> & Pick<WatchPartyPanelProps, "video">;
 
-function LiveRoom({ snapshot, controller, video, onLeave, onEnd }: LiveRoomProps) {
+function LiveRoom({ snapshot, controller, video }: LiveRoomProps) {
   const [chatText, setChatText] = useState("");
   const [seekSecs, setSeekSecs] = useState("");
   const [positionMs, setPositionMs] = useState(0);
@@ -144,6 +186,8 @@ function LiveRoom({ snapshot, controller, video, onLeave, onEnd }: LiveRoomProps
         >
           <Input
             type="number"
+            aria-label="Seek to seconds"
+            required
             min={0}
             step="0.1"
             placeholder="Seek to (s)"
@@ -231,34 +275,24 @@ function LiveRoom({ snapshot, controller, video, onLeave, onEnd }: LiveRoomProps
           }}
         >
           <Input
+            aria-label="Party message"
             placeholder="Say something…"
             maxLength={500}
             value={chatText}
             onChange={(e) => setChatText(e.target.value)}
             data-testid="wp-chat-input"
           />
-          <Button size="icon" type="submit" variant="outline" data-testid="wp-chat-send">
+          <Button size="icon" type="submit" variant="outline" aria-label="Send message" data-testid="wp-chat-send">
             <Send className="h-4 w-4" />
           </Button>
         </form>
       </div>
 
       {snapshot.error && (
-        <p className="text-xs text-red-300" data-testid="wp-error">
+        <p role="alert" className="text-xs text-red-300" data-testid="wp-error">
           {snapshot.error.message}
         </p>
       )}
-
-      <div className="flex gap-2">
-        <Button variant="outline" size="sm" onClick={onLeave} data-testid="wp-leave-btn">
-          Leave party
-        </Button>
-        {isHost && (
-          <Button variant="destructive" size="sm" onClick={onEnd} data-testid="wp-end-btn">
-            End for everyone
-          </Button>
-        )}
-      </div>
     </>
   );
 }

@@ -136,6 +136,18 @@ function welcome(ctl: WatchPartySyncController, st: WatchPartyStateDto) {
 }
 
 describe("WatchPartySyncController", () => {
+  it("keeps a failed access change visible until the room confirms new permissions", () => {
+    const { ctl } = setup();
+    const original = state({ host_user_id: ME });
+    welcome(ctl, original);
+    ctl.handleServerMessage({ type: "error", code: "storage_error", message: "Try again." });
+    ctl.handleServerMessage({ type: "state", server_time_ms: 10, state: { ...original, version: 2, status: "paused" } });
+    expect(ctl.snapshot().error?.code).toBe("storage_error");
+    ctl.setControlMode("open");
+    ctl.handleServerMessage({ type: "state", server_time_ms: 20, state: { ...original, version: 3, control_mode: "open" } });
+    expect(ctl.snapshot().error).toBeNull();
+  });
+
   it("updates who is buffering without replaying the same barrier", () => {
     const { ctl, media, sent } = setup();
     const barrier = state({ status: "buffering", position_ms: 8000, barrier_epoch: 1, waiting_for: [HOST, ME] });

@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import sync_playwright
 
+from player_ui import check_contrast
 from run_phase6_web_e2e import (
     ADMIN_PASSWORD, S3_BUCKET, Api, plain_s3_library, sign_in, sigv4, start_worker, stop_worker, wait_until,
 )
@@ -168,29 +169,6 @@ def check_position(video, target=7.33):
         assert max(red, green, blue) < 45, f"wrong frame at {target} s: {state}"
     assert video.evaluate("video => video.playbackRate") == 1.25
     return position
-
-
-def check_contrast(page, controls):
-    def measure(field):
-        return field.evaluate("""control => {
-            function luminance(value) {
-                const rgb = value.match(/[0-9]+/g).slice(0, 3).map(channel => channel / 255)
-                    .map(part => part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4);
-                return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
-            }
-            const style = getComputedStyle(control);
-            const ink = luminance(style.color), background = luminance(style.backgroundColor);
-            return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
-        }""")
-
-    for theme in ("dark", "light"):
-        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
-        page.wait_for_function("theme => document.documentElement.dataset.theme === theme", arg=theme)
-        for field in controls:
-            label = field.get_attribute("aria-label")
-            contrast = measure(field)
-            assert contrast >= 4.5, (theme, label, contrast)
-            print(f"[ok] {theme} {label} contrast {contrast:.1f}:1")
 
 
 def check_layout(page, track):

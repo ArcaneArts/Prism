@@ -647,6 +647,7 @@ export function VideoPlayerModal({
   return (
     <Sheet
       tone={mpvEngine ? "clear" : "black"}
+      className={partyRoom ? "prism-watch-room" : undefined}
       onClose={onClose}
       data-testid="video-player-modal"
       data-engine={mpvEngine ? "mpv" : "html5"}
@@ -678,8 +679,8 @@ export function VideoPlayerModal({
             {paused && !mpvEngine && statusMsg.startsWith("Playing") ? "Paused" : statusMsg}
           </span>
         </div>
-        <div className="flex min-w-0 w-full items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full sm:flex-wrap">
-          {!workerRetry && (
+        <div className={`flex min-w-0 items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full sm:flex-wrap ${partyRoom ? "" : "w-full"}`}>
+          {!partyRoom && !workerRetry && (
             <div className="hidden md:flex mr-2">
               <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
             </div>
@@ -720,20 +721,23 @@ export function VideoPlayerModal({
             </Button>
           )}
           {!error && !partyRoom && session && !mpvEngine && <CastButtons casting={casting} />}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              const posMs = currentMs();
-              useAudioStore.getState().playFromVideoHandoff(itemId, title, posMs);
-              onClose();
-            }}
-            data-testid="minimize-to-audio-btn"
-            aria-label="Audio only"
-          >
-            <Headphones className="h-4 w-4" />
-            <span className="hidden lg:inline">Audio only</span>
-          </Button>
+          {!partyRoom && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={partyBusy}
+              onClick={() => {
+                const posMs = currentMs();
+                useAudioStore.getState().playFromVideoHandoff(itemId, title, posMs);
+                onClose();
+              }}
+              data-testid="minimize-to-audio-btn"
+              aria-label="Audio only"
+            >
+              <Headphones className="h-4 w-4" />
+              <span className="hidden lg:inline">Audio only</span>
+            </Button>
+          )}
           <Button variant="ghost" size="icon" aria-label="Close player" onClick={onClose} data-testid="close-player-btn">
             <X className="h-5 w-5" />
           </Button>
@@ -811,16 +815,11 @@ export function VideoPlayerModal({
       </div>
       {partyRoom && (
         <WatchPartyPanel
+          key={partyRoom.id}
           connection={watchParty}
           onClose={onClose}
           video={videoEl}
-          onLeave={() => {
-            void prismClient.leaveWatchParty(partyRoom.id).catch(() => undefined);
-            videoRef.current?.pause();
-            setPartyRoom(null);
-          }}
-          onEnd={() => {
-            void prismClient.closeWatchParty(partyRoom.id).catch(() => undefined);
+          onExited={() => {
             videoRef.current?.pause();
             setPartyRoom(null);
           }}

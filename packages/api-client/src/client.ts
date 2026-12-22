@@ -1378,11 +1378,11 @@ export class PrismClient {
   joinWatchParty(inviteCode: string): Promise<WatchPartyRoomDto> {
     return this.request("POST", "/api/v1/watch-party/join", { invite_code: inviteCode });
   }
-  leaveWatchParty(roomId: string): Promise<void> {
-    return this.request("POST", `/api/v1/watch-party/${encodeURIComponent(roomId)}/leave`);
+  leaveWatchParty(roomId: string, signal?: AbortSignal): Promise<void> {
+    return this.request("POST", `/api/v1/watch-party/${encodeURIComponent(roomId)}/leave`, undefined, true, { signal });
   }
-  closeWatchParty(roomId: string): Promise<void> {
-    return this.request("DELETE", `/api/v1/watch-party/${encodeURIComponent(roomId)}`);
+  closeWatchParty(roomId: string, signal?: AbortSignal): Promise<void> {
+    return this.request("DELETE", `/api/v1/watch-party/${encodeURIComponent(roomId)}`, undefined, true, { signal });
   }
   /** Absolute `ws(s)://` URL for a room's sync socket (token in the query string). */
   watchPartySocketUrl(room: Pick<WatchPartyRoomDto, "ws_path">): string | null {

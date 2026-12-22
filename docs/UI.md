@@ -399,6 +399,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   It rejoins at the room's current position, even if someone paused or skipped ahead
   while you were offline. If the room closed or your profile lost access, the player
   stays paused and explains why it stopped trying.
+- **Leave party** and **End for everyone** wait for the worker to confirm the change.
+  If the request fails and the room is still live, retry without losing your chat
+  draft or leaving playback. After confirmation, the video stays paused with solo
+  controls. **Audio only** and automatic skips are unavailable in the room.
 - Browser media keys follow the same rules as the room buttons. Play, pause, stop
   (pause) and seek affect everyone. Only the host can use them unless the host opens
   controls to guests. They do nothing while connecting, reconnecting or in a closed room.

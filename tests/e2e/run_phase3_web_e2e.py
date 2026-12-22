@@ -9,6 +9,7 @@ live prism-worker + Docker MinIO. Asserts:
     <video>.currentTime and projected to a common wall-clock instant);
   * host-only vs open controls, including browser media keys, chat + reactions;
   * dropped and silent connections, missed seeks, delayed media and room closure;
+  * pending, rejected and retried host and guest exits;
   * the same sync on a direct encrypted-S3 movie with 0 media bytes through the worker;
 plus playlists / loudness, cross-device annotations, and intro/credits skip (detected ranges
 within ±1 s of the synthetic ground truth, Skip Intro / Skip Credits jumps, auto-skip setting);
@@ -39,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
+from player_ui import check_contrast
 from run_phase2_web_e2e import (  # noqa: E402
     TINY_PNG,
     pick_free_port,
@@ -956,6 +958,56 @@ def main():
                                 "wp-chat-input", "wp-play-btn", "wp-seek-btn", "watch-party-open-controls"):
                     assert not page.get_by_test_id(control).count(), f"disconnected room exposed {control}"
 
+            def rejected_exit(page, action, peer):
+                ending = action == "end"
+                message = f"retry {action}"
+                chat = page.get_by_test_id("wp-chat-input")
+                chat.fill(message)
+                path = "**/api/v1/watch-party/*" if ending else "**/api/v1/watch-party/*/leave"
+                held = []
+                page.route(path, lambda route: held.append(route), times=1)
+                button = page.get_by_test_id(f"wp-{action}-btn")
+                with page.expect_request(path, timeout=5000):
+                    button.click()
+                request = held.pop()
+                assert request.request.method == ("DELETE" if ending else "POST")
+                panel = page.get_by_test_id("watch-party-panel")
+                locked = panel.is_visible() and button.is_disabled() and page.get_by_test_id("wp-leave-btn").is_disabled()
+                request.fulfill(status=503, json={"message": "fixture database error"})
+                assert panel.is_visible(), f"{action} returned to solo without confirmation"
+                assert locked, f"overlapping exits possible during {action}"
+                alert = panel.get_by_role("alert").filter(has_text="Try again")
+                alert.wait_for(timeout=3000)
+                assert "try again" in alert.inner_text().lower() and button.is_enabled()
+                if ending:
+                    original = page.viewport_size
+                    seek = page.get_by_test_id("wp-seek-input")
+                    assert seek.input_value() == "12"
+                    check_contrast(page, [seek, chat])
+                    for width, height in ((390, 640), (390, 844), (820, 844), (1280, 844), (1920, 844)):
+                        page.set_viewport_size({"width": width, "height": height})
+                        for theme in ("light", "dark"):
+                            page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+                            page.wait_for_function("theme => document.documentElement.dataset.theme === theme", arg=theme)
+                            button.scroll_into_view_if_needed()
+                            for control in (alert, button, page.get_by_test_id("wp-leave-btn")):
+                                bounds = control.bounding_box()
+                                assert bounds and 0 <= bounds["x"] <= width - bounds["width"] + 1, (width, bounds)
+                                assert 0 <= bounds["y"] <= height + 1 - bounds["height"], (width, bounds)
+                            frame = page.get_by_test_id("prism-video-element").bounding_box()
+                            assert frame and frame["height"] >= 100, (width, height, frame)
+                            if shots := os.environ.get("PRISM_P7_SHOTS"):
+                                page.screenshot(path=Path(shots) / f"room-exit-{width}x{height}-{theme}.png", animations="disabled")
+                    page.set_viewport_size(original)
+                    page.emulate_media(color_scheme="light", reduced_motion="no-preference")
+                assert not page.get_by_test_id("minimize-to-audio-btn").count()
+                assert not page.get_by_test_id("prism-video-element").evaluate("video => video.controls")
+                wait_all_playing([page, peer], 5)
+                assert chat.input_value() == message
+                page.get_by_test_id("wp-chat-send").click()
+                peer.get_by_test_id("wp-chat-log").get_by_text(message, exact=False).wait_for(timeout=5000)
+                print(f"[ok] Pending {action} blocked duplicate exits; HTTP 503 kept playback and chat live for retry")
+
             alice.get_by_test_id("wp-play-btn").click()
             wait_all_playing(trio)
             drop_room_link()
@@ -978,21 +1030,33 @@ def main():
             assert bob.get_by_test_id("watch-party-panel").get_attribute("data-version") == version
             assert_synced(trio, "after reconnect at the same room version")
 
+            rejected_exit(alice, "end", carol)
             drop_room_link()
-            alice.get_by_test_id("wp-end-btn").click()
+            end_requests = []
+            alice.route("**/api/v1/watch-party/*", lambda route: end_requests.append(route), times=1)
+            with alice.expect_request("**/api/v1/watch-party/*"):
+                alice.get_by_test_id("wp-end-btn").press("Enter")
+            ending = end_requests.pop()
+            confirmation = ending.fetch()
+            assert confirmation.ok
             carol.get_by_test_id("wp-closed").wait_for(timeout=5000)
+            alice.get_by_test_id("wp-closed").wait_for(timeout=5000)
+            assert_media_locked(alice, "pending room closure")
+            ending.fulfill(response=confirmation)
             bob.evaluate("roomLink.down = false")
             for viewer in (bob, carol):
                 viewer.get_by_test_id("wp-closed").wait_for(timeout=10_000)
                 assert sample(viewer)["paused"]
                 assert_room_hidden(viewer)
                 assert_media_locked(viewer, "closed room")
+                assert not viewer.get_by_test_id("minimize-to-audio-btn").count()
             attempts = bob.evaluate("roomLink.attempts")
             bob.wait_for_timeout(2200)
             assert bob.evaluate("roomLink.attempts") == attempts, "closed room kept reconnecting"
             print("[ok] Recovered missed pause and seek; closed room stopped live and disconnected clients")
 
             alice.get_by_test_id("watch-party-panel").wait_for(state="detached")
+            assert alice.get_by_test_id("minimize-to-audio-btn").is_visible()
             alice.evaluate("mediaKeys.seekto({seekTime: 6.5}); mediaKeys.play({})")
             wait_until(lambda: not sample(alice)["paused"] and 6500 <= sample(alice)["pos"] < 8500,
                        5, "solo media keys after ending the room")
@@ -1079,6 +1143,13 @@ def main():
                     f"{label}: worker proxied media bytes during an encrypted-S3 watch party: {traffic[label]['worker_media']}"
                 )
             print("[ok] Encrypted-S3 watch party: both members decrypt directly from MinIO, 0 worker media requests")
+            rejected_exit(bob, "leave", alice)
+            bob.get_by_test_id("wp-leave-btn").click()
+            bob.get_by_test_id("watch-party-panel").wait_for(state="detached", timeout=5000)
+            alice.get_by_test_id("watch-party-member-Bob").wait_for(state="detached", timeout=5000)
+            assert sample(bob)["paused"] and not sample(alice)["paused"]
+            assert bob.get_by_test_id("minimize-to-audio-btn").is_visible()
+            print("[ok] Guest left on retry and returned to paused solo controls; the host kept playing")
             for pg in duo:
                 pg.get_by_test_id("close-player-btn").click()
 

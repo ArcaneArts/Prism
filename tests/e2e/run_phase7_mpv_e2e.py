@@ -13,8 +13,9 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from player_ui import check_contrast
 from run_phase7_audio_e2e import (
-    FILM, VIDEO, add_subtitles, attach_meter, check_contrast, check_position, expect_captions, hear, make_subtitled_movie,
+    FILM, VIDEO, add_subtitles, attach_meter, check_position, expect_captions, hear, make_subtitled_movie,
     remote_seek, run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import movie

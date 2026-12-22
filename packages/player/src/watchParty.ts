@@ -302,6 +302,12 @@ export class WatchPartySyncController {
     }
     const previous = this.state;
     this.state = state;
+    if (
+      this.error?.code === "storage_error" && previous &&
+      (previous.control_mode !== state.control_mode || previous.host_user_id !== state.host_user_id)
+    ) {
+      this.error = null;
+    }
     this.pendingPausedSeek = false;
     if (state.status !== "playing" || state.barrier_epoch !== previous?.barrier_epoch) {
       this.playback = null;
