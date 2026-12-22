@@ -522,7 +522,7 @@ def main():
             raise RuntimeError("prism-worker failed to start")
 
         with sync_playwright() as p:
-            browser = plain_start(p.chromium.launch(headless=True))
+            browser = plain_start(p.chromium.launch(headless=True, args=["--disable-audio-output"]))
 
             traffic = {}
 

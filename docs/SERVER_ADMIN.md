@@ -222,6 +222,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   managing your own.
   - If another request changed the active profile during a switch, the worker returns
     `409`. Reload the profiles and select again with the required PIN or password.
+  - Watch Together membership belongs to the profile that joined. To join the same
+    room with another profile on this account, leave it from the original profile.
+    The worker checks the session, profile, library access and rating limits on
+    open connections, including when nobody is chatting or using the controls.
+    Deleting the host profile passes control to the earliest remaining member.
+    If nobody remains, the room closes and its invite expires.
   - Deleting a profile signs out devices using it, including car companions. It ends
     their Cast links and stops their open transcodes. Other profiles stay signed in.
     If you deleted a restricted profile before migration `0017`, sign out its devices

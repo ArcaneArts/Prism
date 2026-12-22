@@ -4,10 +4,11 @@
 
 use chrono::{DateTime, Utc};
 use prism_core::{PrismError, Result};
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::db_err;
+use super::profiles::{ContentRestrictions, ProfileScope};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct WatchPartyRoomRow {
@@ -122,20 +123,59 @@ pub async fn get_room_by_code(
     .map_err(db_err("get_room_by_code"))
 }
 
-/// Open rooms the user hosts or is an active member of.
-pub async fn list_rooms_for_user(pool: &PgPool, user_id: Uuid) -> Result<Vec<WatchPartyRoomRow>> {
-    sqlx::query_as::<_, WatchPartyRoomRow>(&format!(
-        "SELECT {} FROM watch_party_rooms r
-         WHERE r.closed_at IS NULL
-           AND (r.host_user_id = $1 OR EXISTS (
-                SELECT 1 FROM watch_party_members m WHERE m.room_id = r.id AND m.user_id = $1 AND m.left_at IS NULL))
-         ORDER BY r.created_at DESC",
-        ROOM_COLS.split(", ").map(|c| format!("r.{c}")).collect::<Vec<_>>().join(", ")
-    ))
-    .bind(user_id)
+#[derive(FromRow)]
+struct RoomAccess {
+    room_id: Uuid,
+    content_rating_limit: Option<String>,
+    max_content_rating: Option<String>,
+    allow_unrated: Option<bool>,
+    effective_rating: Option<String>,
+}
+
+pub async fn visible_room_ids(
+    pool: &PgPool,
+    session_id: Uuid,
+    scope: ProfileScope,
+    room_id: Option<Uuid>,
+) -> Result<Vec<Uuid>> {
+    let rows = sqlx::query_as::<_, RoomAccess>(
+        "SELECT member.room_id, account.content_rating_limit, profile.max_content_rating,
+                profile.allow_unrated, rating.effective_rating
+         FROM sessions viewer
+         JOIN users account ON account.id = viewer.user_id AND NOT account.is_disabled
+         LEFT JOIN user_profiles profile ON profile.id = viewer.active_profile_id AND profile.user_id = account.id
+         JOIN watch_party_members member ON member.user_id = account.id AND member.left_at IS NULL
+         JOIN watch_party_rooms room ON room.id = member.room_id AND room.closed_at IS NULL
+         JOIN media_items item ON item.id = room.item_id
+         JOIN media_item_effective_ratings rating ON rating.item_id = item.id
+         WHERE viewer.id = $1 AND account.id = $2 AND viewer.revoked_at IS NULL AND viewer.expires_at > NOW()
+           AND viewer.active_profile_id IS NOT DISTINCT FROM $3
+           AND profile.id IS NOT DISTINCT FROM $3 AND member.profile_id IS NOT DISTINCT FROM $3
+           AND ($4::uuid IS NULL OR member.room_id = $4)
+           AND (account.is_admin OR account.is_owner OR EXISTS (
+                SELECT 1 FROM user_library_permissions permission
+                WHERE permission.user_id = account.id AND permission.library_id = item.library_id))
+         ORDER BY room.created_at DESC",
+    )
+    .bind(session_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
+    .bind(room_id)
     .fetch_all(pool)
     .await
-    .map_err(db_err("list_rooms_for_user"))
+    .map_err(db_err("check watch party access"))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let mut limits = ContentRestrictions::account(row.content_rating_limit, None);
+            if let Some(profile_id) = scope.profile_id {
+                limits.apply_profile(profile_id, row.max_content_rating, row.allow_unrated?, None);
+            }
+            limits
+                .allows(row.effective_rating.as_deref())
+                .then_some(row.room_id)
+        })
+        .collect())
 }
 
 /// Adds (or re-activates) a member. Returns the member row.
@@ -151,36 +191,82 @@ pub async fn upsert_member(
          VALUES ($1, $2, $3, $4)
          ON CONFLICT (room_id, user_id) DO UPDATE
             SET profile_id = EXCLUDED.profile_id, display_name = EXCLUDED.display_name,
+                joined_at = CASE WHEN watch_party_members.left_at IS NULL THEN watch_party_members.joined_at ELSE NOW() END,
                 left_at = NULL, last_seen_at = NOW()
+         WHERE watch_party_members.left_at IS NOT NULL OR watch_party_members.profile_id IS NOT DISTINCT FROM EXCLUDED.profile_id
          RETURNING {MEMBER_COLS}"
     ))
     .bind(room_id)
     .bind(user_id)
     .bind(profile_id)
     .bind(display_name)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(db_err("upsert_member"))
+    .map_err(db_err("upsert_member"))?
+    .ok_or_else(|| PrismError::Conflict("leave this watch party on the other profile first".into()))
 }
 
-pub async fn mark_member_left(pool: &PgPool, room_id: Uuid, user_id: Uuid) -> Result<()> {
-    sqlx::query(
-        "UPDATE watch_party_members SET left_at = NOW() WHERE room_id = $1 AND user_id = $2",
+pub async fn mark_member_left(pool: &PgPool, room_id: Uuid, scope: ProfileScope) -> Result<()> {
+    let result = sqlx::query(
+        "UPDATE watch_party_members SET left_at = NOW() WHERE room_id = $1 AND user_id = $2
+         AND profile_id IS NOT DISTINCT FROM $3 AND left_at IS NULL",
     )
     .bind(room_id)
-    .bind(user_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .execute(pool)
     .await
     .map_err(db_err("mark_member_left"))?;
+    if result.rows_affected() == 0 {
+        return Err(PrismError::Forbidden(
+            "watch party membership changed".into(),
+        ));
+    }
     Ok(())
 }
 
-pub async fn touch_member(pool: &PgPool, room_id: Uuid, user_id: Uuid) -> Result<()> {
+pub(super) async fn leave_profile_rooms(
+    connection: &mut PgConnection,
+    profile_id: Uuid,
+) -> Result<Vec<Uuid>> {
+    let rooms: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE watch_party_members member SET left_at = NOW() FROM watch_party_rooms room
+         WHERE member.profile_id = $1 AND member.left_at IS NULL
+           AND room.id = member.room_id AND room.closed_at IS NULL RETURNING member.room_id",
+    )
+    .bind(profile_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(db_err("leave deleted profile's watch parties"))?;
+    let hosts: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT room.id, (SELECT user_id FROM watch_party_members
+             WHERE room_id = room.id AND left_at IS NULL ORDER BY joined_at, user_id LIMIT 1)
+         FROM watch_party_rooms room JOIN watch_party_members host
+           ON host.room_id = room.id AND host.user_id = room.host_user_id
+         WHERE room.id = ANY($1) AND host.profile_id = $2 ORDER BY room.id FOR UPDATE OF room",
+    )
+    .bind(&rooms)
+    .bind(profile_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(db_err("find watch party successors"))?;
+    for (room_id, successor) in hosts {
+        match successor {
+            Some(user_id) => transfer_host(connection, room_id, user_id).await?,
+            None => close_room(&mut *connection, room_id).await?,
+        }
+    }
+    Ok(rooms)
+}
+
+pub async fn touch_member(pool: &PgPool, room_id: Uuid, scope: ProfileScope) -> Result<()> {
     sqlx::query(
-        "UPDATE watch_party_members SET last_seen_at = NOW() WHERE room_id = $1 AND user_id = $2",
+        "UPDATE watch_party_members SET last_seen_at = NOW() WHERE room_id = $1 AND user_id = $2
+         AND profile_id IS NOT DISTINCT FROM $3 AND left_at IS NULL",
     )
     .bind(room_id)
-    .bind(user_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .execute(pool)
     .await
     .map_err(db_err("touch_member"))?;
@@ -195,7 +281,7 @@ pub async fn list_members(
     sqlx::query_as::<_, WatchPartyMemberRow>(&format!(
         "SELECT {MEMBER_COLS} FROM watch_party_members
          WHERE room_id = $1 AND ($2 = FALSE OR left_at IS NULL)
-         ORDER BY joined_at"
+         ORDER BY joined_at, user_id"
     ))
     .bind(room_id)
     .bind(active_only)
@@ -207,24 +293,36 @@ pub async fn list_members(
 /// Transfers the host role (the previous host stays a member).
 pub async fn set_host(pool: &PgPool, room_id: Uuid, new_host_user_id: Uuid) -> Result<()> {
     let mut tx = pool.begin().await.map_err(db_err("set_host"))?;
+    transfer_host(&mut tx, room_id, new_host_user_id).await?;
+    tx.commit().await.map_err(db_err("set_host"))
+}
+
+async fn transfer_host(
+    connection: &mut PgConnection,
+    room_id: Uuid,
+    new_host_user_id: Uuid,
+) -> Result<()> {
     let updated = sqlx::query(
-        "UPDATE watch_party_members SET role = CASE WHEN user_id = $2 THEN 'host' ELSE 'member' END WHERE room_id = $1",
+        "UPDATE watch_party_rooms room SET host_user_id = member.user_id,
+         host_profile_id = member.profile_id, updated_at = NOW() FROM watch_party_members member
+         WHERE room.id = $1 AND member.room_id = room.id AND member.user_id = $2
+           AND member.left_at IS NULL AND room.closed_at IS NULL",
     )
     .bind(room_id)
     .bind(new_host_user_id)
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(db_err("set_host"))?;
     if updated.rows_affected() == 0 {
         return Err(PrismError::NotFound(format!("watch party {room_id}")));
     }
-    sqlx::query("UPDATE watch_party_rooms SET host_user_id = $2, updated_at = NOW() WHERE id = $1")
+    sqlx::query("UPDATE watch_party_members SET role = CASE WHEN user_id = $2 THEN 'host' ELSE 'member' END WHERE room_id = $1")
         .bind(room_id)
         .bind(new_host_user_id)
-        .execute(&mut *tx)
+        .execute(connection)
         .await
         .map_err(db_err("set_host"))?;
-    tx.commit().await.map_err(db_err("set_host"))
+    Ok(())
 }
 
 pub async fn set_control_mode(pool: &PgPool, room_id: Uuid, control_mode: &str) -> Result<()> {
@@ -263,12 +361,12 @@ pub async fn save_room_state(
     Ok(res.rows_affected() == 1)
 }
 
-pub async fn close_room(pool: &PgPool, room_id: Uuid) -> Result<()> {
+pub async fn close_room(connection: impl sqlx::PgExecutor<'_>, room_id: Uuid) -> Result<()> {
     sqlx::query(
         "UPDATE watch_party_rooms SET status = 'closed', closed_at = COALESCE(closed_at, NOW()), updated_at = NOW() WHERE id = $1",
     )
     .bind(room_id)
-    .execute(pool)
+    .execute(connection)
     .await
     .map_err(db_err("close_room"))?;
     Ok(())

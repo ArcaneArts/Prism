@@ -240,10 +240,25 @@ pub(crate) async fn delete_for(
     user_id: Uuid,
     profile_id: Uuid,
 ) -> AppResult<()> {
-    let casts = profiles_repo::delete_profile(state.db.pool(), user_id, profile_id).await?;
+    let deleted = profiles_repo::delete_profile(state.db.pool(), user_id, profile_id).await?;
     let streams = state.live.remove_profile(profile_id);
-    for session_id in casts.into_iter().chain(streams) {
+    for session_id in deleted.casts.into_iter().chain(streams) {
         state.transcoder.stop_session(session_id).await;
+    }
+    for room_id in deleted.rooms {
+        if let Some(room) = state.watch_parties.get_loaded(room_id).await {
+            let _change = room.membership_change.lock().await;
+            let members =
+                prism_db::repos::watch_party::list_members(state.db.pool(), room_id, true).await?;
+            if !members.iter().any(|member| member.user_id == user_id) {
+                state
+                    .watch_parties
+                    .run(state, &room, |engine, now| {
+                        Ok(engine.remove_member(user_id, now))
+                    })
+                    .await?;
+            }
+        }
     }
     Ok(())
 }

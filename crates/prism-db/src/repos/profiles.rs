@@ -226,7 +226,16 @@ pub async fn list_profiles(pool: &PgPool, user_id: Uuid) -> Result<Vec<UserProfi
     .map_err(db_err("list_profiles"))
 }
 
-pub async fn delete_profile(pool: &PgPool, user_id: Uuid, profile_id: Uuid) -> Result<Vec<Uuid>> {
+pub struct DeletedProfile {
+    pub casts: Vec<Uuid>,
+    pub rooms: Vec<Uuid>,
+}
+
+pub async fn delete_profile(
+    pool: &PgPool,
+    user_id: Uuid,
+    profile_id: Uuid,
+) -> Result<DeletedProfile> {
     let mut transaction = pool
         .begin()
         .await
@@ -266,6 +275,7 @@ pub async fn delete_profile(pool: &PgPool, user_id: Uuid, profile_id: Uuid) -> R
     .fetch_all(&mut *transaction)
     .await
     .map_err(db_err("find profile casts"))?;
+    let rooms = super::watch_party::leave_profile_rooms(&mut transaction, profile_id).await?;
     sqlx::query("DELETE FROM user_profiles WHERE id = $1")
         .bind(profile_id)
         .execute(&mut *transaction)
@@ -275,7 +285,7 @@ pub async fn delete_profile(pool: &PgPool, user_id: Uuid, profile_id: Uuid) -> R
         .commit()
         .await
         .map_err(db_err("commit profile deletion"))?;
-    Ok(casts)
+    Ok(DeletedProfile { casts, rooms })
 }
 
 pub struct ProfileSwitch {

@@ -282,6 +282,9 @@ impl RoomEngine {
     pub fn is_member(&self, user: Uuid) -> bool {
         self.members.contains_key(&user)
     }
+    pub fn membership_sequence(&self, user: Uuid) -> Option<u64> {
+        self.members.get(&user).map(|member| member.joined_seq)
+    }
     pub fn member_count(&self) -> usize {
         self.members.len()
     }

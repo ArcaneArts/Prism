@@ -40,6 +40,7 @@ pub struct LiveRoom {
     pub media_file_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub engine: Mutex<RoomEngine>,
+    pub(crate) membership_change: Mutex<()>,
     pub tx: broadcast::Sender<Outbound>,
 }
 
@@ -137,6 +138,7 @@ impl WatchPartyHub {
             media_file_id: row.media_file_id,
             created_at: row.created_at,
             engine: Mutex::new(engine),
+            membership_change: Mutex::new(()),
             tx,
         }
     }
@@ -195,12 +197,12 @@ impl WatchPartyHub {
     /// Runs an engine operation and applies its effects (WS fan-out + persistence).
     pub async fn run<F>(&self, state: &WorkerState, room: &Arc<LiveRoom>, op: F) -> Result<()>
     where
-        F: FnOnce(&mut RoomEngine, i64) -> Vec<Effect>,
+        F: FnOnce(&mut RoomEngine, i64) -> Result<Vec<Effect>>,
     {
         let (effects, snapshot) = {
             let mut engine = room.engine.lock().await;
             let now = now_ms();
-            let fx = op(&mut engine, now);
+            let fx = op(&mut engine, now)?;
             let snapshot = (
                 engine.state(),
                 engine.members(),
@@ -242,7 +244,7 @@ impl WatchPartyHub {
                             if refresh_members && !e.connected_members().is_empty() {
                                 fx.push(Effect::BroadcastMembers);
                             }
-                            fx
+                            Ok(fx)
                         })
                         .await;
                 }

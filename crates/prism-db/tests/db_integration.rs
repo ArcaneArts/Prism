@@ -881,6 +881,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     watch_party::upsert_member(pool, room.id, f.member, Some(kids.id), "Bob")
         .await
         .unwrap();
+    let guest = profiles::ProfileScope::new(f.member, Some(kids.id));
     assert_eq!(
         watch_party::list_members(pool, room.id, true)
             .await
@@ -889,7 +890,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         2
     );
     assert_eq!(
-        watch_party::list_rooms_for_user(pool, f.member)
+        watch_party::visible_room_ids(pool, rotated.id, guest, None)
             .await
             .unwrap()
             .len(),
@@ -958,7 +959,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     assert_eq!(chat.len(), 2);
     assert_eq!(chat[0].payload["text"], "popcorn ready");
     assert_eq!(chat[1].event_type, "reaction");
-    watch_party::mark_member_left(pool, room.id, f.admin)
+    watch_party::mark_member_left(pool, room.id, profiles::ProfileScope::main(f.admin))
         .await
         .unwrap();
     assert_eq!(
@@ -969,7 +970,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         1
     );
     watch_party::close_room(pool, room.id).await.unwrap();
-    assert!(watch_party::list_rooms_for_user(pool, f.member)
+    assert!(watch_party::visible_room_ids(pool, rotated.id, guest, None)
         .await
         .unwrap()
         .is_empty());

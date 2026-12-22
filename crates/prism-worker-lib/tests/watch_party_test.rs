@@ -574,10 +574,6 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
         .await
         .unwrap();
     assert_eq!(joined.members.len(), 2);
-    join(carol.access_token.clone(), room.invite_code.clone())
-        .await
-        .error_for_status()
-        .unwrap();
 
     // Library permissions and kids-profile ceilings are enforced on create and join.
     assert_eq!(
@@ -631,6 +627,10 @@ async fn watch_party_three_members_buffer_barriers_and_drift_sync() {
             .status(),
         reqwest::StatusCode::OK
     );
+    join(carol.access_token.clone(), room.invite_code.clone())
+        .await
+        .error_for_status()
+        .unwrap();
 
     // Three members with very different networks.
     let ws_base = format!(

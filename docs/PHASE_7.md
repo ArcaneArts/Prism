@@ -15,7 +15,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycles 104–107 recovered interrupted publication, unfinished filing, lost completion replies and dropped chunks. Cycles 108–111 bounded browser uploads and verified retry, cancellation, profile isolation and admin recovery during removal. | Test mixed imports over relay, device background transfers and competing scans during playback. |
-| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. Cycles 130–133 stopped stale phone sync, delayed car links and cross-login refresh, retries and cached views. Cycle 134 verified profile switches during offline progress replay. | Test search and reconnect across profile changes. |
+| Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. Cycles 130–133 stopped stale phone sync, delayed car links and cross-login refresh, retries and cached views. Cycle 134 verified profile switches during offline progress replay. Cycle 136 verified live Watch Together revocation and profile isolation. | Test search and browser room reconnect across profile changes. |
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
@@ -3065,3 +3065,26 @@ seek. The run failed when macOS AVPlayer didn't advance within five seconds
 Mac. On each head unit with the app closed, pause beyond the link lifetime,
 seek far ahead and check continuous audio and zero worker media bytes. Revoke
 the companion session and repeat after expiry. The next uncached read must fail.
+
+## Cycle 136: enforce Watch Together access on open sockets
+
+On `54fe710`, switching to Kids exposed the main profile's room for an allowed
+PG film. A guest received private chat after losing the library grant. After
+logout, sockets opened before and after token rotation could still send chat
+and seek to 42 seconds. The worker now checks the active session, exact profile,
+membership, library and rating before delivering room data or accepting commands.
+Leaving and immediately rejoining cannot revive the old connection. Deleting the
+host profile transfers control or closes the room even after the worker unloads it.
+
+- `cargo test -p prism-worker-lib --test watch_party_access_test` passed all
+  seven cases, including idle expiry, account disablement and tighter ratings.
+  The events, profile state, profiles/collections and three-member socket tests,
+  12 room engine tests and focused Clippy passed. `prism-db`'s `db_integration`
+  passed on managed Postgres through restart and external Postgres 16.
+- `python3 -Bu tests/e2e/run_phase3_web_e2e.py` passed. Three Chromium clients
+  waited 3.2 s for the throttled member. Maximum spread was 44 ms locally and
+  46 ms on encrypted MinIO, with zero worker media requests for the latter.
+  All 24 source files stayed unchanged. The working set was 74.1 MiB and the
+  cleanup audit passed. The first run stalled at 1.2 s. A standalone WebM also
+  stalled after a seek until Chromium used `--disable-audio-output`, as in
+  Phases 6 and 7. This tests the playback clock and frames, not speaker output.
