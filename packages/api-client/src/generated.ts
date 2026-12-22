@@ -1478,6 +1478,7 @@ export interface components {
             normalization: string;
         };
         PlaybackSessionResponse: {
+            content_type?: string | null;
             decision_reason: string;
             decryption?: null | components["schemas"]["S3DecryptionParamsDto"];
             delivery: components["schemas"]["DeliveryMode"];

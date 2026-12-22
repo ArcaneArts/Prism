@@ -1251,6 +1251,8 @@ pub fn guess_mime_from_filename(name: &str) -> &'static str {
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "m4a" | "m4b" => "audio/mp4",
+        "aac" => "audio/aac",
+        "caf" => "audio/x-caf",
         "ogg" | "opus" => "audio/ogg",
         "wav" => "audio/wav",
         "epub" => "application/epub+zip",

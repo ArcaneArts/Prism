@@ -3,6 +3,62 @@ import Foundation
 @testable import PrismNativeCore
 import XCTest
 
+final class CarEncryptedPlaybackLiveTests: XCTestCase {
+    @MainActor
+    func testEncryptedTrackAndVaultCopy() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let base = env["PRISM_LIVE_WORKER_URL"].flatMap(URL.init(string:)),
+              let token = env["PRISM_LIVE_ACCESS_TOKEN"], let device = env["PRISM_LIVE_DEVICE_ID"],
+              let track = env["PRISM_LIVE_TRACK"], let downloaded = env["PRISM_LIVE_VAULT_TRACK"],
+              let dir = env["PRISM_LIVE_DIR"].map(URL.init(fileURLWithPath:)), let result = env["PRISM_LIVE_RESULT"]
+        else { throw XCTSkip("run by tests/e2e/run_phase5_web_e2e.py (offline_sync)") }
+        let session = CarSession(baseURL: base, accessToken: token, deviceId: device)
+        let vault = OfflineVault(directory: dir.appendingPathComponent("vault"))
+        var readings: [String: [String: Any]] = [:]
+        for item in [track, downloaded] {
+            let vaultHit = item == downloaded ? expectation(description: "read synced copy") : nil
+            vaultHit?.assertForOverFulfill = false
+            let server = LoopbackDecryptServer(vaultLookup: { params in
+                guard let vaultHit else { return nil }
+                let copy = vault.existingCopy(for: params)
+                XCTAssertNotNil(copy)
+                if copy != nil { vaultHit.fulfill() }
+                return copy
+            })
+            defer { server.stop() }
+            let audio = CarAudioPlayer(client: CarPlaybackClient(session: { session }, loopback: server))
+            audio.player.isMuted = true
+            defer { audio.stop() }
+            var failure: Error?
+            audio.onError = { failure = $0 }
+            audio.load(itemId: item, startPositionMs: 5_000)
+            let deadline = Date().addingTimeInterval(15)
+            while audio.positionMs < 5_500 {
+                if let failure { throw failure }
+                guard Date() < deadline else { throw URLError(.timedOut) }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            audio.setPlaying(false)
+            let source = try XCTUnwrap(audio.source)
+            XCTAssertEqual(source.delivery, "s3_direct")
+            XCTAssertEqual(source.url.host, "127.0.0.1")
+            XCTAssertEqual(audio.player.currentItem?.status, .readyToPlay)
+            XCTAssertLessThan(audio.positionMs, 7_000)
+            if let vaultHit { await fulfillment(of: [vaultHit], timeout: 1) }
+            var request = URLRequest(url: source.url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("bytes=1024-1087", forHTTPHeaderField: "Range")
+            let (bytes, response) = try await URLSession.shared.prismData(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 206)
+            XCTAssertEqual(response.mimeType, "audio/mpeg")
+            readings[item] = ["positionMs": audio.positionMs, "range": bytes.map { String(format: "%02x", $0) }.joined()]
+            await audio.stop().value
+            let (_, retired) = try await URLSession.shared.prismData(for: request)
+            XCTAssertEqual((retired as? HTTPURLResponse)?.statusCode, 404)
+        }
+        try JSONSerialization.data(withJSONObject: readings).write(to: URL(fileURLWithPath: result))
+    }
+}
+
 final class CarPlaybackLiveTests: XCTestCase {
     @MainActor
     func testConvertedAudioOnCompanionSession() async throws {

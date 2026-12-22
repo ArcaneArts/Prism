@@ -40,7 +40,8 @@ screenshots for review.
   * offline_sync: a phone's offline device gets a playlist rule over encrypted S3 tracks, and the
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
-    uploaded bytes and reports holdings. Pausing the rule removes the files on the next run.
+    uploaded bytes and reports holdings. CarPlay plays a remote track and a vault copy without
+    sending media through the worker. Pausing the rule removes the files on the next run.
   * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
     authorized worker ranges. Denial, corruption and closing the player don't start another stream.
   * s3_ranges: Play and seek large encrypted files without downloading the whole object.
@@ -971,18 +972,20 @@ PHONE_SYNC_MOCK_SCRIPT = r"""
 """
 
 
-def run_live_sync(ctx, token, device_id, expect):
-    """Runs PrismNativeCore's live sync test (the engine BGTaskScheduler runs) against this worker."""
+def run_live_phone(ctx, token, device_id, expect, tracks=None):
+    """Run the native sync or car engine against this worker and the same phone vault."""
     out = ctx["tmp"] / f"live-sync-{expect}.json"
     env = os.environ.copy()
     env.update({
         "PRISM_LIVE_WORKER_URL": ctx["base"], "PRISM_LIVE_ACCESS_TOKEN": token, "PRISM_LIVE_DEVICE_ID": device_id,
         "PRISM_LIVE_DIR": str(ctx["tmp"] / "phone"), "PRISM_LIVE_EXPECT": expect, "PRISM_LIVE_RESULT": str(out),
     })
+    if tracks:
+        env.update({"PRISM_LIVE_TRACK": tracks[0]["id"], "PRISM_LIVE_VAULT_TRACK": tracks[1]["id"]})
     proc = subprocess.run(
         ["swift", "test", "--package-path", str(ROOT / "packages/mobile-native/ios/PrismNativeCore"),
-         "--filter", "OfflineSyncLiveTests"],
-        env=env, capture_output=True, text=True,
+         "--filter", "CarEncryptedPlaybackLiveTests" if tracks else "OfflineSyncLiveTests"],
+        env=env, capture_output=True, text=True, timeout=180,
     )
     assert proc.returncode == 0 and out.exists(), (proc.stdout + proc.stderr)[-4000:]
     return json.loads(out.read_text())
@@ -990,15 +993,9 @@ def run_live_sync(ctx, token, device_id, expect):
 
 def section_offline_sync(ctx):
     api = ctx["api"]
-    album, artist, titles = ALBUM
-
-    def tracks():
-        return {t["title"]: t for t in api("GET", "/api/v1/listen/items?kind=track")}
-
-    if not all(t in tracks() for t in titles):
-        import_files(ctx["admin_page"], ctx["track_uploads"])
-        wait_until(lambda: all(t in tracks() for t in titles), 90, "encrypted tracks to be catalogued")
-    items = [tracks()[t] for t in titles]
+    titles = ALBUM[2]
+    tracks = encrypted_tracks(ctx)
+    items = [tracks[title] for title in titles]
     playlist = api("POST", "/api/v1/playlists", {
         "name": "Road Trip", "description": None, "kind": "manual", "visibility": None,
         "smart_rules": None, "smart_sort": None, "smart_limit": None, "item_ids": [i["id"] for i in items],
@@ -1018,7 +1015,7 @@ def section_offline_sync(ctx):
     assert len(planned) == len(titles), plan
 
     # First run is cut off mid-file, the second resumes it and finishes.
-    got = run_live_sync(ctx, companion["access_token"], device_id, "download")
+    got = run_live_phone(ctx, companion["access_token"], device_id, "download")
     assert got["partialBytes"] > 0 and got["cutDownloaded"] == [], got
     assert sorted(got["downloaded"]) == sorted(planned), got
     assert got["heldBytes"] == sum(f["size_bytes"] for f in planned.values()), got
@@ -1035,11 +1032,19 @@ def section_offline_sync(ctx):
     print(f"[ok] offline sync: {len(titles)} encrypted tracks downloaded from MinIO after a cut-off run "
           f"({got['partialBytes']} bytes resumed), decrypted to the uploaded bytes, holdings reported")
 
+    before = library_bytes(api, ctx["library"]["id"])
+    played = run_live_phone(ctx, companion["access_token"], device_id, "playback", items)
+    for item in items:
+        assert played[item["id"]]["range"] == uploads[item["id"]][1024:1088].hex()
+    assert library_bytes(api, ctx["library"]["id"]) == before, "encrypted car playback used worker media bytes"
+    print("[ok] CarPlay: encrypted MinIO and vault playback at "
+          f"{[played[item['id']]['positionMs'] for item in items]} ms, zero worker media bytes")
+
     # Pausing the rule empties the plan; the next run removes the files and reports nothing held.
     api("PUT", f"/api/v1/offline/devices/{device_id}/rules/{rule['id']}", {
         "kind": "playlist", "target_id": playlist["id"], "item_count": 10, "enabled": False,
     })
-    gone = run_live_sync(ctx, companion["access_token"], device_id, "removed")
+    gone = run_live_phone(ctx, companion["access_token"], device_id, "removed")
     assert sorted(gone["removed"]) == sorted(planned) and gone["heldFiles"] == 0, gone
     assert not any(Path(e["path"]).exists() for e in got["vault"]), "removed files are still in the vault"
     device = next(d for d in api("GET", "/api/v1/offline/devices")["devices"] if d["device_id"] == device_id)

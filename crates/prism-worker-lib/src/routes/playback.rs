@@ -243,6 +243,7 @@ pub async fn create_playback_session(
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::S3Direct,
                 stream_url: link.url,
+                content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
                 native_hls_url: None,
                 stream_start_ms: None,
                 expires_at: Some(link.expires_at),
@@ -258,6 +259,7 @@ pub async fn create_playback_session(
             media_file_id: primary_file.id,
             delivery: DeliveryMode::WorkerStream,
             stream_url: format!("/api/v1/stream/{}", primary_file.id),
+            content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
             native_hls_url: None,
             stream_start_ms: None,
             expires_at: None,
@@ -301,6 +303,7 @@ pub async fn create_playback_session(
                 media_file_id: primary_file.id,
                 delivery: DeliveryMode::WorkerHls,
                 stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
+                content_type: None,
                 native_hls_url: Some(format!(
                     "/api/v1/transcode/{session_id}/native/{token}/index.m3u8"
                 )),

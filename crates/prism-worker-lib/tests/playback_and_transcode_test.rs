@@ -465,6 +465,7 @@ async fn playback_decision_hls_remux_transcode_and_direct_encrypted_s3() {
             .unwrap();
 
         assert_eq!(s3_play.delivery, DeliveryMode::S3Direct);
+        assert_eq!(s3_play.content_type.as_deref(), Some("video/mp4"));
         assert!(
             s3_play.stream_url.starts_with(&minio_ep),
             "expected direct MinIO URL, got {}",

@@ -112,6 +112,21 @@ final class LoopbackDecryptServerTests: XCTestCase {
         return (http.statusCode, headers, [UInt8](data))
     }
 
+    func testUnsafeContentTypeFallsBackWithoutChangingTheRange() async throws {
+        let vector = try XCTUnwrap(loadVectors().first { $0.name == "multi_chunk_partial_tail" })
+        s3.put("/track", vector.ciphertext)
+        let server = LoopbackDecryptServer(session: session)
+        try await server.start()
+        defer { server.stop() }
+        let url = try server.register(presignedUrl: s3.url("/track"), params: vector.params,
+                                      contentType: "audio/mpeg\r\nX-Extra: bad")
+        let (status, headers, bytes) = try await get(url, range: "bytes=0-31")
+        XCTAssertEqual(status, 206)
+        XCTAssertEqual(headers["content-type"], "application/octet-stream")
+        XCTAssertNil(headers["x-extra"])
+        XCTAssertEqual(bytes, Array(vector.plaintext.prefix(32)))
+    }
+
     func testServesDecryptedRangesFetchingOnlyAlignedCiphertext() async throws {
         let v = try loadVectors().first { $0.name == "multi_chunk_partial_tail" }!  // 5000 B, 1024 B chunks
         s3.put("/bucket/track.flac.enc", v.ciphertext)

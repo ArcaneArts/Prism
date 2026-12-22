@@ -75,6 +75,14 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         let size: UInt64
         let windowBytes: UInt64
         let contentType: String
+
+        init(reader: @escaping () throws -> PlaintextRangeReader, size: UInt64, windowBytes: UInt64, contentType: String) {
+            self.reader = reader
+            self.size = size
+            self.windowBytes = windowBytes
+            self.contentType = !contentType.isEmpty && contentType.utf8.allSatisfy { (32...126).contains($0) }
+                ? contentType : "application/octet-stream"
+        }
     }
 
     private let queue = DispatchQueue(label: "art.arcane.prism.loopback")

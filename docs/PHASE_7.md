@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycle 122 verified CarPlay's AVPlayer engine on macOS with direct MP3 and HLS. | Implement Android Auto HLS. Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122 and 123 verified CarPlay's AVPlayer engine on macOS with HLS, local MP3, encrypted MinIO and synced files. | Implement Android Auto HLS. Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
@@ -2794,3 +2794,22 @@ Device check still required: sign in on an iPhone with the CarPlay audio entitle
 close the app and connect to a head unit. Pick a capped song, rewind, skip to the next
 song and disconnect. Verify audible output, the full track clock, a zero start for the
 next song and no active conversion on the dashboard.
+
+## Cycle 123: play encrypted tracks and vault copies in CarPlay
+
+Both MP3 downloads matched the uploads, but AVPlayer failed with `cannotPlay` on the
+first direct stream. The local URL had no extension and served `application/octet-stream`.
+Direct playback sessions now include the original file's `content_type`. The phone uses
+it for decrypted ranges from S3 and the vault. Missing or unsafe headers fall back to
+the old generic type without blocking the request.
+
+`PRISM_P5_ONLY=offline_sync python3 -Bu tests/e2e/run_phase5_web_e2e.py` passed twice.
+After a 5 s resume, muted macOS AVPlayer reached 5,548 and 5,503 ms from MinIO and
+5,503 and 5,502 ms from the synced copy. Each reader returned the original 64 bytes at
+offset 1,024 as `audio/mpeg` and returned 404 after stop. Worker media bytes did not
+increase. The sync test resumed 131,072 bytes and removed both files after rule pause.
+
+The MinIO `playback_and_transcode_test`, generated contract check, workspace typecheck
+and iOS Simulator build passed. Swift ran 50 standalone tests. The three fixture tests
+passed under the sync command and `python3 -Bu tests/e2e/run_phase7_car_e2e.py`.
+The fixture audits passed. This did not exercise a head unit or a long pause past expiry.

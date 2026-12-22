@@ -5074,6 +5074,12 @@
           "decision_reason"
         ],
         "properties": {
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "decision_reason": {
             "type": "string"
           },

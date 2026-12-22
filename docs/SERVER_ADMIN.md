@@ -555,7 +555,11 @@ Keystore or Keychain and refreshes it on its own. The app mints a new one when t
 account or profile changes and signs it out when the user signs out. With that session, the car
 service opens playback sessions like the web player does: encrypted S3 is decrypted on the phone
 through the loopback decryptor, and worker streams go through the same loopback so each range
-request carries a fresh token. Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
+request carries a fresh token. If encrypted audio downloads correctly but won't play in
+CarPlay, update both the worker and the app. The worker supplies the original media type
+for the phone's local stream, including synced copies.
+
+Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
 every pause, skip, seek and track end. CarPlay starts subsequent songs at zero and keeps
 book and podcast positions. If a file needs conversion, CarPlay uses the worker's scoped
 native HLS link. A seek outside the available audio releases the old conversion and opens

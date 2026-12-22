@@ -154,15 +154,15 @@ public struct CarSource: Equatable, Sendable {
 
 /// Registers byte sources with the loopback server; a protocol so tests can stand in.
 public protocol CarLoopback: Sendable {
-    func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams) async throws -> URL
+    func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) async throws -> URL
     func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL
     func unregister(_ url: URL)
 }
 
 extension LoopbackDecryptServer: CarLoopback {
-    public func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams) async throws -> URL {
+    public func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) async throws -> URL {
         try await start()
-        return try register(presignedUrl: presignedUrl, params: params, contentType: "application/octet-stream")
+        return try register(presignedUrl: presignedUrl, params: params, contentType: contentType)
     }
 
     public func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL {
@@ -246,7 +246,9 @@ public final class CarPlaybackClient: Sendable {
         case "s3_direct":
             guard let presigned = URL(string: streamURL) else { throw CarBrowseError.http(status: 200, message: "bad stream URL") }
             if let dec = res["decryption"] as? [String: Any] {
-                url = try await loopback.registerEncrypted(presignedUrl: presigned, params: try PrismDecryptionParams(json: dec))
+                url = try await loopback.registerEncrypted(
+                    presignedUrl: presigned, params: try PrismDecryptionParams(json: dec),
+                    contentType: res["content_type"] as? String ?? "application/octet-stream")
             } else {
                 url = presigned
             }

@@ -67,7 +67,8 @@ final class StubWorkerProtocol: URLProtocol {
                 switch json["item_id"] as? String {
                 case "local":
                     res.merge(["media_file_id": "f-local", "delivery": "worker_stream", "stream_url": "/api/v1/stream/f-local"]) { $1 }
-                case "encrypted":
+                case "encrypted", "legacy-encrypted":
+                    if json["item_id"] as? String == "encrypted" { res["content_type"] = "audio/mp4" }
                     res.merge([
                         "media_file_id": "f-enc", "delivery": "s3_direct", "stream_url": "https://bucket.example/obj?sig=1",
                         "decryption": [
@@ -130,9 +131,9 @@ final class TestClock: @unchecked Sendable {
 
 final class RecordingLoopback: CarLoopback, @unchecked Sendable {
     func unregister(_ url: URL) {}
-    var encrypted: [(URL, PrismDecryptionParams)] = []
-    func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams) async throws -> URL {
-        encrypted.append((presignedUrl, params))
+    var encrypted: [(URL, PrismDecryptionParams, String)] = []
+    func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams, contentType: String) async throws -> URL {
+        encrypted.append((presignedUrl, params, contentType))
         return URL(string: "http://127.0.0.1:1/stream/enc")!
     }
     func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL {
@@ -260,6 +261,9 @@ final class CarPlaybackTests: XCTestCase {
         XCTAssertEqual(enc.url.absoluteString, "http://127.0.0.1:1/stream/enc")
         XCTAssertEqual(loopback.encrypted.first?.0.absoluteString, "https://bucket.example/obj?sig=1")
         XCTAssertEqual(loopback.encrypted.first?.1.sourceObjectId, "obj-1")
+        XCTAssertEqual(loopback.encrypted.first?.2, "audio/mp4")
+        _ = try await client.open(itemId: "legacy-encrypted", startPositionMs: nil)
+        XCTAssertEqual(loopback.encrypted.last?.2, "application/octet-stream")
         let plain = try await client.open(itemId: "plain-s3", startPositionMs: nil)
         XCTAssertEqual(plain.url.absoluteString, "https://bucket.example/plain?sig=1")
         let signedOut = CarPlaybackClient(session: { nil }, loopback: loopback, urlSession: urlSession)

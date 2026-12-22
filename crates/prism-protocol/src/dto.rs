@@ -847,6 +847,8 @@ pub struct PlaybackSessionResponse {
     pub delivery: DeliveryMode,
     pub stream_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub native_hls_url: Option<String>,
     pub stream_start_ms: Option<i64>,
     pub expires_at: Option<DateTime<Utc>>,
