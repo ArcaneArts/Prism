@@ -18,7 +18,7 @@ pub struct JobRow {
 }
 
 pub async fn enqueue_job(
-    pool: &PgPool,
+    executor: impl sqlx::PgExecutor<'_>,
     job_type: JobType,
     payload: serde_json::Value,
 ) -> Result<JobRow> {
@@ -33,7 +33,7 @@ pub async fn enqueue_job(
     .bind(id)
     .bind(job_type.as_str())
     .bind(payload)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .map_err(|e| PrismError::Database(format!("enqueue_job failed: {e}")))
 }

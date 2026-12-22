@@ -1,9 +1,14 @@
 use prism_core::{PrismError, Result};
 use prism_db::repos::catalog::UploadSessionRow;
 use prism_protocol::CompleteUploadPartDto;
-use prism_storage::{s3::MAX_UPLOAD_PARTS, PartReceipt};
+use prism_storage::{s3::MAX_UPLOAD_PARTS, ObjectMeta, PartReceipt, S3Driver, UploadHandle};
 
 use super::DEFAULT_UPLOAD_CHUNK_BYTES;
+
+pub(super) enum Completion {
+    Verified(Vec<PartReceipt>),
+    Published(ObjectMeta),
+}
 
 pub(super) struct Multipart {
     pub chunk_bytes: u32,
@@ -34,10 +39,31 @@ impl Multipart {
     }
 
     pub fn for_session(session: &UploadSessionRow) -> Result<Self> {
-        let total = session
-            .ciphertext_size_bytes
-            .unwrap_or(session.plaintext_size_bytes);
-        Self::new(total as u64, Some(session.chunk_size_bytes as u32))
+        Self::new(
+            session.stored_size_bytes() as u64,
+            Some(session.chunk_size_bytes as u32),
+        )
+    }
+
+    pub async fn prepare(
+        &self,
+        driver: &S3Driver,
+        handle: &UploadHandle,
+        receipts: Vec<CompleteUploadPartDto>,
+        received: u64,
+    ) -> Result<Completion> {
+        match driver.list_upload_parts(handle).await {
+            Ok(parts) => {
+                self.verify(&parts, receipts, received)?;
+                Ok(Completion::Verified(parts))
+            }
+            Err(missing @ PrismError::Conflict(_)) => driver
+                .published_upload(handle, self.total)
+                .await?
+                .map(Completion::Published)
+                .ok_or(missing),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn part_size(&self, number: u32) -> Result<u64> {
@@ -59,7 +85,7 @@ impl Multipart {
         Ok(number)
     }
 
-    pub fn verify(
+    fn verify(
         &self,
         stored: &[PartReceipt],
         mut receipts: Vec<CompleteUploadPartDto>,

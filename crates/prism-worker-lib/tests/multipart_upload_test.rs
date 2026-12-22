@@ -6,7 +6,7 @@ use common::Harness;
 use prism_core::RelPath;
 use prism_crypto::{encrypt_all, PrismCryptFileKey};
 use prism_db::repos::{catalog, storage};
-use prism_protocol::{PresignUploadPartResponse, UploadSessionResponse};
+use prism_protocol::{PresignUploadPartResponse, S3DecryptionParamsDto, UploadSessionResponse};
 use prism_worker_lib::analysis;
 use reqwest::{Response, StatusCode};
 use serde_json::{json, Value};
@@ -35,8 +35,8 @@ async fn direct_part(worker: &Harness, upload: Uuid, number: u32, data: &[u8]) -
         .body(data.to_vec())
         .send()
         .await
-        .unwrap()
-        .error_for_status()
+        .and_then(Response::error_for_status)
+        .map_err(reqwest::Error::without_url)
         .unwrap();
     json!({"part_number": number, "etag": response.headers()["etag"].to_str().unwrap()})
 }
@@ -52,20 +52,7 @@ async fn finish(worker: &Harness, upload: Uuid, parts: Value) -> Response {
         .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn encrypted_direct_upload_requires_exact_parts_and_can_retry_after_restart() {
-    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
-        return;
-    };
-    let folder = tempfile::tempdir().unwrap();
-    let mut worker = Harness::start(folder.path(), None).await;
-    let source =
-        common::encrypted_minio_source(&worker, &endpoint, "prism-direct-parts", "files").await;
-    let source: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
-    let original = vec![71; PART_SIZE + 512];
-    let session = begin(&worker, source, original.len()).await;
-    let upload = session.upload_id;
-    let encryption = session.encryption.unwrap();
+fn encrypt(encryption: &S3DecryptionParamsDto, original: &[u8]) -> Vec<u8> {
     let key = PrismCryptFileKey::from_parts(
         STANDARD
             .decode(&encryption.file_key_b64)
@@ -80,7 +67,23 @@ async fn encrypted_direct_upload_requires_exact_parts_and_can_retry_after_restar
         encryption.chunk_size_bytes,
     )
     .unwrap();
-    let ciphertext = encrypt_all(&key, &original).unwrap();
+    encrypt_all(&key, original).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encrypted_direct_upload_requires_exact_parts_and_can_retry_after_restart() {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut worker = Harness::start(folder.path(), None).await;
+    let source =
+        common::encrypted_minio_source(&worker, &endpoint, "prism-direct-parts", "files").await;
+    let source: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
+    let original = vec![71; PART_SIZE + 512];
+    let session = begin(&worker, source, original.len()).await;
+    let upload = session.upload_id;
+    let ciphertext = encrypt(session.encryption.as_ref().unwrap(), &original);
     let (prefix, tail) = ciphertext.split_at(PART_SIZE);
     let first = direct_part(&worker, upload, 1, prefix).await;
     let partial = finish(&worker, upload, json!([first])).await;
@@ -164,6 +167,251 @@ async fn encrypted_direct_upload_requires_exact_parts_and_can_retry_after_restar
         .unwrap();
     assert_eq!(session.received_bytes, ciphertext.len() as i64);
     worker.worker.shutdown().await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Recovery {
+    Retry,
+    Expire,
+    Cancel,
+    Replaced,
+}
+
+async fn interrupted_publication(recovery: Recovery, encrypted: bool) {
+    let Ok(endpoint) = std::env::var("PRISM_TEST_MINIO_ENDPOINT") else {
+        eprintln!("PRISM_TEST_MINIO_ENDPOINT unset: skipping publication recovery");
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut worker = Harness::start(folder.path(), None).await;
+    let source = common::encrypted_minio_source(&worker, &endpoint, "prism-publish", "files").await;
+    let source: Uuid = serde_json::from_value(source["id"].clone()).unwrap();
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    state
+        .jobs_paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    sqlx::query("UPDATE sources SET encrypt_s3 = $2, s3_filename_mode = 'object_id' WHERE id = $1")
+        .bind(source)
+        .bind(encrypted)
+        .execute(pool)
+        .await
+        .unwrap();
+    let original = b"a synthetic movie for recovery";
+    let session = begin(&worker, source, original.len()).await;
+    let upload = session.upload_id;
+    let stored = if encrypted {
+        encrypt(session.encryption.as_ref().unwrap(), original)
+    } else {
+        original.to_vec()
+    };
+    let receipt = direct_part(&worker, upload, 1, &stored).await;
+    sqlx::query("ALTER TABLE source_objects ADD CONSTRAINT stop_after_publish CHECK (etag_or_mtime IS NULL)")
+        .execute(pool).await.unwrap();
+    assert_eq!(
+        finish(&worker, upload, json!([receipt])).await.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    sqlx::query("ALTER TABLE source_objects DROP CONSTRAINT stop_after_publish")
+        .execute(pool)
+        .await
+        .unwrap();
+    let row = storage::get_source(pool, source).await.unwrap().unwrap();
+    let driver = state.resolve_source_driver(&row).await.unwrap();
+    let bucket = driver.as_driver();
+    let listed = bucket.list_prefix(&RelPath::root()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    let path = &listed[0].relative_path;
+    assert_eq!(
+        bucket
+            .read_range(path, 0..stored.len() as u64)
+            .await
+            .unwrap()
+            .as_ref(),
+        stored
+    );
+    if recovery == Recovery::Expire {
+        sqlx::query(
+            "UPDATE upload_sessions SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1",
+        )
+        .bind(upload)
+        .execute(pool)
+        .await
+        .unwrap();
+        let second = begin(&worker, source, original.len()).await;
+        assert_eq!(second.relative_path, "multipart (2).mp4");
+        let cancelled = worker
+            .http
+            .delete(format!(
+                "{}/api/v1/uploads/{}",
+                worker.base, second.upload_id
+            ))
+            .bearer_auth(&worker.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
+    }
+    worker
+        .post(&format!("/api/v1/admin/sources/{source}/scan"), json!({}))
+        .await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM source_objects WHERE source_id = $1")
+        .bind(source)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "scan claimed the interrupted upload");
+    let config = (*state.config).clone();
+    worker.worker.shutdown().await;
+    worker.worker = prism_worker_lib::PrismWorkerHandle::start(config, None)
+        .await
+        .unwrap();
+    worker.base = format!("http://{}", worker.worker.local_addr);
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    if recovery == Recovery::Replaced {
+        bucket.delete(path).await.unwrap();
+        let other = bucket.begin_upload(path).await.unwrap();
+        let bytes = vec![91; stored.len()];
+        let part = bucket
+            .write_upload_part(&other, 1, 0, bytes.clone().into())
+            .await
+            .unwrap();
+        bucket.complete_upload(&other, vec![part]).await.unwrap();
+        assert_eq!(
+            finish(&worker, upload, json!([receipt])).await.status(),
+            StatusCode::CONFLICT
+        );
+        let keys: i64 = sqlx::query_scalar("SELECT count(*) FROM file_encryption_keys")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(keys, 0);
+        assert_eq!(
+            bucket
+                .read_range(path, 0..bytes.len() as u64)
+                .await
+                .unwrap()
+                .as_ref(),
+            bytes
+        );
+        worker.worker.shutdown().await;
+        return;
+    }
+    if recovery == Recovery::Expire {
+        assert_eq!(
+            finish(&worker, upload, json!([receipt])).await.status(),
+            StatusCode::CONFLICT
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let session = catalog::get_upload_session(pool, upload)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(
+                    session.state, "aborted",
+                    "cleanup orphaned the published bytes"
+                );
+                if session.state == "completed"
+                    && sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM media_files)")
+                        .fetch_one(pool)
+                        .await
+                        .unwrap()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("cleanup did not restore the published upload");
+    } else {
+        if recovery == Recovery::Cancel {
+            let cancelled = worker
+                .http
+                .delete(format!("{}/api/v1/uploads/{upload}", worker.base))
+                .bearer_auth(&worker.token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(cancelled.status(), StatusCode::CONFLICT);
+        }
+        let links = format!("/api/v1/admin/libraries/{}/sources", worker.library.id);
+        worker
+            .put(&links, json!({"sources":worker.library.sources}))
+            .await;
+        assert_eq!(
+            finish(&worker, upload, json!([receipt])).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        common::attach_upload_source(
+            &worker.http,
+            &worker.base,
+            &worker.token,
+            &worker.library,
+            source,
+        )
+        .await;
+        let retry = finish(&worker, upload, json!([receipt])).await;
+        assert_eq!(
+            retry.status(),
+            StatusCode::CREATED,
+            "{}",
+            retry.text().await.unwrap()
+        );
+    }
+    let session = catalog::get_upload_session(pool, upload)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.state, "completed");
+    assert_eq!(session.received_bytes, stored.len() as i64);
+    let files: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM attached_media_files WHERE source_id = $1 AND relative_path = 'multipart.mp4'")
+        .bind(source).fetch_all(pool).await.unwrap();
+    assert_eq!(files.len(), 1);
+    let bytes = worker
+        .http
+        .get(format!("{}/api/v1/stream/{}", worker.base, files[0]))
+        .bearer_auth(&worker.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes.as_ref(), original);
+    let again = bucket.list_prefix(&RelPath::root()).await.unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].etag_or_mtime, listed[0].etag_or_mtime);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_encrypted_publication_recovers_on_retry() {
+    interrupted_publication(Recovery::Retry, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_raw_publication_recovers_on_retry() {
+    interrupted_publication(Recovery::Retry, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_publication_keeps_its_key_on_expiry() {
+    interrupted_publication(Recovery::Expire, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_publication_cannot_be_cancelled_after_s3_completes() {
+    interrupted_publication(Recovery::Cancel, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn interrupted_publication_does_not_claim_another_upload_of_the_same_size() {
+    interrupted_publication(Recovery::Replaced, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

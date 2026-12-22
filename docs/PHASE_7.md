@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. | Recover interrupted publication and test browser retries and source removal during an upload. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycle 104 recovered interrupted S3 publication after restart. | Recover interrupted local publication and test lost completion replies, browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits. Cycle 97 hardened generic music names, placeholder tags and guessed single albums. Cycle 98 normalized slugged and series ebook names. Cycle 99 preferred descriptive movie filenames over abbreviated same-year folders without regressing the catalog. The full benchmark now has 360 correct / 0 incomplete / 4 Pending / 0 wrong with TMDB and 356 / 4 / 4 / 0 keyless; 24 ebook cases and all 54 music tracks are correct in both modes. | Resolve the remaining ambiguous ebook Pending case, expected ignored-file Pending rows and keyless movie year gaps. Repeat both full modes and preserve per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
@@ -2402,6 +2402,27 @@ and `sidecar_subtitles_test` passed 27/27 with two test threads. Strict worker l
 Clippy, rustfmt and cleanup audits passed. The Cycle 99 benchmark took 42.61 s before
 and 37.82 s after. Every per-kind count matched that table in both modes, with one
 `group_collections` job queued at grading in each.
+
+## Cycle 104: recover a published S3 upload after catalog failure
+
+On `1207578`, a database constraint rejected the version update after MinIO had
+accepted the file. Four of five new cases failed. A retry returned 409, cancellation
+returned 204 and scans claimed the raw or expired object before recovery. A second
+upload at the same key and length was already rejected and still is.
+
+New multipart uploads carry a random marker in S3 metadata and the worker's stored
+handle. When S3 no longer has the parts, a retry checks the marker, length and ETag.
+An authorized retry restored one file and served the original bytes for both raw and
+encrypted uploads. Detachment returned 403 until reattachment. Cancellation returned
+409 after publication. Expiry kept the name reserved, recovered the key and queued
+a rescan in the same transaction. No client regained expired write access.
+
+With disposable MinIO, `multipart_upload_test`, `upload_access_test`, `upload_cleanup_test`,
+`source_attachment_test`, `sidecar_subtitles_test`, `s3_ingest_test` and `remote_transcode_test`
+passed 32/32 with two test threads. `storage_integration` passed 5/5, including legacy
+multipart handles and length mismatch. `db_integration` passed on managed and external
+PostgreSQL 16. Strict all-target Clippy for storage, database and worker library,
+rustfmt, shell syntax and cleanup audits passed. P7.3a now includes `upload_cleanup_test`.
 
 ## Encoding baseline
 

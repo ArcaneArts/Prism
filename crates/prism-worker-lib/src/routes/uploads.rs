@@ -28,7 +28,7 @@ use crate::state::{ResolvedDriver, WorkerState};
 mod cleanup;
 mod multipart;
 pub(crate) use cleanup::cleanup_expired;
-use multipart::Multipart;
+use multipart::{Completion, Multipart};
 
 const DEFAULT_UPLOAD_CHUNK_BYTES: u32 = 5 * 1024 * 1024; // 5 MiB (S3 multipart minimum)
 pub(crate) const MAX_UPLOAD_CHUNK_BYTES: u32 = 16 * 1024 * 1024;
@@ -353,9 +353,7 @@ pub async fn patch_upload_chunk(
     if u64::try_from(session.received_bytes) != Ok(offset) {
         return Err(PrismError::Conflict("wrong upload offset; resume with HEAD".into()).into());
     }
-    let total = session
-        .ciphertext_size_bytes
-        .unwrap_or(session.plaintext_size_bytes);
+    let total = session.stored_size_bytes();
     let size = body.len() as i64;
     if size == 0
         || size > i64::from(session.chunk_size_bytes)
@@ -438,12 +436,8 @@ async fn finalize_upload(
         .into());
     }
 
-    let rel = RelPath::parse(&session.relative_path)?;
-    let filename = rel
-        .file_name()
-        .unwrap_or(&session.relative_path)
-        .to_string();
-    let detected_kind = DetectedKind::from_file_name(&filename);
+    let filename = session.filename();
+    let detected_kind = DetectedKind::from_file_name(filename);
 
     if source.encrypt_s3 != session.ciphertext_size_bytes.is_some() {
         return Err(
@@ -451,28 +445,31 @@ async fn finalize_upload(
         );
     }
     let driver = state.resolve_source_driver(&source).await?;
-    let parts = if let ResolvedDriver::S3(s3) = &driver {
-        let plan = Multipart::for_session(&session)?;
-        let stored = s3.list_upload_parts(&handle).await?;
-        plan.verify(
-            &stored,
-            req.parts.unwrap_or_default(),
-            session.received_bytes as u64,
-        )?;
-        stored
-    } else {
-        Vec::new()
-    };
-    let publication =
-        catalog_repo::UploadPublication::begin(state.db.pool(), &session, &filename, detected_kind)
-            .await?;
-    let meta = match driver {
+    let reserve = || catalog_repo::UploadPublication::begin(state.db.pool(), &session);
+    let (publication, meta) = match driver {
         ResolvedDriver::Local(local) => {
-            local
+            let publication = reserve().await?;
+            let meta = local
                 .publish_staged(&handle, session.plaintext_size_bytes as u64, expected_hash)
-                .await?
+                .await?;
+            (publication, meta)
         }
-        ResolvedDriver::S3(s3) => s3.complete_upload(&handle, parts).await?,
+        ResolvedDriver::S3(s3) => {
+            let completion = Multipart::for_session(&session)?
+                .prepare(
+                    &s3,
+                    &handle,
+                    req.parts.unwrap_or_default(),
+                    session.received_bytes as u64,
+                )
+                .await?;
+            let publication = reserve().await?;
+            let meta = match completion {
+                Completion::Verified(parts) => s3.complete_upload(&handle, parts).await?,
+                Completion::Published(meta) => meta,
+            };
+            (publication, meta)
+        }
     };
     let so_row = publication.commit(meta.etag_or_mtime).await?;
 
@@ -483,7 +480,7 @@ async fn finalize_upload(
 
     // A sidecar subtitle joins the video it belongs to instead of becoming an item of its own.
     let sidecar = detected_kind == DetectedKind::Subtitle
-        && crate::sidecar_subs::is_sidecar_subtitle(&filename);
+        && crate::sidecar_subs::is_sidecar_subtitle(filename);
     let mut created_item_ids = Vec::new();
     if sidecar {
         created_item_ids =

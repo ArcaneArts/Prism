@@ -207,6 +207,20 @@ pub struct UploadSessionRow {
     pub created_at: DateTime<Utc>,
 }
 
+impl UploadSessionRow {
+    pub fn stored_size_bytes(&self) -> i64 {
+        self.ciphertext_size_bytes
+            .unwrap_or(self.plaintext_size_bytes)
+    }
+
+    pub fn filename(&self) -> &str {
+        self.relative_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.relative_path)
+    }
+}
+
 /// Whether two scans saw the same version of a file. Local files are versioned `size:mtime_ns`;
 /// synced folders (iCloud Drive and other File Providers) hand back the modification time with
 /// sub-millisecond jitter after a file is downloaded or evicted, so local versions within 1 ms
@@ -394,22 +408,18 @@ async fn insert_object(
 }
 
 #[derive(FromRow)]
-pub struct EncryptedScanEntry {
+pub struct S3ScanEntry {
     pub storage_key: String,
     pub relative_path: String,
     pub chunk_size_bytes: Option<i32>,
 }
 
-pub async fn encrypted_scan_entries(
-    pool: &PgPool,
-    source_id: Uuid,
-) -> Result<Vec<EncryptedScanEntry>> {
+pub async fn s3_scan_entries(pool: &PgPool, source_id: Uuid) -> Result<Vec<S3ScanEntry>> {
     sqlx::query_as(
         r#"
         SELECT storage_key, relative_path, NULL::integer AS chunk_size_bytes
         FROM upload_sessions
-        WHERE target_source_id = $1 AND wrapped_file_key IS NOT NULL
-          AND (state = 'finalizing' OR (state IN ('pending', 'uploading') AND expires_at > NOW()))
+        WHERE target_source_id = $1 AND state IN ('pending', 'uploading', 'finalizing')
         UNION ALL
         SELECT obj.storage_key, obj.relative_path, keys.chunk_size_bytes
         FROM source_objects obj JOIN file_encryption_keys keys ON keys.source_object_id = obj.id
@@ -419,7 +429,7 @@ pub async fn encrypted_scan_entries(
     .bind(source_id)
     .fetch_all(pool)
     .await
-    .map_err(|err| PrismError::Database(format!("load encrypted scan paths: {err}")))
+    .map_err(|err| PrismError::Database(format!("load S3 scan paths: {err}")))
 }
 
 pub async fn get_source_object(pool: &PgPool, id: Uuid) -> Result<Option<SourceObjectRow>> {
@@ -1301,7 +1311,7 @@ pub async fn upload_name_taken(
         SELECT EXISTS (SELECT 1 FROM source_objects WHERE source_id = $1 AND relative_path = $2)
             OR EXISTS (SELECT 1 FROM upload_sessions
                        WHERE target_source_id = $1 AND relative_path = $2
-                         AND (state = 'finalizing' OR (state IN ('pending', 'uploading') AND expires_at > NOW())))
+                         AND state IN ('pending', 'uploading', 'finalizing'))
         "#,
     )
     .bind(source_id)
@@ -1449,33 +1459,73 @@ impl UploadMutation {
         Ok(())
     }
 
-    pub async fn cancel(
-        pool: &PgPool,
-        upload_id: Uuid,
-        reason: UploadCancellation,
-    ) -> Result<Option<Self>> {
-        let mut tx = pool
-            .begin()
-            .await
-            .map_err(|err| PrismError::Database(format!("begin upload cancellation: {err}")))?;
-        let updated = sqlx::query(
-            "UPDATE upload_sessions SET state = 'aborted', error_message = NULL, updated_at = NOW()
-             WHERE id = $1 AND state IN ('pending', 'uploading')
-               AND ($2 OR expires_at <= clock_timestamp())",
-        )
-        .bind(upload_id)
-        .bind(reason == UploadCancellation::Requested)
-        .execute(&mut *tx)
-        .await
-        .map_err(|err| PrismError::Database(format!("cancel upload: {err}")))?;
-        Ok((updated.rows_affected() == 1).then_some(Self { tx }))
-    }
-
     pub async fn commit(self) -> Result<()> {
         self.tx
             .commit()
             .await
             .map_err(|err| PrismError::Database(format!("commit upload change: {err}")))
+    }
+}
+
+pub struct UploadCleanup<'session> {
+    change: UploadMutation,
+    session: &'session UploadSessionRow,
+}
+
+impl<'session> UploadCleanup<'session> {
+    pub async fn begin(
+        pool: &PgPool,
+        session: &'session UploadSessionRow,
+        reason: UploadCancellation,
+    ) -> Result<Option<Self>> {
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|err| PrismError::Database(format!("begin upload cleanup: {err}")))?;
+        let locked = sqlx::query(
+            "SELECT id FROM upload_sessions WHERE id = $1 AND state IN ('pending', 'uploading')
+               AND ($2 OR expires_at <= clock_timestamp()) FOR UPDATE",
+        )
+        .bind(session.id)
+        .bind(reason == UploadCancellation::Requested)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|err| PrismError::Database(format!("lock upload for cleanup: {err}")))?;
+        Ok(locked.map(|_| Self {
+            change: UploadMutation { tx },
+            session,
+        }))
+    }
+
+    pub async fn abort(mut self) -> Result<()> {
+        sqlx::query("UPDATE upload_sessions SET state = 'aborted', error_message = NULL, updated_at = NOW() WHERE id = $1")
+            .bind(self.session.id)
+            .execute(&mut *self.change.tx).await
+            .map_err(|err| PrismError::Database(format!("cancel upload: {err}")))?;
+        self.change.commit().await
+    }
+
+    pub async fn recover(mut self, version: Option<String>) -> Result<()> {
+        sqlx::query(
+            "UPDATE upload_sessions SET state = 'completed', received_bytes = $2,
+                     error_message = NULL, updated_at = NOW() WHERE id = $1",
+        )
+        .bind(self.session.id)
+        .bind(self.session.stored_size_bytes())
+        .execute(&mut *self.change.tx)
+        .await
+        .map_err(|err| PrismError::Database(format!("recover published upload: {err}")))?;
+        super::jobs::enqueue_job(
+            &mut *self.change.tx,
+            prism_core::JobType::ScanSource,
+            serde_json::json!({"source_id": self.session.target_source_id}),
+        )
+        .await?;
+        UploadPublication::prepare(self.change, self.session)
+            .await?
+            .commit(version)
+            .await?;
+        Ok(())
     }
 }
 
@@ -1485,17 +1535,19 @@ pub struct UploadPublication {
 }
 
 impl UploadPublication {
-    pub async fn begin(
-        pool: &PgPool,
-        session: &UploadSessionRow,
-        filename: &str,
-        kind: DetectedKind,
-    ) -> Result<Self> {
-        let total = session
-            .ciphertext_size_bytes
-            .unwrap_or(session.plaintext_size_bytes);
-        let mut change =
-            UploadMutation::begin(pool, session, UploadState::Completed, total).await?;
+    pub async fn begin(pool: &PgPool, session: &UploadSessionRow) -> Result<Self> {
+        let change = UploadMutation::begin(
+            pool,
+            session,
+            UploadState::Completed,
+            session.stored_size_bytes(),
+        )
+        .await?;
+        Self::prepare(change, session).await
+    }
+
+    async fn prepare(mut change: UploadMutation, session: &UploadSessionRow) -> Result<Self> {
+        let filename = session.filename();
         let object = insert_object(
             &mut *change.tx,
             session.target_source_id,
@@ -1505,7 +1557,7 @@ impl UploadPublication {
             session.plaintext_size_bytes,
             session.ciphertext_size_bytes,
             None,
-            kind,
+            DetectedKind::from_file_name(filename),
         )
         .await?
         .ok_or_else(|| PrismError::Conflict("upload destination already catalogued".into()))?;

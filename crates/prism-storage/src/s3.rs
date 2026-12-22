@@ -445,24 +445,23 @@ impl StorageDriver for S3Driver {
 
     async fn begin_upload(&self, rel_path: &RelPath) -> Result<UploadHandle> {
         let key = self.full_key(rel_path);
+        let marker = uuid::Uuid::new_v4().to_string();
         let resp = self
             .client
             .create_multipart_upload()
             .bucket(&self.bucket)
             .key(&key)
+            .metadata(multipart::MARKER, &marker)
             .send()
             .await
             .map_err(|e| PrismError::Storage(format!("S3 create_multipart_upload failed: {e}")))?;
-        let s3_upload_id = resp
-            .upload_id()
-            .ok_or_else(|| {
-                PrismError::Storage("S3 create_multipart_upload returned no upload_id".into())
-            })?
-            .to_string();
+        let s3_upload_id = resp.upload_id().ok_or_else(|| {
+            PrismError::Storage("S3 create_multipart_upload returned no upload_id".into())
+        })?;
         Ok(UploadHandle {
-            upload_id: prism_core::new_id().to_string(),
+            backend_handle: multipart::staging_handle(&marker, s3_upload_id),
+            upload_id: marker,
             relative_path: rel_path.clone(),
-            backend_handle: s3_upload_id,
         })
     }
 
@@ -480,7 +479,7 @@ impl StorageDriver for S3Driver {
             .upload_part()
             .bucket(&self.bucket)
             .key(&key)
-            .upload_id(&handle.backend_handle)
+            .upload_id(multipart::upload_id(handle))
             .part_number(part_number as i32)
             .presigned(presign_cfg)
             .await
@@ -504,7 +503,7 @@ impl StorageDriver for S3Driver {
             .upload_part()
             .bucket(&self.bucket)
             .key(&key)
-            .upload_id(&handle.backend_handle)
+            .upload_id(multipart::upload_id(handle))
             .part_number(part_number as i32)
             .body(ByteStream::from(data))
             .send()
@@ -551,7 +550,7 @@ impl StorageDriver for S3Driver {
             .bucket(&self.bucket)
             .key(&key)
             .if_none_match("*")
-            .upload_id(&handle.backend_handle)
+            .upload_id(multipart::upload_id(handle))
             .multipart_upload(
                 CompletedMultipartUpload::builder()
                     .set_parts(Some(completed_parts))
@@ -592,7 +591,7 @@ impl StorageDriver for S3Driver {
             .abort_multipart_upload()
             .bucket(&self.bucket)
             .key(&key)
-            .upload_id(&handle.backend_handle)
+            .upload_id(multipart::upload_id(handle))
             .send()
             .await
         {

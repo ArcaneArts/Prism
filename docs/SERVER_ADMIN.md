@@ -150,6 +150,12 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     list without downloading the file. If you use `PATCH` instead, keep each part within
     16 MiB. After the worker acknowledges all bytes, you can omit receipts. To switch
     between direct PUT and `PATCH`, cancel and start a new session.
+  - If S3 finished the upload but the worker couldn't save the catalog entry, retry
+    `/complete` with the same session and receipts. The worker checks the object's
+    `prism-upload` metadata, length and ETag without downloading it. The bucket must
+    preserve custom metadata and allow `HeadObject` (`s3:GetObject`). Older sessions
+    without a marker can still upload parts, but Prism won't adopt an existing object
+    based on its name and size alone.
   - The worker checks the uploader and destination again on resume, part signing and finish.
     Removing the grant or detaching the source stops the upload. A session with no library
     cannot switch to a different one. Start a new upload instead. The uploader or an admin
@@ -158,6 +164,9 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     worker queues up to 64 expired sessions for cleanup. Each job removes only that
     session's staged file or S3 multipart upload. Pausing jobs delays cleanup. A storage
     failure leaves the session open for cancellation, not for resuming an expired transfer.
+    Names stay reserved until cleanup finishes. If S3 already published the object,
+    cancellation returns 409. Expiry saves the matching object and its key, then scans
+    the source using its current library attachments. It doesn't replay manual matches.
     After four failed attempts, restore storage access and retry **Cleaning up uploads**
     in Import activity. You can also repeat `DELETE /api/v1/uploads/{id}`.
   - A shared source makes the file visible in each attached library. The uploader's chosen

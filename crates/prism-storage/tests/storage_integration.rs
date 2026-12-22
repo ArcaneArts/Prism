@@ -303,6 +303,15 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
         .await
         .unwrap()
         .unwrap();
+    let mut legacy = handle.clone();
+    legacy.backend_handle = p1_url
+        .query_pairs()
+        .find(|(key, _)| key == "uploadId")
+        .unwrap()
+        .1
+        .into_owned();
+    assert_ne!(legacy.backend_handle, handle.backend_handle);
+    assert!(!p1_url.as_str().contains(&handle.upload_id));
 
     let part1_data = vec![0xAAu8; 5 * 1024 * 1024];
     let part2_data = vec![0xBBu8; 1024];
@@ -342,6 +351,7 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
 
     let stored = tv_s3.list_upload_parts(&handle).await.unwrap();
     assert_eq!(stored.len(), 2);
+    assert_eq!(tv_s3.list_upload_parts(&legacy).await.unwrap().len(), 2);
     for (part, number, size, etag) in [
         (&stored[0], 1, part1_data.len(), &etag1),
         (&stored[1], 2, part2_data.len(), &etag2),
@@ -375,6 +385,23 @@ async fn minio_s3_multi_prefix_encrypted_direct_streaming_and_multipart() {
     let published = tv_s3.stat(&mp_key).await.unwrap();
     assert_eq!(published.size_bytes, mp_meta.size_bytes);
     assert_eq!(published.etag_or_mtime, mp_meta.etag_or_mtime);
+    let recovered = tv_s3
+        .published_upload(&handle, mp_meta.size_bytes)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.etag_or_mtime, published.etag_or_mtime);
+    assert!(matches!(
+        tv_s3
+            .published_upload(&handle, mp_meta.size_bytes + 1)
+            .await,
+        Err(PrismError::Conflict(_))
+    ));
+    assert!(tv_s3
+        .published_upload(&legacy, mp_meta.size_bytes)
+        .await
+        .unwrap()
+        .is_none());
 
     // Cleanup objects
     movies_s3.delete(&obj_key).await.unwrap();
