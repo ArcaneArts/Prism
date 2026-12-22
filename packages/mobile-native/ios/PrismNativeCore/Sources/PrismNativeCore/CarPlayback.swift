@@ -62,7 +62,7 @@ public actor CarAuth {
         if let task = refreshing { return try await task.value }
         guard let creds = store.load(), let base = URL(string: creds.baseURL) else { return nil }
         if let token = accessToken, clock() < expiresAt.addingTimeInterval(-60) {
-            return CarSession(baseURL: base, accessToken: token, deviceId: creds.deviceId)
+            return CarSession(baseURL: base, accessToken: token, deviceId: creds.deviceId, linkKey: creds.linkKey)
         }
         let task = Task { try await self.refresh(creds, base: base) }
         refreshing = task
@@ -92,7 +92,7 @@ public actor CarAuth {
         store.save(creds.with(refreshToken: refresh))
         accessToken = access
         expiresAt = clock().addingTimeInterval((body["expires_in_secs"] as? Double) ?? 900)
-        return CarSession(baseURL: base, accessToken: access, deviceId: creds.deviceId)
+        return CarSession(baseURL: base, accessToken: access, deviceId: creds.deviceId, linkKey: creds.linkKey)
     }
 
     /// Signs the car's session out on the worker (best effort) and forgets it.

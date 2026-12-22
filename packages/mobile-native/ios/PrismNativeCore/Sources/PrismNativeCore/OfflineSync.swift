@@ -103,6 +103,7 @@ public struct OfflineSyncFailure: Equatable, Sendable, Codable {
 }
 
 public struct OfflineSyncReport: Equatable, Sendable, Codable {
+    public static let sessionChanged = "session changed"
     public let downloaded: [String]
     public let removed: [String]
     public let failed: [OfflineSyncFailure]
@@ -159,6 +160,16 @@ public final class OfflineSyncEngine: @unchecked Sendable {
     }
 
     private struct Stopped: Error { let reason: String }
+    private struct SessionChanged: Error {}
+
+    @discardableResult
+    private func current(_ owner: CarSession) async throws -> CarSession {
+        guard let candidate = try await session(), candidate.baseURL == owner.baseURL,
+              candidate.deviceId == owner.deviceId, candidate.linkKey == owner.linkKey,
+              owner.linkKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false || candidate.accessToken == owner.accessToken
+        else { throw SessionChanged() }
+        return candidate
+    }
 
     private struct Plan: Decodable {
         let deviceId: String
@@ -181,9 +192,19 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         stopReason: @escaping () -> String? = { nil },
         onProgress: @escaping (String, Int, Int) -> Void = { _, _, _ in }
     ) async throws -> OfflineSyncReport {
-        guard let s = try await session() else { return report([], [], [], stopped: "not signed in", retry: false) }
+        guard let owner = try await session() else { return report([], [], [], stopped: "not signed in", retry: false, copies: []) }
+        do {
+            return try await sync(owner, deviceId: deviceId, stopReason: stopReason, onProgress: onProgress)
+        } catch is SessionChanged {
+            return report([], [], [], stopped: OfflineSyncReport.sessionChanged, retry: false, copies: [])
+        }
+    }
+
+    private func sync(
+        _ owner: CarSession, deviceId: String, stopReason: () -> String?, onProgress: (String, Int, Int) -> Void
+    ) async throws -> OfflineSyncReport {
         if let reason = stopReason() { return report([], [], [], stopped: reason, retry: false) }
-        let plan = try await planFiles(s, deviceId: deviceId)
+        let plan = try await planFiles(owner, deviceId: deviceId)
         let wanted = Dictionary(uniqueKeysWithValues: plan.map { ($0.mediaFileId, $0.sizeBytes) })
         let entries = manifest.list()
         let retained = entries.filter { wanted[$0.mediaFileId] == $0.bytes && vault.contains($0) }
@@ -195,11 +216,13 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         var retry = false
         func finish(_ stopped: String?) async throws -> OfflineSyncReport {
             let copies = manifest.list().filter(vault.contains)
-            try await sendReport(s, deviceId: deviceId, held: copies)
+            try await sendReport(current(owner), deviceId: deviceId, held: copies)
+            try await current(owner)
             return report(downloaded, removed, failed, stopped: stopped, retry: retry, copies: copies)
         }
         for entry in entries where !held.contains(entry.mediaFileId) {
             if let reason = stopReason() { return try await finish(reason) }
+            try await current(owner)
             if !objects.contains(entry.sourceObjectId) {
                 try vault.remove(sourceObjectId: entry.sourceObjectId)
             }
@@ -209,10 +232,13 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         let todo = plan.filter { !held.contains($0.mediaFileId) }
         for (i, file) in todo.enumerated() {
             if let reason = stopReason() { return try await finish(reason) }
+            try await current(owner)
             onProgress(file.title, i, todo.count)
             do {
-                try await download(file, deviceId: deviceId, stopReason: stopReason)
+                try await download(file, owner: owner, deviceId: deviceId, stopReason: stopReason)
                 downloaded.append(file.mediaFileId)
+            } catch let changed as SessionChanged {
+                throw changed
             } catch let stop as Stopped {
                 return try await finish(stop.reason)
             } catch let e as TransientSyncError {
@@ -273,14 +299,14 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         _ = try await call(s, method: "POST", url: url, body: ["files": files])
     }
 
-    private func download(_ file: PlannedFile, deviceId: String, stopReason: () -> String?) async throws {
-        guard let current = try await session() else { throw TransientSyncError(message: "not signed in") }
+    private func download(_ file: PlannedFile, owner: CarSession, deviceId: String, stopReason: () -> String?) async throws {
+        let authorized = try await current(owner)
         let body: [String: Any] = [
             "item_id": file.itemId,
             "media_file_id": file.mediaFileId,
         ]
-        let url = try deviceURL(current, deviceId: deviceId, action: "download")
-        let data = try await call(current, method: "POST", url: url, body: body)
+        let url = try deviceURL(authorized, deviceId: deviceId, action: "download")
+        let data = try await call(authorized, method: "POST", url: url, body: body)
         guard let res = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw TransientSyncError(message: "Prism returned an invalid offline response")
         }
@@ -295,7 +321,8 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         // Ciphertext waits in the partial file; the decrypted copy needs as much again.
         let need = (Int64(params.ciphertextSize) - min(have, Int64(params.ciphertextSize))) + Int64(params.plaintextSize)
         if need > freeBytes() { throw PrismCryptError.io("Not enough space on this device for \"\(file.title)\"") }
-        try await fetchCiphertext(stream, params: params, partial: partial, stopReason: stopReason)
+        try await fetchCiphertext(stream, params: params, partial: partial, owner: owner, stopReason: stopReason)
+        try await current(owner)
 
         let target = vault.fileURL(for: params)
         let decrypting = target.appendingPathExtension("part")
@@ -311,6 +338,7 @@ public final class OfflineSyncEngine: @unchecked Sendable {
             try? FileManager.default.removeItem(at: partial)
             throw error
         }
+        try await current(owner)
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: decrypting, to: target)
         try vault.protect(target)
@@ -319,7 +347,7 @@ public final class OfflineSyncEngine: @unchecked Sendable {
     }
 
     /// Appends ranged slices to `partial` from where it stopped, so a run cut short resumes.
-    private func fetchCiphertext(_ url: URL, params: PrismDecryptionParams, partial: URL, stopReason: () -> String?) async throws {
+    private func fetchCiphertext(_ url: URL, params: PrismDecryptionParams, partial: URL, owner: CarSession, stopReason: () -> String?) async throws {
         try FileManager.default.createDirectory(at: partialDir, withIntermediateDirectories: true)
         let total = Int64(params.ciphertextSize)
         if !FileManager.default.fileExists(atPath: partial.path) {
@@ -334,6 +362,7 @@ public final class OfflineSyncEngine: @unchecked Sendable {
         }
         while have < total {
             if let reason = stopReason() { throw Stopped(reason: reason) }
+            try await current(owner)
             let end = min(total, have + sliceBytes) - 1
             var req = URLRequest(url: url)
             req.setValue("bytes=\(have)-\(end)", forHTTPHeaderField: "Range")

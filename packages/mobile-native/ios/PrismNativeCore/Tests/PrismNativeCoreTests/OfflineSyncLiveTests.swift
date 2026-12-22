@@ -8,7 +8,7 @@ import XCTest
 ///   PRISM_LIVE_WORKER_URL, PRISM_LIVE_ACCESS_TOKEN  a companion session on the temp worker
 ///   PRISM_LIVE_DEVICE_ID                            the offline device with the rules
 ///   PRISM_LIVE_DIR                                  where the vault, manifest and partials live
-///   PRISM_LIVE_EXPECT                               "download" (with a cut-off first run) or "removed"
+///   PRISM_LIVE_EXPECT                               "signedOut", "download", "repair" or "removed"
 ///   PRISM_LIVE_RESULT                               a JSON file the E2E reads back
 final class OfflineSyncLiveTests: XCTestCase {
     func testSyncsAgainstALiveWorker() async throws {
@@ -23,8 +23,11 @@ final class OfflineSyncLiveTests: XCTestCase {
         let manifest = OfflineManifest(url: dir.appendingPathComponent("sync/manifest.json"))
         let partials = dir.appendingPathComponent("sync/partial")
         // Small slices so the cut-off lands mid-file.
-        let engine = OfflineSyncEngine(
-            session: { session }, vault: vault, manifest: manifest, partialDir: partials, sliceBytes: 64 * 1024)
+        let engine = OfflineSyncEngine(session: {
+            if expect == "signedOut", let files = try? FileManager.default.contentsOfDirectory(at: partials, includingPropertiesForKeys: [.fileSizeKey]),
+               try files.contains(where: { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 > 0 }) { return nil }
+            return session
+        }, vault: vault, manifest: manifest, partialDir: partials, sliceBytes: 64 * 1024)
 
         var result: [String: Any] = [:]
         if expect == "download" {
@@ -41,7 +44,13 @@ final class OfflineSyncLiveTests: XCTestCase {
             result["cutDownloaded"] = cut.downloaded
         }
         let report = try await engine.run(deviceId: deviceId)
-        XCTAssertNil(report.stoppedReason)
+        if expect == "signedOut" {
+            XCTAssertEqual(report.stoppedReason, "session changed")
+            XCTAssertTrue(report.downloaded.isEmpty && manifest.list().isEmpty)
+            XCTAssertEqual(report.heldFiles, 0)
+        } else {
+            XCTAssertNil(report.stoppedReason)
+        }
         XCTAssertFalse(report.retry, "\(report.failed)")
         XCTAssertEqual(report.failed, [])
         result["downloaded"] = report.downloaded

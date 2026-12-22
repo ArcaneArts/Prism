@@ -145,12 +145,13 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func wipeOfflineVault(_ call: CAPPluginCall) {
-        do {
-            let removed = try vault.wipe()
-            PrismOfflineSync.forget()
-            call.resolve(["removedFiles": removed])
-        } catch {
-            call.reject("Failed to wipe offline vault: \(error)", "OFFLINE_WIPE", error)
+        Task {
+            do {
+                let removed = try await PrismOfflineSync.forget()
+                call.resolve(["removedFiles": removed])
+            } catch {
+                call.reject("Failed to wipe offline vault: \(error)", "OFFLINE_WIPE", error)
+            }
         }
     }
 
@@ -170,14 +171,14 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
                   !m.isEmpty, !src.isEmpty else { return nil }
             return OfflineManifestEntry(mediaFileId: m, sourceObjectId: src, bytes: (o["bytes"] as? NSNumber)?.int64Value ?? 0)
         }
-        let vault = vault!
-        do {
-            try PrismOfflineSync.manifest().adopt(handed, present: vault.contains)
-        } catch {
-            return call.reject("Couldn't save the offline manifest: \(error)", "OFFLINE_SYNC_CONFIG", error)
+        Task {
+            do {
+                try await PrismOfflineSync.configure(settings, handed: handed)
+                call.resolve(PrismOfflineSync.status())
+            } catch {
+                call.reject("Couldn't save the offline manifest: \(error)", "OFFLINE_SYNC_CONFIG", error)
+            }
         }
-        PrismOfflineSync.configure(settings)
-        call.resolve(PrismOfflineSync.status())
     }
 
     @objc func getOfflineSyncStatus(_ call: CAPPluginCall) {

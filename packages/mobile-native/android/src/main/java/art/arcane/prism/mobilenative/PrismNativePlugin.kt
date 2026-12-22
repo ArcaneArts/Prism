@@ -125,8 +125,7 @@ class PrismNativePlugin : Plugin() {
 
     @PluginMethod
     fun wipeOfflineVault(call: PluginCall) = background(call, "OFFLINE_WIPE") {
-        val removed = vault.wipe()
-        OfflineSyncRunner.forget(context)
+        val removed = OfflineSyncRunner.forget(context)
         call.resolve(JSObject().put("removedFiles", removed))
     }
 
@@ -153,8 +152,7 @@ class PrismNativePlugin : Plugin() {
             }
         }.orEmpty()
         background(call, "OFFLINE_SYNC_CONFIG") {
-            OfflineSyncRunner.manifest(context).adopt(handed, vault::contains)
-            OfflineSyncRunner.configure(context, settings)
+            OfflineSyncRunner.configure(context, settings, handed)
             call.resolve(offlineSyncStatus())
         }
     }

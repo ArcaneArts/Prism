@@ -113,6 +113,10 @@ data class OfflineSyncReport(
     /** A download hit a network or server error; its partial download waits for the next run. */
     val retry: Boolean,
 ) {
+    companion object {
+        const val SESSION_CHANGED = "session changed"
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("downloaded", JSONArray(downloaded))
         .put("removed", JSONArray(removed))
@@ -140,8 +144,25 @@ class OfflineSyncEngine(
      * worker; per-file problems land in the report.
      */
     fun run(deviceId: String, shouldStop: () -> Boolean = { false }, onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }): OfflineSyncReport {
-        val s = session() ?: return report(emptyList(), emptyList(), emptyList(), "not signed in", false)
-        val plan = planFiles(s, deviceId)
+        val owner = session() ?: return emptyReport("not signed in")
+        return try {
+            sync(owner, deviceId, shouldStop, onProgress)
+        } catch (_: SessionChanged) {
+            emptyReport(OfflineSyncReport.SESSION_CHANGED)
+        }
+    }
+
+    private class SessionChanged : Exception()
+
+    private fun emptyReport(reason: String) = OfflineSyncReport(emptyList(), emptyList(), emptyList(), 0, 0, reason, false)
+
+    private fun current(owner: CarSession): CarSession = session()?.takeIf {
+        it.baseUrl == owner.baseUrl && it.deviceId == owner.deviceId && it.linkKey == owner.linkKey &&
+            (!owner.linkKey.isNullOrBlank() || it.accessToken == owner.accessToken)
+    } ?: throw SessionChanged()
+
+    private fun sync(owner: CarSession, deviceId: String, shouldStop: () -> Boolean, onProgress: (String, Int, Int) -> Unit): OfflineSyncReport {
+        val plan = planFiles(owner, deviceId)
         val wanted = plan.associate { it.mediaFileId to it.sizeBytes }
         val entries = manifest.list()
         val retained = entries.filter { wanted[it.mediaFileId] == it.bytes && vault.contains(it) }
@@ -149,7 +170,8 @@ class OfflineSyncEngine(
         val held = retained.map { it.mediaFileId }.toSet()
         val removed = mutableListOf<String>()
         for (entry in entries.filter { it.mediaFileId !in held }) {
-            if (shouldStop()) return finish(s, deviceId, emptyList(), removed, emptyList(), "stopped", false)
+            if (shouldStop()) return finish(owner, deviceId, emptyList(), removed, emptyList(), "stopped", false)
+            current(owner)
             if (entry.sourceObjectId !in objects) vault.remove(entry.sourceObjectId)
             manifest.remove(entry.mediaFileId)
             if (entry.mediaFileId !in wanted) removed += entry.mediaFileId
@@ -159,13 +181,16 @@ class OfflineSyncEngine(
         val failed = mutableListOf<OfflineSyncFailure>()
         var retry = false
         for ((i, file) in todo.withIndex()) {
-            if (shouldStop()) return finish(s, deviceId, downloaded, removed, failed, "stopped", retry)
+            if (shouldStop()) return finish(owner, deviceId, downloaded, removed, failed, "stopped", retry)
+            current(owner)
             onProgress(file.title, i, todo.size)
             try {
-                download(deviceId, file, shouldStop)
+                download(owner, deviceId, file, shouldStop)
                 downloaded += file.mediaFileId
+            } catch (changed: SessionChanged) {
+                throw changed
             } catch (e: StoppedException) {
-                return finish(s, deviceId, downloaded, removed, failed, "stopped", retry)
+                return finish(owner, deviceId, downloaded, removed, failed, "stopped", retry)
             } catch (e: TransientSyncException) {
                 retry = true
                 failed += OfflineSyncFailure(file.mediaFileId, file.title, e.message ?: "network error")
@@ -173,13 +198,13 @@ class OfflineSyncEngine(
                 failed += OfflineSyncFailure(file.mediaFileId, file.title, e.message ?: e.toString())
             }
         }
-        return finish(s, deviceId, downloaded, removed, failed, null, retry)
+        return finish(owner, deviceId, downloaded, removed, failed, null, retry)
     }
 
     private class StoppedException : Exception("stopped")
 
     private fun finish(
-        s: CarSession,
+        owner: CarSession,
         deviceId: String,
         downloaded: List<String>,
         removed: List<String>,
@@ -190,14 +215,8 @@ class OfflineSyncEngine(
         val files = JSONArray()
         val held = manifest.list().filter(vault::contains)
         held.forEach { files.put(JSONObject().put("media_file_id", it.mediaFileId).put("size_bytes", it.bytes)) }
-        call(s, "POST", "/api/v1/offline/devices/${enc(deviceId)}/report", JSONObject().put("files", files))
-        return report(downloaded, removed, failed, stopped, retry, held)
-    }
-
-    private fun report(
-        downloaded: List<String>, removed: List<String>, failed: List<OfflineSyncFailure>, stopped: String?, retry: Boolean,
-        held: List<ManifestEntry> = manifest.list().filter(vault::contains),
-    ): OfflineSyncReport {
+        call(current(owner), "POST", "/api/v1/offline/devices/${enc(deviceId)}/report", JSONObject().put("files", files))
+        current(owner)
         return OfflineSyncReport(downloaded, removed, failed, held.size, held.sumOf { it.bytes }, stopped, retry)
     }
 
@@ -226,12 +245,11 @@ class OfflineSyncEngine(
         return files
     }
 
-    private fun download(deviceId: String, file: PlannedOfflineFile, shouldStop: () -> Boolean) {
-        val current = session() ?: throw TransientSyncException("not signed in")
+    private fun download(owner: CarSession, deviceId: String, file: PlannedOfflineFile, shouldStop: () -> Boolean) {
         val req = JSONObject()
             .put("item_id", file.itemId)
             .put("media_file_id", file.mediaFileId)
-        val res = call(current, "POST", "/api/v1/offline/devices/${enc(deviceId)}/download", req)
+        val res = call(current(owner), "POST", "/api/v1/offline/devices/${enc(deviceId)}/download", req)
         val dec = res.optJSONObject("decryption")
         if (res.optString("delivery") != "s3_direct" || dec == null) {
             throw IllegalStateException("\"${file.title}\" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files")
@@ -242,7 +260,9 @@ class OfflineSyncEngine(
         val partial = File(partialDir, params.vaultFileName + ".enc.part")
         val need = (params.ciphertextSize - partial.length().coerceAtMost(params.ciphertextSize)) + params.plaintextSize
         if (need > freeBytes()) throw IllegalStateException("Not enough space on this device for \"${file.title}\"")
-        fetchCiphertext(res.getString("stream_url"), params, partial, shouldStop)
+        current(owner)
+        fetchCiphertext(res.getString("stream_url"), params, partial, shouldStop, owner)
+        current(owner)
         val fileKey = params.fileKey()
         val target = vault.fileFor(params)
         val decrypting = File(target.path + ".part")
@@ -250,6 +270,7 @@ class OfflineSyncEngine(
             vault.directory.mkdirs()
             val written = PrismCrypt.decryptFile(fileKey, partial, decrypting)
             if (written != params.plaintextSize) throw PrismCryptException("decrypted $written bytes, expected ${params.plaintextSize}")
+            current(owner)
             target.delete()
             if (!decrypting.renameTo(target)) throw IOException("couldn't finish the vault file")
         } catch (e: PrismCryptException) {
@@ -264,7 +285,7 @@ class OfflineSyncEngine(
     }
 
     /** Appends to `partial` from where it stopped (`Range: bytes=<have>-`). */
-    private fun fetchCiphertext(url: String, params: DecryptionParams, partial: File, shouldStop: () -> Boolean) {
+    private fun fetchCiphertext(url: String, params: DecryptionParams, partial: File, shouldStop: () -> Boolean, owner: CarSession) {
         if (partial.length() > params.ciphertextSize) partial.delete()
         if (partial.length() == params.ciphertextSize) return
         val have = partial.length()
@@ -286,11 +307,17 @@ class OfflineSyncEngine(
                 conn.inputStream.use { ins ->
                     FileOutputStream(partial, append).use { out ->
                         val buf = ByteArray(256 * 1024)
+                        var uncheckedBytes = 0
                         while (true) {
                             if (shouldStop()) throw StoppedException()
+                            if (uncheckedBytes >= 4 * 1024 * 1024) {
+                                current(owner)
+                                uncheckedBytes = 0
+                            }
                             val n = ins.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
+                            uncheckedBytes += n
                         }
                         out.fd.sync()
                     }

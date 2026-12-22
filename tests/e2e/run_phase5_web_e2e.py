@@ -1006,6 +1006,16 @@ def check_vault_repair(vault, paths, planned, uploads, sync):
         assert path.read_bytes() == uploads[planned[file_id]["item_id"]], f"{file_id} didn't recover the original"
 
 
+def check_interrupted_sign_out(api, device_id, root, partials):
+    device = next(row for row in api("GET", "/api/v1/offline/devices")["devices"] if row["device_id"] == device_id)
+    assert device["held_files"] == 0 and device["reported_at"] is None
+    assert not list((root / "vault").glob("*"))
+    partial, = partials.iterdir()
+    assert partial.name.endswith(".enc.part") and partial.stat().st_size > 0
+    print(f"[ok] {device_id}: session lost after {partial.stat().st_size} encrypted bytes, no vault copy or report")
+    partial.unlink()
+
+
 def android_offline_sync(ctx, playlist, planned, uploads):
     api = ctx["api"]
     device = "p5-android"
@@ -1023,6 +1033,8 @@ def android_offline_sync(ctx, playlist, planned, uploads):
         "PRISM_LIVE_DEVICE_ID": device,
     }
     before = library_bytes(api, ctx["library"]["id"])
+    run_android_live(root, env, "OfflineSyncLiveTest.signOutDuringDownload")
+    check_interrupted_sign_out(api, device, root, root / "partial")
     run_android_live(root, env, "OfflineSyncLiveTest.download")
     assert library_bytes(api, ctx["library"]["id"]) == before, "Android sync used worker media bytes"
     entries = json.loads((root / "manifest.json").read_text())
@@ -1078,6 +1090,10 @@ def section_offline_sync(ctx):
     planned = {f["media_file_id"]: f for f in plan["files"]}
     assert len(planned) == len(titles), plan
 
+    run_live_phone(ctx, companion["access_token"], device_id, "signedOut")
+    phone = ctx["tmp"] / "phone"
+    check_interrupted_sign_out(api, device_id, phone, phone / "sync" / "partial")
+
     # First run is cut off mid-file, the second resumes it and finishes.
     got = run_live_phone(ctx, companion["access_token"], device_id, "download")
     assert got["partialBytes"] > 0 and got["cutDownloaded"] == [], got
@@ -1098,27 +1114,35 @@ def section_offline_sync(ctx):
           f"({got['partialBytes']} bytes resumed), decrypted to the uploaded bytes, holdings reported")
 
     before = library_bytes(api, ctx["library"]["id"])
-    played = run_live_phone(ctx, companion["access_token"], device_id, "playback", items)
-    for item in items:
-        assert played[item["id"]]["range"] == uploads[item["id"]][1024:1088].hex()
     paths = {entry["mediaFileId"]: Path(entry["path"]) for entry in got["vault"]}
     check_vault_repair(ctx["tmp"] / "phone" / "vault", paths, planned, uploads,
                        lambda: run_live_phone(ctx, companion["access_token"], device_id, "repair"))
     device = next(row for row in api("GET", "/api/v1/offline/devices")["devices"] if row["device_id"] == device_id)
     assert device["held_files"] == len(planned)
     print("[ok] iOS sync: replaced a missing file and a truncated file byte for byte")
-    assert library_bytes(api, ctx["library"]["id"]) == before, "encrypted car playback used worker media bytes"
-    print("[ok] CarPlay: encrypted MinIO and vault playback at "
-          f"{[played[item['id']]['positionMs'] for item in items]} ms, "
-          f"{played[items[0]['id']]['resumedMs']} ms after link expiry, zero worker media bytes")
+    assert library_bytes(api, ctx["library"]["id"]) == before, "iOS repair used worker media bytes"
+    try:
+        played = run_live_phone(ctx, companion["access_token"], device_id, "playback", items)
+        for item in items:
+            assert played[item["id"]]["range"] == uploads[item["id"]][1024:1088].hex()
+        assert library_bytes(api, ctx["library"]["id"]) == before, "encrypted car playback used worker media bytes"
+        print("[ok] CarPlay: encrypted MinIO and vault playback at "
+              f"{[played[item['id']]['positionMs'] for item in items]} ms, "
+              f"{played[items[0]['id']]['resumedMs']} ms after link expiry, zero worker media bytes")
+    finally:
+        check_paused_sync(ctx, device_id, companion["access_token"], playlist, rule, paths)
+
+
+def check_paused_sync(ctx, device_id, token, playlist, rule, paths):
+    api = ctx["api"]
 
     # Pausing the rule empties the plan; the next run removes the files and reports nothing held.
     api("PUT", f"/api/v1/offline/devices/{device_id}/rules/{rule['id']}", {
         "kind": "playlist", "target_id": playlist["id"], "item_count": 10, "enabled": False,
     })
-    gone = run_live_phone(ctx, companion["access_token"], device_id, "removed")
-    assert sorted(gone["removed"]) == sorted(planned) and gone["heldFiles"] == 0, gone
-    assert not any(Path(e["path"]).exists() for e in got["vault"]), "removed files are still in the vault"
+    gone = run_live_phone(ctx, token, device_id, "removed")
+    assert sorted(gone["removed"]) == sorted(paths) and gone["heldFiles"] == 0, gone
+    assert not any(path.exists() for path in paths.values()), "removed files are still in the vault"
     device = next(d for d in api("GET", "/api/v1/offline/devices")["devices"] if d["device_id"] == device_id)
     assert device["held_files"] == 0, device
     print("[ok] offline sync: a paused rule removes the files and the report shows nothing held")

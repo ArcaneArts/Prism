@@ -8,11 +8,13 @@ public struct CarSession: Equatable, Sendable {
     public let baseURL: URL
     public let accessToken: String
     public let deviceId: String?
+    public let linkKey: String?
 
-    public init(baseURL: URL, accessToken: String, deviceId: String?) {
+    public init(baseURL: URL, accessToken: String, deviceId: String?, linkKey: String? = nil) {
         self.baseURL = baseURL
         self.accessToken = accessToken
         self.deviceId = deviceId
+        self.linkKey = linkKey
     }
 }
 

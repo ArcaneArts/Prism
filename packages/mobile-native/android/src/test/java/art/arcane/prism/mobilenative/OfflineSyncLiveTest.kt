@@ -31,6 +31,19 @@ class OfflineSyncLiveTest {
         assertTrue(again.failed.isEmpty() && again.downloaded.isEmpty())
     }
 
+    @Test fun signOutDuringDownload() {
+        val partials = File(root, "partial")
+        val manifest = OfflineManifest(File(root, "manifest.json"))
+        val interrupted = OfflineSyncEngine({
+            if (partials.listFiles()?.any { it.length() > 0 } == true) null else session
+        }, OfflineVault(File(root, "vault")), manifest, partials)
+        val report = interrupted.run(env.getValue("PRISM_LIVE_DEVICE_ID"))
+        assertEquals("session changed", report.stoppedReason)
+        assertTrue(report.downloaded.isEmpty() && report.failed.isEmpty() && !report.retry)
+        assertEquals(0, report.heldFiles)
+        assertTrue(manifest.list().isEmpty())
+    }
+
     @Test fun removeAfterPause() {
         val report = sync.run(env.getValue("PRISM_LIVE_DEVICE_ID"))
         assertTrue(report.failed.isEmpty())

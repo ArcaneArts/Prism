@@ -171,6 +171,77 @@ class OfflineSyncTest {
 
     private fun vaultBytes(obj: String) = vault.fileForSourceObjectId(obj).readBytes()
 
+    @Test fun switchingProfilesDoesNotForwardThePlanOrReport() {
+        plan = listOf("m1" to "i1")
+        var current = session().copy(linkKey = "primary")
+        val sync = OfflineSyncEngine({ current }, vault, manifest, tmp.root.resolve("partial"))
+        val report = sync.run("phone-1", onProgress = { _, _, _ -> current = current.copy(linkKey = "kids", accessToken = "renewed") })
+        assertEquals(listOf("GET"), requests.map { it.method })
+        assertEquals("session changed", report.stoppedReason)
+        assertTrue(report.downloaded.isEmpty() && report.failed.isEmpty())
+    }
+
+    @Test fun signOutDuringTransferDoesNotPublishTheFileOrReport() {
+        plan = listOf("m1" to "i1")
+        var current: CarSession? = session()
+        val sync = OfflineSyncEngine({ current }, vault, manifest, tmp.root.resolve("partial"))
+        val report = sync.run("phone-1", shouldStop = {
+            if (requests.any { it.path.startsWith("/s3/") }) current = null
+            false
+        })
+        assertEquals("session changed", report.stoppedReason)
+        assertTrue(reports.isEmpty() && manifest.list().isEmpty())
+        assertFalse(vault.fileForSourceObjectId("obj-1").exists())
+    }
+
+    @Test fun refreshKeepsThePlanAndReportsWithTheNewToken() {
+        plan = listOf("m1" to "i1")
+        var current = session().copy(linkKey = "primary")
+        val sync = OfflineSyncEngine({ current }, vault, manifest, tmp.root.resolve("partial"))
+        val report = sync.run("phone-1", onProgress = { _, _, _ -> current = current.copy(accessToken = "renewed") })
+        assertEquals(listOf("m1"), report.downloaded)
+        assertEquals(listOf("Bearer tok", "Bearer renewed", "Bearer renewed"), requests.mapNotNull { it.headers["authorization"] })
+    }
+
+    @Test fun latePlanCannotClearAnotherSessionsVault() {
+        plan = listOf("m1" to "i1")
+        engine().run("phone-1")
+        plan = emptyList()
+        requests.clear()
+        val owner = session().copy(linkKey = "primary")
+        val sync = OfflineSyncEngine({ if (requests.isEmpty()) owner else owner.copy(deviceId = "new-device") },
+            vault, manifest, tmp.root.resolve("partial"))
+        val report = sync.run("phone-1")
+        assertEquals("session changed", report.stoppedReason)
+        assertTrue(report.removed.isEmpty() && !report.retry)
+        assertEquals(0, report.heldFiles)
+        assertEquals(0L, report.heldBytes)
+        assertEquals(1, reports.size)
+        assertEquals("m1", manifest.list().single().mediaFileId)
+        assertArrayEquals(plain.getValue("obj-1"), vaultBytes("obj-1"))
+    }
+
+    @Test fun workerChangeDuringAuthorizationNeverReachesStorage() {
+        plan = listOf("m1" to "i1")
+        val owner = session().copy(linkKey = "primary")
+        val sync = OfflineSyncEngine({ if (requests.any { it.path == downloadPath }) owner.copy(baseUrl = "$base/other") else owner },
+            vault, manifest, tmp.root.resolve("partial"))
+        val report = sync.run("phone-1")
+        assertEquals("session changed", report.stoppedReason)
+        assertEquals(2, requests.size)
+        assertTrue(manifest.list().isEmpty())
+    }
+
+    @Test fun unlinkedTokenChangeWhileReportingHidesTheResult() {
+        plan = listOf("m1" to "i1")
+        val sync = OfflineSyncEngine({ if (reports.isEmpty()) session() else session().copy(accessToken = "renewed") },
+            vault, manifest, tmp.root.resolve("partial"))
+        val report = sync.run("phone-1")
+        assertEquals("session changed", report.stoppedReason)
+        assertEquals(1, reports.size)
+        assertTrue(report.downloaded.isEmpty() && report.heldFiles == 0 && !report.retry)
+    }
+
     @Test fun firstSyncCanDownloadBeforeThePartialDirectoryExists() {
         plan = listOf("m1" to "i1")
         val partial = tmp.root.resolve("sync/partial")

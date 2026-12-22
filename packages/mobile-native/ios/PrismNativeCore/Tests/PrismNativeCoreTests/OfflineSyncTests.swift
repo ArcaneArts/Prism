@@ -11,6 +11,8 @@ final class OfflineStubProtocol: URLProtocol {
     nonisolated(unsafe) static var files: [String: File] = [:]
     nonisolated(unsafe) static var reports: [[[String: Any]]] = []
     nonisolated(unsafe) static var ranges: [String] = []
+    nonisolated(unsafe) static var workerRequests: [URLRequest] = []
+    nonisolated(unsafe) static var onWorkerRequest: ((String) -> Void)?
     /// Ranged requests left before storage starts failing with 503 (nil: never).
     nonisolated(unsafe) static var rangesBeforeOutage: Int?
     nonisolated(unsafe) static var planStatus = 200
@@ -23,6 +25,8 @@ final class OfflineStubProtocol: URLProtocol {
             plan = []; files = [:]; reports = []; ranges = []; rangesBeforeOutage = nil; planStatus = 200
             allowDownload = true
             planOverride = nil
+            workerRequests = []
+            onWorkerRequest = nil
         }
     }
 
@@ -86,7 +90,9 @@ final class OfflineStubProtocol: URLProtocol {
                 let start = parts[0], end = min(parts.count > 1 ? parts[1] : file.cipher.count - 1, file.cipher.count - 1)
                 return (206, ["Content-Range": "bytes \(start)-\(end)/\(file.cipher.count)"], Data(file.cipher[start ... end]))
             }
-            guard auth == "Bearer bg" else { return reply(401, ["message": "invalid token"]) }
+            Self.workerRequests.append(request)
+            Self.onWorkerRequest?(url.lastPathComponent)
+            guard auth == "Bearer bg" || auth == "Bearer renewed" else { return reply(401, ["message": "invalid token"]) }
             if method == "GET", path == "/api/v1/offline/plan" {
                 if Self.planStatus != 200 { return reply(Self.planStatus, ["message": "down"]) }
                 if let override = Self.planOverride { return reply(200, override) }
@@ -122,13 +128,25 @@ final class OfflineStubProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class SyncAccount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: CarSession?
+
+    var current: CarSession? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 final class OfflineSyncTests: XCTestCase {
     var dir: URL!
     var urlSession: URLSession!
-    let session = CarSession(baseURL: URL(string: "https://worker.test")!, accessToken: "bg", deviceId: "car-companion")
+    private let account = SyncAccount()
+    let session = CarSession(baseURL: URL(string: "https://worker.test")!, accessToken: "bg", deviceId: "car-companion", linkKey: "primary")
 
     override func setUp() {
         OfflineStubProtocol.reset()
+        account.current = session
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("prism-test-offline-\(UUID().uuidString)")
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [OfflineStubProtocol.self]
@@ -144,14 +162,98 @@ final class OfflineSyncTests: XCTestCase {
     var partials: URL { dir.appendingPathComponent("sync/partial") }
 
     func engine(signedIn: Bool = true, free: Int64 = .max, slice: Int64 = 4096) -> OfflineSyncEngine {
-        let s = session
         return OfflineSyncEngine(
-            session: { signedIn ? s : nil }, vault: vault, manifest: manifest, partialDir: partials,
+            session: { [account] in signedIn ? account.current : nil }, vault: vault, manifest: manifest, partialDir: partials,
             urlSession: urlSession, freeBytes: { free }, sliceBytes: slice)
     }
 
     func vaultBytes(_ id: String) -> [UInt8]? {
         (try? Data(contentsOf: vault.fileURL(forSourceObjectId: "obj-\(id)"))).map { [UInt8]($0) }
+    }
+
+    func testSwitchingProfilesDoesNotForwardThePlanOrReport() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 10_000)
+        OfflineStubProtocol.plan = ["m1"]
+        let report = try await engine().run(deviceId: "dev-1", onProgress: { [self] _, _, _ in
+            account.current = CarSession(baseURL: session.baseURL, accessToken: "renewed", deviceId: session.deviceId, linkKey: "kids")
+        })
+        XCTAssertEqual(OfflineStubProtocol.workerRequests.map(\.httpMethod), ["GET"])
+        XCTAssertEqual(report.stoppedReason, "session changed")
+        XCTAssertTrue(report.failed.isEmpty && report.downloaded.isEmpty)
+        XCTAssertTrue(OfflineStubProtocol.ranges.isEmpty)
+    }
+
+    func testSignOutDuringTransferDoesNotPublishTheFileOrReport() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 10_000)
+        OfflineStubProtocol.plan = ["m1"]
+        let report = try await engine().run(deviceId: "dev-1", stopReason: { [account] in
+            if !OfflineStubProtocol.ranges.isEmpty { account.current = nil }
+            return nil
+        })
+        XCTAssertEqual(report.stoppedReason, "session changed")
+        XCTAssertEqual(OfflineStubProtocol.ranges.count, 1)
+        XCTAssertTrue(OfflineStubProtocol.reports.isEmpty && manifest.list().isEmpty)
+        XCTAssertNil(vaultBytes("m1"))
+    }
+
+    func testRefreshKeepsThePlanAndReportsWithTheNewToken() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 10_000)
+        OfflineStubProtocol.plan = ["m1"]
+        let report = try await engine().run(deviceId: "dev-1", onProgress: { [self] _, _, _ in
+            account.current = CarSession(baseURL: session.baseURL, accessToken: "renewed", deviceId: session.deviceId, linkKey: session.linkKey)
+        })
+        XCTAssertEqual(report.downloaded, ["m1"])
+        XCTAssertEqual(OfflineStubProtocol.workerRequests.map { $0.value(forHTTPHeaderField: "Authorization") },
+                       ["Bearer bg", "Bearer renewed", "Bearer renewed"])
+    }
+
+    func testLatePlanCannotClearAnotherSessionsVault() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        OfflineStubProtocol.plan = ["m1"]
+        _ = try await engine().run(deviceId: "dev-1")
+        OfflineStubProtocol.plan = []
+        OfflineStubProtocol.onWorkerRequest = { [account, session] action in
+            if action == "plan" {
+                account.current = CarSession(baseURL: session.baseURL, accessToken: "renewed", deviceId: "new-device", linkKey: session.linkKey)
+            }
+        }
+        let report = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(report.stoppedReason, "session changed")
+        XCTAssertTrue(report.removed.isEmpty && !report.retry)
+        XCTAssertEqual(report.heldFiles, 0)
+        XCTAssertEqual(report.heldBytes, 0)
+        XCTAssertEqual(OfflineStubProtocol.reports.count, 1)
+        XCTAssertEqual(manifest.list().map(\.mediaFileId), ["m1"])
+        XCTAssertEqual(vaultBytes("m1"), OfflineStubProtocol.files["m1"]?.plain)
+    }
+
+    func testWorkerChangeDuringAuthorizationNeverReachesStorage() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        OfflineStubProtocol.plan = ["m1"]
+        OfflineStubProtocol.onWorkerRequest = { [account, session] action in
+            if action == "download" {
+                account.current = CarSession(baseURL: URL(string: "https://new.test")!, accessToken: "renewed", deviceId: session.deviceId, linkKey: session.linkKey)
+            }
+        }
+        let report = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(report.stoppedReason, "session changed")
+        XCTAssertEqual(OfflineStubProtocol.workerRequests.count, 2)
+        XCTAssertTrue(OfflineStubProtocol.ranges.isEmpty && manifest.list().isEmpty)
+    }
+
+    func testUnlinkedTokenChangeWhileReportingHidesTheResult() async throws {
+        try OfflineStubProtocol.add("m1", bytes: 3_000)
+        OfflineStubProtocol.plan = ["m1"]
+        account.current = CarSession(baseURL: session.baseURL, accessToken: "bg", deviceId: nil)
+        OfflineStubProtocol.onWorkerRequest = { [account, session] action in
+            if action == "report" {
+                account.current = CarSession(baseURL: session.baseURL, accessToken: "renewed", deviceId: nil)
+            }
+        }
+        let report = try await engine().run(deviceId: "dev-1")
+        XCTAssertEqual(report.stoppedReason, "session changed")
+        XCTAssertEqual(OfflineStubProtocol.reports.count, 1)
+        XCTAssertTrue(report.downloaded.isEmpty && report.heldFiles == 0 && !report.retry)
     }
 
     func testDownloadsThePlanInOrderAndReportsHoldings() async throws {

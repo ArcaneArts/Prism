@@ -543,6 +543,12 @@ Background runs use the phone's companion session ("CarPlay and offline sync" or
 and offline sync" in the session list). Revoking that session stops them until the app is opened
 again.
 
+If you switch workers, accounts or profiles during a phone sync, the old run stops
+when it detects the change. It doesn't retry the old plan. Choose **Sync now** on
+the new profile to fetch its plan. A routine token refresh can continue the same
+run. Signing out clears the phone's vault, partial downloads, last result and
+background schedule. Turn background sync back on after signing in if needed.
+
 If Android reports **Not enough space** on the first sync despite ample free space,
 update the app and choose **Sync now**. The phone needs room for the encrypted download
 and its decrypted copy while it saves each file. You don't need to recreate the rule.

@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126 and 128 verified first sync, repairs and removal against MinIO. | Test account changes during sync, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. | Test delayed companion linking, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. Rerun AVPlayer on an awake host. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
@@ -2951,3 +2951,28 @@ The separate seek, player controls, output limit, SDR and real mpv checks passed
 WebKit still timed out in partial playback and link renewal. That earlier combined
 run also left one process for the audit to reap. Rerun those cases on an awake
 host before counting the combined suite as passing.
+
+## Cycle 130: stop a phone sync when its session changes
+
+Both native engines could apply an old plan after logout or a profile change.
+Each run now checks the worker, device and account/profile link before changing
+holdings, during transfer and around reporting. A token refresh for the same link
+can continue. A changed session stops without a retry or a saved result. Logout
+and settings changes wait for the vault writer before changing its files.
+
+`swift test --package-path packages/mobile-native/ios/PrismNativeCore` passed 63
+standalone tests. `sh apps/mobile/scripts/build-android.sh` passed 62 and built
+the debug APK. Three Swift and five Android tests need live fixtures. The generic
+iOS simulator build passed. These are not phone or OS wake tests.
+
+`PRISM_P5_ONLY=offline_sync python3 -Bu tests/e2e/run_phase5_web_e2e.py` withdrew
+the companion session after 65,536 encrypted bytes on Swift and 361,103 on Android.
+Neither published a vault copy or holdings report. Both then synced two exact
+originals, repaired missing and truncated files and removed paused downloads.
+Swift resumed 131,072 bytes. Android Auto sought to 22 s after link expiry.
+Worker media bytes stayed flat. Settings and both cleanup audits passed.
+
+The combined command failed at `CarEncryptedPlaybackLiveTests` with `cannotPlay`.
+During dark wake a separate muted AVPlayer playing a local synthetic MP3 without
+Prism also stopped at 5 s after seeking, with AVFoundation error -11800 and
+underlying error 35. Rerun the command with working audio on an awake Mac.

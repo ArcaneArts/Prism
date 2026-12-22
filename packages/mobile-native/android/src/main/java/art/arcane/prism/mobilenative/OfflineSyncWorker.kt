@@ -36,13 +36,14 @@ object OfflineSyncRunner {
     fun lastResult(context: Context): JSONObject? = prefs(context).getString(KEY_LAST, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
     /** Saves the settings and (re)schedules or cancels the periodic job to match. */
-    fun configure(context: Context, settings: OfflineSyncSettings) {
+    fun configure(context: Context, settings: OfflineSyncSettings, handed: List<ManifestEntry>): Unit = synchronized(lock) {
+        manifest(context).adopt(handed, vault(context)::contains)
         prefs(context).edit().putString(KEY_SETTINGS, settings.toJson()).apply()
         val wm = WorkManager.getInstance(context)
         val schedule = OfflineSyncSchedule.of(settings)
         if (schedule == null) {
             wm.cancelUniqueWork(WORK_NAME)
-            return
+            return@synchronized
         }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(if (schedule.unmeteredOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
@@ -58,11 +59,15 @@ object OfflineSyncRunner {
 
     /** One sync, never two at once (a background run and "Sync now" share the vault). */
     fun run(context: Context, shouldStop: () -> Boolean = { false }, onProgress: (String, Int, Int) -> Unit = { _, _, _ -> }): OfflineSyncReport? {
-        val settings = settings(context) ?: return null
         synchronized(lock) {
+            val settings = settings(context) ?: return null
             val auth = CarAccount.auth(context)
             val engine = OfflineSyncEngine({ auth.session() }, vault(context), manifest(context), partialDir(context))
             val report = engine.run(settings.deviceId, shouldStop, onProgress)
+            if (report.stoppedReason == OfflineSyncReport.SESSION_CHANGED) {
+                prefs(context).edit().remove(KEY_LAST).apply()
+                return report
+            }
             prefs(context).edit()
                 .putString(KEY_LAST, report.toJson().put("finishedAt", System.currentTimeMillis()).toString())
                 .apply()
@@ -71,11 +76,12 @@ object OfflineSyncRunner {
     }
 
     /** Logout: drop what the vault held and any half-finished downloads. */
-    fun forget(context: Context) {
-        synchronized(lock) {
-            File(context.filesDir, "prism-offline-sync").deleteRecursively()
-            prefs(context).edit().remove(KEY_LAST).apply()
-        }
+    fun forget(context: Context): Int = synchronized(lock) {
+        prefs(context).edit().remove(KEY_SETTINGS).remove(KEY_LAST).apply()
+        val removed = vault(context).wipe()
+        File(context.filesDir, "prism-offline-sync").deleteRecursively()
+        WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+        removed
     }
 }
 

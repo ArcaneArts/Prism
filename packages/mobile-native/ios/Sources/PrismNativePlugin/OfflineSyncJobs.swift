@@ -62,10 +62,13 @@ public enum PrismOfflineSync {
     }
 
     /// Saves the settings and asks for (or cancels) the next background run.
-    static func configure(_ settings: OfflineSyncSettings) {
-        if let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: "settings") }
-        failedRuns = 0
-        schedule()
+    static func configure(_ settings: OfflineSyncSettings, handed: [OfflineManifestEntry]) async throws {
+        try await queue.enqueue {
+            try manifest().adopt(handed, present: vault().contains)
+            defaults.set(try JSONEncoder().encode(settings), forKey: "settings")
+            failedRuns = 0
+            schedule()
+        }
     }
 
     static func schedule() {
@@ -87,10 +90,17 @@ public enum PrismOfflineSync {
     }
 
     /// Logout: drop the manifest, half-finished downloads and the last result.
-    static func forget() {
-        try? FileManager.default.removeItem(at: supportDirectory)
-        defaults.removeObject(forKey: "last")
-        failedRuns = 0
+    static func forget() async throws -> Int {
+        try await queue.enqueue {
+            defaults.removeObject(forKey: "settings")
+            defaults.removeObject(forKey: "last")
+            failedRuns = 0
+            schedule()
+            let removed = try vault().wipe()
+            do { try FileManager.default.removeItem(at: supportDirectory) }
+            catch CocoaError.fileNoSuchFile {}
+            return removed
+        }
     }
 
     // MARK: - Runs
@@ -101,13 +111,17 @@ public enum PrismOfflineSync {
         stopReason: @escaping @Sendable () -> String? = { nil },
         onProgress: @escaping @Sendable (String, Int, Int) -> Void = { _, _, _ in }
     ) async throws -> OfflineSyncReport? {
-        guard let settings else { return nil }
         return try await queue.enqueue {
+            guard let settings else { return nil }
             let engine = OfflineSyncEngine(
                 session: { try await CarAccount.auth.session() },
                 vault: vault(), manifest: manifest(),
                 partialDir: supportDirectory.appendingPathComponent("partial", isDirectory: true))
             let report = try await engine.run(deviceId: settings.deviceId, stopReason: stopReason, onProgress: onProgress)
+            if report.stoppedReason == OfflineSyncReport.sessionChanged {
+                defaults.removeObject(forKey: "last")
+                return report
+            }
             if var json = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(report))) as? [String: Any] {
                 json["finishedAt"] = Int64(Date().timeIntervalSince1970 * 1000)
                 if let data = try? JSONSerialization.data(withJSONObject: json) { defaults.set(data, forKey: "last") }
