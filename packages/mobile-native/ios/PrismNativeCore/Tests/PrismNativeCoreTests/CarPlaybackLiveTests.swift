@@ -3,6 +3,54 @@ import Foundation
 @testable import PrismNativeCore
 import XCTest
 
+private func revoke(_ session: CarSession) async throws {
+    var logout = URLRequest(url: session.baseURL.appendingPathComponent("api/v1/auth/logout"))
+    logout.httpMethod = "POST"
+    logout.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+    let (_, response) = try await URLSession.shared.prismData(for: logout)
+    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+}
+
+final class CarRawPlaybackLiveTests: XCTestCase {
+    func testDistantRangeAfterExpiry() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let base = env["PRISM_LIVE_WORKER_URL"].flatMap(URL.init(string:)),
+              let token = env["PRISM_LIVE_ACCESS_TOKEN"], let track = env["PRISM_LIVE_RAW_TRACK"],
+              let result = env["PRISM_LIVE_RESULT"] else { throw XCTSkip("run_phase7_car_e2e.py --s3") }
+        let session = CarSession(baseURL: base, accessToken: token, deviceId: "car-ios")
+        let server = LoopbackDecryptServer()
+        defer { server.stop() }
+        let client = CarPlaybackClient(session: { session }, loopback: server)
+        let source = try await client.open(itemId: track, startPositionMs: 5_000)
+        XCTAssertEqual(source.delivery, "s3_direct")
+        XCTAssertEqual(source.url.host, "127.0.0.1")
+        func range(_ start: Int, status: Int) async throws -> Data {
+            var request = URLRequest(url: source.url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue("bytes=\(start)-\(start + 63)", forHTTPHeaderField: "Range")
+            let (bytes, response) = try await URLSession.shared.prismData(for: request)
+            let http = try XCTUnwrap(response as? HTTPURLResponse)
+            XCTAssertEqual(http.statusCode, status)
+            if status == 206 {
+                XCTAssertEqual(bytes.count, 64)
+                XCTAssertEqual(response.mimeType, "audio/mpeg")
+            }
+            return bytes
+        }
+        var bytes = try await range(1024, status: 206)
+        try await Task.sleep(nanoseconds: 11_000_000_000)
+        bytes.append(try await range(2_500_000, status: 206))
+        let asset = AVURLAsset(url: source.url)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 150, accuracy: 0.2)
+        try await revoke(session)
+        try await Task.sleep(nanoseconds: 11_000_000_000)
+        _ = try await range(1_500_000, status: 502)
+        await client.close(source)
+        _ = try await range(1024, status: 404)
+        try bytes.write(to: URL(fileURLWithPath: result))
+    }
+}
+
 final class CarEncryptedPlaybackLiveTests: XCTestCase {
     @MainActor
     func testEncryptedTrackAndVaultCopy() async throws {
@@ -172,11 +220,7 @@ final class CarPlaybackLiveTests: XCTestCase {
 
         let revoked = try await client.open(itemId: track, startPositionMs: 0)
         try await checkLink(revoked, active: true)
-        var logout = URLRequest(url: base.appendingPathComponent("api/v1/auth/logout"))
-        logout.httpMethod = "POST"
-        logout.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (_, response) = try await URLSession.shared.prismData(for: logout)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        try await revoke(session)
         try await checkLink(revoked, active: false)
         try String(saved).write(toFile: result, atomically: true, encoding: .utf8)
     }

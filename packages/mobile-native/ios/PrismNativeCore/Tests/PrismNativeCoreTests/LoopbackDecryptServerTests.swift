@@ -10,11 +10,11 @@ final class FakeS3Server: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "fake-s3")
     private let lock = NSLock()
-    private var objects: [String: [UInt8]] = [:]
-    private var _requests: [(path: String, range: String?)] = []
+    private var objects: [String: (bytes: [UInt8], etag: String)] = [:]
+    private var _requests: [(path: String, range: String?, authorized: Bool)] = []
     private(set) var port: UInt16 = 0
 
-    var requests: [(path: String, range: String?)] { lock.sync { _requests } }
+    var requests: [(path: String, range: String?, authorized: Bool)] { lock.sync { _requests } }
 
     init() throws {
         let params = NWParameters.tcp
@@ -22,7 +22,8 @@ final class FakeS3Server: @unchecked Sendable {
         listener = try NWListener(using: params)
     }
 
-    func put(_ path: String, _ bytes: [UInt8]) { lock.sync { objects[path] = bytes } }
+    func put(_ path: String, _ bytes: [UInt8], etag: String = "original") { lock.sync { objects[path] = (bytes, etag) } }
+    func remove(_ path: String) { lock.sync { objects[path] = nil } }
 
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)?X-Amz-Signature=test")! }
 
@@ -63,15 +64,15 @@ final class FakeS3Server: @unchecked Sendable {
             let path = String(lines[0].split(separator: " ")[1].split(separator: "?")[0])
             let range = lines.dropFirst().first { $0.lowercased().hasPrefix("range:") }
                 .map { String($0.dropFirst("range:".count)).trimmingCharacters(in: .whitespaces) }
-            let object = self.lock.sync { () -> [UInt8]? in
-                self._requests.append((path, range))
+            let stored = self.lock.sync {
+                self._requests.append((path, range, lines.contains { $0.lowercased().hasPrefix("authorization:") }))
                 return self.objects[path]
             }
             var response: Data
-            if let object {
-                if let range, case .satisfiable(let s, let e, _) = parseByteRange(range, totalSize: UInt64(object.count)) {
+            if let (object, etag) = stored {
+                if path != "/whole", let range, case .satisfiable(let s, let e, _) = parseByteRange(range, totalSize: UInt64(object.count)) {
                     let body = Array(object[Int(s)...Int(e)])
-                    response = Data("HTTP/1.1 206 Partial Content\r\nContent-Length: \(body.count)\r\nContent-Range: bytes \(s)-\(e)/\(object.count)\r\nConnection: close\r\n\r\n".utf8)
+                    response = Data("HTTP/1.1 206 Partial Content\r\nContent-Length: \(body.count)\r\nETag: \"\(etag)\"\r\nContent-Range: bytes \(s)-\(e)/\(object.count)\r\nConnection: close\r\n\r\n".utf8)
                     response.append(contentsOf: body)
                 } else {
                     response = Data("HTTP/1.1 200 OK\r\nContent-Length: \(object.count)\r\nConnection: close\r\n\r\n".utf8)
@@ -110,6 +111,93 @@ final class LoopbackDecryptServerTests: XCTestCase {
         var headers: [String: String] = [:]
         for (k, v) in http.allHeaderFields { headers[String(describing: k).lowercased()] = String(describing: v) }
         return (http.statusCode, headers, [UInt8](data))
+    }
+
+    func testRawAudioRetriesOnlyTheDeniedWindowAndChecksTheOriginalFileAndOwner() async throws {
+        let track = Array(UInt8(0)...31)
+        s3.put("/old", track)
+        s3.put("/new", track)
+        let next = s3.url("/new")
+        let link = S3PlaybackLink(url: s3.url("/old")) { (next, nil) }
+        let owner = OwnerBox("main")
+        let reader = try await RawS3RangeReader(link: link) { owner.value == "main" }
+        let server = LoopbackDecryptServer(windowChunks: 1)
+        try await server.start()
+        defer { server.stop() }
+        let url = try server.register(reader: reader, size: reader.size, contentType: "audio/mpeg", windowBytes: 8)
+        s3.remove("/old")
+        let (status, _, bytes) = try await get(url, range: "bytes=12-17")
+        XCTAssertEqual(status, 206)
+        XCTAssertEqual(bytes, Array(track[12...17]))
+        XCTAssertEqual(s3.requests.map(\.range), ["bytes=0-0", "bytes=12-15", "bytes=12-15", "bytes=16-17"])
+        XCTAssertEqual(s3.requests.map(\.path), ["/old", "/old", "/new", "/new"])
+        XCTAssertFalse(s3.requests.contains(where: \.authorized))
+        s3.put("/new", track + [32])
+        let changedSize = try await get(url, range: "bytes=12-17")
+        XCTAssertEqual(changedSize.0, 502)
+        s3.put("/new", Array(track.reversed()), etag: "replacement")
+        let replacement = try await get(url, range: "bytes=12-17")
+        XCTAssertEqual(replacement.0, 502)
+        owner.value = "other"
+        let switched = try await get(url, range: "bytes=12-17")
+        XCTAssertEqual(switched.0, 502)
+        XCTAssertEqual(s3.requests.count, 6)
+    }
+
+    func testRawAudioRejectsFullResponsesAndStopsAfterOneRenewal() async throws {
+        s3.put("/whole", [1, 2, 3])
+        let denied = s3.url("/denied")
+        for path in ["/whole", "/expired"] {
+            let link = S3PlaybackLink(url: s3.url(path)) { (denied, nil) }
+            do {
+                _ = try await RawS3RangeReader(link: link) { true }
+                XCTFail("invalid storage response accepted")
+            } catch CarPlaybackError.cannotPlay {
+                XCTAssertEqual(path, "/whole")
+            } catch PrismCryptError.io {
+                XCTAssertEqual(path, "/expired")
+            }
+        }
+        XCTAssertEqual(s3.requests.map(\.path), ["/whole", "/expired", "/denied"])
+    }
+
+    func testCancelledReadDoesNotRenewOrStartAnotherRequest() async throws {
+        let link = S3PlaybackLink(url: s3.url("/old")) {
+            XCTFail("cancelled read renewed the link")
+            throw CarPlaybackError.cannotPlay
+        }
+        let task = Task {
+            try await link.fetch { _ -> Data? in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return nil
+            }
+        }
+        do {
+            _ = try await task.value
+            XCTFail("cancelled read succeeded")
+        } catch is CancellationError {}
+    }
+
+    func testClosingDuringTheFirstReadDiscardsItsBytes() async throws {
+        actor Reader: PlaintextRangeReader {
+            let server = LoopbackDecryptServer()
+            var url: URL?
+            func open() async throws -> URL {
+                try await server.start()
+                let registered = try server.register(reader: self, size: 1, contentType: "audio/mpeg")
+                url = registered
+                return registered
+            }
+            func read(start: UInt64, endExclusive: UInt64) async throws -> [UInt8] {
+                server.unregister(try XCTUnwrap(url))
+                return [123]
+            }
+        }
+        let reader = Reader()
+        let url = try await reader.open()
+        defer { reader.server.stop() }
+        let (status, _, _) = try await get(url)
+        XCTAssertEqual(status, 404)
     }
 
     func testUnsafeContentTypeFallsBackWithoutChangingTheRange() async throws {

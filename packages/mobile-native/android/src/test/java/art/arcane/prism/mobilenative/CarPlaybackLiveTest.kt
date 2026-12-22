@@ -21,6 +21,17 @@ import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+internal fun revoke(session: CarSession) {
+    val logout = URL(session.baseUrl + "/api/v1/auth/logout").openConnection() as HttpURLConnection
+    try {
+        logout.requestMethod = "POST"
+        logout.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+        assertEquals(204, logout.responseCode)
+    } finally {
+        logout.disconnect()
+    }
+}
+
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
@@ -139,14 +150,7 @@ class CarPlaybackLiveTest {
             fetch(last, retired)
             client.open(track, 0).use { source ->
                 fetch(URL(source.url))
-                val logout = URL(session.baseUrl + "/api/v1/auth/logout").openConnection() as HttpURLConnection
-                try {
-                    logout.requestMethod = "POST"
-                    logout.setRequestProperty("Authorization", "Bearer ${session.accessToken}")
-                    assertEquals(204, logout.responseCode)
-                } finally {
-                    logout.disconnect()
-                }
+                revoke(session)
                 fetch(URL(source.url), retired)
             }
             player.setMediaItem(item(track, 24_000))

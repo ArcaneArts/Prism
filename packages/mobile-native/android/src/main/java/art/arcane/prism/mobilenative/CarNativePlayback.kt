@@ -341,7 +341,7 @@ class CarNativePlayback(
 
         override fun registerReader(reader: PlaintextRangeReader, size: Long, contentType: String): String {
             server.start()
-            return server.registerReader(reader, size, contentType)
+            return server.registerReader(reader, size, contentType, windowBytes = 65_536)
         }
 
         override fun unregister(url: String) = server.unregister(url)

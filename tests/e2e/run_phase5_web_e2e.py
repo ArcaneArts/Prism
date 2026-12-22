@@ -1051,7 +1051,7 @@ def android_offline_sync(ctx, playlist, planned, uploads):
     track, downloaded = uploads
     run_android_live(root, {
         **env, "PRISM_LIVE_TRACK": track, "PRISM_LIVE_VAULT_TRACK": downloaded,
-    }, "CarEncryptedPlaybackLiveTest")
+    }, "CarS3PlaybackLiveTest.playAfterLinkExpiry")
     for item_id, original in uploads.items():
         assert (root / item_id).read_bytes() == original[1024:1088]
     paths = {entry["mediaFileId"]: root / "vault" / (entry["sourceObjectId"] + ".bin") for entry in entries}

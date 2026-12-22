@@ -580,15 +580,18 @@ Keystore or Keychain and refreshes it on its own. The app mints a new one when t
 account or profile changes and signs it out when the user signs out. A profile switch
 clears the previous car login before requesting a replacement. If linking fails, the
 app retries when it comes back online. A late response cannot restore the old profile.
-With that session, the car
-service opens playback sessions like the web player does: encrypted S3 is decrypted on the phone
-through the loopback decryptor, and worker streams go through the same loopback so each range
-request carries a fresh token. If encrypted audio downloads correctly but won't play in
-the car, update both the worker and the app. The worker supplies the original media type
-for the phone's local stream, including synced copies. After a long pause, Android Auto
-and CarPlay renew an encrypted S3 link on the next read. Synced files need no renewal. The
-player keeps its local URL and position. If access changed or the file was replaced,
-reopen the track. Raw S3 links in the car still expire without renewal.
+The car service opens playback sessions like the web player does. The phone reads
+both raw and encrypted audio directly from S3 and decrypts it locally when needed.
+Worker streams use the same phone-local address so each range request can carry
+a fresh token. If encrypted audio downloads correctly but won't play in the car,
+update both the worker and the app. The worker supplies the original media type
+for the phone's local stream, including synced copies.
+
+After a long pause, Android Auto and CarPlay renew expired S3 links on the next
+read. The player keeps its local URL and position. Synced files need no renewal.
+For raw S3, storage must return the exact requested range (HTTP 206) with the
+same total size and, when provided, ETag. If the file changed, reopen the track.
+If the companion session lost access, restore access before reopening it.
 
 Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
 every pause, skip, seek and track end. Both car players start subsequent songs at zero and

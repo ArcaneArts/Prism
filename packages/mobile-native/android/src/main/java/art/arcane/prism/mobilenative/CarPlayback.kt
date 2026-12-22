@@ -236,11 +236,17 @@ class CarPlaybackClient(
         val contentType = if (res.isNull("content_type")) "application/octet-stream" else res.getString("content_type")
         val url = when (delivery) {
             "s3_direct" -> {
-                val dec = res.optJSONObject("decryption")
-                if (dec == null) return CarSource(streamUrl, duration, fileId, delivery, ownerKey)
-                val params = DecryptionParams.fromMap(dec.toMap())
-                val link = encryptedLink(res, params, ::currentSession)
-                loopback.registerEncrypted(link, params, contentType)
+                val params = decryption(res)
+                val initial = signedUrl(res)
+                val id = runCatching { UUID.fromString(res.getString("session_id")) }.getOrNull()
+                if (params == null && id == null) return CarSource(initial.url, duration, fileId, delivery, ownerKey)
+                val link = if (id == null) S3PlaybackLink(initial) else storageLink(initial, id, params, ::currentSession)
+                if (params != null) {
+                    loopback.registerEncrypted(link, params, contentType)
+                } else {
+                    val reader = RawS3RangeReader(link, timeoutMs) { owner?.invoke().orEmpty() == ownerKey }
+                    loopback.registerReader(reader, reader.size, contentType)
+                }
             }
             "worker_stream" -> {
                 if (streamUrl != "/api/v1/stream/$fileId") throw CarPlaybackException("Invalid worker stream.")
@@ -252,16 +258,15 @@ class CarPlaybackClient(
         return CarSource(url, duration, fileId, delivery, ownerKey) { loopback.unregister(url) }
     }
 
-    private fun encryptedLink(response: JSONObject, params: DecryptionParams, currentSession: () -> CarSession?): S3PlaybackLink {
-        val initial = signedUrl(response)
-        val id = runCatching { UUID.fromString(response.getString("session_id")) }.getOrNull()
-            ?: return S3PlaybackLink(initial)
+    private fun decryption(response: JSONObject): DecryptionParams? =
+        if (response.isNull("decryption")) null else DecryptionParams.fromMap(response.getJSONObject("decryption").toMap())
+
+    private fun storageLink(initial: SignedS3Url, id: UUID, params: DecryptionParams?, currentSession: () -> CarSession?): S3PlaybackLink {
         return S3PlaybackLink(initial, clock) {
             val current = currentSession() ?: throw CarBrowseException.NotSignedIn()
             val next = call(current, "POST", "/api/v1/playback/session/$id/renew")
             if (currentSession() == null) throw CarBrowseException.NotSignedIn()
-            if (!id.toString().equals(next.optString("session_id"), ignoreCase = true) ||
-                next.optJSONObject("decryption")?.let { DecryptionParams.fromMap(it.toMap()) } != params) {
+            if (!id.toString().equals(next.optString("session_id"), ignoreCase = true) || decryption(next) != params) {
                 throw CarPlaybackException("The audio file changed. Reopen the track.")
             }
             signedUrl(next)

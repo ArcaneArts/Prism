@@ -20,6 +20,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** End-to-end: fake ranged S3 → Kotlin loopback decryptor → HTTP client, plus the offline vault. */
@@ -29,6 +30,8 @@ class LoopbackDecryptServerTest {
     private lateinit var s3: ServerSocket
     private val objects = Collections.synchronizedMap(HashMap<String, ByteArray>())
     private val s3Ranges = Collections.synchronizedList(ArrayList<String?>())
+    private val authorizedRequests = AtomicInteger()
+    @Volatile private var etag = "original"
     private val vectors = loadVectors()
 
     /** Minimal ranged object store standing in for S3/MinIO presigned GETs; records every Range header. */
@@ -51,6 +54,7 @@ class LoopbackDecryptServerTest {
             val line = reader.readLine() ?: break
             if (line.isEmpty()) break
             if (line.lowercase().startsWith("range:")) range = line.substringAfter(':').trim()
+            if (line.startsWith("authorization:", ignoreCase = true)) authorizedRequests.incrementAndGet()
         }
         val path = requestLine.split(' ')[1].substringBefore('?')
         s3Ranges.add(range)
@@ -68,7 +72,7 @@ class LoopbackDecryptServerTest {
             if (path != "/whole" && range != null && parsed is ByteRange.Satisfiable) {
                 val body = obj.copyOfRange(parsed.start.toInt(), parsed.end.toInt() + 1)
                 out.write(("HTTP/1.1 206 Partial Content\r\nContent-Length: ${body.size}\r\n" +
-                    "Content-Range: bytes ${parsed.start}-${parsed.end}/${obj.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                    "ETag: \"$etag\"\r\nContent-Range: bytes ${parsed.start}-${parsed.end}/${obj.size}\r\nConnection: close\r\n\r\n").toByteArray())
                 out.write(body)
             } else {
                 out.write("HTTP/1.1 200 OK\r\nContent-Length: ${obj.size}\r\nConnection: close\r\n\r\n".toByteArray())
@@ -95,6 +99,78 @@ class LoopbackDecryptServerTest {
             return Resp(status, headers, body)
         } finally {
             c.disconnect()
+        }
+    }
+
+    @Test fun rawAudioRetriesOnlyTheDeniedWindowAndChecksTheOriginalFileAndOwner() {
+        val track = ByteArray(32) { it.toByte() }
+        objects["/old"] = track
+        objects["/new"] = track
+        val active = AtomicBoolean(true)
+        val renewals = AtomicInteger()
+        val link = S3PlaybackLink(SignedS3Url(s3Url("/old"))) {
+            renewals.incrementAndGet()
+            SignedS3Url(s3Url("/new"))
+        }
+        val reader = RawS3RangeReader(link, 5_000, active::get)
+        val server = LoopbackDecryptServer(windowChunks = 1)
+        try {
+            server.start()
+            val url = server.registerReader(reader, reader.size, "audio/mpeg", windowBytes = 8)
+            objects.remove("/old")
+            val result = get(url, "bytes=12-17")
+            assertEquals(206, result.status)
+            assertArrayEquals(track.copyOfRange(12, 18), result.body)
+            assertEquals(listOf("bytes=0-0", "bytes=12-15", "bytes=12-15", "bytes=16-17"), s3Ranges)
+            assertEquals(0, authorizedRequests.get())
+            objects["/new"] = track + 32.toByte()
+            assertEquals(502, get(url, "bytes=12-17").status)
+            objects["/new"] = track.reversedArray()
+            etag = "replacement"
+            assertEquals(502, get(url, "bytes=12-17").status)
+            active.set(false)
+            assertEquals(502, get(url, "bytes=12-17").status)
+            assertEquals(6, s3Ranges.size)
+            assertEquals(1, renewals.get())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test fun rawAudioRejectsFullResponsesAndStopsAfterOneRenewal() {
+        objects["/whole"] = byteArrayOf(1, 2, 3)
+        val renewals = AtomicInteger()
+        for (path in listOf("/whole", "/expired")) {
+            val link = S3PlaybackLink(SignedS3Url(s3Url(path))) {
+                renewals.incrementAndGet()
+                SignedS3Url(s3Url("/denied"))
+            }
+            try {
+                RawS3RangeReader(link, 5_000) { true }
+                fail("invalid storage response accepted")
+            } catch (_: CarPlaybackException) {
+                assertEquals("/whole", path)
+            } catch (_: PrismCryptException) {
+                assertEquals("/expired", path)
+            }
+        }
+        assertEquals(1, renewals.get())
+        assertEquals(List(3) { "bytes=0-0" }, s3Ranges)
+    }
+
+    @Test fun closingDuringTheFirstReadDiscardsItsBytes() {
+        val server = LoopbackDecryptServer()
+        try {
+            server.start()
+            lateinit var url: String
+            val reader = PlaintextRangeReader { _, _ ->
+                server.unregister(url)
+                byteArrayOf(123)
+            }
+            url = server.registerReader(reader, 1, "audio/mpeg")
+            assertEquals(404, get(url).status)
+        } finally {
+            server.stop()
         }
     }
 

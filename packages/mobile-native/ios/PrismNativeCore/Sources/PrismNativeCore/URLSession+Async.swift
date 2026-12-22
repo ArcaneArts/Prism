@@ -15,11 +15,10 @@ extension URLSession {
                         cont.resume(throwing: URLError(.badServerResponse))
                     }
                 }
-                box.task = task
-                task.resume()
+                box.start(task)
             }
         } onCancel: {
-            box.task?.cancel()
+            box.cancel()
         }
     }
 
@@ -47,15 +46,24 @@ extension URLSession {
                         cont.resume(throwing: error)
                     }
                 }
-                box.task = task
-                task.resume()
+                box.start(task)
             }
         } onCancel: {
-            box.task?.cancel()
+            box.cancel()
         }
     }
 }
 
-private final class TaskBox: @unchecked Sendable {
-    var task: URLSessionTask?
+final class TaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+
+    func start(_ task: URLSessionTask) {
+        lock.sync { self.task = task }
+        if Task.isCancelled { task.cancel() } else { task.resume() }
+    }
+
+    func cancel() {
+        lock.sync { task }?.cancel()
+    }
 }

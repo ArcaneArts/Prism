@@ -21,12 +21,26 @@ public actor S3PlaybackLink {
         guard let renew else { return current.url }
         if let pending { return try await pending.value.url }
         let expiring = current.expiresAt.map { $0.timeIntervalSinceNow < 2 } ?? false
-        guard rejected == current.url || expiring else { return current.url }
+        guard rejected.map({ $0 == current.url }) ?? expiring else { return current.url }
         let task = Task { try await renew() }
         pending = task
         defer { pending = nil }
         current = try await task.value
         return current.url
+    }
+
+    nonisolated func fetch<Value>(_ read: (URL) async throws -> Value?) async throws -> Value {
+        try Task.checkCancellation()
+        let original = try await url()
+        try Task.checkCancellation()
+        if let value = try await read(original) { return value }
+        try Task.checkCancellation()
+        let replacement = try await url(replacing: original)
+        try Task.checkCancellation()
+        guard replacement != original, let value = try await read(replacement) else {
+            throw PrismCryptError.io("Storage refused the playback link")
+        }
+        return value
     }
 }
 
@@ -56,19 +70,13 @@ public struct EncryptedS3RangeReader: PlaintextRangeReader {
             plaintextStart: start, plaintextEnd: endExclusive, chunkSize: params.chunkSize,
             ciphertextSize: params.ciphertextSize)
         if plan.expectedPlaintextLength == 0 { return [] }
-        let url = try await link.url()
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.setValue("bytes=\(plan.ciphertextStart)-\(plan.ciphertextEnd - 1)", forHTTPHeaderField: "Range")
-        var (data, response) = try await session.prismData(for: request)
-        if let status = (response as? HTTPURLResponse)?.statusCode, status == 401 || status == 403 {
-            let renewed = try await link.url(replacing: url)
-            if renewed != url {
-                request.url = renewed
-                (data, response) = try await session.prismData(for: request)
-            }
+        let (data, status): (Data, Int) = try await link.fetch { url in
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+            request.setValue("bytes=\(plan.ciphertextStart)-\(plan.ciphertextEnd - 1)", forHTTPHeaderField: "Range")
+            let (data, response) = try await session.prismData(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            return status == 401 || status == 403 ? nil : (data, status)
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         let ciphertext: [UInt8]
         switch status {
         case 206:
@@ -267,7 +275,8 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             try await sendText(connection, status: 404, reason: "Not Found", body: "not found")
             return
         }
-        guard let reg = lock.sync({ registrations[String(parts[1])] }) else {
+        let token = String(parts[1])
+        guard let reg = lock.sync({ registrations[token] }) else {
             try await sendText(connection, status: 404, reason: "Not Found", body: "unknown loopback stream token")
             return
         }
@@ -293,6 +302,10 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
                 try await sendText(connection, status: 502, reason: "Bad Gateway", body: "loopback read failed")
                 return
             }
+            guard lock.sync({ registrations[token] != nil }) else {
+                try await sendText(connection, status: 404, reason: "Not Found", body: "unknown loopback stream token")
+                return
+            }
             var headers = [
                 "Content-Type": reg.contentType,
                 "Content-Length": String(end - start + 1),
@@ -301,12 +314,14 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
             if partial { headers["Content-Range"] = "bytes \(start)-\(end)/\(total)" }
             try await sendHead(
                 connection, status: partial ? 206 : 200, reason: partial ? "Partial Content" : "OK", headers: headers)
-            if request.method == "HEAD" { return }
+            if request.method == "HEAD" || !lock.sync({ registrations[token] != nil }) { return }
             try await send(connection, Data(firstWindow))
             var pos = firstEnd + 1
             while pos <= end {
+                guard lock.sync({ registrations[token] != nil }) else { return }
                 let wEnd = windowEnd(after: pos, end: end, chunkSize: reg.windowBytes)
                 let bytes = try await reader.read(start: pos, endExclusive: wEnd + 1)
+                guard lock.sync({ registrations[token] != nil }) else { return }
                 try await send(connection, Data(bytes))
                 pos = wEnd + 1
             }

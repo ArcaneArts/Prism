@@ -69,7 +69,7 @@ run_browser() {
 
 for suite in tests/e2e/run_phase7_*_e2e.py; do
   case "$suite" in
-    *_encoder_e2e.py|*_channels_e2e.py)
+    *_encoder_e2e.py|*_channels_e2e.py|*_car_e2e.py)
       set -- "$suite"
       if [[ "$suite" == *_encoder_e2e.py && -n "${PRISM_TEST_HARDWARE:-}" ]]; then
         set -- "$@" --require-hardware "$PRISM_TEST_HARDWARE"

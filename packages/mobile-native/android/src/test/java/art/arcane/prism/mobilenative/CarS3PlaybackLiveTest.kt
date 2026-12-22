@@ -24,18 +24,62 @@ import java.util.concurrent.atomic.AtomicBoolean
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
-class CarEncryptedPlaybackLiveTest {
-    private fun range(url: String, status: Int): Pair<String?, ByteArray> {
+class CarS3PlaybackLiveTest {
+    private fun range(url: String, status: Int, start: Int = 1024): Pair<String?, ByteArray> {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.useCaches = false
             connection.connectTimeout = 5_000
             connection.readTimeout = 15_000
-            connection.setRequestProperty("Range", "bytes=1024-1087")
+            connection.setRequestProperty("Range", "bytes=$start-${start + 63}")
             assertEquals(status, connection.responseCode)
             return connection.contentType to if (status == 206) connection.inputStream.use { it.readBytes() } else byteArrayOf()
         } finally {
             connection.disconnect()
+        }
+    }
+
+    @Test fun rawTrackAfterExpiry() {
+        val env = System.getenv()
+        assumeNotNull(env["PRISM_LIVE_ANDROID_DIR"], env["PRISM_LIVE_RAW_TRACK"])
+        val session = CarSession(env.getValue("PRISM_LIVE_WORKER_URL"), env.getValue("PRISM_LIVE_ACCESS_TOKEN"),
+            "car-android", "android-phone")
+        val remote = CarNativePlayback.Loopback(File(env.getValue("PRISM_LIVE_ANDROID_DIR"), "empty"))
+        val client = CarPlaybackClient({ session }, remote, owner = { session.linkKey })
+        val engine = CarNativePlayback.engine(RuntimeEnvironment.getApplication()).apply { volume = 0f }
+        try {
+            val source = client.open(env.getValue("PRISM_LIVE_RAW_TRACK"), 5_000)
+            source.use {
+                assertEquals("s3_direct", source.delivery)
+                assertEquals("127.0.0.1", URL(source.url).host)
+                val before = range(source.url, 206).second
+                Thread.sleep(11_000)
+                val (type, after) = range(source.url, 206, 2_500_000)
+                assertEquals("audio/mpeg", type)
+                File(env.getValue("PRISM_LIVE_RESULT")).writeBytes(before + after)
+                engine.setMediaItem(MediaItem.fromUri(source.url), 130_000)
+                engine.prepare()
+                readyAt(engine, 130_000)
+                assertTrue(engine.duration in 149_800..150_200)
+                engine.stop()
+                revoke(session)
+                Thread.sleep(11_000)
+                range(source.url, 502, 1_500_000)
+            }
+            range(source.url, 404)
+        } finally {
+            engine.release()
+            remote.stop()
+        }
+    }
+
+    private fun readyAt(engine: Player, position: Long) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        while (engine.playbackState != Player.STATE_READY || engine.currentPosition != position) {
+            engine.playerError?.let { throw it }
+            check(System.nanoTime() < deadline) { "Expected $position ms, got ${engine.currentPosition} ms" }
+            shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+            Thread.sleep(10)
         }
     }
 
@@ -53,15 +97,6 @@ class CarEncryptedPlaybackLiveTest {
         val streaming = CarPlaybackClient({ session }, remote, owner = { session.linkKey })
         val synced = CarPlaybackClient({ if (online.get()) session else null }, local, owner = { session.linkKey })
         val engine = CarNativePlayback.engine(RuntimeEnvironment.getApplication()).apply { volume = 0f }
-        fun readyAt(position: Long) {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
-            while (engine.playbackState != Player.STATE_READY || engine.currentPosition != position) {
-                engine.playerError?.let { throw it }
-                check(System.nanoTime() < deadline) { "Expected $position ms, got ${engine.currentPosition} ms" }
-                shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
-                Thread.sleep(10)
-            }
-        }
         try {
             val first = streaming.open(track, 5_000)
             val second = synced.open(downloaded, 5_000)
@@ -75,7 +110,7 @@ class CarEncryptedPlaybackLiveTest {
                     }
                     engine.setMediaItem(MediaItem.fromUri(first.url), 5_000)
                     engine.prepare()
-                    readyAt(5_000)
+                    readyAt(engine, 5_000)
                     online.set(false)
                     Thread.sleep(11_000)
                     for ((item, source) in sources) {
@@ -85,10 +120,10 @@ class CarEncryptedPlaybackLiveTest {
                         File(root, item).writeBytes(bytes)
                     }
                     engine.seekTo(22_000)
-                    readyAt(22_000)
+                    readyAt(engine, 22_000)
                     engine.setMediaItem(MediaItem.fromUri(second.url), 5_000)
                     engine.prepare()
-                    readyAt(5_000)
+                    readyAt(engine, 5_000)
                     assertTrue(engine.duration in 29_900..30_100)
                     engine.stop()
                 }

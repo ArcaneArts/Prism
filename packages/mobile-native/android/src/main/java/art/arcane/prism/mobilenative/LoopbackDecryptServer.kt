@@ -41,6 +41,62 @@ class S3PlaybackLink(
         if (stale) current = refresh()
         return current.url
     }
+
+    internal fun <Result : Any> fetch(read: (String) -> Result?): Result {
+        val original = url()
+        read(original)?.let { return it }
+        val replacement = url(rejected = original)
+        if (replacement == original) throw PrismCryptException("Storage refused the playback link")
+        return read(replacement) ?: throw PrismCryptException("Storage refused the renewed playback link")
+    }
+}
+
+internal class RawS3RangeReader(
+    private val link: S3PlaybackLink,
+    private val timeoutMs: Int,
+    private val active: () -> Boolean,
+) : PlaintextRangeReader {
+    private data class ObjectInfo(val size: Long, val etag: String?)
+
+    private val original = range(0, 1, null).first
+    val size: Long get() = original.size
+
+    override fun read(start: Long, endExclusive: Long): ByteArray {
+        if (start == endExclusive) return byteArrayOf()
+        require(start >= 0 && endExclusive in (start + 1)..size)
+        return range(start, endExclusive, original).second
+    }
+
+    private fun range(start: Long, endExclusive: Long, expected: ObjectInfo?) = link.fetch { url ->
+        if (!active()) throw CarBrowseException.NotSignedIn()
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = timeoutMs
+            connection.readTimeout = timeoutMs
+            connection.useCaches = false
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Range", "bytes=$start-${endExclusive - 1}")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            val status = connection.responseCode
+            if (status == 401 || status == 403) return@fetch null
+            val header = connection.getHeaderField("Content-Range")
+            val total = header?.substringAfterLast('/')?.toLongOrNull()
+            if (status != 206 || total == null || total < endExclusive || header != "bytes $start-${endExclusive - 1}/$total") {
+                throw CarPlaybackException("Storage did not return the requested audio range (HTTP $status).")
+            }
+            val info = ObjectInfo(total, connection.getHeaderField("ETag"))
+            if (expected != null && info != expected) throw CarPlaybackException("The audio file changed. Reopen the track.")
+            val bytes = ByteArray(Math.toIntExact(endExclusive - start))
+            DataInputStream(connection.inputStream).use { input ->
+                input.readFully(bytes)
+                if (input.read() != -1) throw CarPlaybackException("Storage returned too much audio.")
+            }
+            if (!active()) throw CarBrowseException.NotSignedIn()
+            info to bytes
+        } finally {
+            connection.disconnect()
+        }
+    }
 }
 
 /** Fetches only the chunk-aligned ciphertext from an S3 presigned URL and decrypts it with `javax.crypto`. */
@@ -56,12 +112,7 @@ class EncryptedS3RangeReader(
     override fun read(start: Long, endExclusive: Long): ByteArray {
         val plan = PrismCrypt.planRange(start, endExclusive, params.chunkSize, params.ciphertextSize)
         if (plan.expectedPlaintextLength == 0) return ByteArray(0)
-        val original = link.url()
-        val ciphertext = fetch(original, plan) ?: run {
-            val replacement = link.url(rejected = original)
-            if (replacement == original) throw PrismCryptException("Storage refused the playback link")
-            fetch(replacement, plan) ?: throw PrismCryptException("Storage refused the renewed playback link")
-        }
+        val ciphertext = link.fetch { url -> fetch(url, plan) }
         return PrismCrypt.decryptRange(fileKey, header, plan, ciphertext)
     }
 
@@ -224,7 +275,8 @@ class LoopbackDecryptServer(
             writeText(out, 404, "Not Found", "not found")
             return
         }
-        val reg = registrations[parts[1]] ?: run {
+        val token = parts[1]
+        val reg = registrations[token] ?: run {
             writeText(out, 404, "Not Found", "unknown loopback stream token")
             return
         }
@@ -249,6 +301,10 @@ class LoopbackDecryptServer(
                     writeText(out, 502, "Bad Gateway", "loopback read failed")
                     return
                 }
+                if (registrations[token] !== reg) {
+                    writeText(out, 404, "Not Found", "unknown loopback stream token")
+                    return
+                }
                 val headers = linkedMapOf(
                     "Content-Type" to reg.contentType,
                     "Content-Length" to (range.end - range.start + 1).toString(),
@@ -260,8 +316,11 @@ class LoopbackDecryptServer(
                 out.write(firstWindow)
                 var pos = firstEnd + 1
                 while (pos <= range.end) {
+                    if (registrations[token] !== reg) return
                     val wEnd = windowEnd(pos, range.end, chunk)
-                    out.write(reader.read(pos, wEnd + 1))
+                    val bytes = reader.read(pos, wEnd + 1)
+                    if (registrations[token] !== reg) return
+                    out.write(bytes)
                     pos = wEnd + 1
                 }
                 out.flush()
