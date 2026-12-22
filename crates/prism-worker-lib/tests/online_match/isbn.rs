@@ -1,22 +1,5 @@
 use super::*;
 
-async fn wait_for_enrichment(worker: &Harness, count: usize) {
-    wait_until("book enrichment", || async {
-        let jobs: Vec<Value> = worker.get("/api/v1/admin/jobs").await;
-        let lookups: Vec<_> = jobs
-            .iter()
-            .filter(|job| job["job_type"] == "enrich_metadata")
-            .collect();
-        assert!(
-            !lookups.iter().any(|job| job["state"] == "failed"),
-            "{lookups:?}"
-        );
-        (lookups.len() >= count && lookups.iter().all(|job| job["state"] == "succeeded"))
-            .then_some(())
-    })
-    .await;
-}
-
 #[tokio::test]
 async fn manual_identification_wins_during_isbn_search_and_cover_download() {
     for path in ["/search.json", "/b/id/"] {

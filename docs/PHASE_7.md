@@ -16,7 +16,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. | Test interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–95 fixed comic numbers, generic documents, ISBN-only books and ebook credits in the [Phase 6 benchmark](./PHASE_6.md): 18 wrong with TMDB and 20 keyless out of 364. | Check ambiguous book credits against the catalog, then improve music and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits in the [Phase 6 benchmark](./PHASE_6.md): 16 wrong with TMDB and 18 keyless out of 364; keyless also has 4 incomplete movies. | Improve music and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2173,6 +2173,38 @@ Pending / wrong / missing.
 | Subtitle | 3 / 0 / 0 / 0 / 0 | 3 / 0 / 0 / 0 / 0 |
 | Track | 44 / 0 / 2 / 8 / 0 | 44 / 0 / 2 / 8 / 0 |
 | All 364 | 340 / 0 / 6 / 18 / 0 | 334 / 4 / 6 / 20 / 0 |
+
+## Cycle 96: corroborate ambiguous ebook credits
+
+After `87eb7e4`, a filename such as `Alice Brown - Winter Garden.pdf` could be read in
+either direction. The ebook name parser now represents that ambiguity instead of silently
+choosing an order. Open Library probes both title/author orders and applies a result only
+when complete responses corroborate one exact work. Conflicting, incomplete or truncated
+responses remain suggestions for Pending review. A confirmed title and author survive
+rescans, the internal order-guess marker is cleared after confirmation or manual matching,
+and a manual choice remains authoritative.
+
+The focused regression suite passed three tests:
+`cargo test --locked -j 3 -p prism-worker-lib --test online_match_test credits:: -- --nocapture`.
+The Phase 2 browser flow passed with the disposable acceptance fixture wrapper:
+`python3 -Bu tests/e2e/run_phase2_web_e2e.py`. It verified the automatic *Winter Garden*
+match, manual *Dune* matching, Upload anyway behavior, direct encrypted-MinIO reads with
+zero worker media bytes, and cleanup. The run used 50.2 MiB and left no Docker resources,
+processes, test data or working-tree changes from the fixture run.
+
+Both full identification modes passed:
+`cargo test --locked -j 3 -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture`.
+Counts are correct / incomplete / Pending / wrong / missing.
+
+| Expected kind | With TMDB | Keyless |
+|---|---|---|
+| Ebook | 22 / 0 / 1 / 2 / 0 | 22 / 0 / 1 / 2 / 0 |
+| All 364 | 342 / 0 / 6 / 16 / 0 | 336 / 4 / 6 / 18 / 0 |
+
+The tightened ebook baseline is now 22 correct, 1 Pending and 2 wrong in both modes.
+Remaining ebook misses are filename normalization cases; the next identification cycle
+targets generic music names and placeholder tags, including `Massive Attack/Mezzanine/04
+Inertia Creeps.mp3`.
 
 ## Encoding baseline
 

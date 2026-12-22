@@ -68,9 +68,12 @@ When tags leave gaps, the name fills them.
   before looking up the number. An embedded title takes priority over the file name.
   If the book and its Calibre `metadata.opf` leave gaps, Prism reads credits such as
   `An Island by Robin Lake`, `An Island (Robin Lake)` or `Lake, Robin - An Island`.
-  It accepts either order around ` - ` when only one fits. If the file already gives a
-  different title or author, Prism doesn't mix that credit with the file name. It ignores
-  `Unknown` fields, `Unknown Author` credits and export stamps like `Microsoft Word - RPT_final.docx`.
+  It accepts either order around ` - ` when only one fits. When both orders are plausible,
+  Import All and the background matcher query both title/author orders and apply the credit
+  only when one complete response identifies the same exact work. Conflicting or incomplete
+  results stay in Pending as suggestions. If the file already gives a different title or
+  author, Prism doesn't mix that credit with the file name. It ignores `Unknown` fields,
+  `Unknown Author` credits and export stamps like `Microsoft Word - RPT_final.docx`.
 - **Comics:** `ComicInfo.xml` takes precedence. Missing series and issue numbers come from the
   original file name, even on encrypted storage. `Starfall Rangers 002 (of 12) (2022).cbr`
   becomes `Starfall Rangers #2`. Prism recognizes `#12.5`, `v02`, `Vol. 2` and trailing release
@@ -97,8 +100,9 @@ During a background scan, a title search without a known artist or author can on
 is on several releases, the artist's own single or album beats a compilation that repeats it.
 
 **Import All** checks the name before upload. For EPUB and PDF it requires one exact title
-after normalization and, when the name gives an author, the same author. Conflicting or
-truncated results wait for your choice. The upload keeps the selected author. Choose
+after normalization and, when the name gives an author, the same author. For an ambiguous
+`Title - Author` name it tries both orders and requires one corroborated exact work.
+Conflicting or truncated results wait for your choice. The upload keeps the selected author. Choose
 **Upload anyway** to use the file's own metadata instead. Comics take this route so Prism
 can read the archive. Turning off online matching stops automatic pre-upload searches for
 music and books. You can still search manually.

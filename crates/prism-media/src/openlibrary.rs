@@ -1,9 +1,13 @@
 use prism_core::{ItemKind, PrismError, Result};
-use prism_protocol::{ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto, IdentifyProbeResponse};
+use prism_protocol::{
+    ArtworkCandidateDto, ArtworkSlot, IdentifyCandidateDto, IdentifyProbeResponse,
+};
 use serde::Deserialize;
 
+use crate::ebook::UnorderedCredit;
 use crate::isbn::normalize_isbn;
-use crate::metadata_match::BookCandidate;
+use crate::metadata_match::{BookCandidate, MatchVerdict, MAX_SUGGESTIONS};
+use crate::normalize_title;
 
 const DEFAULT_OPENLIBRARY_BASE: &str = "https://openlibrary.org";
 const DEFAULT_OPENLIBRARY_COVERS: &str = "https://covers.openlibrary.org";
@@ -44,7 +48,7 @@ impl OpenLibraryClient {
         item_kind: ItemKind,
     ) -> Result<Vec<IdentifyCandidateDto>> {
         let response = self.search_titles(query, None).await?;
-        Ok(self.candidates(response, item_kind))
+        Ok(self.candidates(response.docs, item_kind))
     }
 
     pub async fn probe_ebook(
@@ -52,32 +56,71 @@ impl OpenLibraryClient {
         title: &str,
         author: Option<&str>,
     ) -> Result<IdentifyProbeResponse> {
-        let response = self.search_titles(title, author).await?;
-        let complete = response
-            .num_found
-            .map_or(response.docs.len() < SEARCH_LIMIT, |total| {
-                total == response.docs.len()
-            });
-        let candidates = self.candidates(response, ItemKind::Ebook);
-        let title = crate::normalize_title(title);
-        let author = author.map(crate::normalize_title);
-        let mut exact = candidates.iter().filter(|work| {
-            !work.external_id.trim().is_empty()
-                && !title.is_empty()
-                && crate::normalize_title(&work.title) == title
-                && author.as_ref().is_none_or(|expected| {
-                    work.person
-                        .as_deref()
-                        .is_some_and(|name| crate::normalize_title(name) == *expected)
-                })
-        });
-        let confident_match = match (complete, exact.next(), exact.next()) {
-            (true, Some(work), None) => Some(work.clone()),
-            _ => None,
+        let unordered = match author {
+            None => UnorderedCredit::from_stem(title),
+            Some(_) => None,
         };
+        let (docs, selected) = if let Some(credit) = unordered {
+            let matches = self.search_credit(credit).await?;
+            let selected = matches.unique().then_some(0);
+            (matches.docs, selected)
+        } else {
+            let response = self.search_titles(title, author).await?;
+            let title = normalize_title(title);
+            let author = author.map(normalize_title);
+            let mut exact = response
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(_, work)| work.matches(&title, author.as_deref()));
+            let selected = match (response.complete(), exact.next(), exact.next()) {
+                (true, Some((index, _)), None) => Some(index),
+                _ => None,
+            };
+            (response.docs, selected)
+        };
+        let candidates = self.candidates(docs, ItemKind::Ebook);
         Ok(IdentifyProbeResponse {
-            confident_match,
+            confident_match: selected.map(|index| candidates[index].clone()),
             candidates,
+        })
+    }
+
+    async fn search_credit(&self, credit: UnorderedCredit) -> Result<CreditMatches> {
+        let mut docs = Vec::new();
+        let mut complete = true;
+        for (title, author) in credit.orders() {
+            let response = self.search_titles(title, Some(author)).await?;
+            complete &= response.complete();
+            let title = normalize_title(title);
+            let author = normalize_title(author);
+            docs.extend(
+                response
+                    .docs
+                    .into_iter()
+                    .filter(|work| work.matches(&title, Some(&author))),
+            );
+        }
+        Ok(CreditMatches { docs, complete })
+    }
+
+    pub async fn resolve_credit(
+        &self,
+        credit: UnorderedCredit,
+    ) -> Result<MatchVerdict<BookCandidate>> {
+        let matches = self.search_credit(credit).await?;
+        let unique = matches.unique();
+        let mut books = matches.docs.into_iter().map(|doc| self.book(doc, false));
+        Ok(match books.next() {
+            None => MatchVerdict::NoMatch,
+            Some(book) if unique => MatchVerdict::Confident(book),
+            Some(first) => MatchVerdict::Suggestions(
+                std::iter::once(first)
+                    .chain(books)
+                    .take(MAX_SUGGESTIONS)
+                    .map(|book| (book, 1.0))
+                    .collect(),
+            ),
         })
     }
 
@@ -93,9 +136,8 @@ impl OpenLibraryClient {
         self.search(url).await
     }
 
-    fn candidates(&self, resp: OlSearchResponse, item_kind: ItemKind) -> Vec<IdentifyCandidateDto> {
-        resp.docs
-            .into_iter()
+    fn candidates(&self, docs: Vec<OlSearchDoc>, item_kind: ItemKind) -> Vec<IdentifyCandidateDto> {
+        docs.into_iter()
             .enumerate()
             .map(|(idx, d)| {
                 let author = d.author_name.as_ref().and_then(|a| a.first()).cloned();
@@ -223,7 +265,7 @@ impl OpenLibraryClient {
         }
         let mut resp = self.search(url).await?;
         if let Some(number) = &isbn {
-            if resp.num_found.is_some_and(|total| total > resp.docs.len()) {
+            if !resp.complete() {
                 return Ok(Vec::new());
             }
             resp.docs.retain(|doc| {
@@ -245,17 +287,32 @@ impl OpenLibraryClient {
         Ok(resp
             .docs
             .into_iter()
-            .map(|d| BookCandidate {
-                work_id: d.key.trim_start_matches("/works/").to_string(),
-                title: d.title,
-                authors: d.author_name.unwrap_or_default(),
-                year: d.first_publish_year,
-                cover_url: d
-                    .cover_i
-                    .map(|cid| format!("{}/b/id/{cid}-L.jpg", self.covers_base)),
-                by_isbn: isbn.is_some(),
-            })
+            .map(|doc| self.book(doc, isbn.is_some()))
             .collect())
+    }
+
+    fn book(&self, doc: OlSearchDoc, by_isbn: bool) -> BookCandidate {
+        BookCandidate {
+            work_id: doc.key.trim_start_matches("/works/").to_string(),
+            title: doc.title,
+            authors: doc.author_name.unwrap_or_default(),
+            year: doc.first_publish_year,
+            cover_url: doc
+                .cover_i
+                .map(|id| format!("{}/b/id/{id}-L.jpg", self.covers_base)),
+            by_isbn,
+        }
+    }
+}
+
+struct CreditMatches {
+    docs: Vec<OlSearchDoc>,
+    complete: bool,
+}
+
+impl CreditMatches {
+    fn unique(&self) -> bool {
+        self.complete && self.docs.len() == 1
     }
 }
 
@@ -269,12 +326,41 @@ struct OlSearchDoc {
     cover_i: Option<i64>,
 }
 
+impl OlSearchDoc {
+    fn matches(&self, title: &str, author: Option<&str>) -> bool {
+        !self.key.trim_start_matches("/works/").trim().is_empty()
+            && !title.is_empty()
+            && normalize_title(&self.title) == title
+            && author.is_none_or(|expected| {
+                self.author_name
+                    .as_ref()
+                    .and_then(|names| names.first())
+                    .is_some_and(|name| normalize_title(name) == expected)
+            })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct OlSearchResponse {
     #[serde(rename = "numFound")]
     num_found: Option<usize>,
-    #[serde(default)]
+    #[serde(rename = "num_found")]
+    legacy_total: Option<usize>,
+    #[serde(rename = "numFoundExact")]
+    exact_total: Option<bool>,
     docs: Vec<OlSearchDoc>,
+}
+
+impl OlSearchResponse {
+    fn complete(&self) -> bool {
+        self.exact_total != Some(false)
+            && self
+                .num_found
+                .or(self.legacy_total)
+                .map_or(self.docs.len() < SEARCH_LIMIT, |total| {
+                    total == self.docs.len()
+                })
+    }
 }
 
 #[derive(Deserialize)]

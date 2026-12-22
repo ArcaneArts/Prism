@@ -79,7 +79,38 @@ fn plausible_author(name: &str) -> bool {
         })
 }
 
-fn filename_credit(name: &str, metadata: &EbookScanResult) -> Option<(String, String)> {
+enum FilenameCredit {
+    Named { title: String, author: String },
+    Unordered(UnorderedCredit),
+}
+
+pub struct UnorderedCredit {
+    left: String,
+    right: String,
+}
+
+impl UnorderedCredit {
+    pub fn from_stem(stem: &str) -> Option<Self> {
+        match filename_credit(stem, &EbookScanResult::default())? {
+            FilenameCredit::Unordered(credit) => Some(credit),
+            FilenameCredit::Named { .. } => None,
+        }
+    }
+
+    pub(crate) fn orders(&self) -> [(&str, &str); 2] {
+        [(&self.left, &self.right), (&self.right, &self.left)]
+    }
+
+    pub fn agrees_with(&self, title: &str, author: &str) -> bool {
+        let title = normalize_title(title);
+        let author = normalize_title(author);
+        self.orders().into_iter().any(|(name, person)| {
+            normalize_title(name) == title && normalize_title(person) == author
+        })
+    }
+}
+
+fn filename_credit(name: &str, metadata: &EbookScanResult) -> Option<FilenameCredit> {
     static HOST: OnceLock<Regex> = OnceLock::new();
     static RETAIL: OnceLock<Regex> = OnceLock::new();
     let host =
@@ -101,20 +132,22 @@ fn filename_credit(name: &str, metadata: &EbookScanResult) -> Option<(String, St
                 .as_deref()
                 .is_none_or(|known| normalize_title(known) == normalize_title(author))
     };
-    let credit = |title: &str, author: &str| {
-        consistent(title, author).then(|| (title.to_owned(), author.to_owned()))
+    let named = |title: &str, author: &str| FilenameCredit::Named {
+        title: title.to_owned(),
+        author: author.to_owned(),
     };
     if let Some(index) = name.to_ascii_lowercase().rfind(" by ") {
-        if let Some(parsed) = credit(&name[..index], &name[index + 4..]) {
-            return Some(parsed);
+        let (title, author) = (&name[..index], &name[index + 4..]);
+        if consistent(title, author) {
+            return Some(named(title, author));
         }
     }
     if let Some((title, author)) = name
         .strip_suffix(')')
         .and_then(|stem| stem.rsplit_once(" ("))
     {
-        if let Some(parsed) = credit(title, author) {
-            return Some(parsed);
+        if consistent(title, author) {
+            return Some(named(title, author));
         }
     }
     let (left, right) = name.split_once(" - ")?;
@@ -122,12 +155,20 @@ fn filename_credit(name: &str, metadata: &EbookScanResult) -> Option<(String, St
         return None;
     }
     if let Some((last, first)) = left.split_once(", ") {
-        if let Some(parsed) = credit(right, &format!("{first} {last}")) {
-            return Some(parsed);
+        let author = format!("{first} {last}");
+        if consistent(right, &author) {
+            return Some(named(right, &author));
         }
     }
-    match (credit(right, left), credit(left, right)) {
-        (Some(parsed), None) | (None, Some(parsed)) => Some(parsed),
+    match (consistent(right, left), consistent(left, right)) {
+        (true, false) => Some(named(right, left)),
+        (false, true) => Some(named(left, right)),
+        (true, true) if normalize_title(left) != normalize_title(right) => {
+            Some(FilenameCredit::Unordered(UnorderedCredit {
+                left: left.to_owned(),
+                right: right.to_owned(),
+            }))
+        }
         _ => None,
     }
 }
@@ -150,7 +191,7 @@ impl EbookScanResult {
             .title
             .filter(|value| !is_opaque_name(value) && !looks_like_isbn(value));
         if self.title.is_none() || self.author.is_none() {
-            if let Some((title, author)) =
+            if let Some(FilenameCredit::Named { title, author }) =
                 ebook_filename_title(filename).and_then(|name| filename_credit(&name, &self))
             {
                 self.title.get_or_insert(title);

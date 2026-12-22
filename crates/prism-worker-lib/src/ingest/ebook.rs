@@ -2,7 +2,7 @@ use std::path::Path;
 
 use prism_core::{ArtifactKind, IdentificationState, PrismError, ProcessingState, Result};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
-use prism_media::ebook::{scan_ebook_file_as, scan_ebook_name};
+use prism_media::ebook::{scan_ebook_file_as, scan_ebook_name, UnorderedCredit};
 use prism_media::EbookScanResult;
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
@@ -62,6 +62,10 @@ async fn ingest_ebook(
     };
 
     let (title, needs_review) = scan.catalog_title(Path::new(&obj.filename));
+    let unordered = match (scan.format.as_str(), &scan.title, &scan.author, &scan.isbn) {
+        ("epub" | "pdf", None, None, None) => UnorderedCredit::from_stem(&title),
+        _ => None,
+    };
     // A book with no usable title is still filed in Read, and listed in Pending to be identified.
     let id_state = if needs_review {
         IdentificationState::Uncategorized
@@ -77,6 +81,21 @@ async fn ingest_ebook(
     let mut lookups = Vec::new();
 
     for &(item_id, library_id) in pending_items {
+        let confirmed = if let Some(credit) = &unordered {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT item.title, book.author FROM media_items item
+                 JOIN ebook_details book ON book.item_id = item.id
+                 WHERE item.id = $1 AND item.external_ids ? 'openlibrary' AND book.author IS NOT NULL",
+            )
+            .bind(item_id)
+            .fetch_optional(state.db.pool())
+            .await
+            .map_err(|error| PrismError::Database(format!("read previous book credit: {error}")))?
+            .filter(|(name, author)| credit.agrees_with(name, author))
+        } else {
+            None
+        };
+        let title = confirmed.as_ref().map_or(&title, |(name, _)| name);
         sqlx::query(
             r#"
             UPDATE media_items
@@ -87,16 +106,19 @@ async fn ingest_ebook(
                 sort_title = $3,
                 overview = COALESCE($4, overview),
                 poster_artifact_id = COALESCE($5, poster_artifact_id),
+                external_ids = CASE WHEN $7 THEN external_ids || '{"prism_order_guess": true}'
+                                    ELSE external_ids - 'prism_order_guess' END,
                 updated_at = NOW()
             WHERE id = $1
             "#,
         )
         .bind(item_id)
-        .bind(&title)
+        .bind(title)
         .bind(title.to_ascii_lowercase())
         .bind(&scan.description)
         .bind(poster_id)
         .bind(id_state.as_str())
+        .bind(unordered.is_some() && confirmed.is_none())
         .execute(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("update ebook item failed: {e}")))?;

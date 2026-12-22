@@ -233,6 +233,11 @@ def start_mock_providers(port: int):
                     docs.append({
                         "key": "/works/OL60W", "title": "An Island", "author_name": ["Ada Lovelace"],
                     })
+                elif q == "winter garden" and qs.get("author") == ["Alice Brown"]:
+                    docs.append({
+                        "key": "/works/OL61W", "title": "Winter Garden", "author_name": ["Alice Brown"],
+                        "first_publish_year": 1994,
+                    })
                 elif "codex" in q:
                     docs.append({
                         "key": "/works/OL777W",
@@ -362,6 +367,8 @@ def main():
         shutil.copy2(unnamed, numbered)
         credited = upload_dir / "An Island by Robin Lake.epub"
         shutil.copy2(unnamed, credited)
+        reversible = upload_dir / "Alice Brown - Winter Garden [Retail].epub"
+        shutil.copy2(unnamed, reversible)
         source_snapshot = snapshot_tree(media_dir)
         assert len(source_snapshot) >= 15, f"expected full 6-type fixture tree, got {sorted(source_snapshot)}"
 
@@ -629,6 +636,7 @@ def main():
                 str(unnamed),
                 str(numbered),
                 str(credited),
+                str(reversible),
             ])
             for book in (unnamed, numbered, credited):
                 page.get_by_test_id(f"import-resolve-{book.name}").wait_for(timeout=10_000)
@@ -641,12 +649,15 @@ def main():
             page.get_by_test_id("identify-search-btn").click()
             page.get_by_test_id("identify-result-OL893415W").wait_for(timeout=8000)
             page.get_by_test_id("identify-result-OL893415W").click()
+            page.get_by_test_id(f"import-row-{reversible.name}").get_by_text(
+                "Winter Garden (1994)", exact=True
+            ).wait_for(timeout=10_000)
 
             # Start parallel encrypted upload directly to MinIO!
             page.get_by_test_id("start-import-upload-btn").click()
             page.get_by_test_id("import-done-02 - Moonlight Sonata.flac").wait_for(timeout=15_000)
             page.get_by_test_id("import-done-mystery_book.pdf").wait_for(timeout=15_000)
-            for book in (unnamed, numbered, credited):
+            for book in (unnamed, numbered, credited, reversible):
                 page.get_by_test_id(f"import-done-{book.name}").wait_for(timeout=15_000)
             for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
@@ -787,6 +798,18 @@ def main():
             requests = expect_direct_minio("credited epub")
             page.get_by_test_id("close-epub-btn").click()
             print(f"[ok] Wrong author held, original EPUB credit and cover retained ({requests} direct GETs, 0 worker media bytes)")
+
+            minio_requests.clear()
+            worker_stream_requests.clear()
+            page.get_by_test_id("book-card-Winter Garden").click(timeout=10_000)
+            page.get_by_test_id("epub-content-viewport").filter(has_text="Prism keeps your books").wait_for(timeout=15_000)
+            garden, = [book for book in api("GET", "/api/v1/read/home")["all_books"] if book["title"] == "Winter Garden"]
+            ordered = api("GET", f"/api/v1/items/{garden['id']}")
+            assert ordered["ebook_meta"]["author"] == "Alice Brown" and ordered["external_ids"]["openlibrary"] == "OL61W"
+            assert ordered["files"][0]["is_encrypted_s3"] and stored_file_keys(page) == 0
+            requests = expect_direct_minio("reversible credit epub")
+            page.get_by_test_id("close-epub-btn").click()
+            print(f"[ok] Import All confirmed reversed EPUB credit ({requests} direct GETs, 0 worker media bytes)")
 
             # E. PROGRESSIVE RANGED ENCRYPTED-S3 PDF DIRECT READ (ZERO WORKER MEDIA BYTES!)
             minio_requests.clear()

@@ -67,7 +67,7 @@ pub async fn apply_owned_media_identification(
             -- The chosen catalog's id replaces the old match's; Prism's own markers stay.
             external_ids = (SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{}'::jsonb)
                               FROM jsonb_each(media_items.external_ids) e
-                             WHERE e.key LIKE 'prism\_%') || $8,
+                             WHERE e.key LIKE 'prism\_%' AND ($2 <> 'ebook' OR e.key <> 'prism_order_guess')) || $8,
             metadata_locked = $9,
             updated_at = NOW()
         WHERE id = $1

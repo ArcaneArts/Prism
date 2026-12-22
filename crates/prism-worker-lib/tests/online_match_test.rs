@@ -5,6 +5,8 @@
 //! and every request carries a generic User-Agent.
 
 mod common;
+#[path = "online_match/credits.rs"]
+mod credits;
 #[path = "online_match/isbn.rs"]
 mod isbn;
 
@@ -90,6 +92,9 @@ async fn books(
 ) -> Json<Value> {
     record(&seen, "/search.json", &q, &headers);
     let search = q.get("q").map(String::as_str).unwrap_or_default();
+    if let Some(result) = credits::catalog(search) {
+        return Json(result);
+    }
     if search == "1984" {
         return Json(json!({"numFound":2, "docs":[
             {"key":"/works/OL1W", "title":"1984", "author_name":["A. Writer"]},
@@ -199,6 +204,23 @@ where
     }
 }
 
+async fn wait_for_enrichment(worker: &Harness, count: usize) {
+    wait_until("book enrichment", || async {
+        let jobs: Vec<Value> = worker.get("/api/v1/admin/jobs").await;
+        let lookups: Vec<_> = jobs
+            .iter()
+            .filter(|job| job["job_type"] == "enrich_metadata")
+            .collect();
+        assert!(
+            !lookups.iter().any(|job| job["state"] == "failed"),
+            "{lookups:?}"
+        );
+        (lookups.len() >= count && lookups.iter().all(|job| job["state"] == "succeeded"))
+            .then_some(())
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn import_probes_respect_settings_and_require_a_unique_book() {
     let media = tempfile::tempdir().unwrap();
@@ -211,6 +233,7 @@ async fn import_probes_respect_settings_and_require_a_unique_book() {
         .await;
     for filename in [
         "1984 by George Orwell.pdf",
+        "Winter Garden - Alice Brown.epub",
         "Morning Sun.mp3",
         "The Hobbit.m4b",
     ] {

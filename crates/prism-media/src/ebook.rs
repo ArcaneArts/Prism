@@ -12,6 +12,7 @@ use zip::ZipArchive;
 use crate::audio::parse_opf_metadata;
 
 mod name;
+pub use name::UnorderedCredit;
 
 #[derive(Debug, Clone, Default)]
 pub struct EbookScanResult {

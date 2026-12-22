@@ -25,6 +25,7 @@ pub(crate) use music::{apply_agreed, apply_chosen, candidate_from_suggestion};
 
 use prism_core::{ArtifactKind, ItemKind, JobType, PrismError, Result};
 use prism_db::repos::{fingerprints as fp_repo, jobs as jobs_repo};
+use prism_media::ebook::UnorderedCredit;
 use prism_media::metadata_match::{judge_books, BookCandidate, BookQuery, MatchVerdict};
 use prism_protocol::{IdentifyItemRequest, ServerEvent};
 use serde_json::json;
@@ -81,6 +82,7 @@ pub(crate) struct ItemForMatch {
     author: Option<String>,
     isbn: Option<String>,
     format: Option<String>,
+    unordered_credit: bool,
     source_object_id: Option<Uuid>,
 }
 
@@ -92,6 +94,7 @@ pub async fn run_job(state: &WorkerState, item_id: Uuid, tagged: bool) -> Result
     let item: Option<ItemForMatch> = sqlx::query_as(
         "SELECT i.item_kind, i.identification_state, i.metadata_locked, i.title, i.duration_ms,
                 mt.artist_name, eb.author, eb.isbn, eb.format,
+                i.external_ids @> '{\"prism_order_guess\":true}' AS unordered_credit,
                 (SELECT mf.source_object_id FROM media_files mf
                   WHERE mf.item_id = i.id ORDER BY mf.part_index NULLS FIRST LIMIT 1) AS source_object_id
          FROM media_items i
@@ -137,17 +140,28 @@ async fn match_ebook(state: &WorkerState, item_id: Uuid, item: &ItemForMatch) ->
     if untitled && query.isbn.is_none() {
         return Ok(());
     }
-    let candidates = build_openlibrary_client(state)
-        .find_books(query.isbn.as_deref(), &query.title, query.author.as_deref())
-        .await?;
-    match judge_books(&query, &candidates) {
+    let client = build_openlibrary_client(state);
+    let check_order = item.unordered_credit && query.author.is_none() && query.isbn.is_none();
+    let verdict = if check_order {
+        let Some(credit) = UnorderedCredit::from_stem(&query.title) else {
+            return Ok(());
+        };
+        client.resolve_credit(credit).await?
+    } else {
+        let candidates = client
+            .find_books(query.isbn.as_deref(), &query.title, query.author.as_deref())
+            .await?;
+        judge_books(&query, &candidates)
+    };
+    match verdict {
         MatchVerdict::Confident(candidate) => {
             let recovered =
-                (untitled && candidate.by_isbn && item.identification_state == "uncategorized")
+                ((untitled && candidate.by_isbn && item.identification_state == "uncategorized")
+                    || check_order)
                     .then(|| candidate.title.trim());
             let library_id: Option<Uuid> = sqlx::query_scalar(
                 "WITH matched AS (
-                    UPDATE media_items AS item SET external_ids = external_ids || $2,
+                    UPDATE media_items AS item SET external_ids = (external_ids - 'prism_order_guess') || $2,
                         year = COALESCE(year, $3), updated_at = NOW(),
                         title = COALESCE($4, title), sort_title = COALESCE($5, sort_title),
                         identification_state = CASE WHEN $4 IS NULL THEN identification_state ELSE 'matched' END
@@ -155,6 +169,8 @@ async fn match_ebook(state: &WorkerState, item_id: Uuid, item: &ItemForMatch) ->
                     WHERE item.id = $1 AND book.item_id = item.id AND item.item_kind = 'ebook'
                       AND NOT item.metadata_locked AND item.identification_state = $6
                       AND item.title = $7 AND book.isbn IS NOT DISTINCT FROM $8
+                      AND book.author IS NOT DISTINCT FROM $10
+                      AND (item.external_ids @> '{\"prism_order_guess\":true}') = $11
                     RETURNING item.id, item.library_id
                  )
                  UPDATE ebook_details SET author = COALESCE(NULLIF(author, ''), $9)
@@ -169,6 +185,8 @@ async fn match_ebook(state: &WorkerState, item_id: Uuid, item: &ItemForMatch) ->
             .bind(&item.title)
             .bind(&item.isbn)
             .bind(candidate.authors.first())
+            .bind(&item.author)
+            .bind(item.unordered_credit)
             .fetch_optional(state.db.pool())
             .await
             .map_err(|error| PrismError::Database(format!("apply OpenLibrary match: {error}")))?;
