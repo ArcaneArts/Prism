@@ -12,8 +12,7 @@ import PrismNativeCore
 public enum PrismCarPlayBridge {
     nonisolated(unsafe) static var session: CarSession?
     nonisolated(unsafe) static var play: (([String: Any]) -> Void)?
-    /// The web player started playing: native car playback stops and hands over.
-    nonisolated(unsafe) static var webStartedPlaying: (() -> Void)?
+    @MainActor static var stopNative: ((_ reportProgress: Bool) -> Void)?
 }
 
 /// CarPlay audio app: a tab per branch of the worker's car tree (Recent, Playlists, Albums,
@@ -39,7 +38,7 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
 
     private var interfaceController: CPInterfaceController?
     /// The car's own session when one is linked; else whatever the running app pushed in.
-    private static let carSession: @Sendable () async throws -> CarSession? = {
+    nonisolated private static let carSession: @Sendable () async throws -> CarSession? = {
         try await CarAccount.auth.session() ?? PrismCarPlayBridge.session
     }
     private let library = CarLibrary(client: CarBrowseClient(session: carSession))
@@ -80,15 +79,15 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
         let nowPlaying = CPNowPlayingTemplate.shared
         nowPlaying.add(self)
         nowPlaying.upNextTitle = "Up Next"
-        PrismCarPlayBridge.webStartedPlaying = { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.native.stop() } }
-        }
+        PrismCarPlayBridge.stopNative = { [weak self] report in self?.native.stop(reportProgress: report) }
     }
 
     public func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
+        native.stop()
+        PrismCarPlayBridge.stopNative = nil
         self.interfaceController = nil
         CPNowPlayingTemplate.shared.remove(self)
     }
@@ -111,7 +110,7 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
     private func listItem(_ node: CarNode) -> CPListItem {
         let item = CPListItem(text: node.title, detailText: node.subtitle)
         item.accessoryType = node.browsable ? .disclosureIndicator : .none
-        if node.playable, let p = node.progressMs, let d = node.durationMs, d > 0 {
+        if node.playable, node.spokenWord, let p = node.progressMs, let d = node.durationMs, d > 0 {
             item.playbackProgress = CGFloat(min(1, Double(p) / Double(d)))
         }
         item.handler = { [weak self] _, completion in
@@ -132,6 +131,7 @@ public final class PrismCarPlaySceneDelegate: UIResponder, CPTemplateApplication
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let (found, start) = await library.queue(for: node.id)
+                guard interfaceController != nil else { return }
                 let queue = found.isEmpty ? [node] : found
                 if let play = PrismCarPlayBridge.play {
                     native.stop()

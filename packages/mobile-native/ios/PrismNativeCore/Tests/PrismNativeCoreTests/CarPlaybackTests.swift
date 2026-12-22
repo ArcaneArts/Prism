@@ -15,7 +15,8 @@ final class StubWorkerProtocol: URLProtocol {
     nonisolated(unsafe) static var offline = false
     /// What progress reports get back.
     nonisolated(unsafe) static var progressStatus = 200
-    nonisolated(unsafe) static let media: [UInt8] = (0 ..< 300_000).map { UInt8(($0 * 31) % 251) }
+    static let media: [UInt8] = (0 ..< 300_000).map { UInt8(($0 * 31) % 251) }
+    static let conversion = "/api/v1/transcode/00257b0e-940d-4dd0-a2f8-8c415d081cdc"
     static let lock = NSLock()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -60,7 +61,8 @@ final class StubWorkerProtocol: URLProtocol {
             }
             if method == "POST", path == "/api/v1/auth/logout" { return (204, [:], Data()) }
             guard auth == "Bearer \(Self.accessToken)" else { return reply(401, ["message": "invalid token"]) }
-            if method == "POST", path == "/api/v1/playback/session" {
+            if method == "DELETE", path.hasSuffix(Self.conversion) { return (204, [:], Data()) }
+            if method == "POST", path.hasSuffix("/api/v1/playback/session") {
                 var res: [String: Any] = ["session_id": "s1", "duration_ms": 180_000, "subtitles": [Any]()]
                 switch json["item_id"] as? String {
                 case "local":
@@ -77,7 +79,20 @@ final class StubWorkerProtocol: URLProtocol {
                 case "plain-s3":
                     res.merge(["media_file_id": "f-s3", "delivery": "s3_direct", "stream_url": "https://bucket.example/plain?sig=1", "decryption": NSNull()]) { $1 }
                 default:
-                    res.merge(["media_file_id": "f-hls", "delivery": "worker_hls", "stream_url": "/api/v1/transcode/x/index.m3u8"]) { $1 }
+                    let link = "\(Self.conversion)/native/a_B-7/index.m3u8"
+                    res["session_id"] = String(Self.conversion.split(separator: "/").last!)
+                    res["delivery"] = "worker_hls"
+                    res["media_file_id"] = "f-hls"
+                    res["stream_url"] = Self.conversion + "/index.m3u8"
+                    res["stream_start_ms"] = 7_500
+                    switch json["item_id"] as? String {
+                    case "converted": res["native_hls_url"] = link
+                    case "foreign": res["native_hls_url"] = "https://other.example" + link
+                    case "another-session": res["native_hls_url"] = "/api/v1/transcode/\(UUID())/native/a_B-7/index.m3u8"
+                    case "traversal": res["native_hls_url"] = link.replacingOccurrences(of: "a_B-7", with: "%2e%2e")
+                    case "query": res["native_hls_url"] = link + "?extra=true"
+                    default: break
+                    }
                 }
                 return reply(200, res)
             }
@@ -114,6 +129,7 @@ final class TestClock: @unchecked Sendable {
 }
 
 final class RecordingLoopback: CarLoopback, @unchecked Sendable {
+    func unregister(_ url: URL) {}
     var encrypted: [(URL, PrismDecryptionParams)] = []
     func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams) async throws -> URL {
         encrypted.append((presignedUrl, params))
@@ -229,9 +245,12 @@ final class CarPlaybackTests: XCTestCase {
         XCTAssertEqual(tail.status, 206)
         XCTAssertEqual(tail.bytes, Array(StubWorkerProtocol.media[200_000...]))
         XCTAssertEqual(Set(seen("/api/v1/stream/f-local").compactMap(\.auth)), ["Bearer a0", "Bearer a1"])
+        await client.close(source)
+        let retired = try await get(source.url, range: "bytes=0-99")
+        XCTAssertEqual(retired.status, 404)
     }
 
-    func testEncryptedS3GoesToTheDecryptorAndTranscodesAreRefused() async throws {
+    func testEncryptedS3GoesToTheDecryptorAndSignInIsRequired() async throws {
         let auth = CarAuth(store: MemoryCarStore(), urlSession: urlSession, clock: TestClock().read)
         await auth.link(creds(), accessToken: "a0", expiresInSecs: 900)
         let loopback = RecordingLoopback()
@@ -243,12 +262,6 @@ final class CarPlaybackTests: XCTestCase {
         XCTAssertEqual(loopback.encrypted.first?.1.sourceObjectId, "obj-1")
         let plain = try await client.open(itemId: "plain-s3", startPositionMs: nil)
         XCTAssertEqual(plain.url.absoluteString, "https://bucket.example/plain?sig=1")
-        do {
-            _ = try await client.open(itemId: "needs-transcode", startPositionMs: nil)
-            XCTFail("a transcode isn't playable in the car yet")
-        } catch let e as CarPlaybackError {
-            XCTAssertEqual(e, .needsTranscode)
-        }
         let signedOut = CarPlaybackClient(session: { nil }, loopback: loopback, urlSession: urlSession)
         do {
             _ = try await signedOut.open(itemId: "local", startPositionMs: nil)
@@ -256,6 +269,69 @@ final class CarPlaybackTests: XCTestCase {
         } catch let e as CarBrowseError {
             XCTAssertEqual(e, .notSignedIn)
         }
+    }
+
+    func testConversionUsesOnlyItsNativeLinkAndReleasesWithFreshCredentials() async throws {
+        let clock = TestClock()
+        let auth = CarAuth(store: MemoryCarStore(), urlSession: urlSession, clock: clock.read)
+        await auth.link(creds(), accessToken: "a0", expiresInSecs: 900)
+        let client = CarPlaybackClient(session: { try await auth.session() }, loopback: RecordingLoopback(), urlSession: urlSession)
+        let source = try await client.open(itemId: "converted", startPositionMs: 7_500)
+        XCTAssertEqual(source.streamStartMs, 7_500)
+        XCTAssertEqual(source.durationMs, 180_000)
+        XCTAssertEqual(source.url.absoluteString, base.dropLast() + StubWorkerProtocol.conversion + "/native/a_B-7/index.m3u8")
+        clock.advance(3_600)
+        await client.close(source)
+        let deletes = seen(StubWorkerProtocol.conversion)
+        XCTAssertEqual(deletes.map(\.method), ["DELETE"])
+        XCTAssertEqual(deletes.compactMap(\.auth), ["Bearer a1"])
+    }
+
+    func testConversionPreservesWorkerMountAndRejectsUnscopedLinks() async throws {
+        let mounted = CarSession(baseURL: URL(string: base + "prism/")!, accessToken: "a0", deviceId: nil)
+        let client = CarPlaybackClient(session: { mounted }, loopback: RecordingLoopback(), urlSession: urlSession)
+        let source = try await client.open(itemId: "converted", startPositionMs: nil)
+        XCTAssertEqual(source.url.path, "/prism" + StubWorkerProtocol.conversion + "/native/a_B-7/index.m3u8")
+        await client.close(source)
+        for invalid in ["missing", "foreign", "another-session", "traversal", "query"] {
+            do {
+                _ = try await client.open(itemId: invalid, startPositionMs: nil)
+                XCTFail("accepted \(invalid) native link")
+            } catch let error as CarPlaybackError {
+                XCTAssertEqual(error, .missingNativeLink)
+            }
+        }
+        XCTAssertEqual(seen("/prism" + StubWorkerProtocol.conversion).map(\.method), Array(repeating: "DELETE", count: 6))
+        let other = CarSession(baseURL: URL(string: "https://other.example/")!, accessToken: "a0", deviceId: nil)
+        let switched = CarPlaybackClient(session: { other }, loopback: RecordingLoopback(), urlSession: urlSession)
+        await switched.close(source)
+        XCTAssertTrue(seen(StubWorkerProtocol.conversion).isEmpty)
+        XCTAssertEqual(seen("/prism" + StubWorkerProtocol.conversion).count, 6)
+    }
+
+    @MainActor
+    func testStopDuringOpenRetiresLateConversionWithoutInstallingIt() async throws {
+        let session = CarSession(baseURL: URL(string: base)!, accessToken: "a0", deviceId: nil)
+        let entered = expectation(description: "opening")
+        entered.assertForOverFulfill = false
+        var unlock: AsyncStream<Void>.Continuation!
+        let gate = AsyncStream<Void> { unlock = $0 }
+        let client = CarPlaybackClient(session: {
+            entered.fulfill()
+            for await _ in gate {}
+            return session
+        }, loopback: RecordingLoopback(), urlSession: urlSession)
+        let audio = CarAudioPlayer(client: client)
+        audio.onPositioned = { XCTFail("stopped item installed") }
+        audio.onError = { _ in XCTFail("unexpected late error") }
+        audio.load(itemId: "converted", startPositionMs: nil)
+        await fulfillment(of: [entered], timeout: 3)
+        let stopped = audio.stop()
+        unlock.finish()
+        await stopped.value
+        XCTAssertNil(audio.source)
+        XCTAssertNil(audio.player.currentItem)
+        XCTAssertEqual(seen(StubWorkerProtocol.conversion).map(\.method), ["DELETE"])
     }
 
     func testProgressReportsMatchTheWebPlayer() async throws {

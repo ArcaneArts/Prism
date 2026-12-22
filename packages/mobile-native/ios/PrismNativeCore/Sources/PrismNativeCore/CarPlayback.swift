@@ -1,8 +1,7 @@
 import Foundation
 
 /// CarPlay playback with the app closed: the car's own worker session, playback sessions turned
-/// into URLs AVPlayer can open, and progress reports. Foundation only, so `swift test` covers it
-/// on macOS; the AVPlayer and CarPlay templates live in the plugin target.
+/// into URLs AVPlayer can open, and progress reports. The CarPlay templates live in the plugin.
 
 /// The car's companion session (`POST /api/v1/auth/companion`), as kept in the Keychain.
 public struct CarCredentials: Codable, Equatable, Sendable {
@@ -114,27 +113,50 @@ public actor CarAuth {
 }
 
 public enum CarPlaybackError: Error, Equatable, LocalizedError {
-    case needsTranscode
+    case missingNativeLink
+    case cannotPlay
 
     public var errorDescription: String? {
         switch self {
-        case .needsTranscode: return "This file needs a transcode, which car playback doesn't do yet."
+        case .missingNativeLink: return "The worker didn't return a usable car playback link. Update the worker and try again."
+        case .cannotPlay: return "CarPlay couldn't play this audio. Try opening it again."
         }
     }
 }
 
-/// What to hand AVPlayer for one item.
+private struct CarConversion: Equatable, Sendable {
+    let worker: URL
+    let id: UUID
+
+    func playlist(_ path: String?) -> URL? {
+        let prefix = "/api/v1/transcode/\(id.uuidString.lowercased())/native/"
+        let suffix = "/index.m3u8"
+        guard let path, path.hasPrefix(prefix), path.hasSuffix(suffix) else { return nil }
+        let token = path.dropFirst(prefix.count).dropLast(suffix.count)
+        guard !token.isEmpty, token.allSatisfy({
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
+        }) else { return nil }
+        return worker.appendingPathComponent(path)
+    }
+}
+
 public struct CarSource: Equatable, Sendable {
     public let url: URL
     public let durationMs: Int64?
     public let mediaFileId: String
     public let delivery: String
+    public let streamStartMs: Int64
+    let ownerKey: String?
+    fileprivate let conversion: CarConversion?
+
+    public var isConverted: Bool { conversion != nil }
 }
 
 /// Registers byte sources with the loopback server; a protocol so tests can stand in.
 public protocol CarLoopback: Sendable {
     func registerEncrypted(presignedUrl: URL, params: PrismDecryptionParams) async throws -> URL
     func registerReader(_ reader: PlaintextRangeReader, size: UInt64, contentType: String) async throws -> URL
+    func unregister(_ url: URL)
 }
 
 extension LoopbackDecryptServer: CarLoopback {
@@ -188,22 +210,37 @@ public final class CarPlaybackClient: Sendable {
         "max_bitrate_bps": NSNull(),
     ]
 
-    public func open(itemId: String, startPositionMs: Int64?) async throws -> CarSource {
-        guard let s = try await session() else { throw CarBrowseError.notSignedIn }
+    public func open(itemId: String, startPositionMs: Int64?, mediaFileId: String? = nil) async throws -> CarSource {
+        let ownerKey = await owner?()
+        guard let s = try await session(), await owner?() == ownerKey else { throw CarBrowseError.notSignedIn }
         let body: [String: Any] = [
             "item_id": itemId,
-            "media_file_id": NSNull(),
+            "media_file_id": mediaFileId.map { $0 as Any } ?? NSNull(),
             "start_position_ms": startPositionMs.map { $0 as Any } ?? NSNull(),
             "audio_stream_index": NSNull(),
             "subtitle_stream_index": NSNull(),
             "capabilities": Self.capabilities,
         ]
         let res = try await call(s, method: "POST", path: "api/v1/playback/session", body: body)
+        let duration = (res["duration_ms"] as? NSNumber)?.int64Value
+        if res["delivery"] as? String == "worker_hls" {
+            guard let rawId = res["session_id"] as? String, let id = UUID(uuidString: rawId) else {
+                throw CarPlaybackError.missingNativeLink
+            }
+            let conversion = CarConversion(worker: s.baseURL, id: id)
+            guard let url = conversion.playlist(res["native_hls_url"] as? String),
+                  let fileId = res["media_file_id"] as? String,
+                  let offset = res["stream_start_ms"] as? Int64, offset >= 0 else {
+                await release(conversion)
+                throw CarPlaybackError.missingNativeLink
+            }
+            return CarSource(url: url, durationMs: duration, mediaFileId: fileId, delivery: "worker_hls",
+                             streamStartMs: offset, ownerKey: ownerKey, conversion: conversion)
+        }
         guard let delivery = res["delivery"] as? String,
               let streamURL = res["stream_url"] as? String,
               let fileId = res["media_file_id"] as? String
         else { throw CarBrowseError.http(status: 200, message: "Prism sent an incomplete playback session") }
-        let duration = (res["duration_ms"] as? NSNumber)?.int64Value
         let url: URL
         switch delivery {
         case "s3_direct":
@@ -214,13 +251,32 @@ public final class CarPlaybackClient: Sendable {
                 url = presigned
             }
         case "worker_stream":
-            let abs = Self.absolute(streamURL, base: s.baseURL)
-            let reader = WorkerStreamReader(url: abs, session: session, urlSession: urlSession)
-            url = try await loopback.registerReader(reader, size: try await reader.size(), contentType: "application/octet-stream")
+            guard streamURL == "/api/v1/stream/\(fileId)" else { throw CarPlaybackError.cannotPlay }
+            let base = s.baseURL
+            let reader = WorkerStreamReader(url: base.appendingPathComponent(streamURL), session: { [session, owner] in
+                guard let current = try await session(), current.baseURL == base, await owner?() == ownerKey else { return nil }
+                return current
+            }, urlSession: urlSession)
+            let info = try await reader.streamInfo()
+            url = try await loopback.registerReader(reader, size: info.size, contentType: info.contentType)
         default:
-            throw CarPlaybackError.needsTranscode
+            throw CarPlaybackError.cannotPlay
         }
-        return CarSource(url: url, durationMs: duration, mediaFileId: fileId, delivery: delivery)
+        return CarSource(url: url, durationMs: duration, mediaFileId: fileId, delivery: delivery,
+                         streamStartMs: 0, ownerKey: ownerKey, conversion: nil)
+    }
+
+    public func close(_ source: CarSource) async {
+        if let conversion = source.conversion {
+            await release(conversion)
+        } else {
+            loopback.unregister(source.url)
+        }
+    }
+
+    private func release(_ conversion: CarConversion) async {
+        guard let current = try? await session(), current.baseURL == conversion.worker else { return }
+        _ = try? await call(current, method: "DELETE", path: "api/v1/transcode/\(conversion.id.uuidString.lowercased())")
     }
 
     /// `PUT /api/v1/progress/{item}`: keeps Continue Listening in step with the car. Each write
@@ -232,12 +288,14 @@ public final class CarPlaybackClient: Sendable {
         durationMs: Int64?,
         playbackRate: Double,
         completed: Bool,
+        sourceOwner: String? = nil,
         at recordedAt: Date = Date()
     ) async throws {
         var percent = 0.0
         if let d = durationMs, d > 0 { percent = min(1, max(0, Double(positionMs) / Double(d))) }
+        let currentOwner = await owner?()
         let entry = PendingProgress(
-            owner: await owner?() ?? "",
+            owner: sourceOwner ?? currentOwner ?? "",
             itemId: itemId,
             positionMs: positionMs,
             percentComplete: completed ? 1.0 : percent,
@@ -246,7 +304,6 @@ public final class CarPlaybackClient: Sendable {
             recordedAt: recordedAt
         )
         do {
-            guard try await session() != nil else { return }
             _ = await replayProgress()
             try await send(entry)
             await progressQueue?.remove(supersededBy: entry)
@@ -264,17 +321,17 @@ public final class CarPlaybackClient: Sendable {
     }
 
     private func send(_ entry: PendingProgress) async throws {
-        guard let s = try await session() else { throw CarBrowseError.notSignedIn }
+        guard let s = try await session(), (await owner?() ?? "") == entry.owner else { throw CarBrowseError.notSignedIn }
         _ = try await call(s, method: "PUT", path: "api/v1/progress/\(entry.itemId)", body: entry.body)
     }
 
-    private func call(_ s: CarSession, method: String, path: String, body: [String: Any]) async throws -> [String: Any] {
+    private func call(_ s: CarSession, method: String, path: String, body: [String: Any]? = nil) async throws -> [String: Any] {
         var req = URLRequest(url: s.baseURL.appendingPathComponent(path))
         req.httpMethod = method
         req.setValue("Bearer \(s.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let body { req.httpBody = try JSONSerialization.data(withJSONObject: body) }
         req.timeoutInterval = 15
         let (data, response) = try await urlSession.prismData(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -285,11 +342,6 @@ public final class CarPlaybackClient: Sendable {
         }
         return json
     }
-
-    static func absolute(_ path: String, base: URL) -> URL {
-        if path.hasPrefix("http://") || path.hasPrefix("https://"), let u = URL(string: path) { return u }
-        return URL(string: path, relativeTo: base)?.absoluteURL ?? base.appendingPathComponent(path)
-    }
 }
 
 /// Ranges of a worker stream, each fetched with whatever token is current.
@@ -298,14 +350,14 @@ public struct WorkerStreamReader: PlaintextRangeReader {
     let session: CarPlaybackClient.SessionProvider
     let urlSession: URLSession
 
-    /// The stream's length, from the `Content-Range` of a one-byte request.
-    public func size() async throws -> UInt64 {
+    func streamInfo() async throws -> (size: UInt64, contentType: String) {
         let (_, response) = try await fetch("bytes=0-0")
         let status = response.statusCode
+        let contentType = response.mimeType ?? "application/octet-stream"
         if status == 206, let total = response.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ UInt64($0) }) {
-            return total
+            return (total, contentType)
         }
-        if status == 200, response.expectedContentLength >= 0 { return UInt64(response.expectedContentLength) }
+        if status == 200, response.expectedContentLength >= 0 { return (UInt64(response.expectedContentLength), contentType) }
         throw CarBrowseError.http(status: status, message: "Prism answered \(status) for the stream")
     }
 

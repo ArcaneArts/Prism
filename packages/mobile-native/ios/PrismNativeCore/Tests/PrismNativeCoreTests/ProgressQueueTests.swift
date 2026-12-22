@@ -76,6 +76,36 @@ final class ProgressQueueTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    func testLateReportFromRetiredSourceNeverUsesNewProfile() async throws {
+        let owner = OwnerBox("home|ana|main")
+        let store = MemoryPendingProgressStore()
+        let client = await car(store: store, owner: owner)
+        let source = try await client.open(itemId: "converted", startPositionMs: nil)
+        owner.value = "home|ana|kids"
+        try await client.reportProgress(itemId: "converted", positionMs: 8_500, durationMs: 24_000,
+                                        playbackRate: 1, completed: false, sourceOwner: source.ownerKey)
+        XCTAssertTrue(puts().isEmpty)
+        owner.value = "home|ana|main"
+        let flushed = await client.replayProgress()
+        XCTAssertEqual(flushed?.sent, 1)
+        XCTAssertEqual(puts().map(\.path), ["/api/v1/progress/converted"])
+        await client.close(source)
+    }
+
+    func testRelinkDuringRefreshKeepsReportForItsOriginalProfile() async throws {
+        let owner = OwnerBox("home|ana|main")
+        let queue = ProgressQueue(store: MemoryPendingProgressStore())
+        let session = CarSession(baseURL: URL(string: base)!, accessToken: "a0", deviceId: "phone-1")
+        let client = CarPlaybackClient(session: {
+            owner.value = "home|ana|kids"
+            return session
+        }, loopback: RecordingLoopback(), urlSession: urlSession, owner: { owner.value }, progressQueue: queue)
+        try await client.reportProgress(itemId: "book", positionMs: 700, durationMs: 2_000, playbackRate: 1, completed: false)
+        let pending = await queue.pending()
+        XCTAssertEqual(pending.map(\.owner), ["home|ana|main"])
+        XCTAssertTrue(puts().isEmpty)
+    }
+
     func testReplaySendsOnlyTheLinkedProfilesWrites() async throws {
         let store = MemoryPendingProgressStore()
         let owner = OwnerBox("home|ana|main")

@@ -165,6 +165,14 @@ public final class LoopbackDecryptServer: @unchecked Sendable {
         try add(Registration(reader: { reader }, size: size, windowBytes: max(1, windowBytes), contentType: contentType))
     }
 
+    public func unregister(_ url: URL) {
+        lock.sync {
+            if url.host == "127.0.0.1", url.port == Int(port) {
+                registrations[url.lastPathComponent] = nil
+            }
+        }
+    }
+
     private func add(_ reg: Registration) throws -> URL {
         var raw = [UInt8](repeating: 0, count: 16)
         var rng = SystemRandomNumberGenerator()

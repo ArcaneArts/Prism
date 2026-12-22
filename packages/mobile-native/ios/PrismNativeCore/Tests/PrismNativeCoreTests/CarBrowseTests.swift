@@ -147,5 +147,12 @@ final class CarBrowseTests: XCTestCase {
         let explicit = CarPlayItems.payload(queue, start: 9, startPositionMs: 5000)
         XCTAssertEqual(explicit["startIndex"] as? Int, 2)
         XCTAssertEqual((explicit["items"] as! [[String: Any]])[2]["startPositionMs"] as? Int64, 5000)
+        XCTAssertNil((explicit["items"] as! [[String: Any]])[1]["startPositionMs"])
+        XCTAssertNil(queue[1].queuedStartMs)
+        for kind in ["audiobook", "podcast_episode"] {
+            let book = CarNode(id: "book", title: "The Voyage", browsable: false, playable: true,
+                               itemKind: kind, progressMs: 8_000)
+            XCTAssertEqual(book.queuedStartMs, 8_000)
+        }
     }
 }

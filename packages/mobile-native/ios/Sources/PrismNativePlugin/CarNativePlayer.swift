@@ -32,21 +32,19 @@ enum CarAccount {
 }
 
 /// AVPlayer for CarPlay when the app isn't running. Each queue item gets a playback session from
-/// the worker when it starts, and plays the loopback URL (decrypting S3 on the phone, or proxying
-/// the worker stream with a fresh token). It owns Now Playing and the remote commands while it
-/// plays, and reports position every 10 s and on every pause, skip and seek.
+/// the worker when it starts, using the loopback reader or a scoped native HLS link.
+/// It owns Now Playing and reports position every 10 s and on every pause, skip and seek.
 @MainActor
 final class CarNativePlayer {
     private let client: CarPlaybackClient
-    private let player = AVPlayer()
+    private let audio: CarAudioPlayer
+    private var player: AVPlayer { audio.player }
     private(set) var queue: [CarNode] = []
     private(set) var index = 0
     private var clock = CarProgressClock()
     private var timeObserver: Any?
-    private var endObserver: NSObjectProtocol?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var artwork: (nodeId: String, art: MPMediaItemArtwork)?
-    private var loadTask: Task<Void, Never>?
     /// The worker's error for an item that wouldn't start, for the scene to show.
     var onError: ((String) -> Void)?
     /// The queue or the current item changed (for the Up Next list).
@@ -57,11 +55,23 @@ final class CarNativePlayer {
 
     init(client: CarPlaybackClient) {
         self.client = client
+        audio = CarAudioPlayer(client: client)
+        audio.onPositioned = { [weak self] in
+            self?.report(force: true)
+            self?.publish()
+        }
+        audio.onEnd = { [weak self] in self?.finished() }
+        audio.onError = { [weak self] error in
+            self?.clearQueue()
+            self?.onError?(error.localizedDescription)
+        }
     }
 
     func play(_ items: [CarNode], start: Int, startPositionMs: Int64?) {
-        queue = items.filter(\.playable)
-        guard !queue.isEmpty else { return }
+        let playable = items.filter(\.playable)
+        guard !playable.isEmpty else { return }
+        report(force: true)
+        queue = playable
         index = min(max(0, start), queue.count - 1)
         installCommands()
         observeTime()
@@ -73,21 +83,22 @@ final class CarNativePlayer {
         guard queue.indices.contains(i) else { return }
         report(force: true)
         index = i
-        load(startPositionMs: queue[i].progressMs)
+        load(startPositionMs: queue[i].queuedStartMs)
         onChange?()
     }
 
-    /// The web player took over: stop here and hand Now Playing and the commands back.
-    func stop() {
+    func stop(reportProgress: Bool = true) {
         guard isActive else { return }
-        report(force: true)
-        loadTask?.cancel()
-        player.pause()
-        player.replaceCurrentItem(with: nil)
+        if reportProgress { report(force: true) }
+        audio.stop()
+        clearQueue()
+    }
+
+    private func clearQueue() {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = nil
+        artwork = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         for (command, target) in commandTargets { command.removeTarget(target) }
         commandTargets.removeAll()
         queue = []
@@ -97,46 +108,26 @@ final class CarNativePlayer {
 
     private func load(startPositionMs: Int64?) {
         guard let node = current else { return }
-        loadTask?.cancel()
-        player.pause()
-        let itemId = node.itemId ?? node.id
-        loadTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let source = try await client.open(itemId: itemId, startPositionMs: startPositionMs)
-                if Task.isCancelled { return }
-                let item = AVPlayerItem(url: source.url)
-                if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-                endObserver = NotificationCenter.default.addObserver(
-                    forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.finished() }
-                }
-                try activateSession(spokenWord: Self.spokenWord(node))
-                player.replaceCurrentItem(with: item)
-                if let ms = startPositionMs, ms > 0 {
-                    player.seek(to: CMTime(value: ms, timescale: 1000)) { _ in }
-                }
-                player.play()
-                publish()
-            } catch {
-                if Task.isCancelled { return }
-                onError?((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-            }
+        do {
+            try activateSession(spokenWord: node.spokenWord)
+            audio.load(itemId: node.itemId ?? node.id, startPositionMs: startPositionMs)
+        } catch {
+            audio.stop()
+            clearQueue()
+            onError?(error.localizedDescription)
         }
     }
 
     private func finished() {
-        if let node = current, let d = node.durationMs ?? durationMs() {
+        if let node = current, let d = audio.durationMs ?? node.durationMs {
             reportNow(node, positionMs: d, completed: true)
         }
         if index + 1 < queue.count {
             index += 1
-            load(startPositionMs: queue[index].progressMs)
+            load(startPositionMs: queue[index].queuedStartMs)
             onChange?()
         } else {
-            player.pause()
-            publish()
+            clearQueue()
         }
     }
 
@@ -148,28 +139,22 @@ final class CarNativePlayer {
 
     // MARK: - Progress
 
-    private func positionMs() -> Int64 {
-        let t = player.currentTime().seconds
-        return t.isFinite ? Int64(t * 1000) : 0
-    }
-
-    private func durationMs() -> Int64? {
-        guard let d = player.currentItem?.duration.seconds, d.isFinite, d > 0 else { return nil }
-        return Int64(d * 1000)
-    }
-
     private func report(force: Bool) {
-        guard let node = current, clock.shouldReport(now: Date(), playing: player.rate > 0, force: force) else { return }
-        reportNow(node, positionMs: positionMs(), completed: false)
+        guard audio.hasSource, let node = current,
+              clock.shouldReport(now: Date(), playing: player.rate > 0, force: force) else { return }
+        reportNow(node, positionMs: audio.positionMs, completed: false)
     }
 
     private func reportNow(_ node: CarNode, positionMs: Int64, completed: Bool) {
         let client = client
         let itemId = node.itemId ?? node.id
-        let duration = durationMs() ?? node.durationMs
+        let duration = audio.durationMs ?? node.durationMs
         let rate = Double(player.rate > 0 ? player.rate : 1)
+        let recordedAt = Date()
+        let owner = audio.sourceOwner
         Task.detached {
-            try? await client.reportProgress(itemId: itemId, positionMs: positionMs, durationMs: duration, playbackRate: rate, completed: completed)
+            try? await client.reportProgress(itemId: itemId, positionMs: positionMs, durationMs: duration,
+                                             playbackRate: rate, completed: completed, sourceOwner: owner, at: recordedAt)
         }
     }
 
@@ -197,26 +182,26 @@ final class CarNativePlayer {
             MPMediaItemPropertyTitle: node.title,
             MPNowPlayingInfoPropertyPlaybackRate: Double(player.rate),
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionMs()) / 1000,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(audio.positionMs) / 1000,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyPlaybackQueueIndex: index,
             MPNowPlayingInfoPropertyPlaybackQueueCount: queue.count,
         ]
         if let artist = node.subtitle { np[MPMediaItemPropertyArtist] = artist }
-        if let d = durationMs() ?? node.durationMs { np[MPMediaItemPropertyPlaybackDuration] = Double(d) / 1000 }
+        if let d = audio.durationMs ?? node.durationMs { np[MPMediaItemPropertyPlaybackDuration] = Double(d) / 1000 }
         if let artwork, artwork.nodeId == node.id { np[MPMediaItemPropertyArtwork] = artwork.art }
         let center = MPNowPlayingInfoCenter.default()
         center.nowPlayingInfo = np
         center.playbackState = player.rate > 0 ? .playing : .paused
-        configureCommands(spokenWord: Self.spokenWord(node))
-        loadArtwork(node)
+        configureCommands(spokenWord: node.spokenWord)
+        if artwork?.nodeId != node.id { loadArtwork(node) }
     }
 
     private func publishElapsed() {
-        guard isActive, var np = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
-        np[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(positionMs()) / 1000
+        guard audio.hasSource, var np = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        np[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(audio.positionMs) / 1000
         np[MPNowPlayingInfoPropertyPlaybackRate] = Double(player.rate)
-        if let d = durationMs() { np[MPMediaItemPropertyPlaybackDuration] = Double(d) / 1000 }
+        if let d = audio.durationMs { np[MPMediaItemPropertyPlaybackDuration] = Double(d) / 1000 }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = np
         MPNowPlayingInfoCenter.default().playbackState = player.rate > 0 ? .playing : .paused
     }
@@ -246,34 +231,37 @@ final class CarNativePlayer {
         guard commandTargets.isEmpty else { return }
         let c = MPRemoteCommandCenter.shared()
         func bind(_ command: MPRemoteCommand, _ handler: @escaping @MainActor (MPRemoteCommandEvent) -> Void) {
-            commandTargets.append((command, command.addTarget { event in
-                MainActor.assumeIsolated { handler(event) }
+            commandTargets.append((command, command.addTarget { [weak self] event in
+                Task { @MainActor in
+                    guard self?.isActive == true else { return }
+                    handler(event)
+                }
                 return .success
             }))
         }
         bind(c.playCommand) { [weak self] _ in self?.setPlaying(true) }
         bind(c.pauseCommand) { [weak self] _ in self?.setPlaying(false) }
-        bind(c.togglePlayPauseCommand) { [weak self] _ in self?.setPlaying((self?.player.rate ?? 0) == 0) }
-        bind(c.stopCommand) { [weak self] _ in self?.setPlaying(false) }
+        bind(c.togglePlayPauseCommand) { [weak self] _ in self?.setPlaying(self?.audio.wantsPlayback != true) }
+        bind(c.stopCommand) { [weak self] _ in self?.stop() }
         bind(c.nextTrackCommand) { [weak self] _ in
             guard let self, index + 1 < queue.count else { return }
             jump(to: index + 1)
         }
         bind(c.previousTrackCommand) { [weak self] _ in
             guard let self else { return }
-            if positionMs() > 3_000 || index == 0 { seek(to: 0) } else { jump(to: index - 1) }
+            if audio.positionMs > 3_000 || index == 0 { audio.seek(to: 0) } else { jump(to: index - 1) }
         }
         bind(c.skipForwardCommand) { [weak self] e in
             guard let self else { return }
-            seek(to: positionMs() + Int64(((e as? MPSkipIntervalCommandEvent)?.interval ?? 30) * 1000))
+            audio.seek(to: audio.positionMs + Int64(((e as? MPSkipIntervalCommandEvent)?.interval ?? 30) * 1000))
         }
         bind(c.skipBackwardCommand) { [weak self] e in
             guard let self else { return }
-            seek(to: max(0, positionMs() - Int64(((e as? MPSkipIntervalCommandEvent)?.interval ?? 15) * 1000)))
+            audio.seek(to: audio.positionMs - Int64(((e as? MPSkipIntervalCommandEvent)?.interval ?? 15) * 1000))
         }
         bind(c.changePlaybackPositionCommand) { [weak self] e in
             guard let e = e as? MPChangePlaybackPositionCommandEvent else { return }
-            self?.seek(to: Int64(e.positionTime * 1000))
+            self?.audio.seek(to: Int64(e.positionTime * 1000))
         }
     }
 
@@ -289,21 +277,8 @@ final class CarNativePlayer {
     }
 
     private func setPlaying(_ playing: Bool) {
-        if playing { player.play() } else { player.pause() }
+        audio.setPlaying(playing)
         report(force: true)
         publish()
-    }
-
-    private func seek(to ms: Int64) {
-        player.seek(to: CMTime(value: ms, timescale: 1000)) { [weak self] _ in
-            Task { @MainActor in
-                self?.report(force: true)
-                self?.publishElapsed()
-            }
-        }
-    }
-
-    static func spokenWord(_ node: CarNode) -> Bool {
-        node.itemKind == "audiobook" || node.itemKind == "podcast_episode"
     }
 }

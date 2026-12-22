@@ -30,6 +30,9 @@ public struct CarNode: Equatable, Sendable, Decodable {
     public let durationMs: Int64?
     public let progressMs: Int64?
 
+    public var spokenWord: Bool { itemKind == "audiobook" || itemKind == "podcast_episode" }
+    public var queuedStartMs: Int64? { spokenWord ? progressMs : nil }
+
     enum CodingKeys: String, CodingKey {
         case id, title, subtitle, browsable, playable
         case artworkPath = "artwork_url"
@@ -173,7 +176,7 @@ public enum CarPlayItems {
             ]
             if let s = n.subtitle { o["subtitle"] = s }
             if let d = n.durationMs { o["durationMs"] = d }
-            let resume = (i == clamped && (startPositionMs ?? 0) > 0) ? startPositionMs : n.progressMs
+            let resume = i == clamped ? (startPositionMs ?? n.progressMs) : n.queuedStartMs
             if let r = resume, r > 0 { o["startPositionMs"] = r }
             return o
         }

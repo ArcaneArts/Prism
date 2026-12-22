@@ -556,8 +556,11 @@ account or profile changes and signs it out when the user signs out. With that s
 service opens playback sessions like the web player does: encrypted S3 is decrypted on the phone
 through the loopback decryptor, and worker streams go through the same loopback so each range
 request carries a fresh token. Position goes to `PUT /api/v1/progress/{item}` every 10 s and on
-every pause, skip, seek and track end, so Continue Listening stays in step. Files that need a
-transcode don't play in the car yet; the car shows the reason.
+every pause, skip, seek and track end. CarPlay starts subsequent songs at zero and keeps
+book and podcast positions. If a file needs conversion, CarPlay uses the worker's scoped
+native HLS link. A seek outside the available audio releases the old conversion and opens
+the same file at the requested point. If the link is missing, update the worker. Android
+Auto still requires direct playback when the app is closed.
 
 ## 13. Playback links and resume on launch
 

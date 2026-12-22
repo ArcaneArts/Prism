@@ -273,7 +273,7 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
             do {
                 #if canImport(CarPlay)
                 // The web player owns playback again; native car playback hands over.
-                if info.playing { PrismCarPlayBridge.webStartedPlaying?() }
+                if info.playing { PrismCarPlayBridge.stopNative?(true) }
                 #endif
                 try self.audio.update(info)
                 call.resolve()
@@ -330,6 +330,9 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         PrismCarPlayBridge.session = nil
         #endif
         Task {
+            #if canImport(CarPlay)
+            await MainActor.run { PrismCarPlayBridge.stopNative?(false) }
+            #endif
             await CarAccount.auth.signOut()
             call.resolve()
         }
@@ -352,6 +355,9 @@ public class PrismNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let creds = CarCredentials(baseURL: base, refreshToken: refresh, deviceId: call.getString("deviceId"), linkKey: linkKey)
         let expires = call.getDouble("expiresInSecs") ?? 900
         Task {
+            #if canImport(CarPlay)
+            await MainActor.run { PrismCarPlayBridge.stopNative?(false) }
+            #endif
             await CarAccount.auth.link(creds, accessToken: access, expiresInSecs: expires)
             call.resolve()
         }
