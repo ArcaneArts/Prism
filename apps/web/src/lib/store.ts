@@ -94,6 +94,10 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
   },
   setAuth: (auth, workerId) => {
     prismClient.resetSession();
+    const link = auth.relay_linkage;
+    if (link && (!workerId || link.worker_id === workerId)) {
+      prismClient.setRelayConfig(link.relay_url, link.key_id, link.linkage_key);
+    }
     saveCredentials(auth, workerId);
   },
   setUser: (user) => {
@@ -129,7 +133,8 @@ export const prismClient: PrismClient = new PrismClient({
       saveCredentials(refreshed);
       return refreshed.access_token;
     } catch (error) {
-      if (!session.aborted && error instanceof PrismApiError && (error.status === 401 || error.status === 403)) {
+      if (!session.aborted && error instanceof PrismApiError && error.code !== "relay_auth_failed" &&
+          (error.status === 401 || error.status === 403)) {
         clearAuth();
       }
       return null;

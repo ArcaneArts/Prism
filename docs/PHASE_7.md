@@ -8,7 +8,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
-| HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. | Test automatic client fallback, physical receivers and native switching under changing bandwidth. |
+| HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycle 145 verified automatic relay fallback in a live Watch session. | Test cold starts, physical receivers and native switching under changing bandwidth. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. | Test Apple TV timing, language preferences, codec/profile, native surround output, image subtitles and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. | Measure peak memory and relay traffic independently. |
@@ -3273,3 +3273,28 @@ The worker still validates each request.
   four affected crates, rustfmt on edited files, API checks and cleanup.
   The relay test linked the device explicitly. Automatic fallback in the
   shared app and physical receivers remain separate checks.
+
+## Cycle 145: use the signed-in device's relay for Watch
+
+On `bd8fb23`, the shared app discarded the linkage issued at login. Refusing
+the direct playback request left the relay idle. The app now links in memory
+for the current sign-in. Browser HLS over the relay uses the conversion's
+private URL. Simultaneous requests share a challenge. Relay authentication
+failure leaves the worker session and offline vault intact.
+
+- `run_phase7_relay_e2e.py` signed in directly and selected a profile capped
+  at 320 kbps. After the direct request failed, WebKit and Chromium each
+  authenticated once and played 320 px video. Replacing the tunnel required
+  one new handshake per client. WebKit released its conversion and Chromium
+  released both jobs including the codec retry. Hls.js segment requests
+  carried neither account nor relay headers.
+- The store tests caught two handshakes for concurrent requests and a vault
+  cleanup after relay rejection. Both now pass, including a delayed response
+  after another login. No linkage key or relay token entered local storage.
+  Cold starts still need a fresh direct sign-in to regain relay access.
+- The player and web suites passed. The first renewal run lacked the test
+  libmpv path. With that path set, all five renewal cases passed. Real mpv
+  kept the soundtrack and subtitles at 7333 ms and recovered from revoked
+  access after fresh authorization at 19042 ms.
+- `pnpm typecheck`, `pnpm test` (395 TypeScript and five desktop tests),
+  `pnpm build`, `pnpm check:api` and cleanup audits passed.

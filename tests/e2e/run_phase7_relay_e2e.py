@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 
 from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
-from run_phase7_audio_e2e import prepare, run_media_test
+from run_phase7_audio_e2e import FILM, VIDEO, prepare, run_media_test, sign_in
 from run_phase7_native_hls_e2e import decode
 
 
@@ -159,5 +159,94 @@ def exercise(ctx, item_id):
         client.close()
 
 
+def fallback(ctx, item_id):
+    api = ctx["api"]
+    with relay(api) as receiver:
+        api("POST", "/api/v1/me/profiles", {
+            "name": "Away", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+            "max_bitrate_bps": 320000,
+        })
+        browser, page, _ = sign_in(ctx, "relay-player")
+        page.get_by_test_id("profile-switcher-btn").click()
+        page.get_by_test_id("profile-option-Away").click()
+        page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Away"]').wait_for(timeout=8000)
+        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+        play = page.get_by_test_id("detail-play-btn")
+        play.wait_for()
+        native = ctx["browser"].browser_type.name == "webkit"
+        if native:
+            page.evaluate("""for (const name of ['MediaSource', 'ManagedMediaSource', 'WebKitMediaSource']) {
+                Object.defineProperty(window, name, { value: undefined });
+            }""")
+        attempts = []
+        jobs = []
+        stopped = []
+        assets = []
+        handshakes = []
+
+        def record(response):
+            if response.url == receiver.base + "/_relay/auth" and response.request.method == "POST":
+                handshakes.append(response.status)
+            if response.request.method == "GET" and response.url.startswith(receiver.base + "/api/v1/transcode/"):
+                assert "/native/" in response.url
+                assert not {"authorization", "x-prism-relay-token"}.intersection(response.request.headers)
+                assets.append(response.status)
+            if response.request.method == "POST" and response.url == receiver.base + "/api/v1/playback/session":
+                jobs.append(response)
+            if response.request.method == "DELETE" and response.url.startswith(receiver.base + "/api/v1/transcode/"):
+                assert response.status in (204, 403)
+                if response.status == 204:
+                    stopped.append(response.url.rsplit("/", 1)[1])
+
+        page.on("response", record)
+
+        def disconnect(route):
+            if route.request.url.endswith("/playback/session"):
+                attempts.append(route.request.method)
+            route.abort("connectionrefused")
+
+        page.route(api.base + "/api/v1/playback/session", disconnect)
+        with page.expect_response(
+            lambda response: response.url == receiver.base + "/api/v1/playback/session"
+            and response.request.method == "POST", timeout=10000,
+        ) as opened:
+            play.click()
+        assert opened.value.status == 200 and attempts == ["POST"], (opened.value.status, attempts)
+        video = page.get_by_test_id(VIDEO)
+        page.wait_for_function("""video => video.error || (video.currentTime > 0.5 && video.videoWidth)""",
+                               arg=video.element_handle(), timeout=15000)
+        state = video.evaluate("video => [video.error?.code, video.currentTime, video.videoWidth]")
+        assert not state[0] and state[2] > 0, state
+        assert 1 <= len(jobs) <= 2, len(jobs)
+        for response in jobs:
+            assert response.json()["delivery"] == "worker_hls" and response.request.post_data_json["item_id"] == item_id
+        job = jobs[-1].json()
+        assert video.evaluate("(video, url) => video.src === url", receiver.base + job["native_hls_url"]) == native
+        assert handshakes == [200], handshakes
+        if not native:
+            assert len(assets) >= 3 and all(status == 200 for status in assets), assets
+        settings = "/api/v1/admin/settings/relay"
+        config = api("GET", settings)
+        api("PUT", settings, {**config, "enabled": False})
+        wait_until(lambda: not receiver("GET", "/_relay/health")["worker_connected"], 8, "disconnect")
+        api("PUT", settings, config)
+        wait_until(lambda: receiver("GET", "/_relay/health")["linked_devices"] >= 2, 8, "reconnect")
+        with page.expect_response(lambda response: response.request.method == "DELETE" and response.status == 204
+                                  and response.url == receiver.base + "/api/v1/transcode/" + job["session_id"],
+                                  timeout=8000) as stop:
+            page.get_by_test_id("close-player-btn").click()
+        assert stop.value.status == 204
+        assert handshakes == [200, 200], handshakes
+        assert stopped == [response.json()["session_id"] for response in jobs]
+        browser.close()
+        print(f"[ok] {ctx['browser'].browser_type.name}: recovered from direct failure, played {state[2]}px and stopped {len(jobs)} job(s) over relay")
+
+
+def fixture(media):
+    movie(media, duration=12, gop=48, size="320x180")
+
+
 if __name__ == "__main__":
-    run_media_test(lambda media: movie(media, duration=12, gop=48, size="320x180"), prepare, exercise, webkit=True)
+    run_media_test(fixture, prepare, exercise, webkit=True)
+    run_media_test(fixture, prepare, fallback, webkit=True)
+    run_media_test(fixture, prepare, fallback)

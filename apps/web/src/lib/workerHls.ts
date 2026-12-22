@@ -57,7 +57,8 @@ export async function attachWorkerHls({
 }: WorkerHlsOptions) {
   const { default: HlsPlayer } = await import("hls.js");
   signal.throwIfAborted();
-  const url = prismClient.absoluteUrl(session.stream_url);
+  const relayed = prismClient.isUsingRelay;
+  const url = relayed ? nativeHlsUrl(session) : prismClient.absoluteUrl(session.stream_url);
   const startMs = session.stream_start_ms ?? positionMs;
   const durationMs = session.duration_ms ?? 0;
   const targetMs = durationMs > 0 ? Math.min(positionMs, durationMs) : positionMs;
@@ -106,7 +107,7 @@ export async function attachWorkerHls({
     startPosition,
     timelineOffset: startMs / 1000,
     xhrSetup: (xhr) => {
-      if (accessToken) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
+      if (accessToken && !relayed) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
     },
   });
   let generatedEndMs = Infinity;

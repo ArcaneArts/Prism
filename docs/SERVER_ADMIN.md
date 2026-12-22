@@ -714,6 +714,13 @@ the relay. Reconnecting the same worker restores active links. API clients
 must authenticate to the relay again after the tunnel reconnects. Use
 HTTPS and omit private playback paths from the relay's proxy logs too.
 
+The shared app gets its relay linkage when you sign in directly while the
+relay is enabled. If the worker becomes unreachable during that sign-in,
+the app can open converted playback through the relay. Concurrent requests
+share the handshake. The app keeps the linkage in memory through token
+refresh. After a full reload or restart, sign in directly again to relink.
+Use a relay you trust. It forwards API requests, including account headers.
+
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264
 or Opus instead of AAC, Watch can request one compatible replacement. This

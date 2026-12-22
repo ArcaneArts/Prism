@@ -256,12 +256,17 @@ function uploadOffset(response: Response, ...expected: number[]): number {
   return offset;
 }
 
+interface LinkedRelay {
+  url: string;
+  keyId: string;
+  linkageKey: string;
+  token: string | null;
+  pending: Promise<string> | null;
+}
+
 export class PrismClient {
   private activeBaseUrl: string;
-  private relayUrl: string | null;
-  private relayLinkageKeyId: string | null;
-  private relayLinkageKey: string | null;
-  private relaySessionToken: string | null = null;
+  private relay: LinkedRelay | null = null;
   private usingRelay = false;
   private sessionLifetime = new AbortController();
   private profileLifetime = new AbortController();
@@ -270,13 +275,11 @@ export class PrismClient {
 
   constructor(private readonly config: PrismClientConfig) {
     this.activeBaseUrl = config.baseUrl.replace(/\/+$/, "");
-    this.relayUrl = config.relayUrl ? config.relayUrl.replace(/\/+$/, "") : null;
-    this.relayLinkageKeyId = config.relayLinkageKeyId ?? null;
-    this.relayLinkageKey = config.relayLinkageKey ?? null;
+    this.setRelayConfig(config.relayUrl ?? null, config.relayLinkageKeyId ?? null, config.relayLinkageKey ?? null);
   }
 
   get baseUrl(): string {
-    return this.usingRelay && this.relayUrl ? this.relayUrl : this.activeBaseUrl;
+    return this.usingRelay && this.relay ? this.relay.url : this.activeBaseUrl;
   }
 
   get isUsingRelay(): boolean {
@@ -301,6 +304,7 @@ export class PrismClient {
     const previous = this.sessionLifetime;
     this.sessionLifetime = new AbortController();
     this.pendingReauth = null;
+    this.setRelayConfig(null, null, null);
     this.changeProfile();
     previous.abort();
   }
@@ -309,7 +313,6 @@ export class PrismClient {
     const next = url.replace(/\/+$/, "");
     if (this.activeBaseUrl !== next) {
       this.activeBaseUrl = next;
-      this.setRelayConfig(null, null, null);
       this.resetSession();
     }
     this.usingRelay = false;
@@ -320,10 +323,10 @@ export class PrismClient {
     keyId: string | null,
     linkageKey: string | null
   ): void {
-    this.relayUrl = relayUrl ? relayUrl.replace(/\/+$/, "") : null;
-    this.relayLinkageKeyId = keyId;
-    this.relayLinkageKey = linkageKey;
-    this.relaySessionToken = null;
+    this.relay = relayUrl && keyId && linkageKey
+      ? { url: relayUrl.replace(/\/+$/, ""), keyId, linkageKey, token: null, pending: null }
+      : null;
+    this.usingRelay = false;
   }
 
   absoluteUrl(path: string): string {
@@ -338,19 +341,28 @@ export class PrismClient {
    * `HMAC-SHA256(SHA-256(linkage_key), challenge_nonce)` without sending the raw linkage key.
    */
   async authenticateRelay(): Promise<string> {
+    const relay = this.relay;
+    if (!relay) throw new Error("Relay fallback is not configured");
+    relay.pending ??= this.openRelay(relay).finally(() => { relay.pending = null; });
+    return relay.pending;
+  }
+
+  private async openRelay(relay: LinkedRelay): Promise<string> {
     const session = this.sessionSignal;
-    if (!this.relayUrl || !this.relayLinkageKeyId || !this.relayLinkageKey) {
-      throw new Error("Relay fallback is not configured");
-    }
-    const chalRes = await fetch(`${this.relayUrl}/_relay/challenge`);
+    const chalRes = await fetch(`${relay.url}/_relay/challenge`, { signal: session });
     if (!chalRes.ok) {
       throw new Error(`Relay challenge failed (${chalRes.status})`);
     }
-    const { nonce_hex } = (await chalRes.json()) as { nonce_hex: string };
+    const challenge: unknown = await chalRes.json();
+    if (!challenge || typeof challenge !== "object" || !("nonce_hex" in challenge) ||
+        typeof challenge.nonce_hex !== "string" || !/^[\da-f]{32}$/i.test(challenge.nonce_hex)) {
+      throw new Error("Invalid relay challenge");
+    }
+    const { nonce_hex } = challenge;
     const nonceBytes = hexToBytes(nonce_hex);
     const keyHash = await crypto.subtle.digest(
       "SHA-256",
-      new TextEncoder().encode(this.relayLinkageKey)
+      new TextEncoder().encode(relay.linkageKey)
     );
     const hmacKey = await crypto.subtle.importKey(
       "raw",
@@ -369,11 +381,12 @@ export class PrismClient {
     );
     const proofHex = bytesToHex(new Uint8Array(sigBuf));
     session.throwIfAborted();
-    const authRes = await fetch(`${this.relayUrl}/_relay/auth`, {
+    const authRes = await fetch(`${relay.url}/_relay/auth`, {
       method: "POST",
+      signal: session,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        key_id: this.relayLinkageKeyId,
+        key_id: relay.keyId,
         nonce_hex,
         proof_hex: proofHex,
       }),
@@ -385,12 +398,14 @@ export class PrismClient {
         `Relay authentication failed (${authRes.status})`
       );
     }
-    const { relay_session_token } = (await authRes.json()) as {
-      relay_session_token: string;
-    };
+    const result: unknown = await authRes.json();
     session.throwIfAborted();
-    this.relaySessionToken = relay_session_token;
-    return relay_session_token;
+    if (!result || typeof result !== "object" || !("relay_session_token" in result) ||
+        typeof result.relay_session_token !== "string" || !result.relay_session_token) {
+      throw new Error("Invalid relay session");
+    }
+    relay.token = result.relay_session_token;
+    return relay.token;
   }
 
   private async fetchWithDirectOrRelay(
@@ -399,50 +414,39 @@ export class PrismClient {
     onDirectFailure: "relay" | "throw" = "relay"
   ): Promise<Response> {
     const scope = this.profileSignal;
-    const canRelay = Boolean(
-      this.relayUrl && this.relayLinkageKeyId && this.relayLinkageKey
-    );
-
-    if (!this.usingRelay) {
+    const relay = this.relay;
+    if (!this.usingRelay || !relay) {
       try {
         return await fetch(`${this.activeBaseUrl}${path}`, init);
-      } catch (err) {
+      } catch (error) {
         scope.throwIfAborted();
-        if (init.signal?.aborted || !canRelay || onDirectFailure === "throw") throw err;
-        // Direct connection failed -> fall back automatically to configured 1:1 relay
-        this.usingRelay = true;
+        if (init.signal?.aborted || !relay || onDirectFailure === "throw") throw error;
       }
     }
 
-    if (!this.relayUrl) {
-      throw new Error("No relay URL configured");
-    }
-    if (!this.relaySessionToken) {
-      await this.authenticateRelay();
-    }
-    scope.throwIfAborted();
-    const relayHeaders = new Headers(init.headers);
-    if (this.relaySessionToken) {
-      relayHeaders.set("X-Prism-Relay-Token", this.relaySessionToken);
-    }
-    let res = await fetch(`${this.relayUrl}${path}`, {
-      ...init,
-      headers: relayHeaders,
-    });
-    if (res.status === 403 && canRelay) {
-      // Relay token may have expired; re-authenticate once
+    const send = (token: string) => {
       scope.throwIfAborted();
-      await this.authenticateRelay();
-      scope.throwIfAborted();
-      if (this.relaySessionToken) {
-        relayHeaders.set("X-Prism-Relay-Token", this.relaySessionToken);
+      init.signal?.throwIfAborted();
+      if (this.relay !== relay) throw new DOMException("Relay changed", "AbortError");
+      const headers = new Headers(init.headers);
+      headers.set("X-Prism-Relay-Token", token);
+      return fetch(`${relay.url}${path}`, { ...init, headers });
+    };
+    try {
+      const token = relay.token ?? await this.authenticateRelay();
+      let response = await send(token);
+      if (response.status === 403) {
+        scope.throwIfAborted();
+        init.signal?.throwIfAborted();
+        if (relay.token === token) relay.token = null;
+        response = await send(relay.token ?? await this.authenticateRelay());
       }
-      res = await fetch(`${this.relayUrl}${path}`, {
-        ...init,
-        headers: relayHeaders,
-      });
+      if (this.relay === relay) this.usingRelay = true;
+      return response;
+    } catch (error) {
+      if (this.relay === relay && !scope.aborted && !init.signal?.aborted) this.usingRelay = false;
+      throw error;
     }
-    return res;
   }
 
   private async fetchAuthorized(

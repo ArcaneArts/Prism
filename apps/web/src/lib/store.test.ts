@@ -18,6 +18,14 @@ function heldResponse() {
 }
 
 const denied = () => new Response(null, { status: 401 });
+const linked: AuthResponse = {
+  ...auth("ana"),
+  relay_linkage: {
+    worker_id: "home", relay_url: "https://relay", key_id: "device", linkage_key: "test-linkage",
+  },
+};
+const challenge = () => Response.json({ nonce_hex: "00112233445566778899aabbccddeeff" });
+const verified = () => Response.json({ relay_session_token: "relay-token" });
 const send = vi.fn<typeof fetch>();
 const onLogout = vi.fn(async () => undefined);
 const saved = new Map<string, string>();
@@ -42,6 +50,63 @@ describe("session ownership", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it("shares one relay handshake and keeps the device linked through a worker refresh", async () => {
+    const { state, client } = await signedIn();
+    state().setAuth(linked, "home");
+    let challenges = 0;
+    send.mockImplementation(async (url, init) => {
+      if (String(url).startsWith("http://worker/")) throw new TypeError("out of range");
+      if (String(url).endsWith("/_relay/challenge")) {
+        challenges += 1;
+        return challenge();
+      }
+      if (String(url).endsWith("/_relay/auth")) return verified();
+      const headers = new Headers(init?.headers);
+      expect(headers.get("X-Prism-Relay-Token")).toBe("relay-token");
+      if (String(url).endsWith("/auth/refresh")) return Response.json(auth("ana", "fresh"));
+      return headers.get("Authorization") === "Bearer fresh" ? Response.json(linked.user) : denied();
+    });
+    expect(await Promise.all([client.me(), client.me()])).toEqual([linked.user, linked.user]);
+    expect(challenges).toBe(1);
+    expect(client.baseUrl).toBe("https://relay");
+    expect(state().accessToken).toBe("fresh");
+    expect([...saved.values()].join("")).not.toMatch(/test-linkage|relay-token/);
+    state().clearAuth();
+    expect(client.baseUrl).toBe("http://worker");
+    await expect(client.getInfo()).rejects.toThrow("out of range");
+    expect(challenges).toBe(1);
+  });
+
+  it("recovers direct access after a relay rejection without wiping offline media", async () => {
+    const { state, client } = await signedIn();
+    state().setAuth(linked, "home");
+    send.mockResolvedValueOnce(denied()).mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(challenge()).mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(Response.json(linked.user));
+    await expect(client.me()).rejects.toMatchObject({ status: 401 });
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(state().refreshToken).toBe("ana-refresh");
+    expect(await client.me()).toEqual(linked.user);
+    expect(send.mock.calls.at(-1)?.[0]).toBe("http://worker/api/v1/auth/me");
+  });
+
+  it("discards a late relay handshake when another user signs in", async () => {
+    const { state, client } = await signedIn();
+    state().setAuth(linked, "home");
+    const held = heldResponse();
+    send.mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(challenge()).mockReturnValueOnce(held.pending)
+      .mockResolvedValueOnce(Response.json(auth("bo").user));
+    const request = client.me();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+    state().setAuth(auth("bo"), "home");
+    held.release(verified());
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+    expect(await client.me()).toEqual(auth("bo").user);
+    expect(send.mock.calls[3]?.[0]).toBe("http://worker/api/v1/auth/me");
+    expect(new Headers(send.mock.calls[3]?.[1]?.headers).has("X-Prism-Relay-Token")).toBe(false);
+  });
 
   it.each(["logout", "replacement", "server"])("retires private queries and playback on %s", async (change) => {
     const { state } = await signedIn();
