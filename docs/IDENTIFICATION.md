@@ -51,13 +51,20 @@ When tags leave gaps, the name fills them.
 - **Music:** `prism_media::audio_name` reads `Artist - Title`, featured artists (moved into the
   title as `(feat. ...)`), track numbers and `Artist/Album/NN Title` folders. It strips download
   damage (`.mp3.mp3`, `_1504125383286` timestamps, ` (1)` copy markers) and upload noise
-  (`[Premiere]`, `(Official Video)`) but keeps versions (Remix, Edit, Live). Only when nothing
-  parses does a track land under "Unknown Artist".
+  (`[Premiere]`, `(Official Video)`) but keeps versions (Remix, Edit, Live). Generic recording
+  names such as `Track 07`, `Recording 12`, `New Recording 3`, `Voice 001`, timestamp-style names
+  and hash-like names are not treated as titles. Placeholder tags such as `Unknown Artist`,
+  `Unknown Album` and generic track titles are dropped. If no trustworthy artist/title remains,
+  the item stays `unclassified_audio` in Pending instead of becoming an `Unknown Artist` single.
 - **Music albums:** an album tag names the album. Without one, an `Artist/Album/` layout or a
   folder of numbered tracks (`01 Title`) is an album. Anything else, like a download folder of
   songs by different artists, is not: each track is its own single by its artist, as streaming
   services show singles, until online matching finds the release it came from. Tracks with no
-  title and artist tags, or no artist at all, stay eligible for AcoustID.
+  title and artist tags, or no artist at all, stay eligible for AcoustID. Disc and part folders
+  such as `CD1`, `CD2` and `Disc 2` are ignored when deriving an artist or album, and compound
+  track numbers such as `1-01` are parsed without becoming part of the title. A filename-derived
+  single or album can be replaced by online matching when the embedded tags omitted the album;
+  fully tagged albums remain authoritative.
 - **Ebooks:** Prism ignores machine names (ULIDs, UUIDs, hex digests, timestamps, `-export`,
   `scan_0001`), scanner dates like `Scan 2025-02-18 13.15.09.pdf` and generic file names like
   `book.epub` or `ebook (2).epub`. **Import All** lets you identify these yourself or choose
@@ -308,6 +315,22 @@ cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --n
 `PRISM_BENCH_REPORT=<file>` also writes the tables as Markdown. The fixtures'
 [README](../tests/fixtures/identification/README.md) explains the rest, and
 [`PHASE_6.md`](./PHASE_6.md) records each cycle's numbers.
+
+### Cycle 97 evidence
+
+The focused music regressions passed:
+
+```text
+cargo test -p prism-media audio_name::tests --lib
+cargo test -p prism-media placeholder_tag_tests --lib
+cargo test -p prism-worker-lib ingest::audio::tests --lib
+```
+
+The full benchmark passed with 358 correct / 0 incomplete / 4 Pending / 2 wrong / 0 missing
+with TMDB and 352 / 4 / 4 / 4 / 0 keyless. All 54 music tracks were correct in both modes.
+The remaining failures are three ebook filename normalization cases, one ambiguous ebook Pending
+case, three expected ignored sample files still in Pending, four keyless movie rows missing years
+and two keyless movie title mismatches.
 
 ## Provider etiquette
 

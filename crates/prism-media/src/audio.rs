@@ -11,6 +11,8 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
+use crate::audio_name::is_placeholder_audio_tag;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScannedChapter {
     pub chapter_index: i32,
@@ -321,7 +323,10 @@ fn drop_placeholder_tags(out: &mut AudioScanResult) {
         &mut out.artist,
         &mut out.title,
     ] {
-        if field.as_deref().is_some_and(is_link_tag) {
+        if field
+            .as_deref()
+            .is_some_and(|value| is_link_tag(value) || is_placeholder_audio_tag(value))
+        {
             *field = None;
         }
     }
@@ -742,5 +747,28 @@ mod placeholder_tag_tests {
         );
         assert!(is_link_tag("https://soundcloud.com/x"));
         assert!(!is_link_tag("Monstercat 018 - Frontier"));
+    }
+
+    #[test]
+    fn generic_ripper_tags_are_dropped_but_real_compilation_artist_survives() {
+        let mut out = AudioScanResult {
+            artist: Some("Unknown Artist".into()),
+            album_artist: Some("Various Artists".into()),
+            album: Some("Unknown Album".into()),
+            title: Some("Track 4".into()),
+            track_number: Some(4),
+            ..Default::default()
+        };
+        drop_placeholder_tags(&mut out);
+        assert_eq!(
+            (
+                out.artist,
+                out.album_artist,
+                out.album,
+                out.title,
+                out.track_number
+            ),
+            (None, Some("Various Artists".into()), None, None, Some(4))
+        );
     }
 }

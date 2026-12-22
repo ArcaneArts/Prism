@@ -16,7 +16,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. | Test interrupted scans on overlapping folders and prefixes. Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits in the [Phase 6 benchmark](./PHASE_6.md): 16 wrong with TMDB and 18 keyless out of 364; keyless also has 4 incomplete movies. | Improve music and ambiguous folders without losing locks, art or per-kind accuracy. Repeat both full modes for each change. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits. Cycle 97 hardened generic music names, placeholder tags and guessed single albums without regressing the rest of the catalog. The full benchmark now has 358 correct / 0 incomplete / 4 Pending / 2 wrong with TMDB and 352 / 4 / 4 / 4 keyless; all 54 music tracks are correct in both modes. | Resolve the remaining ebook filename and ambiguous-Pending cases, expected ignored-file Pending rows and keyless movie year/title gaps. Repeat both full modes and preserve per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Unbuilt: deferred in Phase 6 §4. | Test fresh destination authorization, queue and track continuity, transport, stale commands and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
@@ -2205,6 +2205,44 @@ The tightened ebook baseline is now 22 correct, 1 Pending and 2 wrong in both mo
 Remaining ebook misses are filename normalization cases; the next identification cycle
 targets generic music names and placeholder tags, including `Massive Attack/Mezzanine/04
 Inertia Creeps.mp3`.
+
+## Cycle 97: keep generic music recordings reviewable
+
+The music scanner now recognizes generic recording names instead of filing them as real
+tracks: `Track 07`, `Recording 12`, `New Recording 3`, `Voice 001`, timestamp-style names such
+as `audio_2023-05-01_12-30-45`, and hash-like names. The same rule removes placeholder audio tags
+such as `Unknown Artist`, `Unknown Album` and generic track titles while preserving legitimate
+`Various Artists`, numeric track and disc metadata. Disc and part folders no longer become artist
+or album names, compound track numbers such as `1-01` are parsed, and combined folders such as
+`Fleetwood Mac - Rumours (1977)` provide artist, album and year. Trailing upload labels are
+removed without discarding meaningful versions such as `(Remix)`.
+
+When a file has no trustworthy audio identity, ingest leaves it as `unclassified_audio` in
+Pending rather than creating an `Unknown Artist` single. A filename-derived single or album is
+also eligible for online matching when the embedded tags omitted the album, so a catalog release
+can replace that guess. Manual and metadata-locked items remain untouched.
+
+The focused regressions passed:
+
+```text
+cargo test -p prism-media audio_name::tests --lib
+cargo test -p prism-media placeholder_tag_tests --lib
+cargo test -p prism-worker-lib ingest::audio::tests --lib
+```
+
+The full benchmark also passed in both modes:
+`cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture`.
+Counts are correct / incomplete / Pending / wrong / missing:
+
+| Expected kind | With TMDB | Keyless |
+|---|---|---|
+| Track | 54 / 0 / 0 / 0 / 0 | 54 / 0 / 0 / 0 / 0 |
+| All 364 | 358 / 0 / 4 / 2 / 0 | 352 / 4 / 4 / 4 / 0 |
+
+The remaining benchmark failures are unrelated to this cycle: three ebook filename
+normalization cases, one ambiguous ebook Pending case, three expected ignored sample files still
+appearing in Pending, four keyless movie rows missing years and two keyless movie title
+mismatches.
 
 ## Encoding baseline
 

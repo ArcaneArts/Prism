@@ -29,13 +29,16 @@ pub mod tvmaze;
 pub mod web;
 
 pub use acoustid::{chromaprint_file, AcoustIdClient, AcoustIdMatch, Chromaprint};
+pub use audible::{AudibleClient, AudibleProduct};
 pub use audio::{
     build_virtual_audiobook_timeline, classify_owned_media, parse_audiobook_sidecar,
     parse_opf_metadata, scan_audio_file, AudioScanResult, AudiobookSidecarMeta,
     OwnedMediaClassification, ScannedChapter, VirtualAudiobookPart, VirtualAudiobookTimeline,
 };
-pub use audible::{AudibleClient, AudibleProduct};
-pub use audio_name::{parse_audio_filename, parse_audio_title, ParsedAudioName};
+pub use audio_name::{
+    is_generic_audio_title, is_placeholder_audio_tag, parse_audio_filename, parse_audio_title,
+    ParsedAudioName,
+};
 pub use audiobook_name::{parse_audiobook_path, ParsedAudiobookName};
 pub use audnexus::{AudnexusBook, AudnexusChapters, AudnexusClient};
 pub use comic::{is_comic_extension, ArchiveFormat, ComicPage};

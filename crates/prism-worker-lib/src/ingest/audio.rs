@@ -1,10 +1,12 @@
 use std::path::Path;
 
-use prism_core::{ArtifactKind, DetectedKind, PrismError, ProcessingState, Result};
+use prism_core::{
+    ArtifactKind, DetectedKind, IdentificationState, PrismError, ProcessingState, Result,
+};
 use prism_db::repos::{catalog as catalog_repo, phase2 as phase2_repo};
 use prism_media::{
-    classify_owned_media, parse_audio_filename, parse_audio_title, scan_audio_file,
-    AudioScanResult, OwnedMediaClassification, ParsedAudioName,
+    classify_owned_media, is_generic_audio_title, parse_audio_filename, parse_audio_title,
+    scan_audio_file, AudioScanResult, OwnedMediaClassification, ParsedAudioName,
 };
 use prism_protocol::ServerEvent;
 use uuid::Uuid;
@@ -176,7 +178,10 @@ async fn ingest_audio(
                     untagged_tracks.push(item_id);
                 }
                 if needs_lookup {
-                    lookups.push((item_id, fully_tagged));
+                    // A guessed single/filename album is not authoritative when the tags omitted
+                    // an album; let the catalog supply the real release while keeping fully tagged
+                    // album metadata intact.
+                    lookups.push((item_id, fully_tagged && scan.album.is_some()));
                 } else if scan.lyrics_lrc.is_none() {
                     lyric_lookups.push(item_id);
                 }
@@ -252,6 +257,10 @@ fn untagged_album_artist(parsed: &ParsedAudioName, artist: &str, folder: &str) -
     }
 }
 
+fn should_leave_music_pending(title: &str, artist: Option<&str>) -> bool {
+    artist.is_none_or(prism_media::is_placeholder_audio_tag) || is_generic_audio_title(title)
+}
+
 /// Files a track under its album (created on first sight). Returns true when the file has
 /// neither a title nor an artist tag, or no artist could be found at all, i.e. it is a candidate
 /// for audio fingerprinting.
@@ -268,7 +277,10 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
     // Tags win; the file's name and folders fill whatever they leave out.
     let mut parsed = parse_audio_filename(&obj.relative_path);
     // No artist tag, but a title tag like `Artist - Title`: that tag is the better source.
-    let mut title_tag = scan.title.clone();
+    let mut title_tag = scan
+        .title
+        .as_deref()
+        .map(|tag| parse_audio_title(tag).title);
     if let (Some(tag), None, None) = (&scan.title, &scan.artist, &scan.album_artist) {
         let from_tag = parse_audio_title(tag);
         if let Some(artist) = from_tag.artist {
@@ -289,6 +301,50 @@ async fn ingest_music_track(ctx: &AudioCtx<'_>, item_id: Uuid, library_id: Uuid)
         .or_else(|| scan.album_artist.clone())
         .or_else(|| parsed.artist.clone())
         .unwrap_or_else(|| UNKNOWN_ARTIST.into());
+
+    if should_leave_music_pending(&title, Some(&artist)) {
+        let previous_parent: Option<Uuid> = sqlx::query_as::<_, (Option<Uuid>,)>(
+            "SELECT parent_id FROM media_items
+             WHERE id = $1 AND metadata_locked = FALSE AND identification_state <> 'manual'",
+        )
+        .bind(item_id)
+        .fetch_optional(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("load generic music parent failed: {e}")))?
+        .and_then(|(parent,)| parent);
+        sqlx::query("DELETE FROM music_track_details WHERE item_id = $1")
+            .bind(item_id)
+            .execute(state.db.pool())
+            .await
+            .map_err(|e| {
+                PrismError::Database(format!("clear generic music details failed: {e}"))
+            })?;
+        sqlx::query(
+            "UPDATE media_items
+             SET parent_id = NULL, item_kind = 'unclassified_audio', client_tab = 'pending',
+                 identification_state = $2, title = $3, sort_title = LOWER($3),
+                 duration_ms = COALESCE($4, duration_ms), poster_artifact_id = COALESCE($5, poster_artifact_id),
+                 updated_at = NOW()
+             WHERE id = $1 AND metadata_locked = FALSE AND identification_state <> 'manual'",
+        )
+        .bind(item_id)
+        .bind(IdentificationState::Uncategorized.as_str())
+        .bind(&title)
+        .bind(scan.duration_ms)
+        .bind(poster_id)
+        .execute(state.db.pool())
+        .await
+        .map_err(|e| PrismError::Database(format!("leave generic music pending failed: {e}")))?;
+        if let Some(parent_id) = previous_parent {
+            remove_album_if_empty(state, parent_id).await?;
+        }
+        state.emit(ServerEvent::ItemIdentified {
+            item_id,
+            library_id,
+            title,
+        });
+        return Ok(true);
+    }
     let parent_folder = Path::new(&obj.relative_path)
         .parent()
         .and_then(|p| p.file_name())
@@ -568,5 +624,23 @@ mod tests {
             untagged_album_artist(&layout, "Daft Punk", "Discovery"),
             "Daft Punk"
         );
+    }
+
+    #[test]
+    fn generic_music_stays_pending_without_an_artist() {
+        assert!(should_leave_music_pending("Track 07", None));
+        assert!(should_leave_music_pending(
+            "New Recording 3",
+            Some("Unknown Artist")
+        ));
+        assert!(should_leave_music_pending(
+            "Voice 001",
+            Some("Unknown Artist")
+        ));
+        assert!(!should_leave_music_pending(
+            "Inertia Creeps",
+            Some("Massive Attack")
+        ));
+        assert!(!should_leave_music_pending("Song", Some("Various Artists")));
     }
 }
