@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. | Check encrypted native renewal. Measure peak memory and relay traffic independently. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. | Exercise both database modes on clean install and upgrade; interrupt startup, reconnect a relay, close the tray window during play, restore a sealed backup and compare decrypted bytes. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100 and 102 verified late attachment and interrupted replacement scans on overlapping local folders and S3 prefixes. | Check replacements that change duration or remove streams. Recover interrupted publication and test browser retries and source removal during an upload. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. | Recover interrupted publication and test browser retries and source removal during an upload. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits. Cycle 97 hardened generic music names, placeholder tags and guessed single albums. Cycle 98 normalized slugged and series ebook names. Cycle 99 preferred descriptive movie filenames over abbreviated same-year folders without regressing the catalog. The full benchmark now has 360 correct / 0 incomplete / 4 Pending / 0 wrong with TMDB and 356 / 4 / 4 / 0 keyless; 24 ebook cases and all 54 music tracks are correct in both modes. | Resolve the remaining ambiguous ebook Pending case, expected ignored-file Pending rows and keyless movie year gaps. Repeat both full modes and preserve per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
@@ -2381,6 +2381,27 @@ all-target Clippy for core, database and worker library, shell syntax and both c
 audits passed. The Cycle 99 identification command took 46.56 s before and 42.61 s
 after. Every row matched its table in both modes, with one `group_collections` job
 queued at grading.
+
+## Cycle 103: play the streams in the replacement video
+
+On `2728b22`, replacing a PQ-tagged H.264/AAC movie with a silent SDR video left
+AAC, HDR10 and a 3,023 ms runtime in the catalog. Playback reported 5,000 ms but
+started HLS to convert a nonexistent audio track. Replacing a different cut also
+changed the primary movie's seek previews. Successful probes now replace all stream
+fields together. Only a primary file with a usable duration updates the item's
+runtime and generates its previews. A missing probe leaves the last result alone.
+
+`source_attachment_test` passed 7/7 with MinIO. Both overlapping libraries delivered
+the exact five-second replacement directly through local streaming or presigned S3,
+with no old audio or HDR tags. The locked title survived. The six-second alternate
+cut served its own range and runtime without changing the primary runtime or previews.
+
+The same suite plus `audio_selection_test`, `profiles_collections_test`, `removal_test`,
+`reidentify_test`, `s3_ingest_test`, `remote_transcode_test`, `transcode_settings_test`
+and `sidecar_subtitles_test` passed 27/27 with two test threads. Strict worker library
+Clippy, rustfmt and cleanup audits passed. The Cycle 99 benchmark took 42.61 s before
+and 37.82 s after. Every per-kind count matched that table in both modes, with one
+`group_collections` job queued at grading in each.
 
 ## Encoding baseline
 

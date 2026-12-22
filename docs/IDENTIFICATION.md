@@ -268,6 +268,9 @@ each storage location it files from:
   If you replace a file at the same path and the scan fails, retry **Scan** on each
   affected location. Prism keeps the item and its edits. Replacing the file again
   while its probe waits in the queue makes that job read the latest version.
+  A successful video probe replaces the stream details, including audio tracks and HDR
+  labels that no longer apply. The primary file supplies the movie's runtime and seek
+  previews. Playing a different cut uses that cut's own probed runtime.
   A library scan tries the other locations if it can't list a folder or bucket. The failed
   location shows as **offline** with its last successful scan time unchanged. Reconnect the
   drive or restore access to the bucket, then choose **Scan** on that row to clear the error.

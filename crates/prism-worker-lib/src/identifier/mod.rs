@@ -257,21 +257,14 @@ async fn probe_and_identify_inner(
     )
     .await?;
 
-    // Update media_files with ffprobe info
+    let mut primary_duration = None;
     if let Some(ref probe) = probe_opt {
         sqlx::query(
             r#"
             UPDATE media_files
-            SET container = COALESCE($2, container),
-                video_codec = COALESCE($3, video_codec),
-                audio_codec = COALESCE($4, audio_codec),
-                width = COALESCE($5, width),
-                height = COALESCE($6, height),
-                hdr_format = COALESCE($7, hdr_format),
-                bitrate_bps = COALESCE($8, bitrate_bps),
-                channels = COALESCE($9, channels),
-                sample_rate = COALESCE($10, sample_rate),
-                probe_data = $11
+            SET container = $2, video_codec = $3, audio_codec = $4,
+                width = $5, height = $6, hdr_format = $7, bitrate_bps = $8,
+                channels = $9, sample_rate = $10, probe_data = $11
             WHERE source_object_id = $1
             "#,
         )
@@ -290,30 +283,32 @@ async fn probe_and_identify_inner(
         .await
         .map_err(|e| PrismError::Database(format!("update media_files probe failed: {e}")))?;
 
-        if let Some(dur) = probe.duration_ms {
-            sqlx::query(
+        if let Some(duration) = probe
+            .duration_ms
+            .filter(|duration| *duration > 0 && *duration < i64::MAX)
+        {
+            let updated = sqlx::query(
                 r#"
                 UPDATE media_items
-                SET duration_ms = COALESCE(duration_ms, $2), updated_at = NOW()
-                WHERE id IN (SELECT item_id FROM media_files WHERE source_object_id = $1)
+                SET duration_ms = $2, updated_at = NOW()
+                WHERE id IN (SELECT item_id FROM media_files WHERE source_object_id = $1 AND role = 'primary')
                 "#,
             )
             .bind(obj.id)
-            .bind(dur)
+            .bind(duration)
             .execute(state.db.pool())
             .await
             .map_err(|e| PrismError::Database(format!("update item duration failed: {e}")))?;
+            primary_duration = (updated.rows_affected() > 0).then_some(duration);
         }
     }
 
     let trickplay = || async {
-        if let (Some(local_path), Some(probe), Some(fingerprint)) =
-            (local_full, &probe_opt, &fingerprint)
+        if let (Some(local_path), Some(duration), Some(fingerprint)) =
+            (local_full, primary_duration, &fingerprint)
         {
-            if let Some(dur) = probe.duration_ms {
-                let _ =
-                    ensure_trickplay_artifacts(state, obj.id, fingerprint, local_path, dur).await;
-            }
+            let _ =
+                ensure_trickplay_artifacts(state, obj.id, fingerprint, local_path, duration).await;
         }
     };
 

@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::Harness;
-use prism_core::RelPath;
+use prism_core::{DeliveryMode, RelPath};
 use prism_db::repos::storage;
 use prism_protocol::{
     CastLinkResponse, MediaItemDetailDto, OfflinePlanResponse, PlaybackSessionResponse,
@@ -151,10 +151,15 @@ async fn share_source(worker: &Harness, name: &str) -> Uuid {
 }
 
 fn write_movie(path: &std::path::Path) -> Vec<u8> {
-    write_movie_at_size(path, "160x90")
+    write_clip(
+        path,
+        "160x90",
+        3,
+        &["-f", "lavfi", "-i", "sine=duration=3", "-c:a", "aac"],
+    )
 }
 
-fn write_movie_at_size(path: &std::path::Path, size: &str) -> Vec<u8> {
+fn write_clip(path: &std::path::Path, size: &str, seconds: u32, options: &[&str]) -> Vec<u8> {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("movie.mkv");
     assert!(Command::new("ffmpeg")
@@ -165,16 +170,10 @@ fn write_movie_at_size(path: &std::path::Path, size: &str) -> Vec<u8> {
             "-f",
             "lavfi",
             "-i",
-            &format!("testsrc2=size={size}:rate=24:duration=3"),
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=duration=3",
-            "-c:v",
-            "libx264",
-            "-c:a",
-            "aac"
+            &format!("testsrc2=size={size}:rate=24:duration={seconds}"),
         ])
+        .args(options)
+        .args(["-c:v", "libx264"])
         .arg(&source)
         .status()
         .unwrap()
@@ -328,9 +327,23 @@ async fn replace_in_overlapping_sources(endpoint: Option<&str>) {
     let folder = tempfile::tempdir().unwrap();
     let fixtures = tempfile::tempdir().unwrap();
     let clip = fixtures.path().join("fixture.mkv");
-    let original = write_movie(&clip);
-    let intermediate = write_movie_at_size(&clip, "240x136");
-    let latest = write_movie_at_size(&clip, "320x180");
+    let original = write_clip(
+        &clip,
+        "160x90",
+        3,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=3",
+            "-c:a",
+            "aac",
+            "-x264-params",
+            "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+        ],
+    );
+    let intermediate = write_clip(&clip, "240x136", 4, &[]);
+    let latest = write_clip(&clip, "320x180", 5, &[]);
     let worker = Harness::start(media.path(), None).await;
     let state = &worker.worker.state;
     let pool = state.db.pool();
@@ -391,6 +404,10 @@ async fn replace_in_overlapping_sources(endpoint: Option<&str>) {
     let mut originals = Vec::new();
     for library in libraries {
         let (item, file) = movie(&worker, library).await;
+        let detail: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{item}")).await;
+        assert_eq!(detail.files[0].audio_codec.as_deref(), Some("aac"));
+        assert_eq!(detail.files[0].hdr_format.as_deref(), Some("HDR10"));
+        assert!((3000..3100).contains(&detail.summary.duration_ms.unwrap()));
         originals.push((library, item, file));
     }
     sqlx::query("UPDATE media_items SET title = 'My edit', metadata_locked = TRUE WHERE id = $1")
@@ -463,6 +480,58 @@ async fn replace_in_overlapping_sources(endpoint: Option<&str>) {
         assert_eq!(detail.files[0].width, Some(320));
         assert_eq!(detail.files[0].height, Some(180));
         assert_eq!(detail.files[0].size_bytes, latest.len() as i64);
+        assert!(detail.files[0].audio_streams.is_empty());
+        let audio: (Option<i32>, Option<i32>) =
+            sqlx::query_as("SELECT channels, sample_rate FROM media_files WHERE id = $1")
+                .bind(file)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(audio, (None, None));
+        let playback: PlaybackSessionResponse = serde_json::from_value(
+            worker
+                .post(
+                    "/api/v1/playback/session",
+                    json!({"item_id":item, "capabilities":{
+                        "video_codecs":["h264"], "audio_codecs":["opus"], "containers":["mkv"],
+                        "requires_sdr":true, "supports_s3_direct_decrypt":false
+                    }}),
+                )
+                .await,
+        )
+        .unwrap();
+        let delivery = if endpoint.is_some() {
+            DeliveryMode::S3Direct
+        } else {
+            DeliveryMode::WorkerStream
+        };
+        assert_eq!(
+            (
+                detail.files[0].audio_codec.as_deref(),
+                detail.files[0].hdr_format.as_deref(),
+                detail.summary.duration_ms,
+                playback.duration_ms,
+                playback.delivery
+            ),
+            (None, None, Some(5000), Some(5000), delivery),
+            "{}",
+            playback.decision_reason
+        );
+        if delivery == DeliveryMode::S3Direct {
+            let bytes = worker
+                .http
+                .get(&playback.stream_url)
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(reqwest::Error::without_url)
+                .unwrap()
+                .bytes()
+                .await
+                .map_err(reqwest::Error::without_url)
+                .unwrap();
+            assert_eq!(bytes.as_ref(), latest);
+        }
         let response = worker
             .http
             .get(format!("{}/api/v1/stream/{file}", worker.base))
@@ -489,6 +558,76 @@ async fn replace_in_overlapping_sources(endpoint: Option<&str>) {
             .unwrap()
             .as_ref(),
         latest
+    );
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn replacing_an_alternate_cut_keeps_the_primary_runtime_and_previews() {
+    let media = tempfile::tempdir().unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    write_movie(&media.path().join("Orbit Run (2024).mkv"));
+    worker.scan().await;
+    wait_for_probes(&worker, 1).await;
+    let (item, primary) = movie(&worker, worker.library.id).await;
+    let path = format!("/api/v1/items/{item}");
+    let before: MediaItemDetailDto = worker.get(&path).await;
+    assert!(before.trickplay_vtt_artifact_id.is_some());
+    assert!(before.trickplay_sprite_artifact_id.is_some());
+    sqlx::query("UPDATE media_items SET identification_state = 'matched', external_ids = '{\"tmdb\":\"42\"}' WHERE id = $1")
+        .bind(item)
+        .execute(pool)
+        .await
+        .unwrap();
+    let alternate = media.path().join("Orbit Run (2024) - Extended.mkv");
+    write_clip(&alternate, "240x136", 4, &[]);
+    worker.scan().await;
+    wait_for_probes(&worker, 2).await;
+    let (duplicate, version): (Uuid, Uuid) =
+        sqlx::query_as("SELECT item_id, id FROM media_files WHERE id <> $1 AND role = 'primary'")
+            .bind(primary)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        prism_worker_lib::collections::merge_movie_versions(
+            state,
+            worker.library.id,
+            duplicate,
+            "tmdb",
+            "42"
+        )
+        .await
+        .unwrap(),
+        item
+    );
+    let replacement = write_clip(&alternate, "320x180", 6, &[]);
+    worker.scan().await;
+    wait_for_probes(&worker, 3).await;
+    let after: MediaItemDetailDto = worker.get(&path).await;
+    let playback: PlaybackSessionResponse = serde_json::from_value(worker.post(
+        "/api/v1/playback/session",
+        json!({"item_id":item,"media_file_id":version,"capabilities":{
+            "video_codecs":["h264"],"audio_codecs":["aac"],"containers":["mkv"],"supports_s3_direct_decrypt":false
+        }}),
+    ).await).unwrap();
+    assert_eq!(playback.media_file_id, version);
+    assert_eq!(playback.duration_ms, Some(6000));
+    assert_eq!(
+        range(&worker, &playback.stream_url).await,
+        (StatusCode::PARTIAL_CONTENT, replacement[4..68].to_vec())
+    );
+    assert_eq!(open(&worker, item, "mkv").await.media_file_id, primary);
+    assert_eq!(after.summary.duration_ms, before.summary.duration_ms);
+    assert_eq!(
+        after.trickplay_vtt_artifact_id,
+        before.trickplay_vtt_artifact_id
+    );
+    assert_eq!(
+        after.trickplay_sprite_artifact_id,
+        before.trickplay_sprite_artifact_id
     );
     worker.worker.shutdown().await;
 }

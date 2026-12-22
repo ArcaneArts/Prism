@@ -124,7 +124,7 @@ pub(super) async fn ensure_trickplay_artifacts(
                 SET trickplay_sprite_artifact_id = $2,
                     trickplay_vtt_artifact_id = $3,
                     updated_at = NOW()
-                WHERE id IN (SELECT item_id FROM media_files WHERE source_object_id = $1)
+                WHERE id IN (SELECT item_id FROM media_files WHERE source_object_id = $1 AND role = 'primary')
                 "#,
             )
             .bind(source_object_id)
