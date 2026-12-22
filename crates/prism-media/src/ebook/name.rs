@@ -16,10 +16,22 @@ fn without_copy_suffix(stem: &str) -> &str {
         .map_or(stem, |suffix| &stem[..suffix.start()])
 }
 
+fn series_volume_title(stem: &str) -> Option<&str> {
+    let (prefix, title) = stem.split_once(" - ")?;
+    let words: Vec<&str> = prefix.split_whitespace().collect();
+    let number = words.last()?.parse::<u16>().ok()?;
+    if number > 999 || words.len() < 2 {
+        return None;
+    }
+    let first = words.first()?.chars().next()?;
+    first.is_alphabetic().then_some(title.trim())
+}
+
 fn ebook_filename_title(filename: &Path) -> Option<String> {
     static GENERIC: OnceLock<Regex> = OnceLock::new();
     let stem = filename.file_stem()?.to_string_lossy();
     let mut candidate = stem.trim();
+    let mut title_candidate = candidate;
     if matches!(extension(filename).as_str(), "epub" | "pdf") {
         candidate = without_copy_suffix(candidate);
         let generic = GENERIC.get_or_init(|| {
@@ -34,16 +46,55 @@ fn ebook_filename_title(filename: &Path) -> Option<String> {
         if generic.is_match(candidate) || looks_like_isbn(candidate) {
             return None;
         }
+        title_candidate = series_volume_title(candidate).unwrap_or(title_candidate);
     }
     if is_opaque_name(candidate) {
         return None;
     }
     Some(
-        stem.replace('_', " ")
+        title_candidate
+            .replace('_', " ")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
     )
+}
+
+fn display_slug_part(part: &str) -> String {
+    let mut characters = part.chars();
+    let Some(first) = characters.next() else {
+        return String::new();
+    };
+    format!(
+        "{}{}",
+        first.to_ascii_uppercase(),
+        characters.as_str().to_ascii_lowercase()
+    )
+}
+
+fn slug_credit(name: &str) -> Option<(String, String)> {
+    if !name
+        .chars()
+        .all(|character| character.is_ascii_lowercase() || character == '-')
+    {
+        return None;
+    }
+    let parts: Vec<&str> = name.split('-').filter(|part| !part.is_empty()).collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let (title_parts, author_parts) = parts.split_at(parts.len() - 2);
+    let title = title_parts
+        .iter()
+        .map(|part| display_slug_part(part))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let author = author_parts
+        .iter()
+        .map(|part| display_slug_part(part))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((title, author))
 }
 
 pub(super) fn usable_title(value: &str) -> bool {
@@ -148,6 +199,26 @@ fn filename_credit(name: &str, metadata: &EbookScanResult) -> Option<FilenameCre
     {
         if consistent(title, author) {
             return Some(named(title, author));
+        }
+        if metadata
+            .title
+            .as_deref()
+            .is_some_and(|known| normalize_title(known) == normalize_title(title))
+        {
+            let lead_author = author.split(',').next().map(str::trim).filter(|value| {
+                value.len() >= 3
+                    && value.chars().all(|character| {
+                        character.is_alphabetic() || matches!(character, '-' | '\'' | '’')
+                    })
+            });
+            if let Some(lead_author) = lead_author {
+                return Some(named(title, lead_author));
+            }
+        }
+    }
+    if let Some((title, author)) = slug_credit(&name) {
+        if consistent(&title, &author) {
+            return Some(named(&title, &author));
         }
     }
     let (left, right) = name.split_once(" - ")?;
@@ -399,5 +470,32 @@ mod tests {
             ebook_filename_title(Path::new("Book.cbz")).as_deref(),
             Some("Book")
         );
+    }
+
+    #[test]
+    fn normalizes_slug_credits_and_series_volume_prefixes() {
+        let slug = Path::new("the-three-body-problem-cixin-liu.epub");
+        let scan = scan_ebook_name(slug);
+        assert_eq!(
+            scan.catalog_title(slug),
+            ("The Three Body Problem".into(), false)
+        );
+        assert_eq!(scan.author.as_deref(), Some("Cixin Liu"));
+
+        let series = Path::new("Discworld 01 - The Colour of Magic.epub");
+        let scan = scan_ebook_name(series);
+        assert_eq!(
+            scan.catalog_title(series),
+            ("The Colour of Magic".into(), false)
+        );
+    }
+
+    #[test]
+    fn uses_a_parenthetical_lead_author_when_the_embedded_title_agrees() {
+        let filename = Path::new("Deep Learning (Goodfellow, Bengio, Courville).pdf");
+        let mut scan = scan_ebook_name(filename);
+        scan.title = Some("Deep Learning".into());
+        let scan = scan.with_filename_metadata(filename);
+        assert_eq!(scan.author.as_deref(), Some("Goodfellow"));
     }
 }

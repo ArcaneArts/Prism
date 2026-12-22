@@ -79,8 +79,15 @@ When tags leave gaps, the name fills them.
   Import All and the background matcher query both title/author orders and apply the credit
   only when one complete response identifies the same exact work. Conflicting or incomplete
   results stay in Pending as suggestions. If the file already gives a different title or
-  author, Prism doesn't mix that credit with the file name. It ignores `Unknown` fields,
-  `Unknown Author` credits and export stamps like `Microsoft Word - RPT_final.docx`.
+  author, Prism doesn't mix that credit with the file name. Slugged names with a trailing
+  two-part credit such as `the-three-body-problem-cixin-liu.epub` become *The Three Body
+  Problem* by Cixin Liu. Structural series-volume prefixes such as `Discworld 01 -` are removed
+  from the displayed title. For a parenthetical multi-author credit, Prism uses only the lead
+  author when the embedded title agrees with the filename; it does not invent a full author
+  list from an otherwise ambiguous parenthesis. Copy markers such as `(1)` stay in the
+  displayed title, although they are ignored when recognizing generic copied filenames. It
+  ignores `Unknown` fields, `Unknown Author` credits and export stamps like
+  `Microsoft Word - RPT_final.docx`.
 - **Comics:** `ComicInfo.xml` takes precedence. Missing series and issue numbers come from the
   original file name, even on encrypted storage. `Starfall Rangers 002 (of 12) (2022).cbr`
   becomes `Starfall Rangers #2`. Prism recognizes `#12.5`, `v02`, `Vol. 2` and trailing release
@@ -331,6 +338,26 @@ with TMDB and 352 / 4 / 4 / 4 / 0 keyless. All 54 music tracks were correct in b
 The remaining failures are three ebook filename normalization cases, one ambiguous ebook Pending
 case, three expected ignored sample files still in Pending, four keyless movie rows missing years
 and two keyless movie title mismatches.
+
+### Cycle 98 evidence
+
+The ebook filename regressions passed:
+
+```text
+cargo test -p prism-media ebook::name::tests --lib
+```
+
+The full benchmark passed twice after the change:
+
+```text
+cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture
+```
+
+Counts are correct / incomplete / Pending / wrong / missing. Ebook results are 24 / 0 / 1 / 0 / 0
+in both modes, and the complete catalog results are 360 / 0 / 4 / 0 / 0 with TMDB and
+354 / 4 / 4 / 2 / 0 keyless. Music remains 54 / 0 / 0 / 0 / 0 in both modes. The one ebook
+Pending row is the intentionally ambiguous `Discworld 01` case; the other remaining rows are
+expected ignored sample video files and keyless movie year/title gaps.
 
 ## Provider etiquette
 
