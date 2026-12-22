@@ -1054,10 +1054,12 @@ async fn list_child_rows(
         FROM media_items mi
         LEFT JOIN season_details sd ON sd.item_id = mi.id
         LEFT JOIN episode_details ed ON ed.item_id = mi.id
+        LEFT JOIN music_track_details mt ON mt.item_id = mi.id
         WHERE mi.parent_id = $1 AND (mi.item_kind = 'extra') = $4 AND {}
         ORDER BY COALESCE(sd.season_number, ed.season_number, 0) ASC,
                  COALESCE(ed.episode_number, 0) ASC,
-                 mi.sort_title ASC
+                 COALESCE(mt.disc_number, 1), mt.track_number NULLS LAST,
+                 mi.sort_title, mi.id
         "#,
         visibility_predicate("mi.id", 2)
     ))

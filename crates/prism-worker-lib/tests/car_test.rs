@@ -146,6 +146,48 @@ fn child<'a>(r: &'a CarBrowseResponse, title: &str) -> &'a CarNodeDto {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn album_queue_uses_disc_then_track_on_both_clients() {
+    let media = tempfile::tempdir().unwrap();
+    let harness = Harness::start(media.path(), None).await;
+    let pool = harness.worker.state.db.pool().clone();
+    let seed = Seed {
+        pool: &pool,
+        library: harness.library.id,
+        source: harness.source.id,
+    };
+    let album = seed.item("album", "Low Tide", None, "G").await;
+    for (title, disc, number) in [
+        ("Afterglow", Some(2), Some(1)),
+        ("Current", None, Some(2)),
+        ("Undertow", Some(1), Some(1)),
+        ("Breakers", Some(1), None),
+        ("Beach", None, None),
+    ] {
+        let track = seed.item("track", title, Some(album), "G").await;
+        seed.file(track).await;
+        sqlx::query("INSERT INTO music_track_details (item_id, disc_number, track_number) VALUES ($1, $2, $3)")
+            .bind(track)
+            .bind(disc)
+            .bind(number)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let expected = ["Undertow", "Current", "Beach", "Breakers", "Afterglow"];
+    let tracks: Vec<Value> = harness
+        .get(&format!("/api/v1/items/{album}/children"))
+        .await;
+    let queue: Vec<_> = tracks
+        .iter()
+        .map(|track| track["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(queue, expected);
+    let car = browse(&harness, &harness.token, &format!("album:{album}")).await;
+    assert_eq!(titles(&car), expected);
+    harness.worker.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn car_tree_branches_order_downloads_and_profiles() {
     let media = tempfile::tempdir().unwrap();
     let h = Harness::start(media.path(), None).await;

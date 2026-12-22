@@ -2595,6 +2595,18 @@ adaptive suite switched widths 960 → 480 → 960 without a waiting event and e
 60.017 s. Listen, two-client discovery, `pnpm typecheck`, `pnpm test`, `pnpm build`
 and both cleanup audits passed.
 
+## Cycle 114: play an album in disc and track order
+
+Playing a two-song album started track two because its title came first alphabetically.
+Listen and car browse now sort by disc (missing means disc one), then track number,
+then sort title and ID. Unnumbered tracks follow numbered tracks on the same disc.
+Manual playlists keep their entry order.
+
+`cargo test --locked -p prism-worker-lib --test car_test --test summary_enrichment_test`
+passed all three cases. The new two-disc fixture returned disc two first before the fix.
+Afterward both endpoints agreed on all five positions, including missing numbers. Chromium
+started the first tagged MP3 and decoded the second when advancing. Cleanup passed.
+
 ## Encoding baseline
 
 At `a431607`, a 24 s `testsrc2` clip (640×360 at 24 fps, sine audio) using the full-video

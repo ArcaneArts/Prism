@@ -239,8 +239,8 @@ pub async fn browse(
                 "SELECT {ITEM_COLS} FROM media_items mi
                  LEFT JOIN music_track_details td ON td.item_id = mi.id
                  WHERE mi.library_id = ANY($1) AND mi.parent_id = $2 AND mi.item_kind = 'track' AND {vis}
-                 ORDER BY td.disc_number NULLS FIRST, td.track_number NULLS LAST,
-                          lower(COALESCE(mi.sort_title, mi.title)) LIMIT {LIST_LIMIT}"
+                 ORDER BY COALESCE(td.disc_number, 1), td.track_number NULLS LAST,
+                          mi.sort_title, mi.id LIMIT {LIST_LIMIT}"
             );
             let album = catalog_repo::get_media_item(state.db.pool(), *album_id)
                 .await?
