@@ -270,7 +270,7 @@ export function TvApp() {
 }
 
 function TvSignedIn() {
-  const { user, clearAuth } = useAuthStore();
+  const { user, signOut } = useAuthStore();
   const [section, setSection] = useState<TvSection>("home");
   const [selectedItem, setSelectedItem] = useState<MediaItemSummaryDto | null>(null);
   const [selectedCollection, setSelectedCollection] = useState<CollectionDto | null>(null);
@@ -370,14 +370,7 @@ function TvSignedIn() {
                   variant="ghost"
                   className={cn("h-12 rounded-full px-5 text-base", TV_FOCUS_RING)}
                   data-testid="tv-sign-out"
-                  onClick={async () => {
-                    try {
-                      await prismClient.logout();
-                    } catch {
-                      // still clear local session
-                    }
-                    clearAuth();
-                  }}
+                  onClick={signOut}
                 >
                   <LogOut className="size-5" />
                   Sign out

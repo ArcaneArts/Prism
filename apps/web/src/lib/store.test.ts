@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AuthResponse } from "@prism/api-client";
+
+function auth(id: string, token = id): AuthResponse {
+  return {
+    access_token: token, refresh_token: `${token}-refresh`, expires_in_secs: 900,
+    user: {
+      id, username: id, display_name: id, created_at: "2026-01-01T00:00:00Z",
+      is_admin: false, is_disabled: false, is_owner: false,
+    },
+  };
+}
+
+function heldResponse() {
+  let release!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { release = resolve; });
+  return { pending, release };
+}
+
+const denied = () => new Response(null, { status: 401 });
+const send = vi.fn<typeof fetch>();
+const onLogout = vi.fn(async () => undefined);
+const saved = new Map<string, string>();
+const persisted = () => JSON.parse(saved.get("prism_session_v1") ?? "null");
+
+async function signedIn() {
+  const { prismClient: client, useAuthStore } = await import("./store");
+  const state = useAuthStore.getState;
+  state().setAuth(auth("ana"), "home");
+  return { state, client };
+}
+
+describe("session ownership", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    saved.clear();
+    send.mockReset();
+    onLogout.mockClear();
+    vi.stubGlobal("window", { location: { protocol: "http:", origin: "http://worker" }, __PRISM_PLATFORM__: { onLogout } });
+    vi.stubGlobal("localStorage", { getItem: saved.get.bind(saved), setItem: saved.set.bind(saved) });
+    vi.stubGlobal("fetch", send);
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["sign out", "another login", "failed refresh"])("ignores an old refresh after %s", async (scenario) => {
+    const { state, client } = await signedIn();
+    const refresh = heldResponse();
+    send.mockResolvedValueOnce(denied()).mockReturnValueOnce(refresh.pending).mockResolvedValueOnce(Response.json({}));
+    const request = client.me().catch(() => null);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    state().clearAuth();
+    if (scenario !== "sign out") state().setAuth(auth("bo"));
+    refresh.release(scenario === "failed refresh" ? denied() : Response.json(auth("ana", "rotated")));
+    await request;
+    const expected = scenario === "sign out" ? null : "bo";
+    expect(state().accessToken).toBe(expected);
+    expect(persisted().accessToken).toBe(expected);
+    expect(onLogout).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a replacement login refresh while the old refresh is unresolved", async () => {
+    const { state, client } = await signedIn();
+    const old = heldResponse();
+    const current = heldResponse();
+    const fresh = auth("bo", "fresh");
+    const refreshes: string[] = [];
+    send.mockImplementation(async (url, init) => {
+      if (String(url).endsWith("/auth/refresh")) {
+        const token = JSON.parse(String(init?.body)).refresh_token;
+        refreshes.push(token);
+        return token === "ana-refresh" ? old.pending : current.pending;
+      }
+      return new Headers(init?.headers).get("Authorization") === "Bearer fresh" ? Response.json(fresh.user) : denied();
+    });
+    const first = client.me().catch(() => null);
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    state().setAuth(auth("bo"));
+    const second = client.me().catch(() => null);
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    old.release(denied());
+    await first;
+    const third = client.me().catch(() => null);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(5));
+    current.release(Response.json(fresh));
+    expect(await Promise.all([second, third])).toEqual([fresh.user, fresh.user]);
+    expect(refreshes).toEqual(["ana-refresh", "bo-refresh"]);
+    expect(onLogout).not.toHaveBeenCalled();
+  });
+
+  it("does not clear a new login when the previous sign-out finishes", async () => {
+    const { state } = await signedIn();
+    const logout = heldResponse();
+    send.mockReturnValueOnce(logout.pending);
+    const pending = state().signOut();
+    state().setAuth(auth("bo"));
+    logout.release(new Response(null, { status: 204 }));
+    await pending;
+    expect(state().user?.id).toBe("bo");
+    expect(onLogout).not.toHaveBeenCalled();
+  });
+
+  it.each(["write", "artifact", "chunk", "resume", "finish"] as const)("never replays a late %s under a new login", async (kind) => {
+    const { state, client } = await signedIn();
+    const first = heldResponse();
+    send.mockReturnValueOnce(first.pending).mockResolvedValueOnce(Response.json(auth("bo", "fresh")));
+    const operations = {
+      write: () => client.request("POST", "/api/v1/private", { name: "ana" }),
+      artifact: () => client.requestText("/api/v1/artifacts/item"),
+      finish: () => client.completeUpload("job", { parts: [] }),
+      chunk: () => client.patchUploadChunk("job", 0, new Uint8Array([42])),
+      resume: () => client.patchUploadChunk("job", 0, new Uint8Array([42]), { resume: true }),
+    };
+    const request = operations[kind]();
+    state().setAuth(auth("bo"));
+    first.release(kind === "finish" ? new Response(null, { status: 502 }) : kind === "resume"
+      ? new Response(null, { status: 204, headers: { "Upload-Offset": "0" } }) : denied());
+    await expect(request).rejects.toMatchObject({ name: "AbortError" });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(state().accessToken).toBe("bo");
+  });
+
+  it("changes workers without forwarding credentials or accepting a delayed login", async () => {
+    const { state, client } = await signedIn();
+    const first = heldResponse();
+    send.mockReturnValueOnce(first.pending).mockResolvedValueOnce(Response.json({}));
+    const login = client.login({ username: "ana", password: "fixture", device_id: "phone", device_name: "Phone", platform: "web" });
+    state().setServerUrl("http://other/");
+    await client.getInfo();
+    first.release(Response.json(auth("ana")));
+    await expect(login).rejects.toMatchObject({ name: "AbortError" });
+    expect(new Headers(send.mock.calls[1]?.[1]?.headers).has("Authorization")).toBe(false);
+    expect(persisted()).toEqual({ serverUrl: "http://other", accessToken: null, refreshToken: null, workerId: null, user: null });
+  });
+
+  it("keeps offline copies on transport errors but wipes them on rejected refresh", async () => {
+    const { state, client } = await signedIn();
+    send.mockResolvedValueOnce(denied()).mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(denied()).mockResolvedValueOnce(denied());
+    await expect(client.me()).rejects.toBeDefined();
+    expect(state().refreshToken).toBe("ana-refresh");
+    expect(onLogout).not.toHaveBeenCalled();
+    await expect(client.me()).rejects.toBeDefined();
+    expect(state().user).toBeNull();
+    expect(onLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts rotated credentials across a profile change without replaying old writes", async () => {
+    const { state, client } = await signedIn();
+    const refresh = heldResponse();
+    send.mockResolvedValueOnce(denied()).mockReturnValueOnce(refresh.pending)
+      .mockResolvedValueOnce(Response.json({ active_profile_id: "kids", profiles: [] }));
+    const write = client.request("POST", "/api/v1/private").catch(() => null);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    await client.selectProfile({ profile_id: "kids" });
+    refresh.release(Response.json(auth("ana", "fresh")));
+    await write;
+    expect(state().accessToken).toBe("fresh");
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it("uses an already rotated token for a delayed 401 on the same login", async () => {
+    const { client } = await signedIn();
+    const slow = heldResponse();
+    const fresh = auth("ana", "fresh");
+    send.mockReturnValueOnce(slow.pending).mockResolvedValueOnce(denied()).mockResolvedValueOnce(Response.json(fresh))
+      .mockResolvedValueOnce(Response.json(fresh.user)).mockResolvedValueOnce(Response.json(fresh.user));
+    const first = client.me();
+    await client.me();
+    slow.release(denied());
+    await expect(first).resolves.toEqual(fresh.user);
+    expect(send.mock.calls.filter(([url]) => String(url).endsWith("/auth/refresh"))).toHaveLength(1);
+  });
+});

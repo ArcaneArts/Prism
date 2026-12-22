@@ -30,6 +30,48 @@ def capture(page, section, name):
     page.emulate_media(color_scheme="light", reduced_motion="no-preference")
 
 
+def delayed_refresh(ctx):
+    password = "refresh-fixture-pass"
+    for username in ("first-reader", "second-reader"):
+        ctx["api"]("POST", "/api/v1/admin/users", {
+            "username": username, "display_name": username, "password": password, "is_admin": False,
+        })
+    browser_ctx, page, _ = sign_in(ctx, "rotation", "first-reader", password)
+    try:
+        page.add_init_script("""{
+            const save = Storage.prototype.setItem;
+            window.savedUsers = [];
+            Storage.prototype.setItem = function(key, value) {
+                if (key === 'prism_session_v1') window.savedUsers.push(JSON.parse(value).user?.username ?? null);
+                return save.call(this, key, value);
+            };
+        }""")
+        pending = []
+        refresh = "**/api/v1/auth/refresh"
+        page.route("**/api/v1/watch/home*", lambda route: route.fulfill(status=401), times=1)
+        page.route(refresh, lambda route: pending.append((route, route.fetch())), times=1)
+        with page.expect_request(refresh):
+            page.reload()
+        page.get_by_test_id("profile-switcher-btn").click()
+        assert len(pending) == 1 and pending[0][1].status == 200
+        with page.expect_response("**/api/v1/auth/logout") as logout:
+            page.get_by_test_id("sign-out-btn").click()
+        assert logout.value.status == 204
+        page.get_by_test_id("auth-username").fill("second-reader")
+        page.get_by_test_id("auth-password").fill(password)
+        page.get_by_test_id("auth-submit").click()
+        page.get_by_test_id("desktop-sidebar").wait_for()
+        with page.expect_request_finished(predicate=lambda request: request.url.endswith("/auth/refresh")):
+            pending[0][0].fulfill(response=pending[0][1])
+        page.wait_for_load_state("networkidle")
+        assert page.evaluate("window.savedUsers") == [None, "second-reader"], "old refresh wrote to the new login"
+        page.reload(wait_until="networkidle")
+        expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("aria-label", "Account: second-reader")
+        print("[ok] Session rotation: released a real refresh after logout and a second login; only the second reader persisted")
+    finally:
+        browser_ctx.close()
+
+
 def member_upload(ctx, root):
     api = ctx["api"]
     account = api("POST", "/api/v1/admin/users", {
@@ -682,6 +724,7 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
+                delayed_refresh(ctx)
                 member_upload(ctx, root)
                 admin_upload_recovery(ctx, root)
                 transcode_settings(ctx)

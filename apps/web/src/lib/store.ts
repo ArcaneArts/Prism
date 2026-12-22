@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { PrismClient, type AuthResponse, type UserDto } from "@prism/api-client";
+import { PrismApiError, PrismClient, type AuthResponse, type UserDto } from "@prism/api-client";
 import type { PlatformAdapter } from "@prism/player";
 
 declare global {
@@ -29,21 +29,36 @@ function loadPersisted(): PersistedSession {
   const defaultUrl =
     window.__PRISM_DEFAULT_API_URL__ ??
     (window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:8420");
-  return {
-    serverUrl: defaultUrl,
-    accessToken: null,
-    refreshToken: null,
-    workerId: null,
-    user: null,
-  };
+  return signedOut(defaultUrl, null);
 }
 
-function savePersisted(s: PersistedSession): void {
+function signedOut(serverUrl: string, workerId: string | null): PersistedSession {
+  return { serverUrl, workerId, accessToken: null, refreshToken: null, user: null };
+}
+
+function saveSession(session: PersistedSession): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
   } catch {
     // ignore
   }
+  useAuthStore.setState(session);
+}
+
+function saveCredentials(auth: AuthResponse, workerId?: string): void {
+  const current = useAuthStore.getState();
+  saveSession({
+    serverUrl: current.serverUrl,
+    accessToken: auth.access_token,
+    refreshToken: auth.refresh_token,
+    workerId: workerId ?? current.workerId,
+    user: auth.user,
+  });
+}
+
+function clearPrivateData(): void {
+  clearLegacyFileKeys();
+  void window.__PRISM_PLATFORM__?.onLogout?.().catch(() => {});
 }
 
 interface AuthState extends PersistedSession {
@@ -52,6 +67,7 @@ interface AuthState extends PersistedSession {
   /** The signed-in user changed (their name, picture or color). */
   setUser: (user: UserDto) => void;
   clearAuth: () => void;
+  signOut: () => Promise<void>;
 }
 
 function clearLegacyFileKeys(): void {
@@ -67,50 +83,33 @@ function clearLegacyFileKeys(): void {
 clearLegacyFileKeys();
 const initial = loadPersisted();
 
-export const useAuthStore = create<AuthState>((set, get) => ({
+export const useAuthStore = create<AuthState>((_set, get) => ({
   ...initial,
   setServerUrl: (serverUrl) => {
     const clean = serverUrl.replace(/\/+$/, "");
+    if (clean === get().serverUrl) return;
     prismClient.setBaseUrl(clean);
-    const next = { ...get(), serverUrl: clean };
-    savePersisted({
-      serverUrl: next.serverUrl,
-      accessToken: next.accessToken,
-      refreshToken: next.refreshToken,
-      workerId: next.workerId,
-      user: next.user,
-    });
-    set({ serverUrl: clean });
+    if (get().user) clearPrivateData();
+    saveSession(signedOut(clean, null));
   },
   setAuth: (auth, workerId) => {
-    const next: PersistedSession = {
-      serverUrl: get().serverUrl,
-      accessToken: auth.access_token,
-      refreshToken: auth.refresh_token,
-      workerId: workerId ?? get().workerId,
-      user: auth.user,
-    };
-    savePersisted(next);
-    set(next);
+    prismClient.resetSession();
+    saveCredentials(auth, workerId);
   },
   setUser: (user) => {
+    if (get().user?.id !== user.id) return;
     const { serverUrl, accessToken, refreshToken, workerId } = get();
-    savePersisted({ serverUrl, accessToken, refreshToken, workerId, user });
-    set({ user });
+    saveSession({ serverUrl, accessToken, refreshToken, workerId, user });
   },
   clearAuth: () => {
-    clearLegacyFileKeys();
-    // Desktop/Mobile: wipe decrypted offline vault, lock-screen state and secure storage.
-    void window.__PRISM_PLATFORM__?.onLogout?.().catch(() => {});
-    const next: PersistedSession = {
-      serverUrl: get().serverUrl,
-      accessToken: null,
-      refreshToken: null,
-      workerId: get().workerId,
-      user: null,
-    };
-    savePersisted(next);
-    set(next);
+    prismClient.resetSession();
+    clearPrivateData();
+    saveSession(signedOut(get().serverUrl, get().workerId));
+  },
+  signOut: async () => {
+    const session = prismClient.sessionSignal;
+    await prismClient.logout().catch(() => undefined);
+    if (!session.aborted) get().clearAuth();
   },
 }));
 
@@ -118,17 +117,21 @@ export const prismClient: PrismClient = new PrismClient({
   baseUrl: initial.serverUrl,
   getAccessToken: () => useAuthStore.getState().accessToken,
   onUnauthorized: async (): Promise<string | null> => {
-    const rt = useAuthStore.getState().refreshToken;
-    if (!rt) {
-      useAuthStore.getState().clearAuth();
+    const session = prismClient.sessionSignal;
+    const { refreshToken, accessToken, clearAuth } = useAuthStore.getState();
+    if (!refreshToken) {
+      if (accessToken) clearAuth();
       return null;
     }
     try {
-      const refreshed: AuthResponse = await prismClient.refresh(rt);
-      useAuthStore.getState().setAuth(refreshed);
+      const refreshed = await prismClient.refresh(refreshToken);
+      if (session.aborted) return null;
+      saveCredentials(refreshed);
       return refreshed.access_token;
-    } catch {
-      useAuthStore.getState().clearAuth();
+    } catch (error) {
+      if (!session.aborted && error instanceof PrismApiError && (error.status === 401 || error.status === 403)) {
+        clearAuth();
+      }
       return null;
     }
   },

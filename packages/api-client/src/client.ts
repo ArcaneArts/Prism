@@ -263,6 +263,8 @@ export class PrismClient {
   private relayLinkageKey: string | null;
   private relaySessionToken: string | null = null;
   private usingRelay = false;
+  private sessionLifetime = new AbortController();
+  private profileLifetime = new AbortController();
   /** One refresh at a time: requests that hit 401 together wait on the same attempt. */
   private pendingReauth: Promise<string | null> | null = null;
 
@@ -281,8 +283,35 @@ export class PrismClient {
     return this.usingRelay;
   }
 
+  get sessionSignal(): AbortSignal {
+    return this.sessionLifetime.signal;
+  }
+
+  get profileSignal(): AbortSignal {
+    return this.profileLifetime.signal;
+  }
+
+  private changeProfile(): void {
+    const previous = this.profileLifetime;
+    this.profileLifetime = new AbortController();
+    previous.abort();
+  }
+
+  resetSession(): void {
+    const previous = this.sessionLifetime;
+    this.sessionLifetime = new AbortController();
+    this.pendingReauth = null;
+    this.changeProfile();
+    previous.abort();
+  }
+
   setBaseUrl(url: string): void {
-    this.activeBaseUrl = url.replace(/\/+$/, "");
+    const next = url.replace(/\/+$/, "");
+    if (this.activeBaseUrl !== next) {
+      this.activeBaseUrl = next;
+      this.setRelayConfig(null, null, null);
+      this.resetSession();
+    }
     this.usingRelay = false;
   }
 
@@ -309,6 +338,7 @@ export class PrismClient {
    * `HMAC-SHA256(SHA-256(linkage_key), challenge_nonce)` without sending the raw linkage key.
    */
   async authenticateRelay(): Promise<string> {
+    const session = this.sessionSignal;
     if (!this.relayUrl || !this.relayLinkageKeyId || !this.relayLinkageKey) {
       throw new Error("Relay fallback is not configured");
     }
@@ -338,6 +368,7 @@ export class PrismClient {
       ) as ArrayBuffer
     );
     const proofHex = bytesToHex(new Uint8Array(sigBuf));
+    session.throwIfAborted();
     const authRes = await fetch(`${this.relayUrl}/_relay/auth`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -357,6 +388,7 @@ export class PrismClient {
     const { relay_session_token } = (await authRes.json()) as {
       relay_session_token: string;
     };
+    session.throwIfAborted();
     this.relaySessionToken = relay_session_token;
     return relay_session_token;
   }
@@ -366,6 +398,7 @@ export class PrismClient {
     init: RequestInit,
     onDirectFailure: "relay" | "throw" = "relay"
   ): Promise<Response> {
+    const scope = this.profileSignal;
     const canRelay = Boolean(
       this.relayUrl && this.relayLinkageKeyId && this.relayLinkageKey
     );
@@ -374,6 +407,7 @@ export class PrismClient {
       try {
         return await fetch(`${this.activeBaseUrl}${path}`, init);
       } catch (err) {
+        scope.throwIfAborted();
         if (init.signal?.aborted || !canRelay || onDirectFailure === "throw") throw err;
         // Direct connection failed -> fall back automatically to configured 1:1 relay
         this.usingRelay = true;
@@ -386,6 +420,7 @@ export class PrismClient {
     if (!this.relaySessionToken) {
       await this.authenticateRelay();
     }
+    scope.throwIfAborted();
     const relayHeaders = new Headers(init.headers);
     if (this.relaySessionToken) {
       relayHeaders.set("X-Prism-Relay-Token", this.relaySessionToken);
@@ -396,7 +431,9 @@ export class PrismClient {
     });
     if (res.status === 403 && canRelay) {
       // Relay token may have expired; re-authenticate once
+      scope.throwIfAborted();
       await this.authenticateRelay();
+      scope.throwIfAborted();
       if (this.relaySessionToken) {
         relayHeaders.set("X-Prism-Relay-Token", this.relaySessionToken);
       }
@@ -406,6 +443,31 @@ export class PrismClient {
       });
     }
     return res;
+  }
+
+  private async fetchAuthorized(
+    path: string,
+    init: Omit<RequestInit, "headers"> & { headers: Record<string, string> },
+    retryOnAuth: boolean,
+    onDirectFailure: "relay" | "throw" = "relay",
+  ): Promise<Response> {
+    const scope = this.profileSignal;
+    const send = async (token: string | null | undefined) => {
+      scope.throwIfAborted();
+      init.signal?.throwIfAborted();
+      const headers = { ...init.headers };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const result = await this.fetchWithDirectOrRelay(path, { ...init, headers }, onDirectFailure);
+      init.signal?.throwIfAborted();
+      return result;
+    };
+    const token = this.config.getAccessToken?.();
+    const response = await send(token);
+    if (response.status !== 401 || !retryOnAuth || !this.config.onUnauthorized) return response;
+    scope.throwIfAborted();
+    const current = this.config.getAccessToken?.();
+    const refreshed = current !== token ? current : await this.reauthenticate();
+    return refreshed ? send(refreshed) : response;
   }
 
   async request<T>(
@@ -420,25 +482,12 @@ export class PrismClient {
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
-    const token = this.config.getAccessToken?.();
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
-
-    const res = await this.fetchWithDirectOrRelay(path, {
+    const res = await this.fetchAuthorized(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       ...extra,
-    });
-
-    extra.signal?.throwIfAborted();
-    if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
-      const refreshed = await this.reauthenticate();
-      if (refreshed) {
-        return this.request<T>(method, path, body, false, extra);
-      }
-    }
+    }, retryOnAuth);
 
     if (!res.ok) {
       let code = "http_error";
@@ -459,30 +508,25 @@ export class PrismClient {
       return undefined as T;
     }
 
-    return (await res.json()) as T;
+    const result: T = await res.json();
+    extra.signal?.throwIfAborted();
+    return result;
   }
 
   private reauthenticate(): Promise<string | null> {
     const handler = this.config.onUnauthorized;
     if (!handler) return Promise.resolve(null);
     if (!this.pendingReauth) {
-      this.pendingReauth = handler().finally(() => {
-        this.pendingReauth = null;
+      const pending = handler().finally(() => {
+        if (this.pendingReauth === pending) this.pendingReauth = null;
       });
+      this.pendingReauth = pending;
     }
     return this.pendingReauth;
   }
 
   private async requestFile(path: string, signal?: AbortSignal, retryOnAuth = true): Promise<Response> {
-    signal?.throwIfAborted();
-    const headers: Record<string, string> = {};
-    const token = this.config.getAccessToken?.();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    const res = await this.fetchWithDirectOrRelay(path, { method: "GET", headers, signal, cache: "no-store" });
-    if (res.status === 401 && retryOnAuth && this.config.onUnauthorized) {
-      signal?.throwIfAborted();
-      if (await this.reauthenticate()) return this.requestFile(path, signal, false);
-    }
+    const res = await this.fetchAuthorized(path, { method: "GET", headers: {}, signal, cache: "no-store" }, retryOnAuth);
     if (!res.ok) throw new PrismApiError(res.status, "http_error", `Request failed with status ${res.status}`);
     return res;
   }
@@ -505,10 +549,10 @@ export class PrismClient {
     return this.request("GET", "/api/v1/info");
   }
   bootstrap(req: BootstrapRequest): Promise<AuthResponse> {
-    return this.request("POST", "/api/v1/auth/bootstrap", req, false);
+    return this.request("POST", "/api/v1/auth/bootstrap", req, false, { signal: this.sessionSignal });
   }
   login(req: LoginRequest): Promise<AuthResponse> {
-    return this.request("POST", "/api/v1/auth/login", req, false);
+    return this.request("POST", "/api/v1/auth/login", req, false, { signal: this.sessionSignal });
   }
   /** Never retried on 401: a rejected refresh token means the session is over. */
   refresh(refreshToken: string): Promise<AuthResponse> {
@@ -725,23 +769,16 @@ export class PrismClient {
     path: string,
     chunk: { offset: number; body: Blob } | null,
     signal?: AbortSignal,
-    retryOnAuth = true
   ): Promise<Response> {
-    signal?.throwIfAborted();
-    const headers = new Headers();
-    const token = this.config.getAccessToken?.();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const headers: Record<string, string> = {};
     if (chunk) {
-      headers.set("Upload-Offset", String(chunk.offset));
-      headers.set("Content-Type", "application/octet-stream");
+      headers["Upload-Offset"] = String(chunk.offset);
+      headers["Content-Type"] = "application/octet-stream";
     }
-    const response = await this.fetchWithDirectOrRelay(path, {
+    const response = await this.fetchAuthorized(path, {
       method: chunk ? "PATCH" : "HEAD", headers, body: chunk?.body, cache: "no-store", signal,
-    }, chunk ? "throw" : "relay");
+    }, true, chunk ? "throw" : "relay");
     signal?.throwIfAborted();
-    if (response.status === 401 && retryOnAuth && await this.reauthenticate()) {
-      return this.uploadTransfer(path, chunk, signal, false);
-    }
     if (!response.ok) {
       const operation = chunk ? "Chunk upload" : "Checking upload progress";
       throw new PrismApiError(response.status, "upload_chunk_failed", `${operation} failed (${response.status})`);
@@ -755,12 +792,17 @@ export class PrismClient {
     chunk: Uint8Array | Blob,
     { resume = false, signal }: { resume?: boolean; signal?: AbortSignal } = {}
   ): Promise<{ offset: number; etag: string }> {
+    const scope = this.profileSignal;
     const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}`;
     const body = chunk instanceof Blob ? chunk : new Blob([chunk.slice()]);
     const end = offset + body.size;
-    const confirmed = async () => uploadOffset(await this.uploadTransfer(path, null, signal), offset, end);
+    const confirmed = async () => {
+      scope.throwIfAborted();
+      return uploadOffset(await this.uploadTransfer(path, null, signal), offset, end);
+    };
     if (resume && await confirmed() === end) return { offset: end, etag: "" };
     for (let attempt = 0; ; attempt++) {
+      scope.throwIfAborted();
       let response: Response;
       try {
         response = await this.uploadTransfer(path, { offset, body }, signal);
@@ -784,10 +826,12 @@ export class PrismClient {
     signal?: AbortSignal
   ): Promise<{ upload_id: string; source_object_id: string; item_ids: string[] }> {
     const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`;
+    const scope = this.profileSignal;
     try {
       return await this.request("POST", path, req, true, { signal });
     } catch (error) {
       if (!(error instanceof SyntaxError || ambiguousUploadFailure(error))) throw error;
+      scope.throwIfAborted();
       return this.request("POST", path, req, true, { signal });
     }
   }
@@ -1047,10 +1091,10 @@ export class PrismClient {
     return this.request("PUT", "/api/v1/admin/settings/cast", req);
   }
   startDeviceCode(req: DeviceCodeStartRequest): Promise<DeviceCodeStartResponse> {
-    return this.request("POST", "/api/v1/auth/device/start", req);
+    return this.request("POST", "/api/v1/auth/device/start", req, false, { signal: this.sessionSignal });
   }
   pollDeviceCode(req: DeviceCodePollRequest): Promise<DeviceCodePollResponse> {
-    return this.request("POST", "/api/v1/auth/device/token", req);
+    return this.request("POST", "/api/v1/auth/device/token", req, false, { signal: this.sessionSignal });
   }
   lookupDeviceCode(code: string): Promise<DeviceCodeLookupResponse> {
     return this.request("GET", `/api/v1/auth/device/lookup?code=${encodeURIComponent(code)}`);
@@ -1203,8 +1247,12 @@ export class PrismClient {
   deleteProfile(profileId: string): Promise<void> {
     return this.request("DELETE", `/api/v1/me/profiles/${profileId}`);
   }
-  selectProfile(req: SelectProfileRequest): Promise<ProfileListResponse> {
-    return this.request("POST", "/api/v1/me/profiles/select", req);
+  async selectProfile(req: SelectProfileRequest): Promise<ProfileListResponse> {
+    const scope = this.profileSignal;
+    const profiles = await this.request<ProfileListResponse>("POST", "/api/v1/me/profiles/select", req);
+    scope.throwIfAborted();
+    this.changeProfile();
+    return profiles;
   }
   getRestrictions(): Promise<EffectiveRestrictionsDto> {
     return this.request("GET", "/api/v1/me/restrictions");
@@ -1354,6 +1402,7 @@ export class PrismClient {
    * Returns a function that closes it for good.
    */
   connectEvents(onEvent: (event: ServerEvent) => void, options: EventStreamOptions = {}): () => void {
+    const scope = this.profileSignal;
     const minDelay = options.minDelayMs ?? 1000;
     const maxDelay = options.maxDelayMs ?? 30_000;
     const Socket = options.webSocket ?? WebSocket;
@@ -1385,11 +1434,13 @@ export class PrismClient {
       const ws = new Socket(`${this.eventsSocketBase()}/api/v1/ws?token=${encodeURIComponent(token)}`);
       socket = ws;
       ws.onopen = () => {
+        if (stopped || socket !== ws) return;
         failures = 0;
         options.onOpen?.(everOpened);
         everOpened = true;
       };
       ws.onmessage = (msg) => {
+        if (stopped || socket !== ws) return;
         let event: ServerEvent;
         try {
           event = JSON.parse(String(msg.data)) as ServerEvent;
@@ -1406,13 +1457,16 @@ export class PrismClient {
       };
     };
 
-    void open(false);
-    return () => {
+    const stop = () => {
+      scope.removeEventListener("abort", stop);
       stopped = true;
       if (timer) clearTimeout(timer);
       socket?.close();
       socket = null;
     };
+    scope.addEventListener("abort", stop, { once: true });
+    void open(false);
+    return stop;
   }
 
   private eventsSocketBase(): string {

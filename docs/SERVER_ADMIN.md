@@ -214,6 +214,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   - Refresh tokens are single-use. If two requests use the same token, only one can
     succeed. The second signs that device out, including the new token and relay key.
     Clients should share one refresh request. Other sign-ins are unaffected.
+  - A network error or temporary worker failure during refresh leaves this device
+    signed in with its offline copies. A rejected refresh (401 or 403) signs it
+    out and requests the same local cleanup as signing out manually. Responses
+    from a previous sign-in cannot replace the current credentials.
 - **Profiles.** `GET/POST …/profiles`, `PUT/DELETE …/profiles/{profile_id}`: the same rules as
   managing your own.
   - If another request changed the active profile during a switch, the worker returns

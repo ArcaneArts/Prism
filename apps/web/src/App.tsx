@@ -54,7 +54,7 @@ export function App() {
     refresh();
     window.setTimeout(refresh, 800);
   };
-  const { accessToken, user, clearAuth, workerId } = useAuthStore();
+  const { accessToken, user, signOut, workerId } = useAuthStore();
   const [activePlayback, setActivePlayback] = useState<{
     id: string;
     title: string;
@@ -130,6 +130,7 @@ export function App() {
   // profile opens a new one so the worker sends that profile's events straight away.
   const hasSession = Boolean(accessToken);
   const activeProfileId = restrictionsQuery.data?.profile_id ?? null;
+  const eventsScope = prismClient.profileSignal;
   useEffect(() => {
     if (!hasSession) return;
     return prismClient.connectEvents(
@@ -146,7 +147,7 @@ export function App() {
         },
       },
     );
-  }, [hasSession, activeProfileId, qc]);
+  }, [hasSession, activeProfileId, eventsScope, qc]);
 
   // Progress saved while offline goes out once the worker is reachable: on start (as soon as the
   // session's profile is known), when the browser comes back online, and on reconnect above.
@@ -337,10 +338,7 @@ export function App() {
         setActiveBook(null);
         go("watch");
       }}
-      onSignOut={async () => {
-        try { await prismClient.logout(); } catch { /* still clear the local session */ }
-        clearAuth();
-      }}
+      onSignOut={signOut}
     />
   );
   const goPending = onSubProfile ? undefined : () => go("settings", "import");

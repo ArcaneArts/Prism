@@ -151,6 +151,24 @@ describe("connectEvents", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeSocket.all).toHaveLength(1);
   });
+
+  it("drops queued events and stops reconnecting when the login changes", async () => {
+    const token = { value: jwt(3600) };
+    const { c: connection, refresh } = client(token);
+    const receive = vi.fn();
+    connection.connectEvents(receive, { webSocket: FakeSocket as unknown as typeof WebSocket });
+    const first = last();
+    first.open();
+    connection.resetSession();
+    token.value = jwt(7200);
+    first.message({ type: "jobs_changed" });
+    first.drop(SESSION_ENDED_CLOSE);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(first.closed).toBe(true);
+    expect(receive).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(FakeSocket.all).toHaveLength(1);
+  });
 });
 
 describe("tokenExpired", () => {
