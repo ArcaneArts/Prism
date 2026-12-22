@@ -107,6 +107,7 @@ export function useResumeOnLaunch({ owner, device, mode, section, front, restore
 
   useEffect(() => {
     if (!owner) return;
+    const scope = prismClient.profileSignal;
     const firstLaunch = !launched.current;
     held = true;
     let live = true;
@@ -140,7 +141,7 @@ export function useResumeOnLaunch({ owner, device, mode, section, front, restore
     const saveLocal = (): LaunchState | null => {
       window.clearTimeout(localTimer);
       localTimer = 0;
-      if (!capturing || held) return null;
+      if (!capturing || held || scope.aborted) return null;
       const state = build();
       saveLocalLaunch(owner, state);
       return state;
@@ -164,7 +165,7 @@ export function useResumeOnLaunch({ owner, device, mode, section, front, restore
         });
     };
     const schedule = () => {
-      if (!capturing || held) return;
+      if (!capturing || held || scope.aborted) return;
       if (!localTimer) localTimer = window.setTimeout(saveLocal, LOCAL_EVERY_MS);
       if (!workerTimer) workerTimer = window.setTimeout(() => saveWorker(false), WORKER_EVERY_MS);
     };
@@ -193,13 +194,13 @@ export function useResumeOnLaunch({ owner, device, mode, section, front, restore
     flushNow = () => saveWorker(false);
 
     const begin = () => {
-      if (!live) return;
+      if (!live || scope.aborted) return;
       held = false;
       capturing = true;
     };
     /** `touched`: the app was used while the worker's copy loaded, so it stays as it is. */
     const apply = (state: LaunchState | null, touched = false) => {
-      if (!live) return;
+      if (!live || scope.aborted) return;
       launched.current = true;
       const older = firstLaunch ? legacyAudio() : null;
       legacy = null;

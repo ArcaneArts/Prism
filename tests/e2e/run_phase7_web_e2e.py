@@ -9,8 +9,8 @@ sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect, sync_playwright
 
-from run_phase4_web_e2e import Api, go
-from run_phase6_web_e2e import ADMIN_PASSWORD, sign_in, start_worker, stop_worker
+from run_phase4_web_e2e import Api, go, wait_until
+from run_phase6_web_e2e import ADMIN_PASSWORD, audio, listen_item, play_until, reopened_at, sign_in, start_worker, stop_worker
 
 
 def capture(page, section, name):
@@ -74,6 +74,92 @@ def delayed_refresh(ctx):
         page.reload(wait_until="networkidle")
         expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("aria-label", "Account: second-reader")
         print("[ok] Session rotation: released a real refresh after logout and a second login; only the second reader persisted")
+    finally:
+        browser_ctx.close()
+
+
+def private_views(ctx, root):
+    api = ctx["api"]
+    folder = root / "private-audio"
+    tags = {"artist": "Orchid Hall", "title": "Private Tone", "album": "Private Record", "track": "1"}
+    audio(folder / "Music" / tags["artist"] / tags["album"] / "01 Private Tone.mp3", 40, 440, tags=tags)
+    source = api("POST", "/api/v1/admin/sources", {
+        "name": "Private audio", "driver_kind": "local_fs", "root_path_or_prefix": str(folder),
+        "access_mode": "read_only", "watch_enabled": False,
+    })
+    api("POST", "/api/v1/admin/libraries", {
+        "name": "Private records", "content_type": "mixed",
+        "sources": [{"source_id": source["id"], "priority": 0, "allow_uploads": False,
+                     "include_globs": [], "exclude_globs": []}],
+    })
+    api("POST", "/api/v1/me/profiles", {
+        "name": "Private profile", "avatar": None, "is_kids": False, "max_content_rating": None,
+        "allow_unrated": True, "max_bitrate_bps": None, "pin": None,
+    })
+    password = "visitor-fixture-pass"
+    api("POST", "/api/v1/admin/users", {
+        "username": "visitor", "display_name": "Visitor", "password": password, "is_admin": False,
+    })
+    song = wait_until(lambda: listen_item(api, "track", tags["title"]), 30, "private song")
+    browser_ctx, page, _ = sign_in(ctx, "private")
+    switcher = page.get_by_test_id("profile-switcher-btn")
+    private_profile = page.get_by_test_id("profile-option-Private profile")
+    profile_page = page.get_by_test_id("my-profile-page")
+    player = page.get_by_test_id("mini-player")
+
+    def change_account(name, secret):
+        switcher.click()
+        page.get_by_test_id("sign-out-btn").press("Enter")
+        page.get_by_test_id("auth-username").fill(name)
+        page.get_by_test_id("auth-password").fill(secret)
+        page.get_by_test_id("auth-submit").click()
+        page.get_by_test_id("desktop-sidebar").wait_for()
+
+    try:
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-albums").click()
+        page.get_by_test_id("audio-card-Private Record").click(position={"x": 12, "y": 12}, timeout=10000)
+        page.get_by_test_id("detail-play-btn").click()
+        heard = play_until(page, "prism-audio-element", 2)
+        page.get_by_test_id("mini-player-toggle").click()
+        go(page, "settings", "general")
+        page.get_by_test_id("settings-resume-on-launch").uncheck()
+        switcher.click()
+        expect(private_profile).to_be_visible()
+        page.get_by_test_id("open-profile-btn").press("Enter")
+        expect(profile_page).to_be_visible()
+        expect(player).to_contain_text(tags["title"])
+        assert page.evaluate("navigator.mediaSession.metadata?.title") == tags["title"]
+        page.wait_for_function("""() => Object.keys(localStorage).some(key => {
+            if (!key.startsWith('prism_launch_v1:')) return false;
+            const state = JSON.parse(localStorage.getItem(key));
+            return state.pages.at(-1)?.kind === 'me' && state.audio?.playing === false;
+        })""", timeout=5000)
+        held = []
+        for endpoint in ("profiles", "restrictions"):
+            page.route(f"**/api/v1/me/{endpoint}", lambda route: held.append(route))
+        requests = []
+        page.on("request", lambda request: requests.append(request) if song["id"] in request.url else None)
+        change_account("visitor", password)
+        switcher.click()
+        expect(page.get_by_test_id("profile-menu-header")).to_contain_text("Visitor")
+        leaked = [view for view, element in (("menu", private_profile), ("page", profile_page), ("queue", player)) if element.count()]
+        assert not leaked, f"previous login still visible: {leaked}"
+        assert page.evaluate("navigator.mediaSession.metadata === null && navigator.mediaSession.playbackState === 'none'")
+        assert not requests, "visitor requested the previous login's track"
+        assert {urlparse(route.request.url).path for route in held} == {"/api/v1/me/profiles", "/api/v1/me/restrictions"}
+        for route in held:
+            route.continue_()
+        page.unroute_all(behavior="wait")
+        page.keyboard.press("Escape")
+        go(page, "settings", "general")
+        page.get_by_test_id("settings-resume-on-launch").check()
+        change_account("admin", ADMIN_PASSWORD)
+        expect(profile_page).to_be_visible()
+        expect(player).to_contain_text(tags["title"])
+        restored = reopened_at(page, "prism-audio-element")
+        assert restored["paused"] and abs(restored["t"] - heard) < 1.5
+        print(f"[ok] Private views: isolated menu, page, media controls and queue; listener resumed paused at {restored['t']:.2f}s")
     finally:
         browser_ctx.close()
 
@@ -803,8 +889,9 @@ def main():
                 "username": "admin", "display_name": "Admin", "password": ADMIN_PASSWORD,
             })["access_token"]
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch(headless=True)
+                browser = playwright.chromium.launch(headless=True, args=["--disable-audio-output"])
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
+                private_views(ctx, root)
                 delayed_refresh(ctx)
                 delayed_car_link(ctx)
                 member_upload(ctx, root)

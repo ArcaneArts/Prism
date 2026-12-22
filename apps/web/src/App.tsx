@@ -182,11 +182,15 @@ export function App() {
     );
     setActiveBook(null);
     if (open?.kind === "book") {
+      const scope = prismClient.profileSignal;
       // The reader opens at the book's saved spot: send a page turn still queued here first.
       void replayProgress(qc)
         .catch(() => null)
-        .then(() => prismClient.getItemDetail(open.itemId))
-        .then((detail) => setActiveBook((current) => current ?? detail.summary))
+        .then(async () => {
+          if (scope.aborted) return;
+          const detail = await prismClient.getItemDetail(open.itemId);
+          if (!scope.aborted) setActiveBook((current) => current ?? detail.summary);
+        })
         .catch(() => {});
     }
   }, [navGo, qc]);

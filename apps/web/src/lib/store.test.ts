@@ -43,6 +43,49 @@ describe("session ownership", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(["logout", "replacement", "server"])("retires private queries and playback on %s", async (change) => {
+    const { state } = await signedIn();
+    const { useSessionView } = await import("./sessionView");
+    const { useAudioStore } = await import("./audioStore");
+    const { useDetailStore } = await import("./detailStore");
+    const previous = useSessionView.getState();
+    const pending = heldResponse();
+    const fetchPrivate = vi.fn(() => pending.pending);
+    const request = previous.queries.fetchQuery({ queryKey: ["private"], queryFn: fetchPrivate, retry: 2 });
+    const cancelled = expect(request).rejects.toThrow();
+    previous.queries.setQueryData(["menu"], "first reader");
+    useAudioStore.setState({ lyricsLrc: "private lyrics", expanded: true, shuffle: true });
+    useDetailStore.setState({ stack: [{ kind: "me" }], rootScrollY: 500 });
+
+    if (change === "replacement") state().setAuth(auth("ana", "another-session"));
+    else if (change === "server") state().setServerUrl("https://another.worker");
+    else state().clearAuth();
+
+    pending.release(Response.json({}));
+    await cancelled;
+    const current = useSessionView.getState();
+    expect(current.queries).not.toBe(previous.queries);
+    expect(previous.queries.getQueryCache().getAll()).toHaveLength(0);
+    previous.queries.setQueryData(["menu"], "late result");
+    expect(current.queries.getQueryData(["menu"])).toBeUndefined();
+    expect(fetchPrivate).toHaveBeenCalledOnce();
+    expect(useAudioStore.getState()).toEqual(useAudioStore.getInitialState());
+    expect(useDetailStore.getState()).toEqual(useDetailStore.getInitialState());
+  });
+
+  it("keeps the mounted view through a refresh and account edits", async () => {
+    const { state, client } = await signedIn();
+    const { useSessionView } = await import("./sessionView");
+    const previous = useSessionView.getState();
+    const rotated = auth("ana", "rotated");
+    send.mockResolvedValueOnce(denied()).mockResolvedValueOnce(Response.json(rotated))
+      .mockResolvedValueOnce(Response.json(rotated.user));
+    await client.me();
+    expect(state().accessToken).toBe("rotated");
+    state().setUser({ ...rotated.user, display_name: "Ana" });
+    expect(useSessionView.getState()).toBe(previous);
+  });
+
   it.each(["sign out", "another login", "failed refresh"])("ignores an old refresh after %s", async (scenario) => {
     const { state, client } = await signedIn();
     const refresh = heldResponse();

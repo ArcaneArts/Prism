@@ -468,6 +468,10 @@ How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
 
 All TanStack Query keys and domain hooks live in `apps/web/src/lib/queries.ts`.
 
+- **Login lifetime:** `lib/sessionView` gives each sign-in its own query cache and app tree.
+  Signing out or changing workers clears private queries, details, playback and browser media
+  controls. A token refresh keeps the view. Capture `prismClient.profileSignal` before an async
+  restore and ignore the result if the profile changed while it was loading.
 - **Query keys:** Never write raw string-array `queryKey: ["..."]` literals in feature or component
   files. Import `queryKeys` or a domain hook (`useLibraries`, `useWatchHome`, `useListenHome`,
   `useReadHome`, `useSources`, `useUsers`, etc.) from `lib/queries`.
