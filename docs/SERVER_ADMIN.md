@@ -129,6 +129,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     select a valid destination before uploading.
     If a client specifies only the source, the worker binds the session to the first allowed
     library by priority, then attachment time and library ID.
+  - Each browser Import queue identifies up to four files and uploads up to two at a time.
+    Remove a queued file to skip it before the worker creates a session. The browser
+    sends raw file slices or encrypts the next part as needed. It doesn't load the
+    whole batch into memory before starting.
   - Uploading the same name keeps both files. Import shows the saved path, for example
     `Movies/Film (2).mp4`. An open upload also reserves its name. If another writer takes
     that path before completion, the worker returns 409 rather than replacing the file.

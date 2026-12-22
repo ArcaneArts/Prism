@@ -1,15 +1,56 @@
 import { describe, expect, it } from "vitest";
+import { vectors } from "../../mobile-native/test-vectors/prismcrypt_v1_vectors.json";
 import {
   bytesToBase64,
   ciphertextSizeForPlaintext,
   decryptAllWebCrypto,
   encryptAllWebCrypto,
+  encryptFilePartsWebCrypto,
   fetchCiphertext,
   DirectS3TransportError,
   mapPlaintextRangeToCiphertext,
 } from "./prismcrypt";
 
 describe("PrismCrypt v1 WebCrypto AES-256-GCM", () => {
+  it.each(vectors)("streams $name exactly like Rust across split headers, chunks and tags", async (vector) => {
+    const bytes = Uint8Array.from({ length: vector.plaintext_size }, (_value, index) => (index * 31 + 7) % 251);
+    const file = new Blob([bytes]);
+    const params = {
+      file_key_b64: vector.key_b64, file_salt_b64: vector.salt_b64, chunk_size_bytes: vector.chunk_size,
+    };
+    for (const partSize of [63, 64 + vector.chunk_size + 9, vector.ciphertext_size]) {
+      const parts: Blob[] = [];
+      for await (const part of encryptFilePartsWebCrypto(file, params, partSize)) parts.push(part);
+      expect(parts).toHaveLength(Math.ceil(vector.ciphertext_size / partSize));
+      expect(parts.slice(0, -1).every(part => part.size === partSize)).toBe(true);
+      const stored = new Uint8Array(await new Blob(parts).arrayBuffer());
+      expect(bytesToBase64(stored)).toBe(vector.ciphertext_b64);
+    }
+  });
+
+  it("does not read ahead while a transfer is stalled or after it stops", async () => {
+    const reads: number[] = [];
+    class RecordingBlob extends Blob {
+      override slice(start?: number, end?: number) {
+        const piece = super.slice(start, end);
+        reads.push(piece.size);
+        return piece;
+      }
+    }
+    const file = new RecordingBlob([new Uint8Array(3 * 1024 ** 2)]);
+    const params = {
+      file_key_b64: bytesToBase64(new Uint8Array(32)), file_salt_b64: bytesToBase64(new Uint8Array(32)),
+      chunk_size_bytes: 65536,
+    };
+    const parts = encryptFilePartsWebCrypto(file, params, 1024 ** 2);
+    expect(reads).toEqual([]);
+    const first = await parts.next();
+    expect(first.value).toHaveProperty("size", 1024 ** 2);
+    expect(reads).toEqual([1024 ** 2]);
+    await parts.return(undefined);
+    expect(reads).toEqual([1024 ** 2]);
+  });
+
   it("encrypts and decrypts boundary sizes accurately", async () => {
     const key = new Uint8Array(32).fill(7);
     const salt = new Uint8Array(32).fill(11);

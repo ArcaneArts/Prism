@@ -192,17 +192,13 @@ export async function verifyPrismCryptHeader(
   return { chunkSize, fileSalt };
 }
 
-/**
- * Encrypts a plaintext buffer client-side using WebCrypto AES-256-GCM into PrismCrypt v1 format.
- */
-export async function encryptAllWebCrypto(
-  fileKeyB64: string,
-  fileSaltB64: string,
-  chunkSize: number,
-  plaintext: Uint8Array
-): Promise<Uint8Array<ArrayBuffer>> {
-  const keyBytes = base64ToBytes(fileKeyB64);
-  const saltBytes = base64ToBytes(fileSaltB64);
+type EncryptionParams = Pick<S3DecryptionParamsDto, "file_key_b64" | "file_salt_b64" | "chunk_size_bytes">;
+
+async function* encryptedBlocks(params: EncryptionParams, plaintext: Blob | Uint8Array) {
+  const chunkSize = params.chunk_size_bytes;
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) throw new Error("Invalid encryption chunk size");
+  const keyBytes = base64ToBytes(params.file_key_b64);
+  const saltBytes = base64ToBytes(params.file_salt_b64);
   const aesKey = await crypto.subtle.importKey(
     "raw",
     keyBytes,
@@ -211,42 +207,64 @@ export async function encryptAllWebCrypto(
     ["encrypt"]
   );
   const header = await buildPrismCryptHeader(keyBytes, saltBytes, chunkSize);
-  const totalLen = ciphertextSizeForPlaintext(plaintext.length, chunkSize);
-  const out = new Uint8Array(new ArrayBuffer(totalLen));
-  out.set(header, 0);
-
-  let writePos = PRISM_CRYPT_HEADER_LEN;
-  if (plaintext.length === 0) {
-    const nonce = await deriveChunkNonce(saltBytes, 0);
-    const aad = buildChunkAad(header, 0, true);
-    const ct = new Uint8Array(
-      await crypto.subtle.encrypt(
+  yield header;
+  const length = plaintext instanceof Blob ? plaintext.size : plaintext.byteLength;
+  const totalChunks = Math.max(1, Math.ceil(length / chunkSize));
+  const chunksPerRead = Math.max(1, Math.floor(1024 * 1024 / chunkSize));
+  for (let first = 0; first < totalChunks; first += chunksPerRead) {
+    const limit = Math.min(totalChunks, first + chunksPerRead);
+    const start = first * chunkSize;
+    const end = Math.min(length, limit * chunkSize);
+    const slice = plaintext.slice(start, end);
+    const block = slice instanceof Blob ? new Uint8Array(await slice.arrayBuffer()) : slice;
+    if (block.byteLength !== end - start) throw new Error("Incomplete upload file read");
+    for (let index = first; index < limit; index++) {
+      const offset = (index - first) * chunkSize;
+      const nonce = await deriveChunkNonce(saltBytes, index);
+      const aad = buildChunkAad(header, index, index + 1 === totalChunks);
+      yield new Uint8Array(await crypto.subtle.encrypt(
         { name: "AES-GCM", iv: nonce, additionalData: aad },
         aesKey,
-        new Uint8Array(0)
-      )
-    );
-    out.set(ct, writePos);
-    return out;
+        block.subarray(offset, offset + chunkSize)
+      ));
+    }
   }
+}
 
-  const totalChunks = Math.ceil(plaintext.length / chunkSize);
-  for (let idx = 0; idx < totalChunks; idx++) {
-    const start = idx * chunkSize;
-    const end = Math.min(plaintext.length, start + chunkSize);
-    const chunk = plaintext.slice(start, end);
-    const isFinal = idx + 1 === totalChunks;
-    const nonce = await deriveChunkNonce(saltBytes, idx);
-    const aad = buildChunkAad(header, idx, isFinal);
-    const ct = new Uint8Array(
-      await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv: nonce, additionalData: aad },
-        aesKey,
-        chunk
-      )
-    );
-    out.set(ct, writePos);
-    writePos += ct.length;
+export async function* encryptFilePartsWebCrypto(file: Blob, params: EncryptionParams, partSize: number) {
+  if (!Number.isSafeInteger(partSize) || partSize < 1) throw new Error("Invalid upload part size");
+  let pieces: BlobPart[] = [];
+  let buffered = 0;
+  for await (const block of encryptedBlocks(params, file)) {
+    let offset = 0;
+    while (offset < block.length) {
+      const size = Math.min(partSize - buffered, block.length - offset);
+      pieces.push(block.subarray(offset, offset + size));
+      buffered += size;
+      offset += size;
+      if (buffered === partSize) {
+        const part = new Blob(pieces);
+        pieces = [];
+        buffered = 0;
+        yield part;
+      }
+    }
+  }
+  if (buffered) yield new Blob(pieces);
+}
+
+export async function encryptAllWebCrypto(
+  fileKeyB64: string,
+  fileSaltB64: string,
+  chunkSize: number,
+  plaintext: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  const params = { file_key_b64: fileKeyB64, file_salt_b64: fileSaltB64, chunk_size_bytes: chunkSize };
+  const out = new Uint8Array(ciphertextSizeForPlaintext(plaintext.length, chunkSize));
+  let offset = 0;
+  for await (const block of encryptedBlocks(params, plaintext)) {
+    out.set(block, offset);
+    offset += block.length;
   }
   return out;
 }
@@ -255,10 +273,7 @@ export async function encryptAllWebCrypto(
  * Decrypts a complete PrismCrypt v1 ciphertext buffer using WebCrypto AES-256-GCM.
  */
 export async function decryptAllWebCrypto(
-  params: Pick<
-    S3DecryptionParamsDto,
-    "file_key_b64" | "file_salt_b64" | "chunk_size_bytes"
-  >,
+  params: EncryptionParams,
   ciphertext: Uint8Array
 ): Promise<Uint8Array<ArrayBuffer>> {
   const keyBytes = base64ToBytes(params.file_key_b64);

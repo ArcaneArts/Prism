@@ -1,6 +1,14 @@
 import type { IdentifyCandidateDto, UploadTargetDto } from "@prism/api-client";
-import { encryptAllWebCrypto } from "@prism/player";
+import { encryptFilePartsWebCrypto } from "@prism/player";
 import { prismClient } from "../../../lib/store";
+
+function* rawParts(file: File, partSize: number, direct: boolean) {
+  if (!Number.isSafeInteger(partSize) || partSize < 1) throw new Error("Invalid upload part size");
+  if (direct && file.size === 0) yield file.slice();
+  for (let offset = 0; offset < file.size; offset += partSize) {
+    yield file.slice(offset, offset + partSize);
+  }
+}
 
 /**
  * Uploads one file: creates the upload session (with the identification picked before upload),
@@ -35,33 +43,27 @@ export async function uploadFile(
       : null,
   });
 
-  const plainBytes = new Uint8Array(await file.arrayBuffer());
-  const payload = sess.encryption
-    ? await encryptAllWebCrypto(
-        sess.encryption.file_key_b64,
-        sess.encryption.file_salt_b64,
-        sess.encryption.chunk_size_bytes,
-        plainBytes
-      )
-    : plainBytes;
-  onProgress(35);
-
+  const total = sess.encryption?.ciphertext_size_bytes ?? file.size;
+  const parts = sess.encryption
+    ? encryptFilePartsWebCrypto(file, sess.encryption, sess.chunk_size_bytes)
+    : rawParts(file, sess.chunk_size_bytes, sess.direct_s3_multipart);
   const receipts: { part_number: number; etag: string }[] = [];
-  const partSize = sess.chunk_size_bytes;
-  const totalParts = Math.max(sess.direct_s3_multipart ? 1 : 0, Math.ceil(payload.length / partSize));
-  for (let i = 0; i < totalParts; i++) {
-    const start = i * partSize;
-    const slice = payload.slice(start, Math.min(payload.length, start + partSize));
-    const partNumber = i + 1;
+  let sent = 0;
+  let progress = 5;
+  for await (const part of parts) {
     if (sess.direct_s3_multipart) {
+      const partNumber = receipts.length + 1;
       const presign = await prismClient.presignUploadPart(sess.upload_id, partNumber);
-      const res = await fetch(presign.url, { method: "PUT", body: slice });
+      const res = await fetch(presign.url, { method: "PUT", body: part });
       if (!res.ok) throw new Error(`Direct S3 part ${partNumber} failed (${res.status})`);
       receipts.push({ part_number: partNumber, etag: (res.headers.get("etag") ?? "").replaceAll('"', "") });
     } else {
-      await prismClient.patchUploadChunk(sess.upload_id, start, slice);
+      await prismClient.patchUploadChunk(sess.upload_id, sent, part);
     }
-    onProgress(35 + Math.round(((i + 1) / totalParts) * 55));
+    sent += part.size;
+    const next = total === 0 ? 90 : 5 + Math.round(85 * sent / total);
+    if (next > progress) onProgress(next);
+    progress = next;
   }
 
   await prismClient.completeUpload(sess.upload_id, { parts: receipts, expected_blake3: null });

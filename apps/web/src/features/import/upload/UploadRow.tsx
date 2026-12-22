@@ -54,6 +54,7 @@ export function UploadRow({
               />
             </>
           )}
+          {item.status === "queued" && <Badge variant="secondary">Queued</Badge>}
           {item.status === "uploading" && <Badge variant="default">Uploading {item.progressPct}%</Badge>}
           {item.status === "done" && (
             <Badge variant="success" data-testid={`import-done-${name}`}>
@@ -61,7 +62,7 @@ export function UploadRow({
             </Badge>
           )}
           {item.status === "error" && <Badge variant="warning">Failed</Badge>}
-          <IconButton icon={Trash2} label="Remove" variant="ghost" onClick={onRemove} />
+          {item.status !== "uploading" && <IconButton icon={Trash2} label="Remove" variant="ghost" onClick={onRemove} />}
         </>
       }
     />

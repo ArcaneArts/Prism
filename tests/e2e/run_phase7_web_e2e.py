@@ -196,6 +196,37 @@ def member_upload(ctx, root):
     upload.click()
     page.get_by_test_id(f"import-done-{empty.name}").wait_for(timeout=15_000)
     assert not offsets and (root / "Inbox" / empty.name).read_bytes() == b""
+    batch = [root / f"mystery_clip_{index:02}.srt" for index in range(4, 8)]
+    for subtitle in batch:
+        subtitle.write_text(subtitle.name)
+    page.get_by_test_id("import-file-input").set_input_files(batch)
+    for subtitle in batch:
+        page.get_by_test_id(f"import-row-{subtitle.name}").get_by_label("Upload anyway").check()
+    held = []
+    created = []
+
+    def hold_first_two(route):
+        created.append(route.request.post_data_json["relative_path"])
+        if len(created) <= 2:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/v1/uploads", hold_first_two)
+    upload.click()
+    waiting = page.get_by_test_id(f"import-row-{batch[2].name}")
+    expect(waiting).to_contain_text("Queued")
+    waiting.get_by_role("button", name="Remove").click()
+    expect(waiting).to_have_count(0)
+    assert len(held) == len(created) == 2, created
+    for route in held:
+        route.continue_()
+    for subtitle in [batch[0], batch[1], batch[3]]:
+        page.get_by_test_id(f"import-done-{subtitle.name}").wait_for(timeout=15_000)
+        assert (root / "Inbox" / subtitle.name).read_bytes() == subtitle.read_bytes()
+    assert len(created) == 3 and batch[2].name not in created, created
+    assert not (root / "Inbox" / batch[2].name).exists()
+    page.unroute("**/api/v1/uploads", hold_first_two)
     grant([])
     go(page, "settings", "general")
     go(page, "settings", "import")

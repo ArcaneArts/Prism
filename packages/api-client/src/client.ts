@@ -701,11 +701,11 @@ export class PrismClient {
   async patchUploadChunk(
     uploadId: string,
     offset: number,
-    chunk: Uint8Array
+    chunk: Uint8Array | Blob
   ): Promise<{ offset: number; etag: string }> {
     const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}`;
-    const end = offset + chunk.byteLength;
-    const body = new Blob([chunk.slice()]);
+    const body = chunk instanceof Blob ? chunk : new Blob([chunk.slice()]);
+    const end = offset + body.size;
     for (let attempt = 0; ; attempt++) {
       let response: Response;
       try {

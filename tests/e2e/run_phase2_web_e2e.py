@@ -319,6 +319,52 @@ def snapshot_tree(root: Path) -> dict:
     return out
 
 
+def trace_import(page, video_name):
+    page.evaluate("""name => {
+        const trace = {maxRead: 0, videoRead: 0, firstPutAt: null, parts: [],
+                       probes: 0, maxProbes: 0, uploads: 0, maxUploads: 0};
+        const read = Blob.prototype.arrayBuffer;
+        const slice = File.prototype.slice;
+        const send = window.fetch;
+        const video = new WeakSet();
+        File.prototype.slice = function(...args) {
+            const piece = slice.apply(this, args);
+            if (this.name === name) video.add(piece);
+            return piece;
+        };
+        Blob.prototype.arrayBuffer = function() {
+            trace.maxRead = Math.max(trace.maxRead, this.size);
+            if (video.has(this) || this.name === name) trace.videoRead += this.size;
+            return read.call(this);
+        };
+        window.fetch = async (url, init) => {
+            const path = new URL(url, location.href).pathname;
+            const probe = path === '/api/v1/identify/probe';
+            if (probe) trace.maxProbes = Math.max(trace.maxProbes, ++trace.probes);
+            if (path === '/api/v1/uploads' && init?.method === 'POST') {
+                trace.maxUploads = Math.max(trace.maxUploads, ++trace.uploads);
+            }
+            if (init?.method === 'PUT' && new URL(url, location.href).searchParams.has('partNumber')) {
+                const size = init.body.size ?? init.body.byteLength;
+                trace.parts.push(size);
+                if (size >= 5 * 1024 ** 2) trace.firstPutAt ??= trace.videoRead;
+            }
+            try {
+                return await send(url, init);
+            } finally {
+                if (probe) trace.probes--;
+                if (path.startsWith('/api/v1/uploads/') && path.endsWith('/complete')) trace.uploads--;
+            }
+        };
+        window.finishImportTrace = () => {
+            Blob.prototype.arrayBuffer = read;
+            delete File.prototype.slice;
+            window.fetch = send;
+            return trace;
+        };
+    }""", video_name)
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     worker_bin = root / "target" / "debug" / "prism-worker"
@@ -353,7 +399,15 @@ def main():
         shutil.copy2(media_dir / "Books/Sample Guide.pdf", upload_dir / "mystery_book.pdf")
         # Uniquely-identified uploads proving Direct Encrypted S3 for video, audio and EPUB in the browser.
         shutil.copy2(media_dir / "Music/Public Domain/02 - Moonlight Sonata.flac", upload_dir / "03 - Encrypted Nocturne.flac")
-        shutil.copy2(media_dir / "Movies/Big Buck Bunny (2008)/Big.Buck.Bunny.2008.1080p.mp4", upload_dir / "Elephants Dream (2006).mp4")
+        video = upload_dir / "Elephants Dream (2006).mp4"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=15",
+            "-f", "lavfi", "-i", "sine=frequency=440", "-t", "8", "-c:v", "libvpx-vp9", "-deadline", "realtime",
+            "-cpu-used", "8", "-c:a", "libopus", "-movflags", "+faststart", str(video),
+        ], check=True)
+        with video.open("ab") as output:
+            padding = 10 * 1024 ** 2 + 137
+            output.write(padding.to_bytes(4, "big") + b"free" + bytes(padding - 8))
         shutil.copy2(media_dir / "Books/A Tale of Prism.epub", upload_dir / "The Encrypted Codex.epub")
         unnamed = upload_dir / "ebook (2).epub"
         with zipfile.ZipFile(media_dir / "Books/A Tale of Prism.epub") as original, zipfile.ZipFile(unnamed, "w") as archive:
@@ -627,6 +681,7 @@ def main():
 
             # D. UNIFIED 6-TYPE IMPORT ALL: Stage FLAC + misnamed mystery_book.pdf -> manual OpenLibrary match -> Encrypted S3 Upload!
             go(page, "settings", "import")
+            trace_import(page, video.name)
             page.get_by_test_id("import-file-input").set_input_files([
                 str(upload_dir / "02 - Moonlight Sonata.flac"),
                 str(upload_dir / "mystery_book.pdf"),
@@ -661,6 +716,14 @@ def main():
                 page.get_by_test_id(f"import-done-{book.name}").wait_for(timeout=15_000)
             for name in ("03 - Encrypted Nocturne.flac", "Elephants Dream (2006).mp4", "The Encrypted Codex.epub"):
                 page.get_by_test_id(f"import-done-{name}").wait_for(timeout=15_000)
+            trace = page.evaluate("window.finishImportTrace()")
+            print(f"[import] {trace}")
+            assert trace["videoRead"] == video.stat().st_size
+            assert trace["maxRead"] <= 1024 ** 2
+            assert 5 * 1024 ** 2 <= trace["firstPutAt"] <= 6 * 1024 ** 2
+            assert trace["parts"].count(5 * 1024 ** 2) == 2 and len(trace["parts"]) == 11
+            assert trace["uploads"] == trace["probes"] == 0
+            assert trace["maxUploads"] == 2 and 1 < trace["maxProbes"] <= 4
             books = api("GET", "/api/v1/read/home")["all_books"]
             for title, author in (("Dune", "Frank Herbert"), ("The Encrypted Codex", "Grace Hopper")):
                 selected, = [book for book in books if book["title"] == title]
@@ -668,20 +731,19 @@ def main():
                 assert identified["ebook_meta"]["author"] == author, f"{title} lost the selected author"
             print("[ok] Unified Import All identified & uploaded encrypted FLAC/MP4/EPUB + manually matched PDF (Dune) to MinIO")
 
-            def observe_blob(testid):
-                """Read the attached blob before an unsupported codec causes the player to release it."""
-                page.evaluate("""testid => {
+            def observe_media(testid, prefix):
+                page.evaluate("""([testid, prefix]) => {
                     window.mediaDigest = null;
                     document.addEventListener('loadstart', function capture({target}) {
-                        if (target.dataset?.testid !== testid || !target.src.startsWith('blob:')) return;
+                        if (target.dataset?.testid !== testid || !target.src.startsWith(prefix)) return;
                         document.removeEventListener('loadstart', capture, true);
                         window.mediaDigest = fetch(target.src).then(response => response.arrayBuffer())
                             .then(bytes => crypto.subtle.digest('SHA-256', bytes))
                             .then(hash => Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''));
                     }, true);
-                }""", testid)
+                }""", [testid, prefix])
 
-            def blob_sha256():
+            def media_sha256():
                 page.wait_for_function("() => Boolean(window.mediaDigest)", timeout=15_000)
                 return page.evaluate("() => window.mediaDigest")
 
@@ -697,15 +759,18 @@ def main():
             go(page, "watch", "home")
             page.get_by_test_id("media-card-Elephants Dream").wait_for(timeout=10_000)
             page.get_by_test_id("media-card-Elephants Dream").click(position={"x": 12, "y": 12})
-            observe_blob("prism-video-element")
+            observe_media("prism-video-element", f"{base_url}/prism-media/")
             page.get_by_test_id("detail-play-btn").click()
             page.get_by_test_id("video-player-modal").wait_for(timeout=8000)
-            got = blob_sha256()
+            got = media_sha256()
             badge = page.get_by_test_id("playback-delivery-badge").inner_text()
             assert "Direct Encrypted S3" in badge, f"video: expected Direct Encrypted S3 badge, got {badge}"
-            # Bundled headless Chromium ships without H.264, so prove the decrypt bit-exact instead of decoding.
-            want = hashlib.sha256((upload_dir / "Elephants Dream (2006).mp4").read_bytes()).hexdigest()
-            assert got == want, f"video: decrypted blob sha256 {got} != source {want}"
+            page.wait_for_function("""() => {
+                const video = document.querySelector('[data-testid="prism-video-element"]');
+                return video?.videoWidth === 160 && video.currentTime > 0;
+            }""", timeout=10_000)
+            want = hashlib.sha256(video.read_bytes()).hexdigest()
+            assert got == want, f"video: decrypted stream sha256 {got} != source {want}"
             n = expect_direct_minio("video")
             page.get_by_test_id("close-player-btn").click()
             print(f"[ok] Encrypted S3 video decrypted bit-exact in-browser from MinIO ({n} direct GETs, 0 worker media bytes)")
@@ -716,7 +781,7 @@ def main():
             go(page, "listen", "music")
             page.get_by_test_id("nav-listen").click()
             page.get_by_test_id("track-row-Encrypted Nocturne").wait_for(timeout=10_000)
-            observe_blob("prism-audio-element")
+            observe_media("prism-audio-element", "blob:")
             page.get_by_test_id("track-row-Encrypted Nocturne").locator("button").first.click()
             page.wait_for_function(
                 "() => document.querySelector('[data-testid=\"mini-player-title\"]')?.innerText.includes('Encrypted Nocturne')",
@@ -727,7 +792,7 @@ def main():
                 " return !!a && a.src.startsWith('blob:') && a.readyState >= 1; }",
                 timeout=15_000,
             )
-            got = blob_sha256()
+            got = media_sha256()
             want = hashlib.sha256((upload_dir / "03 - Encrypted Nocturne.flac").read_bytes()).hexdigest()
             assert got == want, f"audio: decrypted blob sha256 {got} != source {want}"
             page.get_by_test_id("mini-player-expand").click()
