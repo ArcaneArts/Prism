@@ -1,11 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { S3DecryptionParamsDto } from "@prism/api-client";
 import {
   carLinkKey,
   createMobilePlatformAdapter,
   dispatchRemoteCommand,
-  linkCarAccount,
-  syncCarSession,
   type RemoteCommandTarget,
 } from "./adapter";
 import type { PrismNativePlugin } from "./definitions";
@@ -222,6 +220,17 @@ describe("createMobilePlatformAdapter", () => {
     expect(secrets.size).toBe(0);
   });
 
+  it("still wipes secrets and downloads when the audio and car services fail", async () => {
+    const { plugin, calls, secrets } = recordingPlugin();
+    const adapter = createMobilePlatformAdapter(plugin);
+    await adapter.setSecret("pin", "fixture");
+    plugin.clearNowPlaying = async () => { throw new Error("audio unavailable"); };
+    plugin.clearCarSession = async () => { throw new Error("car unavailable"); };
+    await expect(adapter.onLogout!()).rejects.toThrow();
+    expect(calls.map((call) => call.method)).toContain("wipeOfflineVault");
+    expect(secrets.size).toBe(0);
+  });
+
   it("removes a single decrypted offline copy by source object id", async () => {
     const { plugin, calls } = recordingPlugin();
     const adapter = createMobilePlatformAdapter(plugin);
@@ -286,8 +295,9 @@ describe("dispatchRemoteCommand", () => {
 describe("syncCarSession", () => {
   it("sets the session while signed in and clears it after", async () => {
     const { plugin, calls } = recordingPlugin();
-    await syncCarSession(plugin, { baseUrl: "http://192.168.1.4:8420", accessToken: "tok", deviceId: "phone-1" });
-    await syncCarSession(plugin, { baseUrl: "http://192.168.1.4:8420", accessToken: null, deviceId: "phone-1" });
+    const adapter = createMobilePlatformAdapter(plugin);
+    await adapter.syncCarSession({ baseUrl: "http://192.168.1.4:8420", accessToken: "tok", deviceId: "phone-1" });
+    await adapter.syncCarSession(null);
     expect(calls).toEqual([
       { method: "setCarSession", args: { baseUrl: "http://192.168.1.4:8420", accessToken: "tok", deviceId: "phone-1" } },
       { method: "clearCarSession", args: undefined },
@@ -299,34 +309,112 @@ describe("linkCarAccount", () => {
   const who = { baseUrl: "http://192.168.1.4:8420/", userId: "u1", profileId: null, deviceId: "phone-1" };
   const auth = { access_token: "a", refresh_token: "r", expires_in_secs: 900 };
 
+  function setup() {
+    const { plugin, calls } = recordingPlugin();
+    const controller = new AbortController();
+    const mint = vi.fn(async () => auth);
+    const revoke = vi.fn(async (_token: string) => {});
+    const save = vi.fn<PrismNativePlugin["setCarCredentials"]>().mockResolvedValue(undefined);
+    plugin.getCarLink = async () => ({ linkKey: null });
+    plugin.setCarCredentials = save;
+    const adapter = createMobilePlatformAdapter(plugin);
+    return { plugin, calls, adapter, controller, save, link: { ...who, mint, revoke, signal: controller.signal } };
+  }
+
+  function pause() {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    return { pending, release };
+  }
+
   it("mints and stores a car session when none matches, and leaves a matching one alone", async () => {
     let stored: string | null = null;
     const calls: unknown[] = [];
-    const plugin = {
-      async getCarLink() {
-        return { linkKey: stored };
-      },
-      async setCarCredentials(opts: { linkKey: string }) {
-        calls.push(opts);
-        stored = opts.linkKey;
-      },
+    const { adapter, plugin, link } = setup();
+    plugin.getCarLink = async () => ({ linkKey: stored });
+    plugin.setCarCredentials = async (opts) => {
+      calls.push(opts);
+      stored = opts.linkKey;
     };
-    let minted = 0;
-    const mint = async () => {
-      minted += 1;
-      return auth;
-    };
-    expect(await linkCarAccount(plugin, mint, who)).toBe(true);
+    expect(await adapter.linkCarAccount(link)).toBe(true);
     expect(calls).toEqual([
       { baseUrl: who.baseUrl, refreshToken: "r", accessToken: "a", expiresInSecs: 900, deviceId: "phone-1", linkKey: "http://192.168.1.4:8420|u1|main" },
     ]);
-    expect(await linkCarAccount(plugin, mint, who)).toBe(false);
-    expect(minted).toBe(1);
+    expect(await adapter.linkCarAccount(link)).toBe(false);
+    expect(link.mint).toHaveBeenCalledTimes(1);
 
     // A Kids profile gets its own car session.
-    expect(await linkCarAccount(plugin, mint, { ...who, profileId: "kid" })).toBe(true);
+    expect(await adapter.linkCarAccount({ ...link, profileId: "kid" })).toBe(true);
     expect(stored).toBe("http://192.168.1.4:8420|u1|kid");
-    expect(minted).toBe(2);
+    expect(link.mint).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mint with a different login after a slow native lookup", async () => {
+    const { adapter, controller, plugin, link } = setup();
+    const lookup = pause();
+    plugin.getCarLink = vi.fn(async () => {
+      await lookup.pending;
+      return { linkKey: null };
+    });
+    const result = adapter.linkCarAccount(link);
+    await vi.waitFor(() => expect(plugin.getCarLink).toHaveBeenCalledOnce());
+    controller.abort();
+    await adapter.onLogout();
+    lookup.release();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(link.mint).not.toHaveBeenCalled();
+  });
+
+  it("lets logout finish before a late mint and revokes only the unused token", async () => {
+    const { adapter, controller, save, link } = setup();
+    const response = pause();
+    link.mint.mockImplementationOnce(async () => { await response.pending; return auth; });
+    const result = adapter.linkCarAccount(link);
+    await vi.waitFor(() => expect(link.mint).toHaveBeenCalledOnce());
+    controller.abort();
+    await adapter.onLogout();
+    response.release();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(save).not.toHaveBeenCalled();
+    expect(link.revoke).toHaveBeenCalledExactlyOnceWith("a");
+  });
+
+  it("removes the old companion before a replacement mint can fail", async () => {
+    const { adapter, plugin, calls, link } = setup();
+    plugin.getCarLink = async () => ({ linkKey: carLinkKey(who) });
+    await adapter.syncCarSession({ ...who, accessToken: "phone" });
+    link.mint.mockRejectedValueOnce(new Error("offline"));
+    await expect(adapter.linkCarAccount({ ...link, profileId: "kids" })).rejects.toThrow("offline");
+    expect(calls.map((call) => call.method)).toEqual(["setCarSession", "clearCarSession", "setCarSession"]);
+  });
+
+  it("revokes a new companion if native storage rejects the write", async () => {
+    const { adapter, save, link } = setup();
+    save.mockRejectedValueOnce(new Error("storage"));
+    await expect(adapter.linkCarAccount(link)).rejects.toThrow("storage");
+    expect(link.revoke).toHaveBeenCalledExactlyOnceWith("a");
+    await expect(adapter.linkCarAccount(link)).resolves.toBe(true);
+  });
+
+  it("finishes a native write, then wipes it before publishing the next login", async () => {
+    const { adapter, controller, plugin, save, link } = setup();
+    const storage = pause();
+    const cleanup = pause();
+    const operations: string[] = [];
+    save.mockImplementation(async () => { await storage.pending; operations.push("saved"); });
+    plugin.clearCarSession = async () => { await cleanup.pending; operations.push("cleared"); };
+    plugin.setCarSession = async () => { operations.push("next"); };
+    const result = adapter.linkCarAccount(link);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    controller.abort();
+    const logout = adapter.onLogout();
+    const next = adapter.syncCarSession({ ...who, accessToken: "next" });
+    storage.release();
+    await result;
+    expect(operations).toEqual(["saved"]);
+    cleanup.release();
+    await Promise.all([logout, next]);
+    expect(operations).toEqual(["saved", "cleared", "next"]);
   });
 
   it("keys by server, account and profile", () => {

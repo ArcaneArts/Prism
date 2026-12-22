@@ -1,6 +1,6 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { PlatformAdapter } from "@prism/player";
-import type { CarQueueItem, PrismNativePlugin, RemoteCommandEvent } from "./definitions";
+import type { CarQueueItem, CarSessionOptions, PrismNativePlugin, RemoteCommandEvent } from "./definitions";
 
 /** Secrets are namespaced so `secureClear` on logout only touches Prism-owned entries. */
 const SECRET_PREFIX = "prism.";
@@ -13,7 +13,7 @@ const SECRET_PREFIX = "prism.";
 export function createMobilePlatformAdapter(
   plugin: PrismNativePlugin,
   opts: { os?: string } = {},
-): PlatformAdapter {
+): PlatformAdapter & ReturnType<typeof mobileSessions> {
   let loopbackReady: Promise<unknown> | null = null;
   const ensureLoopback = (): Promise<unknown> => {
     if (!loopbackReady) {
@@ -42,6 +42,7 @@ export function createMobilePlatformAdapter(
 
   return {
     ...routes,
+    ...mobileSessions(plugin),
     runtime: "mobile",
     offlineSync: {
       configure: (settings) => plugin.configureOfflineSync(settings),
@@ -93,12 +94,6 @@ export function createMobilePlatformAdapter(
         playbackRate: extras?.playbackRate ?? null,
         spokenWord: extras?.spokenWord ?? false,
       });
-    },
-    async onLogout() {
-      await plugin.clearNowPlaying();
-      await plugin.clearCarSession();
-      await plugin.wipeOfflineVault();
-      await plugin.secureClear();
     },
   };
 }
@@ -159,18 +154,6 @@ export function dispatchRemoteCommand(target: RemoteCommandTarget, event: Remote
   }
 }
 
-/** Keeps the native car session in step with sign-in: set while signed in, cleared after. */
-export async function syncCarSession(
-  plugin: Pick<PrismNativePlugin, "setCarSession" | "clearCarSession">,
-  session: { baseUrl: string; accessToken: string | null; deviceId: string | null },
-): Promise<void> {
-  if (session.accessToken && session.baseUrl) {
-    await plugin.setCarSession({ baseUrl: session.baseUrl, accessToken: session.accessToken, deviceId: session.deviceId });
-  } else {
-    await plugin.clearCarSession();
-  }
-}
-
 /** What `POST /api/v1/auth/companion` returns that the car needs. */
 export interface CompanionAuth {
   access_token: string;
@@ -178,29 +161,74 @@ export interface CompanionAuth {
   expires_in_secs: number;
 }
 
-/**
- * Gives the car its own session for playback with the app closed, when the stored one belongs to
- * someone else (another server, account or profile) or there is none. `mint` creates it on the
- * worker; it's only called when needed. Returns whether a new session was linked.
- */
-export async function linkCarAccount(
-  plugin: Pick<PrismNativePlugin, "getCarLink" | "setCarCredentials">,
-  mint: () => Promise<CompanionAuth>,
-  who: { baseUrl: string; userId: string; profileId: string | null; deviceId: string | null },
-): Promise<boolean> {
-  const linkKey = carLinkKey(who);
-  const { linkKey: stored } = await plugin.getCarLink();
-  if (stored === linkKey) return false;
-  const auth = await mint();
-  await plugin.setCarCredentials({
-    baseUrl: who.baseUrl,
-    refreshToken: auth.refresh_token,
-    accessToken: auth.access_token,
-    expiresInSecs: auth.expires_in_secs,
-    deviceId: who.deviceId,
-    linkKey,
-  });
-  return true;
+interface CarLink {
+  baseUrl: string;
+  userId: string;
+  profileId: string | null;
+  deviceId: string;
+  signal: AbortSignal;
+  mint(): Promise<CompanionAuth>;
+  revoke(token: string): Promise<void>;
+}
+
+function mobileSessions(plugin: PrismNativePlugin) {
+  let writes = Promise.resolve();
+  let browsing: CarSessionOptions | null = null;
+  const write = (operation: () => Promise<void>) => {
+    const result = writes.then(operation);
+    writes = result.catch(() => undefined);
+    return result;
+  };
+
+  return {
+    syncCarSession(session: CarSessionOptions | null) {
+      browsing = session;
+      return write(() => session ? plugin.setCarSession(session) : plugin.clearCarSession());
+    },
+    async linkCarAccount(link: CarLink): Promise<boolean> {
+      const { signal, baseUrl, deviceId } = link;
+      const linkKey = carLinkKey(link);
+      await writes;
+      signal.throwIfAborted();
+      const { linkKey: stored } = await plugin.getCarLink();
+      signal.throwIfAborted();
+      if (stored === linkKey) return false;
+      if (stored) {
+        await write(async () => {
+          signal.throwIfAborted();
+          await plugin.clearCarSession();
+          if (!signal.aborted && browsing) await plugin.setCarSession(browsing);
+        });
+      }
+      signal.throwIfAborted();
+      const auth = await link.mint();
+      try {
+        await write(async () => {
+          signal.throwIfAborted();
+          await plugin.setCarCredentials({
+            baseUrl, deviceId, linkKey,
+            refreshToken: auth.refresh_token,
+            accessToken: auth.access_token,
+            expiresInSecs: auth.expires_in_secs,
+          });
+        });
+      } catch (error) {
+        await link.revoke(auth.access_token).catch(() => undefined);
+        throw error;
+      }
+      return true;
+    },
+    onLogout() {
+      browsing = null;
+      return write(async () => {
+        const results = await Promise.allSettled([
+          plugin.clearNowPlaying(), plugin.clearCarSession(), plugin.wipeOfflineVault(), plugin.secureClear(),
+        ]);
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
+      });
+    },
+  };
 }
 
 export function carLinkKey(who: { baseUrl: string; userId: string; profileId: string | null }): string {

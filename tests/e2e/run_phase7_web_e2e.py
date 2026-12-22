@@ -40,6 +40,12 @@ def delayed_refresh(ctx):
     try:
         page.add_init_script("""{
             const save = Storage.prototype.setItem;
+            const read = Response.prototype.json;
+            Response.prototype.json = async function() {
+                const value = await read.call(this);
+                if (this.url.endsWith('/api/v1/auth/refresh')) window.refreshRead = true;
+                return value;
+            };
             window.savedUsers = [];
             Storage.prototype.setItem = function(key, value) {
                 if (key === 'prism_session_v1') window.savedUsers.push(JSON.parse(value).user?.username ?? null);
@@ -55,19 +61,94 @@ def delayed_refresh(ctx):
         page.get_by_test_id("profile-switcher-btn").click()
         assert len(pending) == 1 and pending[0][1].status == 200
         with page.expect_response("**/api/v1/auth/logout") as logout:
-            page.get_by_test_id("sign-out-btn").click()
+            page.get_by_test_id("sign-out-btn").press("Enter")
         assert logout.value.status == 204
         page.get_by_test_id("auth-username").fill("second-reader")
         page.get_by_test_id("auth-password").fill(password)
         page.get_by_test_id("auth-submit").click()
         page.get_by_test_id("desktop-sidebar").wait_for()
-        with page.expect_request_finished(predicate=lambda request: request.url.endswith("/auth/refresh")):
-            pending[0][0].fulfill(response=pending[0][1])
-        page.wait_for_load_state("networkidle")
+        assert not page.evaluate("Boolean(window.refreshRead)"), "refresh arrived before the second login"
+        pending[0][0].fulfill(response=pending[0][1])
+        page.wait_for_function("window.refreshRead")
         assert page.evaluate("window.savedUsers") == [None, "second-reader"], "old refresh wrote to the new login"
         page.reload(wait_until="networkidle")
         expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("aria-label", "Account: second-reader")
         print("[ok] Session rotation: released a real refresh after logout and a second login; only the second reader persisted")
+    finally:
+        browser_ctx.close()
+
+
+def delayed_car_link(ctx):
+    api = ctx["api"]
+    password = "car-fixture-pass"
+    account = api("POST", "/api/v1/admin/users", {
+        "username": "driver", "display_name": "Driver", "password": password, "is_admin": False,
+    })
+    browser_ctx, page, token = sign_in(ctx, "car-link", "driver", password)
+    try:
+        kids = api("POST", "/api/v1/me/profiles", {
+            "name": "Kids", "avatar": None, "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+            "max_bitrate_bps": None, "pin": None,
+        }, token=token)
+        page.add_init_script("""{
+            window.CapacitorCustomPlatform = { name: 'android' };
+            const methods = ['addListener', 'getCarLink', 'setCarSession', 'setCarCredentials',
+                'clearCarSession', 'clearNowPlaying', 'wipeOfflineVault', 'secureClear'];
+            window.carLinks = [];
+            window.nativeCalls = [];
+            window.Capacitor = {
+                PluginHeaders: [{ name: 'PrismNative', methods: methods.map(name => ({ name, rtype: 'promise' })) }],
+                async nativePromise(plugin, method, args) {
+                    window.nativeCalls.push(method);
+                    if (method === 'getCarLink') return { linkKey: window.car?.linkKey ?? null };
+                    if (method === 'setCarCredentials') {
+                        window.carLinks.push(args.linkKey);
+                        window.car = args;
+                    }
+                    if (method === 'clearCarSession') window.car = null;
+                    if (method === 'clearNowPlaying') throw new Error('No audio service');
+                },
+            };
+        }""")
+        pending = []
+        endpoint = "**/api/v1/auth/companion"
+
+        def hold_first_link(route):
+            if pending:
+                route.continue_()
+            else:
+                pending.append((route, route.fetch()))
+
+        page.route(endpoint, hold_first_link)
+        with page.expect_request(endpoint):
+            page.reload()
+        page.get_by_test_id("profile-switcher-btn").click()
+        assert len(pending) == 1 and pending[0][1].status == 200
+        previous = pending[0][1].json()["access_token"]
+        assert api("GET", "/api/v1/me/restrictions", token=previous)["profile_id"] is None
+        restrictions = []
+        page.route("**/api/v1/me/restrictions", lambda route: restrictions.append(route), times=1)
+        with page.expect_request("**/api/v1/me/restrictions"):
+            page.get_by_test_id("profile-option-Kids").press("Enter")
+        page.wait_for_function("window.carLinks.length === 1", timeout=8000)
+        current = page.evaluate("window.car.accessToken")
+        assert api("GET", "/api/v1/me/restrictions", token=current)["profile_id"] == kids["id"]
+        restrictions[0].continue_()
+        with page.expect_response("**/api/v1/auth/logout", timeout=8000) as revoked:
+            pending[0][0].fulfill(response=pending[0][1])
+        assert revoked.value.status == 204
+        assert revoked.value.request.header_value("authorization") == f"Bearer {previous}", "revoked a different session"
+        assert page.evaluate("window.carLinks") == [f"{ctx['base']}|{account['id']}|{kids['id']}"], "old link replaced Kids"
+        statuses = [api("GET", "/api/v1/auth/me", token=credential, raw=True)[0] for credential in (previous, current)]
+        assert statuses == [401, 200], f"expected revoked main and active Kids, got {statuses}"
+        page.get_by_test_id("profile-switcher-btn").click()
+        page.get_by_test_id("sign-out-btn").click()
+        page.get_by_test_id("auth-username").wait_for()
+        page.wait_for_function("window.nativeCalls.includes('secureClear')")
+        calls = page.evaluate("window.nativeCalls")
+        assert calls.count("clearCarSession") == 1 and "wipeOfflineVault" in calls
+        assert page.evaluate("window.car === null")
+        print("[ok] Capacitor bridge double: retained Kids, revoked delayed main companion, cleaned up after audio failure")
     finally:
         browser_ctx.close()
 
@@ -725,6 +806,7 @@ def main():
                 browser = playwright.chromium.launch(headless=True)
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
                 delayed_refresh(ctx)
+                delayed_car_link(ctx)
                 member_upload(ctx, root)
                 admin_upload_recovery(ctx, root)
                 transcode_settings(ctx)

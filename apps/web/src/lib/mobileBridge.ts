@@ -1,9 +1,8 @@
 import { Capacitor } from "@capacitor/core";
+import { PrismClient } from "@prism/api-client";
 import {
   PrismNative,
   createMobilePlatformAdapter,
-  linkCarAccount,
-  syncCarSession,
   wireRemoteCommands,
   type RemoteCommandTarget,
 } from "@prism/mobile-native";
@@ -38,11 +37,11 @@ export const audioRemoteCommandTarget: RemoteCommandTarget = {
     ),
 };
 
-let relinkCar: (() => Promise<void>) | null = null;
+let relinkCar: ((profileId: string | null) => void) | null = null;
 
 /** After a profile switch: the car's own session moves to the new profile (no-op off mobile). */
-export function relinkCarAccount(): void {
-  void relinkCar?.().catch(() => undefined);
+export function relinkCarAccount(profileId: string | null): void {
+  relinkCar?.(profileId);
 }
 
 /**
@@ -52,50 +51,51 @@ export function relinkCarAccount(): void {
  * account or profile changes and signed out with the app. The auth store and offline module load
  * lazily: they read `window` at import, and only the native shell gets this far.
  */
-async function wireCarSession(): Promise<void> {
+async function wireCarSession(adapter: ReturnType<typeof createMobilePlatformAdapter>): Promise<void> {
   const [{ useAuthStore, prismClient }, { localDeviceId }] = await Promise.all([
     import("./store"),
     import("../features/offline/offline"),
   ]);
-  const link = async () => {
+  const platform = Capacitor.getPlatform() === "ios" ? "ios" : "android";
+  let linkedFor: AbortSignal | null = null;
+  const link = async (signal: AbortSignal, knownProfile?: string | null) => {
     const { serverUrl, accessToken, user } = useAuthStore.getState();
     if (!accessToken || !user) return;
     const baseUrl = serverUrl || window.location.origin;
-    const { active_profile_id } = await prismClient.listProfiles();
-    const platform = Capacitor.getPlatform() === "ios" ? "ios" : "android";
-    await linkCarAccount(
-      PrismNative,
-      () =>
-        prismClient.createCompanionSession({
-          device_id: `car-${localDeviceId()}`,
-          device_name: platform === "ios" ? "CarPlay and offline sync" : "Android Auto and offline sync",
-          platform,
-        }),
-      { baseUrl, userId: user.id, profileId: active_profile_id ?? null, deviceId: localDeviceId() },
-    );
+    const deviceId = localDeviceId();
+    const profileId = knownProfile === undefined ? (await prismClient.listProfiles()).active_profile_id ?? null : knownProfile;
+    await adapter.linkCarAccount({
+      baseUrl, userId: user.id, profileId, deviceId, signal,
+      mint: () => prismClient.createCompanionSession({
+        device_id: `car-${deviceId}`,
+        device_name: platform === "ios" ? "CarPlay and offline sync" : "Android Auto and offline sync",
+        platform,
+      }),
+      revoke: (token) => new PrismClient({ baseUrl, getAccessToken: () => token }).logout(),
+    });
   };
-  relinkCar = link;
-  let last = "";
-  let linkedFor = "";
+  const ensureLink = (profileId?: string | null) => {
+    const signal = prismClient.profileSignal;
+    if (linkedFor === signal || !useAuthStore.getState().user) return;
+    linkedFor = signal;
+    void link(signal, profileId).catch(() => {
+      if (linkedFor === signal) linkedFor = null;
+    });
+  };
+  relinkCar = ensureLink;
   const push = () => {
-    const { serverUrl, accessToken, user } = useAuthStore.getState();
+    const { serverUrl, accessToken } = useAuthStore.getState();
+    if (!accessToken) return;
     const baseUrl = serverUrl || window.location.origin;
-    const key = `${baseUrl}|${accessToken ?? ""}`;
-    if (key === last) return;
-    last = key;
-    void syncCarSession(PrismNative, { baseUrl, accessToken, deviceId: accessToken ? localDeviceId() : null }).catch(() => undefined);
-    const who = accessToken && user ? `${baseUrl}|${user.id}` : "";
-    if (who && who !== linkedFor) {
-      linkedFor = who;
-      void link().catch(() => {
-        linkedFor = "";
-      });
-    } else if (!who) {
-      linkedFor = "";
-    }
+    void adapter.syncCarSession({ baseUrl, accessToken, deviceId: localDeviceId() }).catch(() => undefined);
+    ensureLink();
   };
-  push();
-  useAuthStore.subscribe(push);
+  if (useAuthStore.getState().accessToken) push();
+  else void adapter.syncCarSession(null).catch(() => undefined);
+  useAuthStore.subscribe((current, previous) => {
+    if (current.accessToken !== previous.accessToken || current.serverUrl !== previous.serverUrl) push();
+  });
+  window.addEventListener("online", () => ensureLink());
 }
 
 /**
@@ -105,7 +105,8 @@ async function wireCarSession(): Promise<void> {
  */
 export function initMobileBridge(): boolean {
   if (typeof window === "undefined" || !Capacitor.isNativePlatform()) return false;
-  window.__PRISM_PLATFORM__ = createMobilePlatformAdapter(PrismNative, { os: Capacitor.getPlatform() });
+  const adapter = createMobilePlatformAdapter(PrismNative, { os: Capacitor.getPlatform() });
+  window.__PRISM_PLATFORM__ = adapter;
   // The bundled app is served from capacitor://localhost (iOS) / https://localhost (Android), which
   // is never the worker; fall back to the local default until the user enters their server on the
   // login screen. Under `pnpm devios` / `devandroid` the page comes from the Vite dev server over
@@ -114,6 +115,6 @@ export function initMobileBridge(): boolean {
     window.__PRISM_DEFAULT_API_URL__ ??= "http://127.0.0.1:8420";
   }
   void wireRemoteCommands(PrismNative, audioRemoteCommandTarget);
-  void wireCarSession();
+  void wireCarSession(adapter);
   return true;
 }

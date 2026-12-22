@@ -11,8 +11,6 @@ export * from "./definitions";
 export {
   createMobilePlatformAdapter,
   dispatchRemoteCommand,
-  syncCarSession,
-  linkCarAccount,
   carLinkKey,
   type CompanionAuth,
   wireRemoteCommands,

@@ -572,7 +572,10 @@ and a replayed one signs out the whole session family. So after sign-in, the app
 second session for the same account and profile (`POST /api/v1/auth/companion`, named "Android
 Auto" or "CarPlay" in the session list) and hands it to the native side, which keeps it in the
 Keystore or Keychain and refreshes it on its own. The app mints a new one when the server,
-account or profile changes and signs it out when the user signs out. With that session, the car
+account or profile changes and signs it out when the user signs out. A profile switch
+clears the previous car login before requesting a replacement. If linking fails, the
+app retries when it comes back online. A late response cannot restore the old profile.
+With that session, the car
 service opens playback sessions like the web player does: encrypted S3 is decrypted on the phone
 through the loopback decryptor, and worker streams go through the same loopback so each range
 request carries a fresh token. If encrypted audio downloads correctly but won't play in

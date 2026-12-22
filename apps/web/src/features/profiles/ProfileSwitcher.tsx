@@ -62,6 +62,7 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
     const releaseLaunch = holdLaunchState();
     try {
       const res = await prismClient.selectProfile({ profile_id: profile?.id ?? null, pin, password });
+      relinkCarAccount(res.active_profile_id ?? null);
       // Progress queued offline from here on belongs to the new profile.
       rememberProgressProfile(res.active_profile_id ?? null);
       qc.setQueryData(queryKeys.profiles(), res);
@@ -71,7 +72,6 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
       useAudioStore.getState().stop();
       onSwitched();
       await qc.resetQueries();
-      relinkCarAccount();
     } catch (err) {
       releaseLaunch();
       setError(errorText(err));
