@@ -627,7 +627,7 @@ Rather than building everything horizontally at once (which delays usable softwa
 - **Identification:** A scored benchmark of real-world paths; multi-episode, anime, date-based and season-folder names; multi-part movies; S3 video probed at identification; extras on their movie or show; missing episodes; Audnexus, iTunes podcast search and LRCLIB lyrics; a metadata editor with locks and Pending bulk actions.
 - **Sync:** Events filtered by user, profile and library, with reconnect; progress, ratings and per-item preferences per profile; newest-wins progress with offline replay; resume on launch; presigned-link renewal.
 - **UI:** One scrub bar for audio, video and mpv; fixes from a fresh screenshot audit; first-run setup. Brief: [`docs/PHASE_6.md`](./PHASE_6.md).
-- **Status:** Cycles 0–10 are built. In the identification benchmark, wrong answers fell from 49 to 31 with a TMDB key and from 64 to 33 without one, and files left in Pending fell from 91 / 77 to 7. Remote control across devices is deferred ([`PHASE_6.md` §4](./PHASE_6.md#4-deferred)).
+- **Status:** Cycles 0–10 are built. In the identification benchmark, wrong answers fell from 49 to 31 with a TMDB key and from 64 to 33 without one, and files left in Pending fell from 91 / 77 to 7. [Phase 7](./PHASE_7.md) picks up the deferred device controls and playback transfer.
 
 ---
 

@@ -6,6 +6,7 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
+    PlayerCommandPending,
     SourceFileDiscovered {
         source_id: Uuid,
         source_object_id: Uuid,

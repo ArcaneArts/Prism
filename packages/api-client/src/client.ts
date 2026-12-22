@@ -82,6 +82,12 @@ export type BulkResultDto = Schemas["BulkResultDto"];
 export type PlaybackSessionResponse = Schemas["PlaybackSessionResponse"];
 export type ActivePlayerDto = Schemas["ActivePlayerDto"];
 export type PlayerSnapshot = Schemas["PlayerSnapshot"];
+export type PlayerTransport = Schemas["PlayerTransport"];
+export type PlayerAction = Schemas["PlayerAction"];
+export type PlayerControls = Schemas["PlayerControls"];
+export type PlayerCommand = Schemas["PlayerCommand"];
+export type PlayerAcknowledgement = Schemas["PlayerAcknowledgement"];
+export type ControlPlayerRequest = Schemas["ControlPlayerRequest"];
 export type ReportPlayerRequest = Schemas["ReportPlayerRequest"];
 export type RenewedPlaybackDto = Schemas["RenewedPlaybackDto"];
 export type LaunchStateDto = Schemas["LaunchStateDto"];
@@ -661,8 +667,11 @@ export class PrismClient {
   listActivePlayers(signal?: AbortSignal): Promise<ActivePlayerDto[]> {
     return this.request("GET", "/api/v1/playback/players", undefined, true, { signal });
   }
-  reportPlayer(sessionId: string, update: ReportPlayerRequest, opts: Pick<RequestInit, "keepalive" | "signal"> = {}): Promise<void> {
+  reportPlayer(sessionId: string, update: ReportPlayerRequest, opts: Pick<RequestInit, "keepalive" | "signal"> = {}): Promise<PlayerCommand | undefined> {
     return this.request("PUT", `/api/v1/playback/session/${encodeURIComponent(sessionId)}/player`, update, true, opts);
+  }
+  controlPlayer(playerId: string, request: ControlPlayerRequest, signal?: AbortSignal): Promise<PlayerControls> {
+    return this.request("POST", `/api/v1/playback/players/${encodeURIComponent(playerId)}/command`, request, true, { signal });
   }
 
   // Resume on launch

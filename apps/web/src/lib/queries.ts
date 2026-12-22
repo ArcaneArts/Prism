@@ -10,7 +10,7 @@ import {
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { errorText, toast } from "@prism/ui";
-import type { DashboardRange, ListenItemKind, MovieBrowseParams } from "@prism/api-client";
+import type { ControlPlayerRequest, DashboardRange, ListenItemKind, MovieBrowseParams } from "@prism/api-client";
 import { prismClient, useAuthStore } from "./store";
 
 /**
@@ -638,7 +638,28 @@ export function useActivePlayers(owner: string) {
     networkMode: "always",
     gcTime: 0,
     retry: false,
-    refetchInterval: (query) => query.state.status === "error" ? false : 2000,
+    refetchInterval: (query) => {
+      if (query.state.status === "error") return false;
+      return query.state.data?.some((player) => player.controls?.status === "pending") ? 400 : 2000;
+    },
+  });
+}
+
+export function useControlPlayer(owner: string, playerId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (request: ControlPlayerRequest) => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
+      try {
+        return await prismClient.controlPlayer(playerId, request, controller.signal);
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: queryKeys.activePlayers(owner) }),
   });
 }
 

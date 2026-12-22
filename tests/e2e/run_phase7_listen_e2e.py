@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 sys.dont_write_bytecode = True
 
 from run_phase6_web_e2e import audio, go, listen_item, sign_in, wait_until
-from run_phase7_audio_e2e import hear, run_media_test, take_request
+from run_phase7_audio_e2e import hear, remote_seek, run_media_test, take_request
 
 
 SONGS = [("Night Tide", 440, "256k"), ("Harbor Lights", 880, "64k")]
@@ -186,6 +186,20 @@ def listen(ctx, prepared):
 
     wait_until(book_paused, 5, "visible book position across files")
     assert api("GET", "/api/v1/playback/players") == []
+    api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"], "pin": None})
+    with page.expect_response(SESSION) as remote:
+        remote_seek(api, BOOK, 2500)
+    assert remote.value.ok and remote.value.json()["media_file_id"] == chapters[0]["media_file_id"]
+    page.wait_for_function(f"{PLAYER}.paused && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 2.5) < 0.15")
+    wait_until(lambda: any(abs(row["playback"]["position_ms"] - 2500) < 150 for row in api("GET", "/api/v1/playback/players")),
+               5, "first part after remote seek")
+    with page.expect_response(SESSION) as later:
+        remote_seek(api, BOOK, 10000)
+    assert later.value.ok and later.value.json()["media_file_id"] == chapters[1]["media_file_id"]
+    page.wait_for_function(f"{PLAYER}.paused && !{PLAYER}.seeking && Math.abs({PLAYER}.currentTime - 4) < 0.15")
+    assert element.evaluate("audio => audio.playbackRate === 1.5")
+    wait_until(book_paused, 5, "second part after remote seek")
+    print("[ok] Remote book seek crossed files twice while paused at 1.5×")
     with page.expect_response(SESSION) as earlier:
         timeline.press("ArrowLeft")
     assert earlier.value.ok and earlier.value.json()["media_file_id"] == chapters[0]["media_file_id"]

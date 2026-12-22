@@ -10,6 +10,7 @@ export interface components {
         /** @enum {string} */
         AccessMode: "read_only" | "read_write";
         ActivePlayerDto: {
+            controls?: null | components["schemas"]["PlayerControls"];
             current: boolean;
             device_name: string;
             /** Format: int64 */
@@ -543,6 +544,13 @@ export interface components {
         };
         /** @enum {string} */
         ContentType: "mixed" | "movies" | "tv" | "music" | "audiobooks" | "podcasts" | "ebooks";
+        ControlPlayerRequest: {
+            action: components["schemas"]["PlayerAction"];
+            /** Format: int64 */
+            observed_at_ms: number;
+            /** Format: uuid */
+            revision: string;
+        };
         CreateAnnotationRequest: {
             chapter_title?: string | null;
             color?: string | null;
@@ -1471,6 +1479,46 @@ export interface components {
             stream_url: string;
             subtitles: components["schemas"]["SubtitleTrackDto"][];
         };
+        PlayerAcknowledgement: {
+            applied: boolean;
+            /** Format: uuid */
+            revision: string;
+        };
+        PlayerAction: {
+            /** @enum {string} */
+            kind: "play";
+        } | {
+            /** @enum {string} */
+            kind: "pause";
+        } | {
+            /** @enum {string} */
+            kind: "seek";
+            /** Format: int64 */
+            position_ms: number;
+        } | {
+            /** @enum {string} */
+            kind: "previous";
+        } | {
+            /** @enum {string} */
+            kind: "next";
+        };
+        PlayerCommand: {
+            action: components["schemas"]["PlayerAction"];
+            /** Format: int32 */
+            expires_in_ms: number;
+            /** Format: uuid */
+            revision: string;
+        };
+        /** @enum {string} */
+        PlayerCommandStatus: "ready" | "pending" | "rejected" | "expired";
+        PlayerControls: {
+            /** Format: int64 */
+            observed_at_ms: number;
+            /** Format: uuid */
+            revision: string;
+            status: components["schemas"]["PlayerCommandStatus"];
+            transport: components["schemas"]["PlayerTransport"];
+        };
         PlayerSnapshot: {
             /** Format: int64 */
             position_ms: number;
@@ -1478,6 +1526,15 @@ export interface components {
         };
         /** @enum {string} */
         PlayerState: "playing" | "paused" | "buffering";
+        PlayerTransport: {
+            /** @enum {string} */
+            kind: "single";
+        } | {
+            /** @enum {string} */
+            kind: "queue";
+            next: boolean;
+            previous: boolean;
+        };
         PlaylistCollaboratorDto: {
             can_edit: boolean;
             display_name: string;
@@ -1695,9 +1752,11 @@ export interface components {
             entry_ids: string[];
         };
         ReportPlayerRequest: {
+            acknowledgement?: null | components["schemas"]["PlayerAcknowledgement"];
             playback?: null | components["schemas"]["PlayerSnapshot"];
             /** Format: int32 */
             sequence: number;
+            transport?: null | components["schemas"]["PlayerTransport"];
         };
         S3DecryptionParamsDto: {
             /** Format: int32 */
@@ -1744,6 +1803,9 @@ export interface components {
             total_items: number;
         };
         ServerEvent: {
+            /** @enum {string} */
+            type: "player_command_pending";
+        } | {
             filename: string;
             relative_path: string;
             /** Format: uuid */

@@ -116,6 +116,7 @@ async fn route_for(
     event: &ServerEvent,
 ) -> Result<Route> {
     Ok(match event {
+        ServerEvent::PlayerCommandPending => Route::Nobody,
         ServerEvent::SourceFileDiscovered { source_id, .. }
         | ServerEvent::ScanProgress { source_id, .. } => Route::Library {
             libraries: sources.get(pool, *source_id).await?,

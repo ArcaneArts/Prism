@@ -24,6 +24,7 @@ pub struct PlayerSource {
 pub struct VisiblePlayer {
     pub player_id: Uuid,
     pub current: bool,
+    pub listen: bool,
     pub device_name: String,
     pub platform: String,
     pub title: String,
@@ -43,7 +44,7 @@ pub async fn visible_players(
     let rating = profiles::rating_predicate("item.id", 9);
     sqlx::query_as(&format!(
         "SELECT source.player_id, live.family_id = viewer.family_id AS current,
-                live.device_name, live.platform, item.title, item.duration_ms
+                live.device_name, live.platform, item.title, item.duration_ms, item.client_tab = 'listen' AS listen
          FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[])
               AS source(player_id, session_id, library_id, item_id, file_id)
          JOIN sessions opened ON opened.id = source.session_id AND opened.user_id = $6

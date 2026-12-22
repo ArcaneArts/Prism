@@ -30,6 +30,16 @@
           "playback"
         ],
         "properties": {
+          "controls": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlayerControls"
+              }
+            ]
+          },
           "current": {
             "type": "boolean"
           },
@@ -1776,6 +1786,28 @@
           "podcasts",
           "ebooks"
         ]
+      },
+      "ControlPlayerRequest": {
+        "type": "object",
+        "required": [
+          "revision",
+          "observed_at_ms",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PlayerAction"
+          },
+          "observed_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "CreateAnnotationRequest": {
         "type": "object",
@@ -5048,6 +5080,158 @@
           }
         }
       },
+      "PlayerAcknowledgement": {
+        "type": "object",
+        "required": [
+          "revision",
+          "applied"
+        ],
+        "properties": {
+          "applied": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PlayerAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "play"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "pause"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "position_ms",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "seek"
+                ]
+              },
+              "position_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "previous"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "next"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "PlayerCommand": {
+        "type": "object",
+        "required": [
+          "revision",
+          "action",
+          "expires_in_ms"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/PlayerAction"
+          },
+          "expires_in_ms": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PlayerCommandStatus": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "pending",
+          "rejected",
+          "expired"
+        ]
+      },
+      "PlayerControls": {
+        "type": "object",
+        "required": [
+          "revision",
+          "observed_at_ms",
+          "transport",
+          "status"
+        ],
+        "properties": {
+          "observed_at_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revision": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlayerCommandStatus"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/PlayerTransport"
+          }
+        }
+      },
       "PlayerSnapshot": {
         "type": "object",
         "required": [
@@ -5071,6 +5255,46 @@
           "playing",
           "paused",
           "buffering"
+        ]
+      },
+      "PlayerTransport": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "single"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "previous",
+              "next",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "queue"
+                ]
+              },
+              "next": {
+                "type": "boolean"
+              },
+              "previous": {
+                "type": "boolean"
+              }
+            }
+          }
         ]
       },
       "PlaylistCollaboratorDto": {
@@ -5821,6 +6045,16 @@
           "sequence"
         ],
         "properties": {
+          "acknowledgement": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlayerAcknowledgement"
+              }
+            ]
+          },
           "playback": {
             "oneOf": [
               {
@@ -5835,6 +6069,16 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "transport": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlayerTransport"
+              }
+            ]
           }
         }
       },
@@ -5966,6 +6210,20 @@
       },
       "ServerEvent": {
         "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "player_command_pending"
+                ]
+              }
+            }
+          },
           {
             "type": "object",
             "required": [

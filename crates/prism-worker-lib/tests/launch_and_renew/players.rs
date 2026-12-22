@@ -27,6 +27,109 @@ async fn report(worker: &Harness, token: &str, path: &str, sequence: u32, expect
     assert_eq!(status, expected, "{response}");
 }
 
+fn control(player: &Value, action: Value) -> Value {
+    json!({"revision": player["controls"]["revision"],
+           "observed_at_ms": player["controls"]["observed_at_ms"], "action": action})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn commands_require_a_live_authorized_pair_and_an_unused_revision() {
+    let media = tempfile::tempdir().unwrap();
+    make_clip(&media.path().join("Local Clip (2020).mp4"));
+    let worker = Harness::start(media.path(), None).await;
+    worker.scan().await;
+    let item = wait_filed(&worker, "Local Clip").await;
+    let tablet = login(&worker, "admin", "admin-password", "tablet").await;
+    let phone = login(&worker, "admin", "admin-password", "phone").await;
+    let (child, profile) = kids_session(&worker, true).await;
+    let (guest, _, _) = read_only_guest(&worker).await;
+    let path = open(&worker, &tablet, &item).await;
+    let sample = |sequence: u32| {
+        json!({"sequence":sequence,"transport":{"kind":"single"},
+        "playback":{"state":"paused","position_ms":500}})
+    };
+    let poll = |sequence| call(&worker, Method::PUT, &tablet, &path, Some(sample(sequence)));
+    assert_eq!(poll(1).await.0, StatusCode::NO_CONTENT);
+    let list = players(&worker, &phone).await;
+    let player = &list[0];
+    assert_eq!(player["controls"]["status"], "ready");
+    let endpoint = format!(
+        "/api/v1/playback/players/{}/command",
+        player["player_id"].as_str().unwrap()
+    );
+    let play = control(player, json!({"kind":"play"}));
+    for denied in [&child, &guest, &tablet] {
+        let (status, _) = call(&worker, Method::POST, denied, &endpoint, Some(play.clone())).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let send = |body| call(&worker, Method::POST, &phone, &endpoint, Some(body));
+    let mut stale = play.clone();
+    stale["observed_at_ms"] = json!(0);
+    assert_eq!(send(stale).await.0, StatusCode::CONFLICT);
+    for action in [
+        json!({"kind":"next"}),
+        json!({"kind":"previous"}),
+        json!({"kind":"seek","position_ms":50000}),
+    ] {
+        assert_eq!(
+            send(control(player, action)).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let (left, right) = tokio::join!(send(play.clone()), send(play.clone()));
+    let mut statuses = [left.0, right.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::ACCEPTED, StatusCode::CONFLICT]);
+    assert_eq!(poll(1).await.0, StatusCode::NO_CONTENT);
+    report(&worker, &phone, &path, 2, StatusCode::NOT_FOUND).await;
+    let (status, command) = poll(2).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(command["action"], play["action"]);
+    assert!(command["expires_in_ms"].as_u64().unwrap() <= 8000);
+    assert_eq!(poll(3).await.1["revision"], command["revision"]);
+    let mut ack = sample(4);
+    ack["acknowledgement"] = json!({"revision":command["revision"],"applied":true});
+    assert_eq!(
+        call(&worker, Method::PUT, &tablet, &path, Some(ack))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(poll(5).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(play).await.0, StatusCode::CONFLICT);
+    let current = players(&worker, &phone).await;
+    let pause = control(&current[0], json!({"kind":"pause"}));
+    assert_eq!(send(pause).await.0, StatusCode::ACCEPTED);
+    for target in [&profile["id"], &Value::Null] {
+        let (status, response) = call(
+            &worker,
+            Method::POST,
+            &phone,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id": target, "password": "admin-password"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    assert_eq!(poll(6).await.0, StatusCode::NO_CONTENT);
+    let current = players(&worker, &phone).await;
+    assert_eq!(current[0]["controls"]["status"], "rejected");
+    let pause = control(&current[0], json!({"kind":"pause"}));
+    assert_eq!(send(pause).await.0, StatusCode::ACCEPTED);
+    assert!(
+        call(&worker, Method::POST, &phone, "/api/v1/auth/logout", None)
+            .await
+            .0
+            .is_success()
+    );
+    assert_eq!(poll(7).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        players(&worker, &worker.token).await[0]["controls"]["status"],
+        "rejected"
+    );
+    worker.worker.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn visibility_follows_sign_in_profile_grant_rating_and_attachment() {
     let media = tempfile::tempdir().unwrap();

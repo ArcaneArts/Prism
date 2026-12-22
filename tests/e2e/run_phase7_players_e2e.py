@@ -1,29 +1,34 @@
 """Check what two independent sign-ins see while real audio and video play."""
 
 import sys
+import time
 
 sys.dont_write_bytecode = True
 
 from playwright.sync_api import expect
 
 from run_phase6_web_e2e import FILM, LONG_ALBUM, audio, go, listen_item, play_until, sign_in, wait_until, webm
-from run_phase7_audio_e2e import run_media_test
+from run_phase7_audio_e2e import hear, run_media_test
+from run_phase7_listen_e2e import attach_listen_meter
 from run_phase7_web_e2e import capture
 
 
 PLAYERS = "/api/v1/playback/players"
 REPORT = "**/api/v1/playback/session/*/player"
 SONG = LONG_ALBUM["title"]
+SECOND = "High Water"
 
 
 def library(media):
-    audio(media / "Music" / LONG_ALBUM["artist"] / LONG_ALBUM["album"] / f"01 {SONG}.mp3", 60, 290,
-          tags={**LONG_ALBUM, "track": "1"})
+    for number, (title, frequency) in enumerate(((SONG, 290), (SECOND, 580)), 1):
+        audio(media / "Music" / LONG_ALBUM["artist"] / LONG_ALBUM["album"] / f"{number:02} {title}.mp3", 60, frequency,
+              tags={**LONG_ALBUM, "title": title, "track": str(number)})
     webm(media / "Movies" / f"{FILM} (2020)" / f"{FILM} (2020).webm", 45, 400)
 
 
 def prepare(api):
-    wait_until(lambda: listen_item(api, "track", SONG), 60, "indexed song")
+    for title in (SONG, SECOND):
+        wait_until(lambda: listen_item(api, "track", title), 60, f"indexed {title}")
     wait_until(lambda: any(movie["title"] == FILM for movie in api("GET", "/api/v1/watch/home")["recent_movies"]),
                60, "indexed movie")
 
@@ -48,6 +53,78 @@ def stop_song(page):
     page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
 
 
+def control_song(source, viewer, row, clock):
+    def button(label):
+        return row.get_by_role("button", name=label, exact=True)
+
+    slider = row.get_by_role("slider")
+    expect(button("Previous")).to_be_disabled()
+    viewer.route(f"**{PLAYERS}/*/command", lambda route: route.fulfill(status=503, body="unavailable"), times=1)
+    button("Pause").tap()
+    expect(row).to_contain_text("Couldn't reach the worker")
+    assert not clock.evaluate("audio => audio.paused")
+    started = time.monotonic()
+    button("Pause").tap()
+    wait_until(lambda: clock.evaluate("audio => audio.paused"), 9, "remote pause", 0.05)
+    latency = time.monotonic() - started
+    expect(row).to_contain_text("Paused ·")
+    expect(slider).to_be_enabled()
+    slider.press("Home")
+    expect(row).to_contain_text("Paused · 0:00")
+    assert clock.evaluate("audio => audio.paused && audio.currentTime < 0.1")
+    expect(slider).to_be_enabled()
+    slider.press("ArrowRight")
+    expect(row).to_contain_text("Paused · 0:05")
+    assert clock.evaluate("audio => Math.abs(audio.currentTime - 5) < 0.1")
+    expect(slider).to_be_focused()
+    button("Play").tap()
+    play_until(source, "prism-audio-element", 5.3)
+    first_tone = hear(clock, 290)
+    expect(row).to_contain_text("Playing ·")
+    deliveries = []
+
+    def lose_first_reply(route):
+        response = route.fetch()
+        if response.status == 200 and response.json()["action"]["kind"] == "next":
+            deliveries.append(response.json()["revision"])
+            if len(deliveries) == 1:
+                route.fulfill(status=503, body="lost reply")
+                return
+        route.fulfill(response=response)
+
+    source.route(REPORT, lose_first_reply)
+    button("Next").tap()
+    second_tone = hear(clock, 580)
+    source.unroute(REPORT, lose_first_reply)
+    assert len(deliveries) == 2 and deliveries[0] == deliveries[1], deliveries
+    assert clock.evaluate("audio => !audio.paused && audio.currentTime < 2")
+    expect(row).to_contain_text(SECOND)
+    expect(button("Next")).to_be_disabled()
+    button("Previous").tap()
+    hear(clock, 290)
+    expect(row).to_contain_text(SONG)
+    print(f"[ok] Recovered POST failure; pause in {latency:.2f}s, Home, +5s, play, redelivered Next and Previous ({first_tone}/{second_tone} Hz)")
+
+    def disconnected(route):
+        route.fulfill(status=503, body="unavailable")
+
+    source.route(REPORT, disconnected)
+    button("Pause").tap()
+    expect(row).to_contain_text("Waiting for device")
+    expect(slider).to_be_disabled()
+    expect(row).to_contain_text("Device didn't respond", timeout=12000)
+    source.unroute(REPORT, disconnected)
+    with source.expect_response(REPORT, timeout=6500) as recovered:
+        source.wait_for_function("document.querySelector('[data-testid=prism-audio-element]').currentTime > 8")
+    assert recovered.value.status == 204 and not clock.evaluate("audio => audio.paused")
+    button("Pause").tap()
+    expect(row).to_contain_text("Paused ·")
+    assert clock.evaluate("audio => audio.paused")
+    button("Play").tap()
+    expect(row).to_contain_text("Playing ·")
+    print("[ok] Lost source expired in 8s, reconnect did not apply the stale pause; new pause and play succeeded")
+
+
 def discovery(ctx, _items):
     api = ctx["api"]
     first, source, _ = sign_in(ctx, "source")
@@ -56,6 +133,7 @@ def discovery(ctx, _items):
     dialog = open_players(viewer)
     expect(dialog).to_contain_text("Nothing playing")
     source.route(REPORT, lambda route: route.fulfill(status=503, body="unavailable"), times=1)
+    attach_listen_meter(source)
     start_album(source)
     rows = dialog.get_by_test_id("active-player")
     expect(rows).to_contain_text(SONG, timeout=10000)
@@ -65,7 +143,9 @@ def discovery(ctx, _items):
     status, headers, _ = api("GET", PLAYERS, token=token, raw=True)
     assert status == 200 and "no-store" in {key.lower(): value for key, value in headers.items()}["cache-control"]
     player, = api("GET", PLAYERS, token=token)
-    assert set(player) == {"player_id", "current", "device_name", "platform", "playback", "title", "duration_ms"}
+    assert set(player) == {"player_id", "current", "device_name", "platform", "playback", "title", "duration_ms", "controls"}
+    assert set(player["controls"]) == {"revision", "observed_at_ms", "transport", "status"}
+    assert player["controls"]["transport"] == {"kind": "queue", "previous": False, "next": True}
     assert set(player["playback"]) == {"state", "position_ms"}
     assert not player["current"] and player["title"] == SONG and player["playback"]["position_ms"] > 0
     source.get_by_test_id("mini-player-toggle").click()
@@ -83,6 +163,7 @@ def discovery(ctx, _items):
     source.get_by_test_id("mini-player-toggle").click()
     play_until(source, "prism-audio-element", paused + 0.5)
     expect(rows).to_contain_text("Playing ·")
+    control_song(source, viewer, rows, clock)
     viewer.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(viewer.get_by_test_id("profile-switcher-btn")).to_be_focused()
@@ -99,7 +180,9 @@ def discovery(ctx, _items):
     expect(rows.last).to_contain_text("Playing ·")
     local, remote = api("GET", PLAYERS, token=token)
     assert local["current"] and not remote["current"] and local["title"] == remote["title"] == SONG
-    assert local["player_id"] != remote["player_id"] == player["player_id"]
+    assert len({local["player_id"], remote["player_id"], player["player_id"]}) == 3
+    assert "controls" not in local and remote["controls"]["status"] == "ready"
+    expect(rows.first.get_by_role("button")).to_have_count(0)
     assert local["device_name"] == remote["device_name"]
     capture(viewer, dialog, "players")
     stop_song(source)
@@ -116,6 +199,19 @@ def discovery(ctx, _items):
     expect(rows.last).to_contain_text("Playing ·")
     source.get_by_test_id("prism-video-element").evaluate("video => { video.pause(); video.currentTime = 20.4; }")
     expect(rows.last).to_contain_text("Paused · 0:20")
+    expect(rows.last.get_by_role("button", name="Next")).to_have_count(0)
+    slider = rows.last.get_by_role("slider")
+    box = slider.bounding_box()
+    slider.tap(position={"x": box["width"] / 3, "y": box["height"] / 2})
+    video = source.get_by_test_id("prism-video-element")
+    wait_until(lambda: video.evaluate("video => video.paused && !video.seeking && Math.abs(video.currentTime - 15) < 0.25"),
+               9, "touch seek on remote movie")
+    rows.last.get_by_role("button", name="Play", exact=True).tap()
+    play_until(source, "prism-video-element", 15.5)
+    rows.last.get_by_role("button", name="Pause", exact=True).tap()
+    wait_until(lambda: video.evaluate("video => video.paused"), 9, "remote movie paused")
+    expect(rows.first).to_contain_text("Paused · 0:0")
+    print("[ok] Remote touch seek to 15s, play and pause on movie left local song paused at the start")
     source.get_by_test_id("close-player-btn").click()
     expect(rows).to_have_count(1)
     expect(rows).to_contain_text(SONG)

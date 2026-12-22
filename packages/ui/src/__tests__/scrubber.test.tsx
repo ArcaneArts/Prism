@@ -72,6 +72,17 @@ function setup(props: Partial<Parameters<typeof Scrubber>[0]> = {}) {
 }
 
 describe("Scrubber", () => {
+  it("keeps the reported time but ignores taps and keys while a seek is pending", () => {
+    const { bar, onSeek, onScrub } = setup({ disabled: true });
+    expect(bar.getAttribute("aria-disabled")).toBe("true");
+    expect(bar.getAttribute("aria-valuenow")).toBe("20");
+    fireEvent.pointerDown(bar, { clientX: 200 });
+    fireEvent.pointerUp(bar, { clientX: 200 });
+    fireEvent.keyDown(bar, { key: "ArrowRight" });
+    expect(onSeek).not.toHaveBeenCalled();
+    expect(onScrub).not.toHaveBeenCalled();
+  });
+
   it("drags with a finger: follows it, previews the time, and seeks once on release", () => {
     const { bar, onSeek, onScrub } = setup();
     fireEvent.pointerDown(bar, { clientX: 150, pointerType: "touch", pointerId: 3 });

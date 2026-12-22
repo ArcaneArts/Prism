@@ -207,6 +207,18 @@ def check_layout(page, track):
     page.set_viewport_size(original)
 
 
+def remote_seek(api, title, position_ms):
+    player, = api("GET", "/api/v1/playback/players")
+    assert not player["current"] and player["title"] == title
+    controls = player["controls"]
+    assert controls["status"] == "ready"
+    reply = api("POST", f"/api/v1/playback/players/{player['player_id']}/command", {
+        "revision": controls["revision"], "observed_at_ms": controls["observed_at_ms"],
+        "action": {"kind": "seek", "position_ms": position_ms},
+    })
+    assert reply["status"] == "pending" and reply["revision"] != controls["revision"]
+
+
 def take_request(page, pending):
     def held_request():
         page.wait_for_timeout(20)

@@ -18,8 +18,12 @@ they shouldn't style their own dialogs, menus, selects or checkboxes.
   Manage profiles (main profile only) and Sign out.
 - Playing on devices shows this profile's live players, with the current sign-in first.
   Each row shows the device, title, state and position. A short suffix distinguishes
-  duplicate names. The list refreshes every two seconds while open. If the worker is
-  unreachable, the list gives way to a retry button rather than displaying old data.
+  duplicate names. On another device, use Play or Pause, drag or tap the timeline,
+  or seek with the keyboard. Listen queues also offer Previous and Next. While a
+  command is pending the controls wait for the device to confirm it. Check the
+  playhead before retrying a timed-out command. The list refreshes every two seconds
+  while open and faster while waiting. If the worker is unreachable, a retry button
+  replaces the list rather than displaying old data.
 - Settings: General (account, profiles, theme, stereo mix and "Open where I left off"), Offline
   (per-device auto-sync rules, space budget and planned files), Watch (skip intros and credits;
   the player engine in the desktop app), Listen (volume leveling), and Import (Pending above

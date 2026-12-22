@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::state::WorkerState;
 
 mod players;
-pub(crate) use players::PlayerPresence;
+pub(crate) use players::{PlayerPresence, SenderCheck};
 
 /// Set on requests the relay tunnel forwards.
 #[derive(Debug, Clone, Copy)]
@@ -314,6 +314,9 @@ impl LivePlayback {
         opened
             .values_mut()
             .filter_map(|playback| {
+                if let Some(player) = &mut playback.player {
+                    player.revoke_sender(sessions);
+                }
                 if playback.profile_id == profile_id
                     || !sessions.contains(&playback.auth_session_id)
                 {

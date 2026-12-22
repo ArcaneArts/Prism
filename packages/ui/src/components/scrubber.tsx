@@ -11,6 +11,7 @@ export interface ScrubMark {
 export interface ScrubberProps {
   positionMs: number;
   durationMs: number;
+  disabled?: boolean;
   /** Seeks: on release after a drag or a tap, and on each key press. */
   onSeek: (ms: number) => void;
   /** The time under the finger while dragging, then `null` once let go (for a clock elsewhere). */
@@ -59,6 +60,7 @@ const TICK = {
 export function Scrubber({
   positionMs,
   durationMs,
+  disabled = false,
   onSeek,
   onScrub,
   marks = [],
@@ -73,7 +75,7 @@ export function Scrubber({
   const [drag, setDrag] = React.useState<number | null>(null);
   const [hover, setHover] = React.useState<number | null>(null);
   const dragRef = React.useRef<number | null>(null);
-  const ready = durationMs > 0;
+  const ready = !disabled && durationMs > 0;
 
   const timeAt = (clientX: number) => {
     const rect = ref.current?.getBoundingClientRect();
@@ -86,8 +88,8 @@ export function Scrubber({
   };
 
   const shown = drag ?? Math.min(positionMs, durationMs);
-  const pct = ready ? Math.min(100, Math.max(0, (shown / durationMs) * 100)) : 0;
-  const previewMs = drag ?? hover;
+  const pct = durationMs > 0 ? Math.min(100, Math.max(0, (shown / durationMs) * 100)) : 0;
+  const previewMs = ready ? drag ?? hover : null;
   // Keep the preview inside the bar: its centre at least half its width from either end.
   let previewLeft = "0px";
   if (previewMs !== null && ready) {
@@ -134,13 +136,14 @@ export function Scrubber({
         if (at === null) return;
         e.currentTarget.releasePointerCapture?.(e.pointerId);
         moveDrag(null);
-        onSeek(at);
+        if (ready) onSeek(at);
       }}
       onPointerCancel={() => {
         if (dragRef.current !== null) moveDrag(null);
       }}
       onPointerLeave={() => setHover(null)}
       onKeyDown={(e) => {
+        if (!ready) return;
         const target = scrubKeyTarget(e.key, shown, durationMs, e.shiftKey);
         if (target === null) return;
         e.preventDefault();
@@ -169,7 +172,7 @@ export function Scrubber({
             style={{ left: `${r * 100}%` }}
           />
         ))}
-        {ready && (
+        {durationMs > 0 && (
           <span
             aria-hidden
             className={cn(

@@ -41,6 +41,20 @@ The list exposes an independent player ID, never a playback URL, session ID or k
 devices playing the same title stay distinct, even when the admin dashboard groups them.
 This state lives in memory and does not replace saved progress or launch resume.
 
+Players that can take commands include their transport in reports. Another sign-in can
+`POST /api/v1/playback/players/{player_id}/command` with the revision and worker timestamp
+from a list fetched in the last ten seconds. The worker accepts one command per revision,
+checks queue direction or seek bounds and returns 202, not a playback confirmation.
+An empty `player_command_pending` event wakes the profile's players. A missed event
+costs at most the next heartbeat on an active connection.
+
+Before returning a command on a report, the worker rechecks both sign-ins, the file,
+profile, access and live transport. The same revision can return again until acknowledged
+or eight seconds elapse. The player ignores duplicate, stale and late replies, applies
+the action to the current engine and acknowledges on its next report. The picker shows
+the reported clock, never a position inferred from a button press. Clients without
+transport support stay visible without controls.
+
 ## Large files
 
 New and rewritten Rust files stay under about 600 lines; a module that grows past that becomes a

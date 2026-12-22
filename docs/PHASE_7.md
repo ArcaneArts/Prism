@@ -18,7 +18,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. | Test search, sync, handoff and native playback. Check stale offline writes, native cache cleanup and reconnect. |
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–96 fixed comic numbers, generic documents, ISBN-only books and ebook credits. Cycle 97 hardened generic music names, placeholder tags and guessed single albums. Cycle 98 normalized slugged and series ebook names. Cycle 99 preferred descriptive movie filenames over abbreviated same-year folders without regressing the catalog. The full benchmark now has 360 correct / 0 incomplete / 4 Pending / 0 wrong with TMDB and 356 / 4 / 4 / 0 keyless; 24 ebook cases and all 54 music tracks are correct in both modes. | Resolve the remaining ambiguous ebook Pending case, expected ignored-file Pending rows and keyless movie year gaps. Repeat both full modes and preserve per-kind accuracy. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
-| Device picker and transfer | Partial: Cycle 112 lists live players for the current account and profile. | Test transport, stale commands, fresh destination authorization, queue and track continuity and failed transfer with two live clients. |
+| Device picker and transfer | Partial: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. | Test fresh destination authorization, queue and track continuity, readiness and failed transfer with two live clients. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered setup cancellation and handback with simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecar selection and macOS window pixels with timed ASS subtitles. | Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback including HLS. Separate simulator, device and external approvals. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
@@ -2606,6 +2606,24 @@ Manual playlists keep their entry order.
 passed all three cases. The new two-disc fixture returned disc two first before the fix.
 Afterward both endpoints agreed on all five positions, including missing numbers. Chromium
 started the first tagged MP3 and decoded the second when advancing. Cleanup passed.
+
+## Cycle 115: control another device's player
+
+Playing on devices now drives the remote playback engine. `run_phase7_players_e2e.py`
+measured 0.14 and 0.08 s from tap to pause on two local Chromium runs. Keyboard seeks
+reached zero and five seconds. Next and Previous decoded 580 and 287 Hz respectively.
+Dropping the first Next reply produced the same revision on redelivery and one advance.
+With reports offline for eight seconds, Pause expired and did not fire on reconnect.
+The second client sought a movie to 15 s by touch and played and paused it without
+moving its own song. Inspected the picker at 390, 820, 1280 and 1920 px in both themes.
+
+`run_phase7_listen_e2e.py` sought a paused 1.5× book to 2,500 then 10,000 ms across
+files and closed all 14 HLS jobs. The `markers` case in `run_phase7_mpv_e2e.py` saw
+8,417 ms after a remote seek to 8,400 ms with real libmpv. The audio recovery suite
+kept the 7.330 s frame and French cue. Both player unit tests and 15 worker
+`launch_and_renew_test` cases passed, including simultaneous commands, stale revisions,
+profile switches and logout. Scoped Clippy, API generation check, TypeScript, JS tests,
+build and cleanup passed. Moving playback and physical-device checks remain separate.
 
 ## Encoding baseline
 

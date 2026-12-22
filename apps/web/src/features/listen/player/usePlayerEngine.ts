@@ -252,7 +252,41 @@ export function usePlayerEngine() {
           audio.currentTime = offsetMs / 1000;
         }
         loadedItemRef.current = currentItem.id;
-        reportPlayer({ sessionId: sess.session_id, signal, owner, media: audio, baseMs });
+        const activeEntry = () => {
+          const state = useAudioStore.getState();
+          if (signal.aborted || state.currentIndex !== currentIndex || state.queue[currentIndex] !== currentItem) {
+            throw new Error("Queue changed");
+          }
+          return state;
+        };
+        reportPlayer({
+          sessionId: sess.session_id, signal, owner, media: audio, baseMs,
+          controls: {
+            async play() {
+              activeEntry();
+              normalizerRef.current?.resume();
+              await audio.play();
+              if (!audio.paused) activeEntry().setPlaying(true);
+            },
+            pause() {
+              activeEntry().setPlaying(false);
+              audio.pause();
+            },
+            seek: (positionMs) => activeEntry().requestSeekMs(positionMs),
+            queue() {
+              const state = useAudioStore.getState();
+              if (state.queue.length < 2 || state.currentIndex !== currentIndex || state.queue[currentIndex] !== currentItem) return null;
+              const canAdvance = currentIndex < state.queue.length - 1 || state.shuffle || state.repeat !== "off";
+              return {
+                previous: currentIndex > 0 || state.repeat === "all" ? state.prev : undefined,
+                next: !canAdvance ? undefined : state.repeat !== "one" ? state.next : () => {
+                  state.requestSeekMs(0);
+                  state.setPlaying(true);
+                },
+              };
+            },
+          },
+        });
         audio.playbackRate = useAudioStore.getState().playbackRate;
         if (source.kind === "direct") {
           const itemId = currentItem.id;

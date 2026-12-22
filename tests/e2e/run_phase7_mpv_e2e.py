@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 
 from run_phase7_audio_e2e import (
     FILM, VIDEO, add_subtitles, attach_meter, check_contrast, check_position, expect_captions, hear, make_subtitled_movie,
-    run_movie_test, sign_in, take_request, wait_until,
+    remote_seek, run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import movie
 from run_phase7_native_hls_e2e import Api, capped_profile, decode
@@ -196,6 +196,9 @@ def markers(ctx, item_id):
         timeline.press("ArrowLeft")
         landed(14000)
         page.get_by_test_id("skip-credits-btn").wait_for(timeout=3000)
+        remote_seek(api, FILM, 8400)
+        landed(8400)
+        print(f"[ok] Second sign-in sought paused native player to {positions[-1]} ms")
         page.get_by_test_id("close-player-btn").click()
         wait_until(lambda: not api("GET", "/api/v1/playback/players"), 5, "mpv player withdrawn")
         print("[ok] mpv preview, automatic credits, manual skip available after rewinding to 14 s")

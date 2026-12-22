@@ -382,6 +382,7 @@ export function VideoPlayerModal({
           let ended = false;
           const changed = reportPlayer({
             sessionId: res.session_id, signal: playback.signal, owner,
+            controls: engine,
             snapshot: () => ended || failed ? null : {
               state: resume.paused ? "paused" : "playing", position_ms: Math.max(0, Math.round(resume.positionMs)),
             },
