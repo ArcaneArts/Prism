@@ -8,6 +8,7 @@ live prism-worker + Docker MinIO. Asserts:
   * playback-position spread < 300 ms after play, pause and seek (sampled from each context's
     <video>.currentTime and projected to a common wall-clock instant);
   * host-only vs open controls, chat + reactions;
+  * dropped and silent connections, missed seeks, delayed media and room closure;
   * the same sync on a direct encrypted-S3 movie with 0 media bytes through the worker;
 plus playlists / loudness, cross-device annotations, and intro/credits skip (detected ranges
 within ±1 s of the synthetic ground truth, Skip Intro / Skip Credits jumps, auto-skip setting);
@@ -542,7 +543,7 @@ def main():
                         rec["worker_media"].append(req.url.split("?")[0])
 
                 pg.on("request", on_request)
-                pg.on("console", lambda m: print(f"[{label}:{m.type}] {m.text}") if m.type in ("error", "warning") else None)
+                pg.on("console", lambda m: print(f"[{label}:{m.type}] {m.text.split('?token=')[0]}") if m.type in ("error", "warning") else None)
                 pg.on("pageerror", lambda e: print(f"[{label}:pageerror] {e}"))
                 return ctx, pg
 
@@ -750,6 +751,22 @@ def main():
             assert len(code) == 6, code
             room_id = api("GET", "/api/v1/watch-party")[0]["id"]
 
+            bob.evaluate("""() => {
+                window.roomLink = {down: false, attempts: 0};
+                window.WebSocket = class extends WebSocket {
+                    constructor(url, protocols) {
+                        const party = new URL(url).pathname.startsWith('/api/v1/watch-party/');
+                        super(party && roomLink.down ? new URL('/unavailable', url) : url, protocols);
+                        if (party) {
+                            roomLink.socket = this;
+                            roomLink.attempts++;
+                            this.addEventListener('message', event => {
+                                if (roomLink.silent) event.stopImmediatePropagation();
+                            });
+                        }
+                    }
+                };
+            }""")
             join(bob, code)
             # Throttle Carol hard before she loads any media: her barrier ack must lag far behind.
             carol_cdp.send("Network.emulateNetworkConditions", {
@@ -865,6 +882,61 @@ def main():
             )
             print("[ok] Chat message and reaction delivered to every member")
 
+            def drop_room_link(silent=False):
+                previous = bob.evaluate("""silent => {
+                    roomLink.down = true;
+                    roomLink.silent = silent;
+                    if (!silent) roomLink.socket.close();
+                    return roomLink.attempts;
+                }""", silent)
+                wait_until(lambda: not members_connected(alice, ["Bob"]), 16 if silent else 5, "Bob to disconnect")
+                bob.wait_for_function("previous => roomLink.attempts > previous", arg=previous, timeout=5_000)
+                bob.evaluate("roomLink.silent = false")
+                current = sample(bob)
+                assert current["paused"] and current["rate"] == 1, f"offline player still following room: {current}"
+                wait_status(bob, "reconnecting", timeout=2000)
+                assert_room_hidden(bob)
+
+            def assert_room_hidden(page):
+                for control in ("watch-party-invite-code", "watch-party-member-Alice", "wp-chat-log",
+                                "wp-chat-input", "wp-play-btn", "wp-seek-btn", "watch-party-open-controls"):
+                    assert not page.get_by_test_id(control).count(), f"disconnected room exposed {control}"
+
+            alice.get_by_test_id("wp-play-btn").click()
+            wait_all_playing(trio)
+            drop_room_link()
+            alice.get_by_test_id("wp-pause-btn").click()
+            wait_status(alice, "paused")
+            alice.get_by_test_id("wp-seek-input").fill("12")
+            alice.get_by_test_id("wp-seek-btn").click()
+            wait_until(lambda: abs(sample(alice)["pos"] - 12_000) < 100, 10, "offline seek")
+            wait_status(alice, "paused")
+            bob.evaluate("roomLink.down = false")
+            wait_status(bob, "paused")
+            wait_until(lambda: abs(sample(bob)["pos"] - 12_000) < 100, 10, "reconnected paused frame")
+            assert sample(bob)["paused"] and "hello party" in bob.get_by_test_id("wp-chat-log").inner_text()
+            alice.get_by_test_id("wp-play-btn").click()
+            wait_all_playing(trio)
+            version = alice.get_by_test_id("watch-party-panel").get_attribute("data-version")
+            drop_room_link(silent=True)
+            bob.evaluate("roomLink.down = false")
+            wait_all_playing(trio)
+            assert bob.get_by_test_id("watch-party-panel").get_attribute("data-version") == version
+            assert_synced(trio, "after reconnect at the same room version")
+
+            drop_room_link()
+            alice.get_by_test_id("wp-end-btn").click()
+            carol.get_by_test_id("wp-closed").wait_for(timeout=5000)
+            bob.evaluate("roomLink.down = false")
+            for viewer in (bob, carol):
+                viewer.get_by_test_id("wp-closed").wait_for(timeout=10_000)
+                assert sample(viewer)["paused"]
+                assert_room_hidden(viewer)
+            attempts = bob.evaluate("roomLink.attempts")
+            bob.wait_for_timeout(2200)
+            assert bob.evaluate("roomLink.attempts") == attempts, "closed room kept reconnecting"
+            print("[ok] Recovered missed pause and seek; closed room stopped live and disconnected clients")
+
             assert traffic["carol"]["worker_media"], "the local movie should be worker-streamed"
             for pg in trio:
                 pg.get_by_test_id("close-player-btn").click()
@@ -889,8 +961,21 @@ def main():
             alice.get_by_test_id("watch-party-panel").wait_for(timeout=10_000)
             code2 = alice.get_by_test_id("watch-party-invite-code").inner_text().strip()
             assert code2 != code
-            join(bob, code2)
+            alice.get_by_test_id("wp-seek-input").fill("8")
+            alice.get_by_test_id("wp-seek-btn").click()
+            wait_status(alice, "paused")
+            held_sessions = []
+            bob.route("**/api/v1/playback/session", lambda route: held_sessions.append(route), times=1)
+            with bob.expect_request("**/api/v1/playback/session"):
+                join(bob, code2)
+            wait_status(bob, "paused")
+            assert len(held_sessions) == 1 and sample(bob)["ready"] == 0
+            held_sessions.pop().continue_()
             wait_direct_movie(bob)
+            wait_until(lambda: abs(sample(bob)["pos"] - 8000) < 100 and sample(bob)["ready"] >= 3,
+                       10, "paused room frame after the encrypted source loads")
+            assert sample(bob)["paused"]
+            print("[ok] Paused room restored the 8 s frame after a delayed encrypted playback session")
             duo = [alice, bob]
             for pg in duo:
                 wait_until(lambda pg=pg: members_connected(pg, ["Alice", "Bob"]), 20, "both members connected")

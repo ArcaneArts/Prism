@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { Crown, Pause, Play, Send, Users, Wifi, WifiOff } from "lucide-react";
-import type { WatchPartyRoomDto } from "@prism/api-client";
-import { mediaPositionMs, type WatchPartySnapshot, type WatchPartySyncController } from "@prism/player";
+import { mediaPositionMs } from "@prism/player";
 import { Badge, Button, Input, Switch } from "@prism/ui";
+import type { WatchPartyConnection } from "../lib/useWatchParty";
 
 const REACTIONS = ["👍", "😂", "😮", "❤️"];
 
@@ -16,25 +16,51 @@ function fmt(ms: number): string {
 }
 
 interface WatchPartyPanelProps {
-  room: WatchPartyRoomDto;
-  snapshot: WatchPartySnapshot | null;
-  controller: WatchPartySyncController | null;
-  connected: boolean;
+  connection: WatchPartyConnection;
+  onClose: () => void;
   video: HTMLVideoElement | null;
   onLeave: () => void;
   onEnd: () => void;
 }
 
 /** Watch Together sidebar: invite code, members, buffering barrier, shared controls, chat. */
-export function WatchPartyPanel({
-  room,
-  snapshot,
-  controller,
-  connected,
-  video,
-  onLeave,
-  onEnd,
-}: WatchPartyPanelProps) {
+export function WatchPartyPanel({ connection, onClose, ...controls }: WatchPartyPanelProps) {
+  const state = connection.kind === "live" ? connection.snapshot.state : null;
+  const status = { connecting: "Connecting", reconnecting: "Reconnecting", closed: "Closed", live: "Live" }[connection.kind];
+  return (
+    <aside
+      className="w-full md:w-80 shrink-0 flex flex-col gap-3 border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-950/90 p-4 overflow-y-auto"
+      data-testid="watch-party-panel"
+      data-status={state?.status ?? connection.kind}
+      data-version={state?.version}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-semibold text-sm">
+          <Users className="h-4 w-4" /> Watch Together
+        </div>
+        <Badge variant={state ? "success" : "secondary"} data-testid="watch-party-connection">
+          {state ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+          <span className="ml-1" role="status">{status}</span>
+        </Badge>
+      </div>
+      {connection.kind === "live" ? (
+        <LiveRoom {...connection} {...controls} />
+      ) : connection.kind === "closed" ? (
+        <>
+          <p role="status" className="text-sm" data-testid="wp-closed">{connection.reason}</p>
+          <Button variant="outline" size="sm" onClick={onClose}>Close player</Button>
+        </>
+      ) : (
+        <p className="text-sm text-muted-foreground">Playback will wait for the room.</p>
+      )}
+    </aside>
+  );
+}
+
+type LiveRoomProps = Extract<WatchPartyConnection, { kind: "live" }> &
+  Pick<WatchPartyPanelProps, "video" | "onLeave" | "onEnd">;
+
+function LiveRoom({ snapshot, controller, video, onLeave, onEnd }: LiveRoomProps) {
   const [chatText, setChatText] = useState("");
   const [seekSecs, setSeekSecs] = useState("");
   const [positionMs, setPositionMs] = useState(0);
@@ -44,31 +70,13 @@ export function WatchPartyPanel({
     return () => window.clearInterval(t);
   }, [video]);
 
-  const state = snapshot?.state ?? room.state;
-  const members = snapshot?.members ?? room.members;
-  const canControl = snapshot?.canControl ?? false;
-  const isHost = snapshot?.isHost ?? false;
+  const { state, members, room, canControl, isHost } = snapshot;
   const waitingNames = members
     .filter((m) => state.waiting_for.includes(m.user_id))
     .map((m) => m.display_name);
 
   return (
-    <aside
-      className="w-full md:w-80 shrink-0 flex flex-col gap-3 border-t md:border-t-0 md:border-l border-zinc-800 bg-zinc-950/90 p-4 overflow-y-auto"
-      data-testid="watch-party-panel"
-      data-status={state.status}
-      data-version={state.version}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-semibold text-sm">
-          <Users className="h-4 w-4" /> Watch Together
-        </div>
-        <Badge variant={connected ? "success" : "secondary"} data-testid="watch-party-connection">
-          {connected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-          <span className="ml-1">{connected ? "Live" : "Connecting"}</span>
-        </Badge>
-      </div>
-
+    <>
       <div className="rounded-md border border-zinc-800 p-2 text-xs">
         <div className="text-muted-foreground">Invite code</div>
         <div className="select-text font-mono text-lg tracking-widest" data-testid="watch-party-invite-code">
@@ -83,7 +91,7 @@ export function WatchPartyPanel({
         <span className="font-mono" data-testid="wp-position">
           {fmt(positionMs)}
         </span>
-        {snapshot?.lastDriftMs != null && (
+        {snapshot.lastDriftMs != null && (
           <span className="text-muted-foreground" data-testid="wp-drift">
             drift {snapshot.lastDriftMs} ms
           </span>
@@ -100,8 +108,8 @@ export function WatchPartyPanel({
         </div>
       )}
 
-      {snapshot?.autoplayBlocked && (
-        <Button size="sm" onClick={() => controller?.resumeAfterGesture()} data-testid="wp-resume-btn">
+      {snapshot.autoplayBlocked && (
+        <Button size="sm" onClick={() => controller.resumeAfterGesture()} data-testid="wp-resume-btn">
           Tap to join playback
         </Button>
       )}
@@ -111,7 +119,7 @@ export function WatchPartyPanel({
           <Button
             size="sm"
             disabled={!canControl}
-            onClick={() => controller?.requestPlay()}
+            onClick={() => controller.requestPlay()}
             data-testid="wp-play-btn"
           >
             <Play className="h-4 w-4" /> Play
@@ -120,7 +128,7 @@ export function WatchPartyPanel({
             size="sm"
             variant="secondary"
             disabled={!canControl}
-            onClick={() => controller?.requestPause()}
+            onClick={() => controller.requestPause()}
             data-testid="wp-pause-btn"
           >
             <Pause className="h-4 w-4" /> Pause
@@ -131,7 +139,7 @@ export function WatchPartyPanel({
           onSubmit={(e) => {
             e.preventDefault();
             const secs = Number(seekSecs);
-            if (Number.isFinite(secs)) controller?.requestSeek(secs * 1000);
+            if (Number.isFinite(secs)) controller.requestSeek(secs * 1000);
           }}
         >
           <Input
@@ -158,7 +166,7 @@ export function WatchPartyPanel({
               label="Everyone can control playback"
               className="text-xs"
               checked={state.control_mode === "open"}
-              onChange={(e) => controller?.setControlMode(e.target.checked ? "open" : "host_only")}
+              onChange={(event) => controller.setControlMode(event.target.checked ? "open" : "host_only")}
               data-testid="watch-party-open-controls"
             />
         )}
@@ -200,7 +208,7 @@ export function WatchPartyPanel({
               key={emoji}
               size="sm"
               variant="ghost"
-              onClick={() => controller?.sendReaction(emoji)}
+              onClick={() => controller.sendReaction(emoji)}
               data-testid={`wp-react-${emoji}`}
             >
               {emoji}
@@ -208,7 +216,7 @@ export function WatchPartyPanel({
           ))}
         </div>
         <ul className="flex-1 space-y-1 overflow-y-auto text-xs" data-testid="wp-chat-log">
-          {(snapshot?.chat ?? []).map((c) => (
+          {snapshot.chat.map((c) => (
             <li key={c.id} data-testid="wp-chat-message" data-kind={c.kind}>
               <span className="font-semibold">{c.display_name}:</span> {c.text}
             </li>
@@ -218,7 +226,7 @@ export function WatchPartyPanel({
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            controller?.sendChat(chatText);
+            controller.sendChat(chatText);
             setChatText("");
           }}
         >
@@ -235,14 +243,9 @@ export function WatchPartyPanel({
         </form>
       </div>
 
-      {snapshot?.error && (
+      {snapshot.error && (
         <p className="text-xs text-red-300" data-testid="wp-error">
           {snapshot.error.message}
-        </p>
-      )}
-      {snapshot?.closed && (
-        <p className="text-xs text-amber-200" data-testid="wp-closed">
-          Watch party ended ({snapshot.closed})
         </p>
       )}
 
@@ -256,6 +259,6 @@ export function WatchPartyPanel({
           </Button>
         )}
       </div>
-    </aside>
+    </>
   );
 }

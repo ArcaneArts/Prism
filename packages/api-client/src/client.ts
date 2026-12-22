@@ -1372,8 +1372,8 @@ export class PrismClient {
   listWatchParties(): Promise<WatchPartyRoomDto[]> {
     return this.request("GET", "/api/v1/watch-party");
   }
-  getWatchParty(roomId: string): Promise<WatchPartyRoomDto> {
-    return this.request("GET", `/api/v1/watch-party/${encodeURIComponent(roomId)}`);
+  getWatchParty(roomId: string, signal?: AbortSignal): Promise<WatchPartyRoomDto> {
+    return this.request("GET", `/api/v1/watch-party/${encodeURIComponent(roomId)}`, undefined, true, { signal });
   }
   joinWatchParty(inviteCode: string): Promise<WatchPartyRoomDto> {
     return this.request("POST", "/api/v1/watch-party/join", { invite_code: inviteCode });

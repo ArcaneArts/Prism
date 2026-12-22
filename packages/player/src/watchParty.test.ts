@@ -136,6 +136,52 @@ function welcome(ctl: WatchPartySyncController, st: WatchPartyStateDto) {
 }
 
 describe("WatchPartySyncController", () => {
+  it("updates who is buffering without replaying the same barrier", () => {
+    const { ctl, media, sent } = setup();
+    const barrier = state({ status: "buffering", position_ms: 8000, barrier_epoch: 1, waiting_for: [HOST, ME] });
+    welcome(ctl, barrier);
+    ctl.handleServerMessage({ type: "state", server_time_ms: 10, state: { ...barrier, waiting_for: [HOST] } });
+    expect(ctl.snapshot().state?.waiting_for).toEqual([HOST]);
+    expect(media.seeks).toEqual([8000]);
+    expect(sent.filter(message => message.type === "buffer_state")).toHaveLength(1);
+  });
+
+  it("drops room details and local control when access ends", () => {
+    const { ctl, media, sent, syncClock, serverNow } = setup();
+    syncClock();
+    welcome(ctl, state({ status: "playing", anchor_server_time_ms: serverNow(), host_user_id: ME }));
+    expect(media.paused()).toBe(false);
+    media.setRate(1.5);
+    ctl.handleServerMessage({ type: "closed", reason: "Access ended" });
+    const count = sent.length;
+    ctl.requestPlay();
+    ctl.sendChat("stale");
+    welcome(ctl, state({ version: 5, control_mode: "open" }));
+    expect(media.paused()).toBe(true);
+    expect(media.rate).toBe(1);
+    expect(ctl.snapshot()).toMatchObject({
+      room: null, state: null, you: null, closed: "Access ended", members: [], chat: [],
+      isHost: false, canControl: false,
+    });
+    expect(sent).toHaveLength(count);
+  });
+
+  it("restores a paused welcome after the source loads and resets the clock", () => {
+    const { ctl, media } = setup();
+    media.ready = false;
+    welcome(ctl, state({ status: "paused", position_ms: 12_000 }));
+    media.pos = 0;
+    ctl.tick();
+    expect(media.pos).toBe(0);
+    media.ready = true;
+    ctl.tick();
+    expect(media.paused()).toBe(true);
+    expect(media.pos).toBe(12_000);
+    const count = media.seeks.length;
+    ctl.tick();
+    expect(media.seeks).toHaveLength(count);
+  });
+
   it("estimates the server clock offset from the best ping sample", () => {
     const { ctl, syncClock, offset } = setup({ offset: 5_000, latency: 40 });
     syncClock();

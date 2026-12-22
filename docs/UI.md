@@ -395,6 +395,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   can skip intros and credits automatically once per play. Rewind to watch a skipped
   section without turning off the setting. Watch Together and Chromecast follow the
   room or receiver clock instead.
+- Watch Together pauses if the connection drops or the worker goes silent for 12 seconds.
+  While **Reconnecting**, the player hides the invite, members, chat and room controls.
+  It rejoins at the room's current position, even if someone paused or skipped ahead
+  while you were offline. If the room closed or your profile lost access, the player
+  stays paused and explains why it stopped trying.
 - When an episode ends or reaches a `credits` marker (outside Watch Party and Cast), `UpNextOverlay`
   floats a 10-second countdown card for the next episode in the season (or episode 1 of the next
   season) with `Play now` and `Cancel`.

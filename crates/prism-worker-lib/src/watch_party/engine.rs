@@ -494,6 +494,7 @@ impl RoomEngine {
         m.connections = m.connections.saturating_sub(1);
         if m.connections == 0 {
             m.drift_ms = None;
+            m.ready_epoch = None;
         }
         fx.push(Effect::BroadcastMembers);
         self.try_complete_barrier(now_ms, false, &mut fx);
@@ -834,6 +835,23 @@ mod tests {
             },
             now,
         )
+    }
+
+    #[test]
+    fn reconnect_during_a_barrier_requires_fresh_readiness() {
+        let mut room = room_with(2, WatchPartyControlMode::HostOnly);
+        room.handle(uid(1), &M::Play, T0);
+        room.connect(uid(2), T0 + 1);
+        ready(&mut room, uid(2), T0 + 2);
+        room.disconnect(uid(2), T0 + 3);
+        assert!(room.is_ready(uid(2)));
+        room.disconnect(uid(2), T0 + 4);
+        room.connect(uid(2), T0 + 5);
+        ready(&mut room, uid(1), T0 + 6);
+        assert_eq!(room.status(), WatchPartyStatus::Buffering);
+        assert_eq!(room.state().waiting_for, vec![uid(2)]);
+        ready(&mut room, uid(2), T0 + 7);
+        assert_eq!(room.status(), WatchPartyStatus::Playing);
     }
 
     #[test]

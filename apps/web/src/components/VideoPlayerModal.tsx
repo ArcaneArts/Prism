@@ -753,7 +753,7 @@ export function VideoPlayerModal({
           <video
             ref={setVideoNode}
             controls={!partyRoom && !casting.castState.active}
-            autoPlay={!selection.paused}
+            autoPlay={!partyRoom && !selection.paused}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             playsInline
@@ -810,10 +810,8 @@ export function VideoPlayerModal({
       </div>
       {partyRoom && (
         <WatchPartyPanel
-          room={partyRoom}
-          snapshot={watchParty.snapshot}
-          controller={watchParty.controller}
-          connected={watchParty.connected}
+          connection={watchParty}
+          onClose={onClose}
           video={videoEl}
           onLeave={() => {
             void prismClient.leaveWatchParty(partyRoom.id).catch(() => undefined);

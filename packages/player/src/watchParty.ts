@@ -98,6 +98,7 @@ export class WatchPartySyncController {
   private lastReportAt = -Infinity;
   private ackedEpoch = 0;
   private readySentEpoch = 0;
+  private pendingPausedSeek = false;
   private playback: { positionMs: number | null; advancedAt: number; recovering: boolean } | null = null;
   private playbackRate = 1;
   private lastDriftMs: number | null = null;
@@ -108,7 +109,9 @@ export class WatchPartySyncController {
   private autoplayBlocked = false;
 
   constructor(opts: WatchPartySyncOptions) {
-    this.send = opts.send;
+    this.send = (message) => {
+      if (this.closed === null) opts.send(message);
+    };
     this.media = opts.media;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.reportIntervalMs = opts.reportIntervalMs ?? 500;
@@ -204,6 +207,7 @@ export class WatchPartySyncController {
   // ---- Server messages -----------------------------------------------------------------------
 
   handleServerMessage(msg: WatchPartyServerMessage): void {
+    if (this.closed !== null) return;
     switch (msg.type) {
       case "welcome":
         this.room = msg.room;
@@ -244,12 +248,27 @@ export class WatchPartySyncController {
         this.error = { code: msg.code, message: msg.message };
         break;
       case "closed":
-        this.closed = msg.reason;
-        this.playback = null;
-        this.media.pause();
-        break;
+        this.close(msg.reason);
+        return;
     }
     this.tick();
+    this.emit();
+  }
+
+  close(reason: string): void {
+    if (this.closed !== null) return;
+    this.closed = reason;
+    this.playback = null;
+    this.room = null;
+    this.you = null;
+    this.state = null;
+    this.members = [];
+    this.chat = [];
+    this.error = null;
+    this.autoplayBlocked = false;
+    this.media.pause();
+    this.playbackRate = 1;
+    this.media.setRate(1);
     this.emit();
   }
 
@@ -268,9 +287,15 @@ export class WatchPartySyncController {
   }
 
   private applyState(state: WatchPartyStateDto): void {
-    if (this.state && state.version <= this.state.version) return;
+    if (this.state && state.version <= this.state.version) {
+      if (state.version === this.state.version && this.state.status === "buffering") {
+        this.state = { ...this.state, waiting_for: state.waiting_for };
+      }
+      return;
+    }
     const previous = this.state;
     this.state = state;
+    this.pendingPausedSeek = false;
     if (state.status !== "playing" || state.barrier_epoch !== previous?.barrier_epoch) {
       this.playback = null;
       this.stallSince = null;
@@ -290,6 +315,7 @@ export class WatchPartySyncController {
       default:
         this.setRate(1);
         if (!this.media.paused()) this.media.pause();
+        this.pendingPausedSeek = !this.media.canPlayThrough();
         this.seekIfFar(state.position_ms, 40);
         break;
     }
@@ -298,6 +324,7 @@ export class WatchPartySyncController {
   // ---- Periodic driver (call every ~50–100 ms) -------------------------------------------------
 
   tick(): void {
+    if (this.closed !== null) return;
     const now = this.clock.now();
 
     // Clock sync: a quick burst on join, faster refreshes while our best RTT is still poor
@@ -312,7 +339,12 @@ export class WatchPartySyncController {
     }
 
     const s = this.state;
-    if (!s || this.closed) return;
+    if (!s) return;
+
+    if (this.pendingPausedSeek && this.media.canPlayThrough()) {
+      this.pendingPausedSeek = false;
+      this.seekIfFar(s.position_ms, 40);
+    }
 
     if (s.status === "buffering") {
       if (this.readySentEpoch < s.barrier_epoch && this.media.canPlayThrough()) {
