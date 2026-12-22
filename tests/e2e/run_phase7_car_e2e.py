@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from android_live import run_android_live
 from run_phase6_web_e2e import ROOT, Api, audio, listen_item, start_worker, stop_worker, wait_until
 from run_phase7_audio_e2e import add_library
 
@@ -39,17 +40,10 @@ def exercise(api, media, env, output):
         "device_id": "android-live", "device_name": "Android Auto", "platform": "android",
     })
     root = output.parent
-    mobile = ROOT / "apps/mobile"
-    subprocess.run(["pnpm", "exec", "cap", "sync", "android"], cwd=mobile, env=env, check=True, timeout=60)
-    subprocess.run([
-        "./gradlew", "--no-daemon", "--console=plain", ":prism-mobile-native:testDebugUnitTest",
-        "--tests", "*.CarPlaybackLiveTest",
-    ], cwd=mobile / "android", env={
-        **env, "ANDROID_HOME": env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT") or str(Path.home() / "Library/Android/sdk"),
-        "PRISM_ANDROID_BUILD_DIR": str(root / "android"), "ORG_GRADLE_PROJECT_kotlin.project.persistent.dir": str(root / "kotlin"),
-        "PRISM_LIVE_ANDROID_DIR": str(root), "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TRACK": track,
+    run_android_live(root, {
+        **env, "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TRACK": track,
         "PRISM_LIVE_DIRECT_TRACK": direct, "PRISM_LIVE_ACCESS_TOKEN": android["access_token"],
-    }, check=True, timeout=240)
+    }, "CarPlaybackLiveTest")
     saved = int((root / "android-position-ms").read_text())
     progress = api("GET", f"/api/v1/items/{track}")["summary"]["progress"]
     assert saved == 6_250 and progress["position_ms"] == saved and not progress["completed"], progress

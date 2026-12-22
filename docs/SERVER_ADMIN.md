@@ -537,6 +537,10 @@ Background runs use the phone's companion session ("CarPlay and offline sync" or
 and offline sync" in the session list). Revoking that session stops them until the app is opened
 again.
 
+If Android reports **Not enough space** on the first sync despite ample free space,
+update the app and choose **Sync now**. The phone needs room for the encrypted download
+and its decrypted copy while it saves each file. You don't need to recreate the rule.
+
 ## 12. Car browse tree
 
 `GET /api/v1/car/browse?node=` feeds Android Auto and CarPlay. The root lists Recent, Playlists,

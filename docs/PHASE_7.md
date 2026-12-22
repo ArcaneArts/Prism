@@ -19,7 +19,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycle 29 verified Watch Together recovery from a stopped media clock. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. | Trace intermittent starts and reconnect. Check series, shelves and private annotations after profile switches. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, paused music restore vs next at zero, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–124 verified CarPlay's AVPlayer engine on macOS with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycle 125 verified Media3 HLS and local playback under Robolectric. | Test Android Auto storage expiry. Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–124 verified CarPlay's AVPlayer engine on macOS with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycle 125 verified Media3 HLS and local playback under Robolectric. Cycle 126 verified Android first sync, repeat sync and removal against MinIO. | Test Android Auto storage expiry. Verify native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycle 86 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Repeat `perf_probe_test` and measure startup, seeks, stalls, speed, CPU, memory, disk and bytes with simultaneous streams and scans. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
@@ -2864,3 +2864,23 @@ and Phase 4 through TVOS.3. TVOS.4 exited 70: Xcode could not find the Apple TV 
 third-generation 1080p simulator. CoreSimulator was 1171.7.0 and the build requires
 1215.3.0. Phase 4 cleaned up 783,136 KiB. The separate Phase 4 web run and audit passed.
 Final acceptance still needs a compatible simulator and a full run without skips.
+
+## Cycle 126: first offline sync on Android
+
+Both songs in a fresh playlist failed with "Not enough space". Android measured free
+space on a folder it had not created. The JVM tests had supplied a fixed free-space
+value. The sync engine now creates the download folder before reading its capacity and
+reports a folder failure separately. It still checks space for both copies on each file.
+`sh apps/mobile/scripts/build-android.sh` built the debug APK and passed 48 JVM tests,
+including first use, an obstructed directory and insufficient space.
+
+`PRISM_P5_ONLY=offline_sync python3 -Bu tests/e2e/run_phase5_web_e2e.py` ran both
+native sync engines. Kotlin downloaded two encrypted 30 s MP3s from MinIO, matched
+both originals byte for byte and reported two files. A repeat downloaded none.
+Pausing the rule cleared the vault and reported zero files. Worker media bytes stayed
+flat. `python3 -Bu tests/e2e/run_phase7_car_e2e.py` passed with the shared Android
+runner. The cleanup audit passed. WorkManager wakeup on a phone still needs testing:
+enable sync on Wi-Fi, close the app and check holdings after the next scheduled run.
+
+The separate `PRISM_SKIP_PHASE4=1 bash tests/e2e/run_phase5_acceptance.sh` run at
+`c8b308e` passed, including workspace Clippy, Rust tests, web checks and cleanup.

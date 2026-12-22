@@ -163,6 +163,25 @@ class OfflineSyncTest {
 
     private fun vaultBytes(obj: String) = vault.fileForSourceObjectId(obj).readBytes()
 
+    @Test fun firstSyncCanDownloadBeforeThePartialDirectoryExists() {
+        plan = listOf("m1" to "i1")
+        val partial = tmp.root.resolve("sync/partial")
+        assertFalse(partial.exists())
+        val report = OfflineSyncEngine(session, vault, manifest, partial).run("phone-1")
+        assertTrue(report.failed.toString(), report.failed.isEmpty())
+        assertEquals(listOf("m1"), report.downloaded)
+        assertArrayEquals(plain["obj-1"], vaultBytes("obj-1"))
+    }
+
+    @Test fun blockedDownloadFolderDoesNotReportLowSpace() {
+        plan = listOf("m1" to "i1")
+        val partial = tmp.newFile("partial")
+        val report = OfflineSyncEngine(session, vault, manifest, partial).run("phone-1")
+        assertEquals("Couldn't create the offline download folder", report.failed.single().error)
+        assertTrue(requests.none { it.path.startsWith("/s3/") })
+        assertTrue(partial.isFile)
+    }
+
     @Test fun downloadsThePlanInOrderAndReportsWhatItHolds() {
         val report = engine().run("phone-1")
         assertEquals(listOf("m1", "m2"), report.downloaded)

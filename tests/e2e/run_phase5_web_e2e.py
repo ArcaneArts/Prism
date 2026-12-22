@@ -41,7 +41,8 @@ screenshots for review.
     app's companion session. PrismNativeCore's sync engine (what BGTaskScheduler runs) syncs it:
     a first run is cut off mid-file, the next resumes the ranged MinIO download, decrypts to the
     uploaded bytes and reports holdings. CarPlay plays a remote track and a vault copy without
-    sending media through the worker. Pausing the rule removes the files on the next run.
+    sending media through the worker. Android starts with no download folders and repeats sync
+    without downloading again. Pausing each rule clears the corresponding vault and report.
   * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
     authorized worker ranges. Denial, corruption and closing the player don't start another stream.
   * s3_ranges: Play and seek large encrypted files without downloading the whole object.
@@ -67,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from playwright.sync_api import sync_playwright  # noqa: E402
 
+from android_live import run_android_live  # noqa: E402
 from run_phase2_web_e2e import pick_free_port, plain_start, sigv4_put_bucket_and_cors, start_minio, stored_file_keys  # noqa: E402
 from run_phase3_web_e2e import make_epub  # noqa: E402
 from run_phase4_web_e2e import MPV_BRIDGE_SCRIPT, Api, go, unauthed_get, wait_until  # noqa: E402
@@ -991,6 +993,43 @@ def run_live_phone(ctx, token, device_id, expect, tracks=None):
     return json.loads(out.read_text())
 
 
+def android_offline_sync(ctx, playlist, planned, uploads):
+    api = ctx["api"]
+    device = "p5-android"
+    companion = api("POST", "/api/v1/auth/companion", {
+        "device_id": f"car-{device}", "device_name": "Android Auto and offline sync", "platform": "android",
+    })
+    endpoint = f"/api/v1/offline/devices/{device}"
+    api("PUT", endpoint, {"device_name": "Android", "platform": "android", "budget_bytes": None})
+    rule = {"kind": "playlist", "target_id": playlist["id"], "item_count": 10, "enabled": True}
+    rule_id = api("POST", f"{endpoint}/rules", rule)["rules"][0]["id"]
+    root = ctx["tmp"] / "android-phone"
+    root.mkdir()
+    env = {
+        **os.environ, "PRISM_LIVE_WORKER_URL": ctx["base"], "PRISM_LIVE_ACCESS_TOKEN": companion["access_token"],
+        "PRISM_LIVE_DEVICE_ID": device,
+    }
+    before = library_bytes(api, ctx["library"]["id"])
+    run_android_live(root, env, "OfflineSyncLiveTest.download")
+    assert library_bytes(api, ctx["library"]["id"]) == before, "Android sync used worker media bytes"
+    entries = json.loads((root / "manifest.json").read_text())
+    assert sorted(entry["mediaFileId"] for entry in entries) == sorted(planned)
+    for entry in entries:
+        item_id = planned[entry["mediaFileId"]]["item_id"]
+        assert (root / "vault" / (entry["sourceObjectId"] + ".bin")).read_bytes() == uploads[item_id]
+
+    def held():
+        return next(row for row in api("GET", "/api/v1/offline/devices")["devices"] if row["device_id"] == device)["held_files"]
+
+    assert held() == len(planned)
+    print(f"[ok] Android sync: {len(entries)} exact originals in a fresh vault, zero worker media bytes")
+    api("PUT", f"{endpoint}/rules/{rule_id}", {**rule, "enabled": False})
+    run_android_live(root, env, "OfflineSyncLiveTest.removeAfterPause")
+    assert sorted(json.loads((root / "removed.json").read_text())["removed"]) == sorted(planned)
+    assert held() == 0 and not any((root / "vault").iterdir())
+    print("[ok] Android sync: paused rule cleared the vault and reported zero files")
+
+
 def section_offline_sync(ctx):
     api = ctx["api"]
     titles = ALBUM[2]
@@ -1020,6 +1059,7 @@ def section_offline_sync(ctx):
     assert sorted(got["downloaded"]) == sorted(planned), got
     assert got["heldBytes"] == sum(f["size_bytes"] for f in planned.values()), got
     uploads = {item["id"]: path.read_bytes() for item, path in zip(items, ctx["track_uploads"], strict=True)}
+    android_offline_sync(ctx, playlist, planned, uploads)
     assert sorted(entry["mediaFileId"] for entry in got["vault"]) == sorted(planned)
     for entry in got["vault"]:
         plain = Path(entry["path"]).read_bytes()

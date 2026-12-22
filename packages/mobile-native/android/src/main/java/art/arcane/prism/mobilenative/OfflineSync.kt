@@ -214,6 +214,7 @@ class OfflineSyncEngine(
             throw IllegalStateException("\"${file.title}\" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files")
         }
         val params = DecryptionParams.fromMap(dec.keys().asSequence().associateWith { if (dec.isNull(it)) null else dec.get(it) })
+        if (!partialDir.mkdirs() && !partialDir.isDirectory) throw IOException("Couldn't create the offline download folder")
         // Ciphertext waits in the partial file; the decrypted copy needs as much again.
         val partial = File(partialDir, params.vaultFileName + ".enc.part")
         val need = (params.ciphertextSize - partial.length().coerceAtMost(params.ciphertextSize)) + params.plaintextSize
@@ -241,7 +242,6 @@ class OfflineSyncEngine(
 
     /** Appends to `partial` from where it stopped (`Range: bytes=<have>-`). */
     private fun fetchCiphertext(url: String, params: DecryptionParams, partial: File, shouldStop: () -> Boolean) {
-        partialDir.mkdirs()
         if (partial.length() > params.ciphertextSize) partial.delete()
         if (partial.length() == params.ciphertextSize) return
         val have = partial.length()
