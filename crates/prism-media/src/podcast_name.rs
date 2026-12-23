@@ -14,7 +14,7 @@ use crate::parser::normalize_title;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedPodcastName {
-    /// The show, from the nearest folder that names one.
+    /// The show, from a tag or the nearest folder that names one.
     pub show: Option<String>,
     pub title: String,
     pub season: Option<i32>,
@@ -246,9 +246,70 @@ pub fn parse_podcast_path(relative_path: &str) -> ParsedPodcastName {
     parsed
 }
 
+/// Recognize a video podcast by its container tags even when Import All
+/// receives the file without the folder that named the show.
+pub fn tagged_video_podcast(probe: &serde_json::Value, path: &str) -> Option<ParsedPodcastName> {
+    let tags = probe.get("format")?.get("tags")?.as_object()?;
+    let tag = |key: &str| {
+        let (_, value) = tags
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))?;
+        value.as_str().map(str::trim)
+    };
+    let genre = tag("genre").is_some_and(|genre| {
+        genre.split([';', ',']).any(|part| {
+            ["podcast", "podcasts", "video podcast"]
+                .iter()
+                .any(|name| part.trim().eq_ignore_ascii_case(name))
+        })
+    });
+    if !genre && !tag("podcast").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        return None;
+    }
+
+    let name = |key: &str| {
+        tag(key).filter(|v| !crate::audio::is_link_tag(v) && !crate::is_placeholder_audio_tag(v))
+    };
+    let named = parse_podcast_path(path);
+    let show = name("album").map(str::to_owned).or(named.show);
+    let mut episode = clean_episode_title(name("title").unwrap_or(&named.title), show.as_deref());
+    episode.show = show;
+    episode.episode = episode.episode.or(named.episode);
+    episode.season = episode.season.or(named.season);
+    episode.published = episode.published.or(named.published);
+    Some(episode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_tags_identify_video_podcasts_without_a_folder() {
+        let tags = serde_json::json!({"format":{"tags":{
+            "GENRE":"Science; Video Podcast", "ALBUM":" Night Sky ", "title":"Night Sky - Orbits"
+        }}});
+        let episode = tagged_video_podcast(&tags, "S02E03 - Export.mp4").unwrap();
+        assert_eq!(episode.show.as_deref(), Some("Night Sky"));
+        assert_eq!(episode.title, "Orbits");
+        assert_eq!((episode.season, episode.episode), (Some(2), Some(3)));
+
+        let tags = serde_json::json!({"format":{"tags":{
+            "podcast":"1", "album":"https://example.org", "title":"Untitled"
+        }}});
+        let episode = tagged_video_podcast(&tags, "In Orbit/Stars.mp4").unwrap();
+        assert_eq!(episode.show.as_deref(), Some("In Orbit"));
+        assert_eq!(episode.title, "Stars");
+    }
+
+    #[test]
+    fn a_podcast_reference_alone_does_not_reclassify_a_film() {
+        let probe = serde_json::json!({
+            "format":{"tags":{"title":"My Podcast", "genre":"Podcast documentary", "podcast":"0"}},
+            "streams":[{"codec_type":"audio", "tags":{"genre":"Podcast"}}]
+        });
+        assert!(tagged_video_podcast(&probe, "A Film (2007).mp4").is_none());
+    }
 
     fn title(
         path: &str,

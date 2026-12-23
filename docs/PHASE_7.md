@@ -14,7 +14,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. Cycle 146 measured encrypted Listen through the relay with one renewal and zero proxied media bytes. Cycle 147 verified revoked relay renewal and fresh access in Watch and Listen. Cycle 150 verified large authenticated relay file reads and cancellation. Cycle 151 verified linked Watch, Listen, EPUB, PDF and CBZ file reads. Cycles 152–154 verified in-app artwork, card tint and browser and mpv subtitles after relay fallback. Cycle 155 verified relay playback after app reload and token rotation. Cycle 161 measured peak worker memory during competing raw and encrypted MinIO seeks. Cycles 162–163 verified recovery during silent encrypted and raw S3 opens. | Check interrupted service worker reads after opening and OS media artwork. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. Cycle 161 measured aggregate scratch during scans and checked the two-slot limit. | Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. Cycle 146 verified interruption and restart of loudness analysis. Cycle 156 verified shutdown and recovery during blocked catalog and cover requests. Cycle 166 verified sealed backup restore, rollback, escrow and decrypted MinIO bytes on managed and external PostgreSQL. Cycle 182 verified port conflicts and retry with both PostgreSQL modes. Cycle 185 verified interrupted first boot and retry on managed PostgreSQL. Cycle 188 verified close during playback, restart, quit and the macOS login plist in a temporary home. Cycle 189 verified a populated Phase 5 upgrade and restart in both PostgreSQL modes. | Exercise packaged login on hardware. |
-| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycles 104–107 recovered interrupted publication, unfinished filing, lost completion replies and dropped chunks. Cycles 108–111 bounded browser uploads and verified retry, cancellation, profile isolation and admin recovery during removal. | Test mixed imports over relay, device background transfers and larger overlapping scans during playback. |
+| Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycles 104–107 recovered interrupted publication, unfinished filing, lost completion replies and dropped chunks. Cycles 108–111 bounded browser uploads and verified retry, cancellation, profile isolation and admin recovery during removal. Cycle 192 verified mixed relay imports, interrupted replies and rescans on disk and encrypted MinIO. | Test device background transfers and larger overlapping scans during playback. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. Cycles 130–133 stopped stale phone sync, delayed car links and cross-login refresh, retries and cached views. Cycle 134 verified profile switches during offline progress replay. Cycle 136 verified live Watch Together revocation and profile isolation. Cycle 148 stopped a lost reply from replaying a playlist write or rotating refresh through the relay. Cycle 164 isolated search text, scope and results across profiles. Cycle 167 verified a two-tab profile change during room reconnect. Cycle 168 verified private notes, exports and profile deletion. Cycle 169 filtered series by rating. Cycle 170 verified private shelves and device rules. Cycle 171 hid restricted titles and IDs in skipped downloads. Cycle 172 separated device previews from sync and stopped delayed work after profile changes. Cycle 173 protected desktop downloads against inconsistent plans. Cycle 174 verified desktop repairs and shared copies. Cycle 175 verified streamed desktop downloads and cleanup on failure. Cycles 190–191 verified forced exit and sign-out during desktop downloads. | Check background cancellation and sign-out on phones. |
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. Cycle 186 kept three concurrent cuts together with subtitles and extras. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycles 29 and 136–140 checked Watch Together stalls, access, reconnects, browser media keys, durable room changes and exit retries. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. Cycle 141 verified handoff between Listen and Watch, including delayed loads and commands. Cycle 165 verified fresh playback from search and paused music on relaunch. Cycle 168 verified two readers on a shared EPUB and separate Markdown downloads. Cycle 176 opened older ebooks and resumed audiobooks from Next. Cycles 177–178 verified revision checks, offline EPUB replay, conflicts, profile changes, revocation and Markdown export. | Trace intermittent starts. Test offline PDF and audio bookmarks on devices. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, books, podcasts, comics and offline replay. |
@@ -4347,3 +4347,45 @@ before recording a native result.
   offline, Phase 7 offline and web, desktop Clippy, seven desktop tests
   with MinIO and libmpv, tray lifecycle and cleanup passed. The desktop
   build used its defaults after macOS rejected a stripped SQLx macro.
+
+## Cycle 192: mixed imports through a linked relay
+
+A video podcast uploaded without its folder stayed in Pending even
+though its MP4 genre was Podcast. The worker now uses explicit podcast
+tags from the container, reads the show and episode title and keeps
+missing numbers and dates from the file name.
+
+- Chromium lost direct API access after sign-in. Import All sent a
+  movie, TV episode, FLAC, M4B, audio and video podcasts, EPUB and PDF
+  to each destination. The worker folder received 5,446,210 bytes via
+  relay. Losing the first PATCH reply led to one HEAD at 5,242,880
+  bytes and no duplicate write. Encrypted MinIO received 5,448,146
+  bytes in nine direct parts without Prism credentials. Losing a
+  completion reply replayed the same upload and returned the same object.
+- With providers unreachable, the TV episode waited for review. A
+  manual match filed it. Two scans per destination found zero new
+  objects and preserved all eight file and item IDs. Each worker read
+  matched the original SHA-256. Original inodes and timestamps survived.
+- A second browser decoded picture and sound in Watch and audio in
+  Listen. This Chromium build needed HLS for H.264. The encrypted path
+  asked for conversion and reopened the same file after confirmation.
+  The standard Phase 7 glob includes this test.
+- All 101 media unit tests, focused strict Clippy, formatting and the
+  cleanup audit passed. The full benchmark counts below were unchanged
+  before and after. Each scoring snapshot had one collection grouping
+  job queued. No baseline changed.
+
+| Kind | TMDB correct | Keyless correct | Incomplete TMDB / keyless | Unexpected Pending | Wrong | Missing |
+|---|---:|---:|---:|---:|---:|---:|
+| Audiobook | 23 | 23 | 0 / 0 | 0 | 0 | 0 |
+| Comic | 7 | 7 | 0 / 0 | 0 | 0 | 0 |
+| Ebook | 25 | 25 | 0 / 0 | 0 | 0 | 0 |
+| Episode | 78 | 78 | 0 / 0 | 0 | 0 | 0 |
+| Extra | 14 | 14 | 0 / 0 | 0 | 0 | 0 |
+| Ignore | 24 | 24 | 0 / 0 | 0 | 0 | 0 |
+| Movie | 84 | 80 | 0 / 4 | 0 | 0 | 0 |
+| Expected Pending | 36 | 36 | 0 / 0 | 0 | 0 | 0 |
+| Podcast | 16 | 16 | 0 / 0 | 0 | 0 | 0 |
+| Subtitle | 3 | 3 | 0 / 0 | 0 | 0 | 0 |
+| Track | 54 | 54 | 0 / 0 | 0 | 0 | 0 |
+| Total | 364 | 360 | 0 / 4 | 0 | 0 | 0 |

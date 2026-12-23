@@ -99,8 +99,11 @@ pub async fn ingest_video_podcast_if_applicable(
 ) -> Result<bool> {
     let mut matched = false;
     let fallback_title = super::file_stem_title(&obj.filename);
-    let show_name = parse_podcast_path(&obj.relative_path).show;
-    let episode = episode_name(&obj.filename, None, show_name.as_deref());
+    let tagged = probe.and_then(|p| {
+        prism_media::podcast_name::tagged_video_podcast(&p.raw_json, &obj.relative_path)
+    });
+    let has_podcast_tag = tagged.is_some();
+    let episode = tagged.unwrap_or_else(|| parse_podcast_path(&obj.relative_path));
     let title = if episode.title.trim().is_empty() {
         fallback_title.clone()
     } else {
@@ -108,22 +111,24 @@ pub async fn ingest_video_podcast_if_applicable(
     };
 
     for &(item_id, library_id) in pending_items {
-        let lib_ct: Option<String> =
-            sqlx::query_scalar("SELECT content_type FROM libraries WHERE id = $1")
-                .bind(library_id)
-                .fetch_optional(state.db.pool())
-                .await
-                .map_err(|e| {
-                    PrismError::Database(format!("lookup library content_type failed: {e}"))
-                })?;
-        let cls = classify_owned_media(
-            &obj.relative_path,
-            DetectedKind::Video,
-            None,
-            lib_ct.as_deref(),
-        );
-        if cls != OwnedMediaClassification::VideoPodcast {
-            continue;
+        if !has_podcast_tag {
+            let lib_ct: Option<String> =
+                sqlx::query_scalar("SELECT content_type FROM libraries WHERE id = $1")
+                    .bind(library_id)
+                    .fetch_optional(state.db.pool())
+                    .await
+                    .map_err(|e| {
+                        PrismError::Database(format!("lookup library content_type failed: {e}"))
+                    })?;
+            let cls = classify_owned_media(
+                &obj.relative_path,
+                DetectedKind::Video,
+                None,
+                lib_ct.as_deref(),
+            );
+            if cls != OwnedMediaClassification::VideoPodcast {
+                continue;
+            }
         }
         sqlx::query(
             r#"
@@ -149,7 +154,7 @@ pub async fn ingest_video_podcast_if_applicable(
         phase2_repo::upsert_podcast_episode_details(
             state.db.pool(),
             item_id,
-            show_name.as_deref(),
+            episode.show.as_deref(),
             episode.episode,
             episode.season,
             episode.published.as_deref(),

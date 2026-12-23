@@ -55,7 +55,10 @@ When tags leave gaps, the name fills them.
 - **Podcasts:** the show is the album tag, else the nearest folder that isn't generic or a season
   (`prism_media::parse_podcast_path`). Episode titles lose the show's name or initials, dates (kept
   as the published date) and `S01 Episode 01`, `#400` and `Ep` prefixes, which become the episode
-  and season numbers.
+  and season numbers. A video selected without its folder can still go to Watch as a podcast.
+  Prism reads the container's podcast flag or a complete Podcast, Podcasts or Video Podcast
+  genre. The album and title name the show and episode. Links and placeholders are ignored.
+  A file name can supply missing episode numbers, season or date.
 - **Music:** `prism_media::audio_name` reads `Artist - Title`, featured artists (moved into the
   title as `(feat. ...)`), track numbers and `Artist/Album/NN Title` folders. It strips download
   damage (`.mp3.mp3`, `_1504125383286` timestamps, ` (1)` copy markers) and upload noise
