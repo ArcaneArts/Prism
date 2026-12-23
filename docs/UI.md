@@ -257,6 +257,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   from its shelf and restoring access brings it back in the same position.
 - **Read → Progress** counts only volumes the profile can open. Next shows
   the first unfinished one in series order, keeping its original number.
+  Selecting Next opens the reader or resumes the audiobook in the bottom
+  player. The headphones icon marks an audio series. Next fetches the
+  volume when selected, including books outside the latest 100 on Read
+  home. A failed lookup leaves the button focused for keyboard retry.
 - Notes, highlights and bookmarks sync across devices on the same profile.
   Both the reader's Markdown download and **Read → Progress → Export notes**
   include only that profile's annotations on accessible titles. Deleting a
