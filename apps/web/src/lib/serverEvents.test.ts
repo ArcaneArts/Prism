@@ -40,6 +40,21 @@ describe("applyProgress", () => {
     expect(invalidate).not.toHaveBeenCalled();
   });
 
+  it("updates saved pages on already-open shelves and keeps them for events from older workers", () => {
+    const qc = new QueryClient();
+    const key = queryKeys.readHome(null);
+    const book = item("book", "read", { ebook_locator: { page_number: 1 } });
+    const home = { currently_reading: [book], all_books: [book] };
+    qc.setQueryData(key, home);
+    const locator = { page_number: 3, total_pages: 10, scroll_pct: 0.24 };
+    applyProgress(qc, { ...progressEvent("book", 0), ebook_locator: locator });
+    applyProgress(qc, progressEvent("book", 0));
+    for (const rows of Object.values(qc.getQueryData<typeof home>(key)!)) {
+      expect(rows[0]?.progress).toMatchObject({ ebook_locator: locator });
+    }
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+
   it("refetches only the item's home when it starts or finishes", () => {
     const qc = new QueryClient();
     qc.setQueryData(queryKeys.listenHome(null), { continue_listening: [], recent_tracks: [item("t", "listen")] });

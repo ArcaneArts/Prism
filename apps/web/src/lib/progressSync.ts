@@ -132,5 +132,6 @@ function adopt(qc: QueryClient, itemId: string, progress: ProgressDto): void {
     position_ms: progress.position_ms,
     percent_complete: progress.percent_complete,
     completed: progress.completed,
+    ebook_locator: progress.ebook_locator,
   });
 }

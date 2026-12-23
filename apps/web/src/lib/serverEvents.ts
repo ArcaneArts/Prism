@@ -79,6 +79,7 @@ export function patchProgress(data: unknown, evt: ProgressEvent, patch: Progress
       play_count: 0,
       playback_rate: 1,
       ...prev,
+      ...(evt.ebook_locator && { ebook_locator: evt.ebook_locator }),
       position_ms: evt.position_ms,
       percent_complete: evt.percent_complete,
       completed: evt.completed,

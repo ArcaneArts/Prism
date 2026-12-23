@@ -1058,6 +1058,7 @@ pub async fn update_progress(
     state
         .live
         .heartbeat(auth.user.id, item_id, auth.session_id, auth.via_relay);
+    let progress = progress_to_dto(&row);
     state.emit_to(
         ServerEvent::ProgressSynced {
             user_id: auth.user.id,
@@ -1065,6 +1066,7 @@ pub async fn update_progress(
             position_ms: row.position_ms,
             percent_complete: row.percent_complete,
             completed: row.completed,
+            ebook_locator: progress.ebook_locator.clone(),
         },
         crate::events::Audience::Profile {
             user_id: auth.user.id,
@@ -1072,7 +1074,7 @@ pub async fn update_progress(
         },
     );
 
-    Ok(Json(progress_to_dto(&row)))
+    Ok(Json(progress))
 }
 
 /// Worker HTTP Range stream endpoint (`200 OK` / `206 Partial Content`).

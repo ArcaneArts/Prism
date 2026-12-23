@@ -6606,6 +6606,16 @@
               "completed": {
                 "type": "boolean"
               },
+              "ebook_locator": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EbookLocatorDto"
+                  }
+                ]
+              },
               "item_id": {
                 "type": "string",
                 "format": "uuid"

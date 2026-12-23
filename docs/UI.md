@@ -252,7 +252,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   the tab bar, with a chevron at the top to close it (`now-playing-collapse`). Wider screens open
   it above the bar.
 
-### Comics & EPUB reader
+### PDF, EPUB and comic readers
 
 - Shelves and their names are private to each profile. Counts include only
   books still visible to that reader. Removing library access hides a book
@@ -275,6 +275,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Deleting a profile permanently removes its annotations on the worker.
   The confirmation focuses Cancel and keeps the dialog open if the request fails.
 
+- Returning to a PDF restores the page and the vertical position on it, including after
+  zooming or resizing. Earlier versions saved only the page, so those positions start at
+  the top. Turning a page also starts at the top. Selecting a highlight in Notes moves
+  to its text, even on the same page. On phones the notes panel closes to show the page.
 - The EPUB reader (`features/read/readers/epub/`) renders as one continuous surface across the top
   bar, Contents sidebar, reading viewport and footer, with `BarBlur` progressive edge blur tapering
   over scrolled text at both edges. Archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`)

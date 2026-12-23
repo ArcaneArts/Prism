@@ -40,6 +40,8 @@ pub enum ServerEvent {
         position_ms: i64,
         percent_complete: f32,
         completed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ebook_locator: Option<crate::EbookLocatorDto>,
     },
     TranscodeStatus {
         session_id: Uuid,

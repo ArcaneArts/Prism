@@ -9,5 +9,5 @@ const COMIC_FORMATS = new Set(["cbz", "cbr", "cb7"]);
 export function BookReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
   const format = (book.ebook_format ?? "epub").toLowerCase();
   if (COMIC_FORMATS.has(format)) return <ComicReader book={book} onClose={onClose} />;
-  return format === "pdf" ? <PdfReader book={book} onClose={onClose} /> : <EpubReader book={book} onClose={onClose} />;
+  return format === "pdf" ? <PdfReader key={book.id} book={book} onClose={onClose} /> : <EpubReader book={book} onClose={onClose} />;
 }

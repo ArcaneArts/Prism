@@ -8,6 +8,7 @@ import { NOTES_PANEL, ReaderBar, ReaderFooter } from "../ReaderChrome";
 import { SelectionToolbar } from "../SelectionToolbar";
 import { PdfPageView } from "./PdfPageView";
 import { usePdfDocument } from "./usePdfDocument";
+import { usePdfPosition } from "./usePdfPosition";
 import { usePdfSelection } from "./usePdfSelection";
 
 const zoom = (s: number, by: number) => Math.min(3.0, Math.max(0.6, Math.round((s + by) * 10) / 10));
@@ -21,6 +22,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error } = usePdfDocument(book, spread);
+  const { pane, pages, jumpTo: jumpToPosition } = usePdfPosition(book, pageNumber, numPages);
   const annotations = useAnnotations(book.id);
   const { selection, capture, clear, dismiss } = usePdfSelection();
 
@@ -65,7 +67,11 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
   };
 
   const jumpTo = (a: AnnotationDto) => {
-    if (a.locator.type === "pdf_page") setPageNumber(Math.min(Math.max(1, a.locator.page_number), numPages || 1));
+    if (a.locator.type !== "pdf_page" || !numPages) return;
+    const target = Math.min(Math.max(1, a.locator.page_number), numPages);
+    jumpToPosition(target, a.locator.rects[0]?.y ?? 0);
+    setPageNumber(target);
+    if (window.matchMedia("(width < 40rem)").matches) setShowAnnotations(false);
   };
 
   const step = spread ? 2 : 1;
@@ -98,7 +104,8 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
-          className="flex flex-1 items-start overflow-auto bg-muted p-3 sm:p-6"
+          ref={pane}
+          className="flex flex-1 items-start overflow-auto bg-muted p-3 [overflow-anchor:none] sm:p-6"
           onMouseUp={capture}
           onKeyUp={capture}
           onTouchEnd={capture}
@@ -111,7 +118,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
           ) : !doc ? (
             <div className="mx-auto pt-16 text-sm text-muted-foreground">Loading…</div>
           ) : (
-            <div className={cn("mx-auto flex gap-4", invert && "invert hue-rotate-180")} data-testid="pdf-canvas-container">
+            <div ref={pages} className={cn("mx-auto flex gap-4", invert && "invert hue-rotate-180")} data-testid="pdf-canvas-container">
               <PdfPageView doc={doc} pageNumber={pageNumber} scale={scale} annotations={annotations.annotations} canvasTestId="pdf-canvas-left" />
               {spread && pageNumber + 1 <= numPages && (
                 <PdfPageView doc={doc} pageNumber={pageNumber + 1} scale={scale} annotations={annotations.annotations} />

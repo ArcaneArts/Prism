@@ -5,12 +5,10 @@ import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { pdfjsLib, PrismPdfRangeTransport } from "./pdfjs";
 import { readerFetch } from "../../../../lib/linkRenewal";
-import { saveProgress } from "../../../../lib/progressSync";
 
 /**
  * Opens a PDF through the playback session (worker stream, direct S3, or encrypted direct S3 read
- * by range and decrypted in the browser), tracks the page (restored from saved progress), saves
- * progress on every page change, and counts newly seen pages toward reading goals.
+ * by range and decrypted in the browser), tracks the page and counts newly seen pages toward reading goals.
  */
 export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean) {
   const { accessToken, workerId } = useAuthStore();
@@ -72,6 +70,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           return;
         }
         if (rangeReader) setRangeStats(`${rangeReader.fetchCount} S3 range req(s)`);
+        setPageNumber((page) => Math.min(page, loaded.numPages));
         setDoc(loaded);
         setNumPages(loaded.numPages);
       } catch (err) {
@@ -97,21 +96,6 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
     }
     if (!first && shown.some((p) => p >= numPages)) session.markCompleted();
   }, [pageNumber, numPages, twoPageSpread, session]);
-
-  // Persist page progress
-  useEffect(() => {
-    if (!doc || numPages === 0) return;
-    const pct = pageNumber / numPages;
-    saveProgress(book.id, {
-      position_ms: 0,
-      percent_complete: pct,
-      playback_rate: 1.0,
-      completed: pageNumber >= numPages,
-      selected_audio_stream: null,
-      selected_subtitle_stream: null,
-      ebook_locator: { cfi: null, page_number: pageNumber, total_pages: numPages, scroll_pct: pct },
-    });
-  }, [doc, pageNumber, numPages, book.id]);
 
   return { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error };
 }

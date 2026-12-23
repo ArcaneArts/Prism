@@ -1916,6 +1916,7 @@ export interface components {
             upload_id: string;
         } | {
             completed: boolean;
+            ebook_locator?: null | components["schemas"]["EbookLocatorDto"];
             /** Format: uuid */
             item_id: string;
             /** Format: float */
