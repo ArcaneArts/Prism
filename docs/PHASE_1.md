@@ -38,7 +38,7 @@ Deliver **Prism V1**: a genuinely daily-drivable, self-hosted **Movies & TV Show
    - Full **"Import All"** wizard with pre-upload resolution + parallel resumable upload queue, and an **Admin Console** (Libraries, Sources, S3 connection + CORS helper, Users & per-library read/write permissions, TMDB API key, 1:1 Relay config).
 3. **Desktop App (`apps/desktop` — Tauri v2 + System Tray Worker Daemon):**
    - Bundles `prism-worker` as a supervised sidecar daemon.
-   - Supports start-with-system silent tray launch (`--tray` via `tauri-plugin-autostart`) and close-to-tray (closing the UI window destroys the WebView while `prism-worker` + embedded Postgres stay running).
+   - Supports start-with-system silent tray launch (`--tray` via `tauri-plugin-autostart`) and close-to-tray (closing the UI window hides the WebView while `prism-worker` + embedded Postgres stay running).
    - Includes a native Rust **local loopback HTTP decryptor (`127.0.0.1`)** so WebView `<video>` plays encrypted S3 presigned URLs directly at native speed, plus local decrypted offline caching, native folder picker for Sources & "Import All", and OS media keys (`souvlaki`).
 4. **Optional 1:1 Relay (`prism-relay`):**
    - Ultra-simple standalone pure-Rust binary + Docker image (`deploy/docker/Dockerfile.relay`).
@@ -166,7 +166,7 @@ Work through these cycles sequentially. At the end of each cycle: verify all lis
 ### Cycle 9 — Desktop App (`apps/desktop` — Tauri v2, System Tray Worker Daemon & Loopback Decryptor)
 - **Deliverables:**
   - `apps/desktop/src-tauri`: Tauri v2 app wrapping `apps/web` + bundling `prism-worker` as a supervised sidecar daemon.
-  - Start-with-system `--tray` silent mode (`tauri-plugin-autostart`), system tray menu (Worker status, Open Prism, Pause/Resume Jobs, Quick Add Local Folder, Start at Login toggle, Quit), and close-to-tray behavior (closing the GUI window destroys WebView while `prism-worker` + embedded Postgres keep running).
+  - Start-with-system `--tray` silent mode (`tauri-plugin-autostart`), system tray menu (Worker status, Open Prism, Pause/Resume Jobs, Quick Add Local Folder, Start at Login toggle, Quit), and close-to-tray behavior (closing the GUI window hides the WebView while `prism-worker` + embedded Postgres keep running).
   - Native Rust **local loopback HTTP decryptor (`127.0.0.1:<ephemeral_port>`)** for native-speed direct encrypted S3 playback + local decrypted offline download cache.
   - Native OS folder picker wired to Sources & "Import All", OS media keys / Now Playing (`souvlaki`).
 - **Verification:**

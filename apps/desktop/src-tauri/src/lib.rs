@@ -90,7 +90,7 @@ async fn open_worker_data_folder(state: State<'_, DesktopAppState>) -> Result<()
 
 /// Stops the embedded worker (and its PostgreSQL) and starts it again on the same data folder
 /// and address. Job pausing carries over.
-async fn restart_worker_daemon(state: &DesktopAppState) -> anyhow::Result<String> {
+pub async fn restart_worker_daemon(state: &DesktopAppState) -> anyhow::Result<String> {
     let mut guard = state.worker_daemon.lock().await;
     let paused = guard.as_ref().is_some_and(|d| d.is_jobs_paused());
     if let Some(d) = guard.take() {
@@ -717,6 +717,15 @@ fn exit_on_termination_signals(app: AppHandle) {
 }
 
 pub fn run() {
+    run_with_context(tauri::generate_context!(), |_| {});
+}
+
+/// Start the desktop shell with the supplied WebView configuration. The callback
+/// runs once on the main thread after the tray, worker and window are available.
+pub fn run_with_context(
+    context: tauri::Context<Wry>,
+    ready: impl FnOnce(&AppHandle) + Send + 'static,
+) {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
@@ -741,8 +750,13 @@ pub fn run() {
         .and_then(|s| s.parse().ok())
         .unwrap_or_else(|| "127.0.0.1:8420".parse().expect("valid loopback addr"));
 
+    let builder = tauri::Builder::default();
+    // A login item must leave the foreground application in control. Users
+    // can still activate Prism explicitly from its tray menu.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!start_in_tray);
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut app = tauri::Builder::default()
+    let mut app = builder
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--tray"]),
@@ -795,6 +809,7 @@ pub fn run() {
             if !start_in_tray {
                 show_main_window(&app_handle);
             }
+            ready(&app_handle);
 
             Ok(())
         })
@@ -830,7 +845,7 @@ pub fn run() {
             mpv_set_rate,
             mpv_stop,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Prism desktop application");
     #[cfg(target_os = "macos")]
     if start_in_tray {

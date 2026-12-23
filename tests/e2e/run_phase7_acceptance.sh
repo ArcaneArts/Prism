@@ -52,7 +52,7 @@ cargo test --locked -p prism-worker-lib --lib dashboard::players
 cargo test --locked -p prism-relay --test relay_e2e
 cargo test --locked -p prism-worker-lib --test watch_party_access_test
 
-echo '=== P7.4: desktop decode, window pixels and player bridge ==='
+echo '=== P7.4: desktop playback, window pixels, tray lifecycle and player bridge ==='
 desktop=apps/desktop/src-tauri/Cargo.toml
 (
   if [[ -n "${PRISM_TEST_LIBMPV_PATH:-}" ]]; then
@@ -65,8 +65,11 @@ desktop=apps/desktop/src-tauri/Cargo.toml
   cargo test --locked --manifest-path "$desktop" --test mpv_headless -- --nocapture
   if [[ "$OSTYPE" == darwin* ]]; then
     cargo run --locked --manifest-path "$desktop" --example mpv_window
+    cargo build --locked --manifest-path "$desktop" --example tray_lifecycle
+    python3 -Bu tests/e2e/desktop_tray.py
+    disk_check 'after desktop tray restart and quit'
   else
-    echo '[platform] mpv_window tests AppKit on macOS only.'
+    echo '[platform] The window and tray tests use AppKit on macOS only.'
   fi
 )
 cargo build --locked --manifest-path "$desktop" --example mpv_bridge

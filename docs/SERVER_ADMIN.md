@@ -4,6 +4,12 @@ What a server owner sees and controls beyond the libraries themselves: the live 
 collections shared across libraries, people and their devices, and the admin dashboard. UI rules
 for these screens are in [`UI.md`](./UI.md); this file covers how each one works and why.
 
+On desktop, **Start at Login** launches Prism in the tray. Closing the
+window hides it. Other devices can keep streaming, and scans and uploads
+continue. **Restart Worker** ends active streams and starts the same worker
+again. Start playback again to get a fresh stream. **Quit Prism** stops
+the worker and its managed PostgreSQL process.
+
 If the worker reports **failed to bind**, check the address and port.
 Leave the existing server running if it still serves other viewers.
 For a second worker, choose its own data directory and a free address

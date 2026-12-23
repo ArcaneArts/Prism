@@ -522,7 +522,7 @@ flowchart LR
 
 ### 9.3 Desktop App (Tauri v2) + System Tray Worker Daemon
 - **V1 Playback:** WebView player + local Rust loopback decryptor (for direct encrypted S3 playback) + worker-side FFmpeg remux/transcoding.
-- **Start-with-System Tray Daemon:** Bundles `prism-worker` as a managed sidecar process; launches silently in `--tray` at OS login (`tauri-plugin-autostart`). Closing the UI window frees WebView RAM while `prism-worker` (and its embedded Postgres subprocess) keeps running in the background serving mobile/web clients and ongoing scan/upload jobs.
+- **Start-with-System Tray Daemon** runs the worker inside the desktop process. Start at Login launches it with `--tray`. Closing the window hides the WebView and leaves the worker, PostgreSQL, streams, scans and uploads running. Quit Prism shuts them down.
 - **Desktop Integration:** Native folder picker for both **Local Sources** and **"Import All"**, drag-and-drop directory trees, OS media keys / Now Playing (`souvlaki`), local decrypted offline cache.
 
 ### 9.4 Mobile App (Capacitor — iOS & Android)
