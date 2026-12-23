@@ -215,6 +215,13 @@ file name agree") or says the fingerprint stands alone and what the file says in
   copy. It never samples the sparse middle. For audio and books it uses the whole temporary
   copy for tags and the same edge samples for hashes.
 
+### Movie versions
+
+Within a library, the first automatic match for a provider's movie ID keeps its
+primary file. Other automatically matched cuts join it as versions. Concurrent
+scans carry over their subtitles, extras and collection memberships. A version
+can supply missing cover art. Manual matches and locked titles stay separate.
+
 ### Extras and missing episodes
 
 - An extra is attached to its film or show (`item_kind = 'extra'` with `parent_id`) and listed in
@@ -343,8 +350,8 @@ real-world paths across every kind with the answer each should get, and
 `crates/prism-worker-lib/tests/identification_bench_test.rs` (ignored by default) writes them as
 real files, serves every catalog from one local mock, scans them with a real worker and grades each
 file correct, incomplete, pending, wrong or missing, once with a TMDB key and once without. It
-fails when any kind has more wrong answers than `baseline.json`, so a change that files more
-things wrongly doesn't land.
+checks wrong answers and missing files separately against `baseline.json` for each kind
+and mode. Either count increasing fails the run.
 
 ```
 cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --nocapture

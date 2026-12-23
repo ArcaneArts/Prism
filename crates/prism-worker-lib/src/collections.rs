@@ -1,7 +1,7 @@
 //! Collections / Box Sets (TMDB auto-grouping) and multi-version movies.
 
 use prism_core::{ArtifactKind, PrismError, Result};
-use prism_db::repos::{catalog as catalog_repo, collections as collections_repo};
+use prism_db::repos::collections as collections_repo;
 use prism_media::tmdb::TmdbCollectionRef;
 use uuid::Uuid;
 
@@ -101,43 +101,41 @@ pub fn version_label(filename: &str, height: Option<i32>) -> Option<String> {
 
 /// When another movie item in the same library already carries this provider id, moves
 /// `item_id`'s files onto it as additional versions and removes the duplicate item.
+/// Called inside the movie identification transaction with the source item locked.
 /// Returns the item that now holds the files.
-pub async fn merge_movie_versions(
-    state: &WorkerState,
+pub(crate) async fn merge_movie_versions(
+    conn: &mut sqlx::PgConnection,
     library_id: Uuid,
     item_id: Uuid,
     provider: &str,
     external_id: &str,
 ) -> Result<Uuid> {
-    let pool = state.db.pool();
+    // Keep the destination editable only after commit, while allowing new
+    // subtitle links to reference it during the merge.
     let target: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM media_items
          WHERE library_id = $1 AND item_kind = 'movie' AND external_ids ->> $2 = $3 AND id <> $4
            AND metadata_locked = FALSE AND identification_state = 'matched'
-         ORDER BY added_at, id LIMIT 1",
+         ORDER BY added_at, id LIMIT 1 FOR NO KEY UPDATE",
     )
     .bind(library_id)
     .bind(provider)
     .bind(external_id)
     .bind(item_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| PrismError::Database(format!("version lookup failed: {e}")))?;
     let Some(target) = target else {
         return Ok(item_id);
     };
 
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|e| PrismError::Database(format!("begin merge: {e}")))?;
     sqlx::query(
         "UPDATE media_files SET item_id = $2, role = CASE WHEN role = 'primary' THEN 'version' ELSE role END
          WHERE item_id = $1",
     )
     .bind(item_id)
     .bind(target)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await
     .map_err(|e| PrismError::Database(format!("move version files: {e}")))?;
     sqlx::query(
@@ -147,29 +145,51 @@ pub async fn merge_movie_versions(
     )
     .bind(item_id)
     .bind(target)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await
     .map_err(|e| PrismError::Database(format!("move collection membership: {e}")))?;
+    // A reidentified movie can already have bonus clips or locally cached artwork.
+    // Move its children before the cascading delete and keep the existing cover.
+    sqlx::query("UPDATE media_items SET parent_id = $2 WHERE parent_id = $1")
+        .bind(item_id)
+        .bind(target)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| PrismError::Database(format!("move movie extras: {e}")))?;
+    sqlx::query(
+        "UPDATE media_items dest
+         SET poster_artifact_id = COALESCE(dest.poster_artifact_id, src.poster_artifact_id),
+             backdrop_artifact_id = COALESCE(dest.backdrop_artifact_id, src.backdrop_artifact_id)
+         FROM media_items src WHERE src.id = $1 AND dest.id = $2",
+    )
+    .bind(item_id)
+    .bind(target)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| PrismError::Database(format!("retain movie artwork: {e}")))?;
     sqlx::query("DELETE FROM media_items WHERE id = $1")
         .bind(item_id)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(|e| PrismError::Database(format!("delete duplicate movie: {e}")))?;
-    tx.commit()
-        .await
-        .map_err(|e| PrismError::Database(format!("commit merge: {e}")))?;
 
     // Every playable file of a multi-version item gets a label for the picker.
-    for f in catalog_repo::list_media_files_for_item(pool, target).await? {
-        if f.version_label.is_none() && (f.role == "primary" || f.role == "version") {
-            if let Some(label) = version_label(&f.filename, f.height) {
-                sqlx::query("UPDATE media_files SET version_label = $2 WHERE id = $1")
-                    .bind(f.id)
-                    .bind(label)
-                    .execute(pool)
-                    .await
-                    .map_err(|e| PrismError::Database(format!("set version label: {e}")))?;
-            }
+    let files: Vec<(Uuid, String, Option<i32>)> = sqlx::query_as(
+        "SELECT id, filename, height FROM attached_media_files
+         WHERE item_id = $1 AND version_label IS NULL AND role IN ('primary', 'version')",
+    )
+    .bind(target)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| PrismError::Database(format!("list movie versions: {e}")))?;
+    for (id, filename, height) in files {
+        if let Some(label) = version_label(&filename, height) {
+            sqlx::query("UPDATE media_files SET version_label = $2 WHERE id = $1")
+                .bind(id)
+                .bind(label)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| PrismError::Database(format!("set version label: {e}")))?;
         }
     }
     Ok(target)

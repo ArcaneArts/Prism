@@ -16,8 +16,8 @@ cargo test -p prism-worker-lib --test identification_bench_test -- --ignored --n
   such as remakes, same-name shows told apart by their `country`, and junk-titled films), Deezer
   (tracks, with remixes, covers and compilation copies), Open Library, Audnexus, iTunes podcasts
   and LRCLIB. No real provider is contacted.
-- `baseline.json`: wrong answers per kind and mode from the last accepted run. The benchmark fails
-  when any kind has more.
+- `baseline.json` records counts by kind and mode. An increase in wrong answers or missing files
+  fails the benchmark. A count absent from the baseline means zero.
 
 The test writes every file (tiny real H.264 videos of the right length, silent tagged audio,
 EPUBs, PDFs, comics and sidecars) into a temp folder, scans it with a real worker against the mock

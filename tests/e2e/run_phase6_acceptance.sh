@@ -7,7 +7,7 @@
 #     plus the S3 video probe in `s3_ingest_test`;
 #   - the 0013 migration on existing rows, the new listen providers and the parser unit tests;
 #   - the identification benchmark (TMDB-key and keyless runs against local mocks), which fails
-#     when any kind has more wrongly filed answers than tests/fixtures/identification/baseline.json;
+#     when any kind exceeds its baseline for wrong answers or missing files in either mode.
 #   - TypeScript typecheck, Vitest workspace tests and the web build;
 #   - the full Phase 6 Playwright E2E (live sync, offline replay, episode names, extras and
 #     missing episodes, listen metadata, review tools, resume on launch, link renewal, scrubbing,

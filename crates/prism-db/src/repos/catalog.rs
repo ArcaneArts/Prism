@@ -882,11 +882,18 @@ pub async fn attach_subtitle_file(
     is_sdh: bool,
     is_default: bool,
 ) -> Result<u64> {
+    // Keep the video on the selected item until its subtitle is attached. A concurrent
+    // version merge locks these links first and moves existing subtitles with them.
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| PrismError::Database(format!("begin subtitle attachment: {e}")))?;
     let items: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT item_id FROM media_files WHERE source_object_id = $1 AND role IN ('primary', 'version')",
+        "SELECT item_id FROM media_files
+         WHERE source_object_id = $1 AND role IN ('primary', 'version') ORDER BY id FOR SHARE",
     )
     .bind(video_object_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| PrismError::Database(format!("subtitle item lookup failed: {e}")))?;
     let mut written = 0;
@@ -909,11 +916,14 @@ pub async fn attach_subtitle_file(
         .bind(is_forced)
         .bind(is_sdh)
         .bind(is_default)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| PrismError::Database(format!("attach subtitle failed: {e}")))?
         .rows_affected();
     }
+    tx.commit()
+        .await
+        .map_err(|e| PrismError::Database(format!("commit subtitle attachment: {e}")))?;
     Ok(written)
 }
 

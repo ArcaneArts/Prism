@@ -2,7 +2,7 @@
 //!
 //! - [`JobGate`] (in process): two jobs for one file never run at once, and a library-wide job
 //!   (`reidentify_library`) runs alone.
-//! - [`CreateLock`] (in PostgreSQL): finding-or-creating a shared parent (album, series, season,
+//! - [`CreateLock`] (in PostgreSQL): finding-or-creating a shared parent (movie, album, series, season,
 //!   folder audiobook) is serialized per key, so parallel jobs never create it twice.
 
 use std::collections::HashMap;
@@ -136,6 +136,11 @@ impl CreateLock {
             .await
             .map_err(|e| PrismError::Database(format!("take create lock failed: {e}")))?;
         Ok(Self(tx))
+    }
+
+    /// Run catalog writes in the lock's transaction so a partial match is never visible.
+    pub(crate) fn connection(&mut self) -> &mut sqlx::PgConnection {
+        &mut self.0
     }
 
     pub async fn release(self) -> Result<()> {

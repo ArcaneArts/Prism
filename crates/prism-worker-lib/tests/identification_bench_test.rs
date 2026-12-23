@@ -19,8 +19,8 @@
 //! * **missing**: neither filed nor in Pending.
 //!
 //! Two modes run by default: `tmdb` (a TMDB key is set) and `keyless` (TVmaze and file names).
-//! The run fails when any kind has more wrong answers than `baseline.json` records, so a change
-//! can't trade correct answers for wrong ones unnoticed.
+//! Wrong answers and missing files are checked separately against `baseline.json`
+//! for every kind and mode.
 //!
 //! Environment:
 //! * `PRISM_BENCH_MODES=tmdb,keyless`: the modes to run;
@@ -2418,24 +2418,22 @@ async fn identification_benchmark() {
     let baseline: BTreeMap<String, Counts> = serde_json::from_str(&raw).unwrap();
     let mut worse = Vec::new();
     for (mode, by_kind) in &counts {
-        let Some(base) = baseline.get(mode) else {
-            continue;
-        };
         for (kind, by) in by_kind.iter() {
-            let now = by.get("wrong").copied().unwrap_or(0);
-            let before = base
-                .get(kind)
-                .and_then(|b| b.get("wrong"))
-                .copied()
-                .unwrap_or(0);
-            if now > before {
-                worse.push(format!("{mode}/{kind}: {before} wrong before, {now} now"));
+            let previous = baseline.get(mode).and_then(|base| base.get(kind));
+            for bucket in ["wrong", "missing"] {
+                let now = by.get(bucket).copied().unwrap_or(0);
+                let before = previous.and_then(|b| b.get(bucket)).copied().unwrap_or(0);
+                if now > before {
+                    worse.push(format!(
+                        "{mode}/{kind}: {before} {bucket} before, {now} now"
+                    ));
+                }
             }
         }
     }
     assert!(
         worse.is_empty(),
-        "more wrong answers than the baseline:\n{}",
+        "more wrong or missing answers than the baseline:\n{}",
         worse.join("\n")
     );
 }

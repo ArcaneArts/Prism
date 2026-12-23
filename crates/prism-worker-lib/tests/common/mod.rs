@@ -268,7 +268,7 @@ impl Harness {
     }
 }
 
-async fn wait_for_blocked_writers(pool: &sqlx::PgPool, count: i64) {
+pub async fn wait_for_blocked_writers(pool: &sqlx::PgPool, count: i64) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let waiting: i64 = sqlx::query_scalar(

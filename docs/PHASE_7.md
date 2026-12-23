@@ -16,12 +16,12 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. Cycle 146 verified interruption and restart of loudness analysis. Cycle 156 verified shutdown and recovery during blocked catalog and cover requests. Cycle 166 verified sealed backup restore, rollback, escrow and decrypted MinIO bytes on managed and external PostgreSQL. Cycle 182 verified port conflicts and retry with both PostgreSQL modes. Cycle 185 verified interrupted first boot and retry on managed PostgreSQL. | Exercise populated upgrades, reconnect a relay and close the tray window during play. |
 | Library safety and ingestion | Partial: immediate Pending playback and concurrent attachment verified in Cycle 3. Upload authorization, shared-source isolation and member destination selection verified in Cycles 6–7. Duplicate names, encrypted rescans, local resume, S3 multipart retry and expiry verified in Cycles 9–12. Cycle 23 tested detachment and reattachment during playback. Cycles 90–91 verified listing failures, empty mounts, failed local and S3 reads, decryption errors and recovery. Cycles 100, 102 and 103 verified late attachment, interrupted replacement scans and refreshed video details across overlapping local folders and S3 prefixes. Cycles 104–107 recovered interrupted publication, unfinished filing, lost completion replies and dropped chunks. Cycles 108–111 bounded browser uploads and verified retry, cancellation, profile isolation and admin recovery during removal. | Test mixed imports over relay, device background transfers and larger overlapping scans during playback. |
 | Account and profile isolation | Partial: Phase 6 tested private events, progress, link rotation and launch state. Cycles 16–18 verified Cast profile changes, concurrent refresh and sign-out, profile deletion, companion sessions and TV codes. Cycles 21–26 covered live grant, attachment, playlist sharing and profile changes during playback, offline planning and download. Cycle 35 removed persistent file keys. Cycle 39 protected preview frames and timelines. Cycles 130–133 stopped stale phone sync, delayed car links and cross-login refresh, retries and cached views. Cycle 134 verified profile switches during offline progress replay. Cycle 136 verified live Watch Together revocation and profile isolation. Cycle 148 stopped a lost reply from replaying a playlist write or rotating refresh through the relay. Cycle 164 isolated search text, scope and results across profiles. Cycle 167 verified a two-tab profile change during room reconnect. Cycle 168 verified private notes, exports and profile deletion. Cycle 169 filtered series by rating. Cycle 170 verified private shelves and device rules. Cycle 171 hid restricted titles and IDs in skipped downloads. Cycle 172 separated device previews from sync and stopped delayed work after profile changes. Cycle 173 protected desktop downloads against inconsistent plans. Cycle 174 verified desktop repairs and shared copies. Cycle 175 verified streamed desktop downloads and cleanup on failure. | Check forced process exit and sign-out during a desktop download. |
-| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
+| Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. Cycle 186 kept three concurrent cuts together with subtitles and extras. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycles 29 and 136–140 checked Watch Together stalls, access, reconnects, browser media keys, durable room changes and exit retries. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. Cycle 141 verified handoff between Listen and Watch, including delayed loads and commands. Cycle 165 verified fresh playback from search and paused music on relaunch. Cycle 168 verified two readers on a shared EPUB and separate Markdown downloads. Cycle 176 opened older ebooks and resumed audiobooks from Next. Cycles 177–178 verified revision checks, offline EPUB replay, conflicts, profile changes, revocation and Markdown export. | Trace intermittent starts. Test offline PDF and audio bookmarks on devices. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Partial. Cycle 183 passed Phases 1–6 together and reached Phase 7 native browser HLS. Cycle 184 passed focused recovery and timing tests. | The remaining 15 suites passed separately. Rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
+| Integrated acceptance | Partial. Cycle 183 reached Phase 7 native browser HLS. Cycle 184 passed focused recovery and timing tests. Cycle 186 found two missing catalog links in Phase 6 and stopped at an upload concurrency test in Phase 7.3a. | Resolve the upload timeout and rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4178,3 +4178,45 @@ points. Existing partial clusters require owner inspection.
   clean audit. Four playback paths showed a first frame in 412–563 ms,
   with zero stalls or dropped frames. Encrypted Listen renewed at 280.5 s
   with zero worker and relay media bytes. The full chain is still due.
+
+## Cycle 186: keep concurrent movie versions together
+
+One scan lost the catalog links for a movie and its subtitle. A normal
+repeat passed. Holding one file mid-merge reproduced both missing links
+reliably. Another rescan returned HTTP 500 when it found new subtitles
+while the destination was changing. Neither failure removed source bytes.
+
+- Automatic matches now serialize by library, provider and movie ID.
+  The worker publishes metadata, moves files, labels versions and
+  carries over collections, extras and missing artwork in one database
+  transaction. A subtitle scan follows the playable file across the move.
+- The two overlap tests kept all three cuts playable, the original poster,
+  a backdrop, a bonus clip, the locked cut and its title, and both existing
+  and newly discovered subtitles. The repeated scan kept the same counts.
+- Each cell below gives **correct / incomplete / unexpected Pending /
+  wrong / missing** for the full local-provider benchmark. The two keyless
+  runs agreed. A second run before the fix scored 364 correct with TMDB.
+
+| Kind | TMDB before, affected run | TMDB after | Keyless before and after |
+|---|---|---|---|
+| Audiobook | 23/0/0/0/0 | 23/0/0/0/0 | 23/0/0/0/0 |
+| Comic | 7/0/0/0/0 | 7/0/0/0/0 | 7/0/0/0/0 |
+| Ebook | 25/0/0/0/0 | 25/0/0/0/0 | 25/0/0/0/0 |
+| Episode | 78/0/0/0/0 | 78/0/0/0/0 | 78/0/0/0/0 |
+| Extra | 14/0/0/0/0 | 14/0/0/0/0 | 14/0/0/0/0 |
+| Ignore | 24/0/0/0/0 | 24/0/0/0/0 | 24/0/0/0/0 |
+| Movie | 83/0/0/0/1 | 84/0/0/0/0 | 80/4/0/0/0 |
+| Expected Pending | 36/0/0/0/0 | 36/0/0/0/0 | 36/0/0/0/0 |
+| Podcast | 16/0/0/0/0 | 16/0/0/0/0 | 16/0/0/0/0 |
+| Subtitle | 2/0/0/0/1 | 3/0/0/0/0 | 3/0/0/0/0 |
+| Track | 54/0/0/0/0 | 54/0/0/0/0 | 54/0/0/0/0 |
+| All | 362/0/0/0/2 | 364/0/0/0/0 | 360/4/0/0/0 |
+
+The four keyless films still lack reliable release years. The benchmark
+checks missing files separately from wrong answers, with unchanged
+baselines. Replaying the original results failed for both affected kinds.
+All 24 related integration tests passed with disposable PostgreSQL and
+MinIO, including playback, profile restrictions and source changes.
+Strict worker and database Clippy and cleanup passed. The combined run
+before this change stopped waiting for account deletion and upload
+reservation to overlap. The next step is to reproduce that timeout.

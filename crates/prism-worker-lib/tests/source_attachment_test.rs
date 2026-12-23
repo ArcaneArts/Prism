@@ -10,6 +10,7 @@ use prism_db::repos::storage;
 use prism_protocol::{
     CastLinkResponse, MediaItemDetailDto, OfflinePlanResponse, PlaybackSessionResponse,
 };
+use prism_worker_lib::identifier::apply_identification_to_item;
 use reqwest::{StatusCode, Url};
 use serde_json::{json, Value};
 use tokio::time::{sleep, timeout};
@@ -669,6 +670,199 @@ async fn replace_in_overlapping_sources(endpoint: Option<&str>) {
     worker.worker.shutdown().await;
 }
 
+fn movie_match() -> prism_protocol::IdentifyItemRequest {
+    serde_json::from_value(json!({
+        "provider": "tmdb", "external_id": "42", "item_kind": "movie",
+        "title": "Orbit Run", "year": 2024
+    }))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_movie_versions_keep_their_files_subtitles_and_extras() {
+    let media = tempfile::tempdir().unwrap();
+    let original = write_movie(&media.path().join("Orbit Run - A.mkv"));
+    for cut in ["B", "C", "D", "Trailer"] {
+        std::fs::write(
+            media.path().join(format!("Orbit Run - {cut}.mkv")),
+            &original,
+        )
+        .unwrap();
+    }
+    std::fs::write(media.path().join("Orbit Run - C.en.vtt"), SUBTITLE).unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    worker.scan().await;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT mf.item_id FROM media_files mf JOIN source_objects so ON so.id = mf.source_object_id
+         WHERE mf.role = 'primary' ORDER BY so.filename"
+    ).fetch_all(pool).await.unwrap();
+    let [a, b, c, curated, extra]: [Uuid; 5] = ids.try_into().unwrap();
+    let req = movie_match();
+    let identify = |id| apply_identification_to_item(state, id, &req, false);
+    assert_eq!(identify(b).await.unwrap(), b);
+    let mut edit = req.clone();
+    edit.title = Some("My cut".into());
+    assert_eq!(
+        apply_identification_to_item(state, curated, &edit, true)
+            .await
+            .unwrap(),
+        curated
+    );
+
+    // A was discovered before B but finishes identification later. Give A a bonus clip.
+    sqlx::query("UPDATE media_items SET added_at = now() - interval '1 day' WHERE id = $1")
+        .bind(a)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE media_items SET item_kind = 'extra', parent_id = $1, identification_state = 'matched',
+                 client_tab = 'watch' WHERE id = $2")
+        .bind(a).bind(extra).execute(pool).await.unwrap();
+
+    let mut art = Vec::new();
+    for (name, kind) in [
+        ("original", "poster"),
+        ("alternate", "poster"),
+        ("scene", "backdrop"),
+    ] {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO content_artifacts (id, content_fingerprint, artifact_kind, mime_type, cache_path)
+             VALUES ($1, $2, $3, 'image/webp', $2)",
+        )
+        .bind(id).bind(name).bind(kind).execute(pool).await.unwrap();
+        art.push(id);
+    }
+    sqlx::query("UPDATE media_items SET poster_artifact_id = $2 WHERE id = $1")
+        .bind(b)
+        .bind(art[0])
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE media_items SET poster_artifact_id = $2, backdrop_artifact_id = $3 WHERE id = $1",
+    )
+    .bind(a)
+    .bind(art[1])
+    .bind(art[2])
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Hold A's file while its merge into B is in progress. Before the fix C could
+    // attach to the short-lived A after the file move had already taken its snapshot.
+    let mut barrier = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM media_files WHERE item_id = $1 FOR UPDATE")
+        .bind(a)
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    let following = async {
+        common::wait_for_blocked_writers(pool, 1).await;
+        let mut next = std::pin::pin!(identify(c));
+        let early = tokio::select! {
+            result = &mut next => Some(result),
+            () = common::wait_for_blocked_writers(pool, 2) => None,
+        };
+        barrier.commit().await.unwrap();
+        match early {
+            Some(result) => result,
+            None => next.await,
+        }
+    };
+    let (first, second) = tokio::join!(identify(a), following);
+    let detail: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{b}")).await;
+    let mut roles: Vec<_> = detail.files.iter().map(|file| file.role.as_str()).collect();
+    roles.sort_unstable();
+    assert_eq!(roles, ["primary", "subtitle", "version", "version"]);
+    assert_eq!((first.unwrap(), second.unwrap()), (b, b));
+    assert_eq!(detail.summary.poster_artifact_id, Some(art[0]));
+    assert_eq!(detail.summary.backdrop_artifact_id, Some(art[2]));
+    assert_eq!(
+        detail.extras.iter().map(|e| e.id).collect::<Vec<_>>(),
+        [extra]
+    );
+    for file in &detail.files {
+        if file.role == prism_core::MediaFileRole::Subtitle {
+            assert_eq!(file.language.as_deref(), Some("en"));
+        } else {
+            assert!(file.version_label.is_some());
+            assert_eq!(
+                range(&worker, &format!("/api/v1/stream/{}", file.id)).await,
+                (StatusCode::PARTIAL_CONTENT, original[4..68].to_vec())
+            );
+        }
+    }
+
+    // A provider response that arrives after a manual edit cannot absorb that cut.
+    assert_eq!(identify(curated).await.unwrap(), curated);
+    worker.scan().await;
+    let saved: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{curated}")).await;
+    assert!(saved.metadata_locked);
+    assert_eq!(saved.summary.title, "My cut");
+    assert_eq!(saved.files.len(), 1);
+    let rescanned: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{b}")).await;
+    assert_eq!(rescanned.files.len(), 4);
+    assert_eq!(rescanned.extras.len(), 1);
+    worker.worker.shutdown().await;
+}
+
+#[tokio::test]
+async fn subtitle_discovered_during_a_version_merge_follows_the_video() {
+    let media = tempfile::tempdir().unwrap();
+    let bytes = write_movie(&media.path().join("Orbit Run.mkv"));
+    std::fs::write(media.path().join("Orbit Run - Extended.mkv"), bytes).unwrap();
+    let worker = Harness::start(media.path(), None).await;
+    let state = &worker.worker.state;
+    let pool = state.db.pool();
+    state.jobs_paused.store(true, Ordering::Relaxed);
+    worker.scan().await;
+    let versions: Vec<Uuid> =
+        sqlx::query_scalar("SELECT item_id FROM media_files WHERE role = 'primary' ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let [primary, other]: [Uuid; 2] = versions.try_into().unwrap();
+    let req = movie_match();
+    apply_identification_to_item(state, primary, &req, false)
+        .await
+        .unwrap();
+
+    let mut barrier = pool.begin().await.unwrap();
+    let name: String = sqlx::query_scalar(
+        "SELECT so.filename FROM media_files mf JOIN source_objects so ON so.id = mf.source_object_id
+         WHERE mf.item_id = $1 FOR UPDATE OF mf",
+    )
+    .bind(other).fetch_one(&mut *barrier).await.unwrap();
+    std::fs::write(media.path().join(name).with_extension("fr.vtt"), SUBTITLE).unwrap();
+    let rescan = async {
+        common::wait_for_blocked_writers(pool, 1).await;
+        worker.scan().await;
+    };
+    let release = async {
+        common::wait_for_blocked_writers(pool, 2).await;
+        barrier.commit().await.unwrap();
+    };
+    let (merged, (), ()) = tokio::join!(
+        apply_identification_to_item(state, other, &req, false),
+        rescan,
+        release
+    );
+    assert_eq!(merged.unwrap(), primary);
+    let detail: MediaItemDetailDto = worker.get(&format!("/api/v1/items/{primary}")).await;
+    assert_eq!(detail.files.len(), 3);
+    let sub = detail
+        .files
+        .iter()
+        .find(|f| f.role == prism_core::MediaFileRole::Subtitle)
+        .unwrap();
+    assert_eq!(sub.language.as_deref(), Some("fr"));
+    worker.worker.shutdown().await;
+}
+
 #[tokio::test]
 async fn replacing_an_alternate_cut_keeps_the_primary_runtime_and_previews() {
     let media = tempfile::tempdir().unwrap();
@@ -699,15 +893,9 @@ async fn replacing_an_alternate_cut_keeps_the_primary_runtime_and_previews() {
             .await
             .unwrap();
     assert_eq!(
-        prism_worker_lib::collections::merge_movie_versions(
-            state,
-            worker.library.id,
-            duplicate,
-            "tmdb",
-            "42"
-        )
-        .await
-        .unwrap(),
+        apply_identification_to_item(state, duplicate, &movie_match(), false)
+            .await
+            .unwrap(),
         item
     );
     let replacement = write_clip(&alternate, "320x180", 6, &[]);

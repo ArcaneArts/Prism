@@ -76,6 +76,43 @@ pub async fn apply_identification_to_item(
                     None
                 };
 
+            // Resolve artwork before taking the lock. Two files can finish in either order,
+            // but only a committed movie can become the destination for another version.
+            let mut lock = CreateLock::take(
+                state,
+                &format!(
+                    "movie:{}:{}:{}",
+                    item.library_id, req.provider, req.external_id
+                ),
+            )
+            .await?;
+            let conn = lock.connection();
+            // Lock playable links before their parent, in the same order as subtitle
+            // attachment. A scan in progress finishes attaching its tracks before the
+            // move, or reads the new item ID once the move commits.
+            if !is_manual {
+                sqlx::query(
+                    "SELECT id FROM media_files WHERE item_id = $1 AND role IN ('primary', 'version')
+                     ORDER BY id FOR NO KEY UPDATE",
+                )
+                .bind(item_id)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| PrismError::Database(format!("lock movie files failed: {e}")))?;
+            }
+            let curated: bool = sqlx::query_scalar(
+                "SELECT metadata_locked OR identification_state = 'manual'
+                 FROM media_items WHERE id = $1 FOR UPDATE",
+            )
+            .bind(item_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| PrismError::Database(format!("lock movie failed: {e}")))?
+            .ok_or_else(|| PrismError::NotFound(format!("media item {item_id} not found")))?;
+            if curated && !is_manual {
+                return Ok(item_id);
+            }
+
             let ext_ids = serde_json::json!({ &req.provider: &req.external_id });
             sqlx::query(
                 r#"
@@ -95,6 +132,7 @@ pub async fn apply_identification_to_item(
                     poster_artifact_id = COALESCE($13, poster_artifact_id),
                     backdrop_artifact_id = COALESCE($14, backdrop_artifact_id),
                     metadata_locked = $15,
+                    content_rating = COALESCE($16, content_rating),
                     updated_at = NOW()
                 WHERE id = $1
                 "#,
@@ -114,7 +152,13 @@ pub async fn apply_identification_to_item(
             .bind(poster_id)
             .bind(backdrop_id)
             .bind(is_manual)
-            .execute(state.db.pool())
+            .bind(
+                details
+                    .as_ref()
+                    .and_then(|d| d.content_rating.as_deref())
+                    .map(str::trim),
+            )
+            .execute(&mut *conn)
             .await
             .map_err(|e| PrismError::Database(format!("update movie item failed: {e}")))?;
 
@@ -128,16 +172,9 @@ pub async fn apply_identification_to_item(
             .bind(item_id)
             .bind(&tagline)
             .bind(runtime_ms)
-            .execute(state.db.pool())
+            .execute(&mut *conn)
             .await
             .map_err(|e| PrismError::Database(format!("upsert movie_details failed: {e}")))?;
-
-            if let Some(ref d) = details {
-                attach_genres(state, item_id, &d.genres).await?;
-                if let Some(ref cert) = d.content_rating {
-                    set_content_rating(state, item_id, cert).await?;
-                }
-            }
 
             // A second automatically identified file of an automatically identified movie becomes a
             // version of that item. Manual identifications (and uploads pre-identified by the user)
@@ -146,7 +183,7 @@ pub async fn apply_identification_to_item(
                 item_id
             } else {
                 crate::collections::merge_movie_versions(
-                    state,
+                    conn,
                     item.library_id,
                     item_id,
                     &req.provider,
@@ -155,6 +192,11 @@ pub async fn apply_identification_to_item(
                 .await?
             };
 
+            lock.release().await?;
+
+            if let Some(ref d) = details {
+                attach_genres(state, item_id, &d.genres).await?;
+            }
             if let (Some(d), Some(_)) = (&details, source.as_ref().and_then(VideoSource::tmdb)) {
                 crate::series::record_tmdb_collection(state, item_id, d.collection.as_ref())
                     .await?;
