@@ -83,10 +83,45 @@ mod macos {
             .unwrap()
     }
 
+    // Blu-ray PGS uses a 90 kHz clock. Draw the same green rectangle as the
+    // ASS fixture at 2 s, then clear it at 3.5 s. No fonts or sample media.
+    fn pgs_overlay() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut segment = |ms: u32, kind: u8, payload: &[u8]| {
+            bytes.extend_from_slice(b"PG");
+            bytes.extend_from_slice(&(ms * 90).to_be_bytes());
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.push(kind);
+            bytes.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+            bytes.extend_from_slice(payload);
+        };
+        // A 320x180 presentation with one 80x50 object at (120, 65).
+        segment(
+            2000,
+            0x16,
+            &[
+                1, 64, 0, 180, 0x20, 0, 0, 0x80, 0, 0, 1, 0, 0, 0, 0, 0, 120, 0, 65,
+            ],
+        );
+        segment(2000, 0x17, &[1, 0, 0, 120, 0, 65, 0, 80, 0, 50]);
+        // Palette entry 1 in Y, Cr, Cb, alpha order.
+        segment(2000, 0x14, &[0, 0, 1, 145, 34, 54, 255]);
+        let rows = [0, 0xc0, 80, 1, 0, 0].repeat(50);
+        let mut object = vec![0, 0, 0, 0xc0];
+        object.extend_from_slice(&(4 + rows.len() as u32).to_be_bytes()[1..]);
+        object.extend_from_slice(&[0, 80, 0, 50]);
+        object.extend(rows);
+        segment(2000, 0x15, &object);
+        segment(2000, 0x80, &[]);
+        segment(3500, 0x16, &[1, 64, 0, 180, 0x20, 0, 1, 0, 0, 0, 0]);
+        segment(3500, 0x80, &[]);
+        bytes
+    }
+
     fn exercise(
         window: &WebviewWindow,
         clip: &str,
-        subtitle: &str,
+        sidecar: Option<&str>,
         stream_start_ms: Option<u64>,
         stop: bool,
     ) {
@@ -103,13 +138,16 @@ mod macos {
                 clip,
                 None,
                 stream_start_ms,
-                vec![MpvSidecar {
-                    id: Some("overlay".into()),
-                    selected: stream_start_ms.is_some(),
-                    url: subtitle.into(),
-                    title: Some("Overlay".into()),
-                    lang: Some("en".into()),
-                }],
+                sidecar
+                    .into_iter()
+                    .map(|subtitle| MpvSidecar {
+                        id: Some("overlay".into()),
+                        selected: stream_start_ms.is_some(),
+                        url: subtitle.into(),
+                        title: Some("Overlay".into()),
+                        lang: Some("en".into()),
+                    })
+                    .collect(),
                 MpvLoadMode::Play,
             )
             .unwrap();
@@ -125,6 +163,18 @@ mod macos {
                 "seek into cue",
                 "nudge past cue",
                 "rewind",
+            ]
+        } else if sidecar.is_none() {
+            &[
+                "play",
+                "seek",
+                "subtitle",
+                "playing PGS",
+                "cleared PGS",
+                "rewind into PGS",
+                "resize",
+                "end",
+                "replay",
             ]
         } else {
             &["play", "seek", "subtitle", "resize", "end", "replay"]
@@ -159,7 +209,18 @@ mod macos {
                             && frame.blue > 0.8
                             && frame.red < 0.2
                     }
-                    "subtitle" => paused && frame.green > 0.8 && frame.blue < 0.2,
+                    "subtitle" | "rewind into PGS" => {
+                        paused
+                            && position.abs_diff(2500) < 50
+                            && frame.green > 0.8
+                            && frame.blue < 0.2
+                    }
+                    "playing PGS" => {
+                        !paused && (2750..3450).contains(&position) && frame.green > 0.8
+                    }
+                    "cleared PGS" => {
+                        !paused && (3500..4000).contains(&position) && frame.blue > 0.8
+                    }
                     "before cue" => (2050..2300).contains(&position) && frame.blue > 0.8,
                     "during cue" => (2300..2700).contains(&position) && frame.green > 0.8,
                     "after cue" => (2750..3500).contains(&position) && frame.blue > 0.8,
@@ -179,26 +240,40 @@ mod macos {
                     "{stage}: {position} ms, paused={paused}, {frame:?}"
                 );
             }
-            if (stage == "play" && stream_start_ms.is_none()) || stage == "after cue" {
+            if stage == "cleared PGS" {
                 engine.pause().unwrap();
+                engine.seek(2500).unwrap();
+            } else if (stage == "play" && stream_start_ms.is_none()) || stage == "after cue" {
+                engine.pause().unwrap();
+                if sidecar.is_none() {
+                    engine.set_subtitle_track(None).unwrap();
+                }
                 engine.seek(2500).unwrap();
             } else if stage == "seek into cue" {
                 engine.seek(2667).unwrap();
             } else if stage == "nudge past cue" {
                 engine.seek(500).unwrap();
             } else if stage == "seek" || stage == "play" {
-                let sidecar = engine
+                let sidecar_id = sidecar.map(|_| "overlay");
+                let overlay = engine
                     .tracks()
                     .into_iter()
-                    .find(|track| track.sidecar_id.as_deref() == Some("overlay"))
+                    .find(|track| {
+                        track.track_type == "sub" && track.sidecar_id.as_deref() == sidecar_id
+                    })
                     .unwrap();
-                assert_eq!(sidecar.title.as_deref(), Some("Overlay"));
-                if stream_start_ms.is_some() {
-                    assert!(sidecar.selected);
-                } else {
-                    engine.set_subtitle_track(Some(sidecar.id)).unwrap();
+                assert_eq!(overlay.title.as_deref(), Some("Overlay"));
+                if sidecar.is_none() {
+                    assert_eq!(overlay.codec.as_deref(), Some("hdmv_pgs_subtitle"));
                 }
-            } else if stage == "subtitle" {
+                if stream_start_ms.is_some() {
+                    assert!(overlay.selected);
+                } else {
+                    engine.set_subtitle_track(Some(overlay.id)).unwrap();
+                }
+            } else if stage == "subtitle" && sidecar.is_none() {
+                engine.play().unwrap();
+            } else if stage == "subtitle" || stage == "rewind into PGS" {
                 engine.set_subtitle_track(None).unwrap();
                 window.set_size(LogicalSize::new(390., 700.)).unwrap();
             } else if stage == "resize" {
@@ -279,6 +354,35 @@ Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 
             );
             clip
         });
+        let pgs = dir.path().join("embedded.mkv");
+        std::fs::write(dir.path().join("overlay.sup"), pgs_overlay()).unwrap();
+        assert!(
+            Command::new("ffmpeg")
+                .current_dir(dir.path())
+                .args([
+                    "-v",
+                    "error",
+                    "-copyts", // Keep the first subtitle at 2 s instead of rebasing it to zero.
+                    "-i",
+                    "avc.mkv",
+                    "-i",
+                    "overlay.sup",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:s",
+                    "-c",
+                    "copy",
+                    "-metadata:s:s:0",
+                    "title=Overlay",
+                    "-disposition:s:0",
+                    "0",
+                    "embedded.mkv"
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
         let playlist = dir.path().join("window.m3u8");
         assert!(
             Command::new("ffmpeg")
@@ -324,16 +428,18 @@ Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,{\pos(120,65)\p1}m 0 0 l 80 0 
                             exercise(
                                 &window,
                                 clip.to_str().unwrap(),
-                                subtitle.to_str().unwrap(),
+                                Some(subtitle.to_str().unwrap()),
                                 None,
                                 index == 0,
                             );
                         }
+                        println!("[window] MKV with embedded PGS");
+                        exercise(&window, pgs.to_str().unwrap(), None, None, true);
                         println!("[window] fMP4 window starting at file time 20834 ms");
                         exercise(
                             &window,
                             playlist.to_str().unwrap(),
-                            delayed.to_str().unwrap(),
+                            Some(delayed.to_str().unwrap()),
                             Some(20834),
                             true,
                         );
