@@ -11,16 +11,18 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::TryStreamExt;
 use prism_crypto::{
-    PRISM_CRYPT_TAG_LEN, PrismCryptFileKey, decrypt_all, decrypt_chunk,
-    map_plaintext_range_to_ciphertext,
+    PRISM_CRYPT_HEADER_LEN, PRISM_CRYPT_TAG_LEN, PrismCryptFileKey, PrismCryptHeader,
+    decrypt_chunk, map_plaintext_range_to_ciphertext,
 };
 use prism_protocol::S3DecryptionParamsDto;
 use rand::RngCore;
 use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{RwLock, watch};
+use tokio_util::io::StreamReader;
 use tower_http::cors::{Any, CorsLayer};
 
 #[derive(Debug, Clone)]
@@ -142,25 +144,62 @@ impl LoopbackDecryptorServer {
     ) -> anyhow::Result<PathBuf> {
         let file_key = parse_file_key(decryption)?;
 
-        let resp = self
+        let response = self
             .state
             .http
             .get(presigned_url)
             .send()
-            .await?
-            .error_for_status()?;
-        let ciphertext = resp.bytes().await?;
-        let plaintext = decrypt_all(&file_key, &ciphertext)
-            .map_err(|e| anyhow::anyhow!("AES-256-GCM decrypt failed: {e}"))?;
-
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
+        let stream = response
+            .bytes_stream()
+            .map_err(|err| std::io::Error::other(err.without_url()));
+        let mut reader = StreamReader::new(stream);
+        let mut raw = [0; PRISM_CRYPT_HEADER_LEN];
+        reader.read_exact(&mut raw).await?;
+        let header = PrismCryptHeader::parse_and_verify(&raw, &file_key.key)?;
         anyhow::ensure!(
-            plaintext.len() as u64 == decryption.plaintext_size_bytes,
+            header.chunk_size == file_key.chunk_size && header.file_salt == file_key.salt,
+            "offline object differs from the authorized file"
+        );
+
+        // Publish only a complete, authenticated copy. Dropping TempPath on error
+        // or cancellation unlinks the partial file, including during an active write.
+        let target = self.offline_cache_path(decryption.source_object_id);
+        let (file, partial) = tempfile::NamedTempFile::new_in(&self.state.cache_dir)?.into_parts();
+        let mut output = File::from_std(file);
+        let mut remaining = decryption.plaintext_size_bytes;
+        let mut consumed = PRISM_CRYPT_HEADER_LEN as u64;
+        let mut encrypted = Vec::new();
+        let mut index = 0;
+        loop {
+            // Even an empty file has one final authenticated chunk.
+            let len = remaining.min(u64::from(header.chunk_size));
+            let chunk_bytes = len + PRISM_CRYPT_TAG_LEN as u64;
+            encrypted.clear();
+            let read = (&mut reader)
+                .take(chunk_bytes)
+                .read_to_end(&mut encrypted)
+                .await?;
+            anyhow::ensure!(read as u64 == chunk_bytes, "incomplete offline download");
+            consumed += chunk_bytes;
+            remaining -= len;
+            let plaintext = decrypt_chunk(&file_key, &header, index, remaining == 0, &encrypted)?;
+            output.write_all(&plaintext).await?;
+            if remaining == 0 {
+                break;
+            }
+            index += 1;
+        }
+        anyhow::ensure!(
+            consumed == decryption.ciphertext_size_bytes && reader.read(&mut [0]).await? == 0,
             "offline download size differs from the authorized file"
         );
-        let target = cache_path_for(&self.state.cache_dir, decryption.source_object_id);
-        let tmp = target.with_extension("bin.part");
-        tokio::fs::write(&tmp, &plaintext).await?;
-        tokio::fs::rename(&tmp, &target).await?;
+        output.flush().await?;
+        output.sync_all().await?;
+        drop(output);
+        partial.persist(&target)?;
         Ok(target)
     }
 

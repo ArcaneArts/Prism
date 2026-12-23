@@ -588,6 +588,12 @@ or keep it: enabled rules resume automatically if access returns.
 Use **Sync now** on desktop or phone to save decrypted copies in the device's vault.
 The web browser can manage rules but has no local vault.
 
+Desktop downloads write verified chunks to a private temporary file in
+the cache. Leave room for the new copy alongside the old one during
+repair. Prism publishes the replacement only after checking the complete
+response. On failure or cancellation, it keeps the existing copy and
+removes the temporary download.
+
 If a desktop or phone loses a download or saves only part of it, choose
 **Sync now**. Prism compares the file sizes on disk with the plan and asks
 for Download permission again for each replacement. On desktop, playback

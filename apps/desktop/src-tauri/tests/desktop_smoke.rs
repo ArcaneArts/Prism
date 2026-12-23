@@ -271,3 +271,177 @@ async fn loopback_s3_aes256gcm_range_decryptor_and_offline_cache() {
 
     loopback.shutdown().await;
 }
+
+#[tokio::test]
+async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failure() {
+    use prism_crypto::{PRISM_CRYPT_HEADER_LEN, PRISM_CRYPT_TAG_LEN};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::time::{sleep, timeout};
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = LoopbackDecryptorServer::start(dir.path().to_owned())
+        .await
+        .unwrap();
+    let key = PrismCryptFileKey::generate(PRISM_CRYPT_DEFAULT_CHUNK_SIZE).unwrap();
+    let chunk = key.chunk_size as usize;
+    let data = vec![42; chunk * 4 + 3];
+    let encrypted = encrypt_all(&key, &data).unwrap();
+    let id = Uuid::now_v7();
+    let target = server.offline_cache_path(id);
+    let params = S3DecryptionParamsDto {
+        source_object_id: id,
+        cipher_suite: CipherSuite::Aes256GcmV1,
+        chunk_size_bytes: key.chunk_size,
+        plaintext_size_bytes: data.len() as u64,
+        ciphertext_size_bytes: encrypted.len() as u64,
+        file_salt_b64: STANDARD.encode(key.salt),
+        file_key_b64: STANDARD.encode(key.key),
+    };
+    std::fs::write(&target, b"previous").unwrap();
+    let split = PRISM_CRYPT_HEADER_LEN + chunk + PRISM_CRYPT_TAG_LEN;
+    for reason in ["cancel", "damaged", "short", "extra", "ok"] {
+        let mut payload = encrypted.clone();
+        match reason {
+            "damaged" => *payload.last_mut().unwrap() ^= 1,
+            "short" => payload.truncate(payload.len() - 1),
+            "extra" => payload.push(0),
+            _ => {}
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/object?sig=private-example",
+            listener.local_addr().unwrap()
+        );
+        let (resume, release) = tokio::sync::oneshot::channel::<()>();
+        let origin = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut socket = reader.into_inner();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            socket.write_all(&payload[..split]).await.unwrap();
+            if release.await.is_ok() {
+                let _ = socket.write_all(&payload[split..]).await;
+            }
+        });
+        let mut save = Box::pin(server.download_offline_decrypted(&url, &params));
+        let partial = async {
+            loop {
+                for entry in std::fs::read_dir(dir.path()).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path != target && path.metadata().unwrap().len() == chunk as u64 {
+                        return path;
+                    }
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            early = &mut save => panic!("finished before receiving the file: {early:?}"),
+            path = timeout(Duration::from_secs(3), partial) => {
+                let path = path.expect("first verified chunk was not written while the origin waited");
+                assert_eq!(std::fs::read(&path).unwrap(), &data[..chunk]);
+                #[cfg(unix)] {
+                    use std::os::unix::fs::PermissionsExt;
+                    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+                }
+                assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+            }
+        }
+        if reason == "cancel" {
+            drop(save);
+            drop(resume);
+        } else {
+            resume.send(()).unwrap();
+            let result = save.await;
+            if reason == "ok" {
+                assert_eq!(result.unwrap(), target);
+            } else {
+                let message = result.unwrap_err().to_string();
+                assert!(!message.contains("private-example"));
+            }
+        }
+        origin.await.unwrap();
+        let expected = if reason == "ok" {
+            data.as_slice()
+        } else {
+            b"previous"
+        };
+        assert_eq!(std::fs::read(&target).unwrap(), expected);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn desktop_download_authenticates_empty_and_exact_chunk_files_and_redacts_http_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = LoopbackDecryptorServer::start(dir.path().to_owned())
+        .await
+        .unwrap();
+    let key = PrismCryptFileKey::generate(PRISM_CRYPT_DEFAULT_CHUNK_SIZE).unwrap();
+    let mut params = S3DecryptionParamsDto {
+        source_object_id: Uuid::now_v7(),
+        cipher_suite: CipherSuite::Aes256GcmV1,
+        chunk_size_bytes: key.chunk_size,
+        plaintext_size_bytes: 0,
+        ciphertext_size_bytes: 0,
+        file_salt_b64: STANDARD.encode(key.salt),
+        file_key_b64: STANDARD.encode(key.key),
+    };
+    let empty = encrypt_all(&key, &[]).unwrap();
+    let mut broken = empty.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    let data = vec![51; 128 * key.chunk_size as usize];
+    let full = bytes::Bytes::from(encrypt_all(&key, &data).unwrap());
+    let full_size = full.len();
+    let empty_size = empty.len();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new()
+        .route("/empty", axum::routing::get(move || async move { empty }))
+        .route("/broken", axum::routing::get(move || async move { broken }))
+        .route("/full", axum::routing::get(move || async move { full }));
+    let origin = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let url = |path: &str| format!("http://{addr}/{path}?signature=example-only");
+    params.ciphertext_size_bytes = empty_size as u64;
+    let message = server
+        .download_offline_decrypted(&url("expired"), &params)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("404") && !message.contains("example-only"));
+    assert!(
+        server
+            .download_offline_decrypted(&url("broken"), &params)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let target = server
+        .download_offline_decrypted(&url("empty"), &params)
+        .await
+        .unwrap();
+    assert_eq!(target.metadata().unwrap().len(), 0);
+    params.ciphertext_size_bytes = full_size as u64;
+    params.plaintext_size_bytes = data.len() as u64;
+    server
+        .download_offline_decrypted(&url("full"), &params)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(target).unwrap(), data);
+    origin.abort();
+    let _ = origin.await;
+    server.shutdown().await;
+}
