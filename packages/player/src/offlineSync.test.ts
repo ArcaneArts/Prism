@@ -85,6 +85,18 @@ describe("reconcile", () => {
     expect(result.held).toEqual([{ mediaFileId: "a", bytes: 100 }]);
   });
 
+  it("retries files with a different size and excludes failed repairs from the report", async () => {
+    const vault = new FakeVault([
+      { mediaFileId: "short", bytes: 10 },
+      { mediaFileId: "long", bytes: 200 },
+      { mediaFileId: "fine", bytes: 100 },
+    ], new Set(["short"]));
+    const result = await reconcile([file("short"), file("long"), file("fine")], vault);
+    expect(vault.calls).toEqual(["download:short", "download:long"]);
+    expect(result.held.map((e) => e.mediaFileId).sort()).toEqual(["fine", "long"]);
+    expect(result.failed.map((e) => e.file.media_file_id)).toEqual(["short"]);
+  });
+
   it("empties the vault for an empty plan", async () => {
     const vault = new FakeVault([{ mediaFileId: "a", bytes: 1 }, { mediaFileId: "b", bytes: 2 }]);
     const result = await reconcile([], vault);
@@ -194,7 +206,7 @@ describe("syncDevice", () => {
 });
 
 describe("platformVault", () => {
-  const decryption = (sourceObjectId: string) => ({ source_object_id: sourceObjectId }) as unknown as S3DecryptionParamsDto;
+  const decryption = (sourceObjectId: string) => ({ source_object_id: sourceObjectId, plaintext_size_bytes: 7 }) as unknown as S3DecryptionParamsDto;
 
   it("discards download authorization received after leaving the profile", async () => {
     const ctrl = new AbortController();
@@ -212,13 +224,14 @@ describe("platformVault", () => {
     await expect(vault.download(file("old"))).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  function setup(delivery = "s3_direct") {
+  function setup(delivery = "s3_direct", copySizes?: (ids: string[]) => Promise<Record<string, number | null>>) {
     const map = new Map<string, string>();
     const store = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) };
     const downloads: string[] = [];
     const removed: string[] = [];
     const vault = platformVault({
       manifestKey: "vault",
+      copySizes,
       store,
       openDownload: async (request) => ({
         delivery,
@@ -243,6 +256,34 @@ describe("platformVault", () => {
     await reconcile([], vault);
     expect(removed).toEqual(["obj-a"]);
     expect(await vault.list()).toEqual([]);
+  });
+
+  it("does not overwrite a copy when the authorized file changed since planning", async () => {
+    const { vault, downloads } = setup();
+    await expect(vault.download(file("a", 8))).rejects.toThrow(/size changed/);
+    expect(downloads).toEqual([]);
+  });
+
+  it("keeps the manifest when sizes could not be checked", async () => {
+    const { vault, downloads, removed, map } = setup("s3_direct", async () => ({}));
+    const original = JSON.stringify([{ mediaFileId: "a", sourceObjectId: "obj-a", bytes: 7 }]);
+    map.set("vault", original);
+    await expect(reconcile([], vault)).rejects.toThrow(/check downloaded files/);
+    expect(map.get("vault")).toBe(original);
+    expect(downloads).toEqual([]);
+    expect(removed).toEqual([]);
+  });
+
+  it("keeps a physical copy until its last reference leaves the plan", async () => {
+    const { vault, removed, map } = setup();
+    map.set("vault", JSON.stringify([
+      { mediaFileId: "a", sourceObjectId: "shared", bytes: 100 },
+      { mediaFileId: "b", sourceObjectId: "shared", bytes: 100 },
+    ]));
+    await reconcile([file("b")], vault);
+    expect(removed).toEqual([]);
+    await reconcile([], vault);
+    expect(removed).toEqual(["shared"]);
   });
 
   it("fails a file that isn't on encrypted S3 with the reason", async () => {

@@ -555,11 +555,13 @@ def section_offline(ctx):
     dctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
     dctx.add_init_script(
         "localStorage.setItem('prism_offline_device_id', 'desktop-e2e-vault');"
-        "window.__VAULT_CALLS__ = [];"
+        "window.__VAULT_CALLS__ = []; window.__COPY_SIZES__ = {};"
         "window.__PRISM_PLATFORM__ = {"
         "  runtime: 'desktop',"
         "  getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},"
-        "  downloadOfflineDecrypted: async (url, dec) => { window.__VAULT_CALLS__.push(['dl', dec.source_object_id]); return '/vault/' + dec.source_object_id; },"
+        "  offlineCopySizes: async ids => Object.fromEntries(ids.map(id => [id, window.__COPY_SIZES__[id] ?? null])),"
+        "  downloadOfflineDecrypted: async (url, dec) => { window.__COPY_SIZES__[dec.source_object_id] = dec.plaintext_size_bytes;"
+        "    window.__VAULT_CALLS__.push(['dl', dec.source_object_id]); return '/vault/' + dec.source_object_id; },"
         "  removeOfflineCopy: async (id) => { window.__VAULT_CALLS__.push(['rm', id]); }"
         "};"
     )
@@ -612,6 +614,19 @@ def section_offline(ctx):
     assert len(vault_calls) == 1 and vault_calls[0][0] == "dl" and not playback_calls, vault_calls
     assert dpage.get_by_test_id("offline-sync-warning").count() == 0
 
+    # Check the real sync code against a desktop bridge that can lose or truncate files.
+    report_url = ctx["base"] + "/api/v1/offline/devices/desktop-e2e-vault/report"
+    obj = vault_calls[0][1]
+    size = dpage.evaluate("id => window.__COPY_SIZES__[id]", obj)
+    assert size > 1
+    for saved, count in [(size, 1), (None, 2), (size - 1, 3), (size, 3)]:
+        dpage.evaluate("([id, bytes]) => { window.__COPY_SIZES__[id] = bytes; }", [obj, saved])
+        with dpage.expect_response(report_url) as report:
+            dpage.get_by_test_id("offline-sync-now").click()
+        assert report.value.json()["held_bytes"] == size
+        assert dpage.evaluate("window.__VAULT_CALLS__") == [["dl", obj]] * count, (saved, count)
+    print("[ok] Desktop checked actual sizes, repaired missing and truncated copies and kept complete ones")
+
     # Pause the rule and sync again -> vault removes the file and reports 0 synced.
     dpage.locator('[data-testid^="offline-rule-toggle-"]').first.click()
     dpage.wait_for_function("() => !document.querySelector('[data-testid=\"offline-plan-list\"]')", timeout=10_000)
@@ -621,7 +636,7 @@ def section_offline(ctx):
         timeout=15_000,
     )
     vault_calls = dpage.evaluate("() => window.__VAULT_CALLS__")
-    assert len(vault_calls) == 2 and vault_calls[1][0] == "rm", vault_calls
+    assert vault_calls == [["dl", obj]] * 3 + [["rm", obj]], vault_calls
     dctx.close()
     print("[ok] Offline vault sync: restoring Download let Sync now store the encrypted S3 book and remove it when paused")
 

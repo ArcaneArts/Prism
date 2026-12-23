@@ -115,6 +115,24 @@ impl LoopbackDecryptorServer {
         cache_path_for(&self.state.cache_dir, source_object_id)
     }
 
+    /// Observe the copies on disk in one bridge call. An I/O error is not evidence of removal.
+    pub async fn offline_copy_sizes(
+        &self,
+        ids: Vec<uuid::Uuid>,
+    ) -> std::io::Result<HashMap<uuid::Uuid, Option<u64>>> {
+        let mut sizes = HashMap::with_capacity(ids.len());
+        for id in ids {
+            let size = match tokio::fs::metadata(self.offline_cache_path(id)).await {
+                Ok(meta) if meta.is_file() => Some(meta.len()),
+                Ok(_) => return Err(std::io::Error::other("offline copy is not a file")),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(err),
+            };
+            sizes.insert(id, size);
+        }
+        Ok(sizes)
+    }
+
     /// Downloads an encrypted object directly from S3, decrypts it in native Rust (AES-256-GCM),
     /// and caches the decrypted plaintext on local disk for offline / zero-latency playback.
     pub async fn download_offline_decrypted(
@@ -135,6 +153,10 @@ impl LoopbackDecryptorServer {
         let plaintext = decrypt_all(&file_key, &ciphertext)
             .map_err(|e| anyhow::anyhow!("AES-256-GCM decrypt failed: {e}"))?;
 
+        anyhow::ensure!(
+            plaintext.len() as u64 == decryption.plaintext_size_bytes,
+            "offline download size differs from the authorized file"
+        );
         let target = cache_path_for(&self.state.cache_dir, decryption.source_object_id);
         let tmp = target.with_extension("bin.part");
         tokio::fs::write(&tmp, &plaintext).await?;
@@ -189,9 +211,7 @@ async fn serve_decrypted_stream(
 
     // 1. Prefer decrypted local offline cache when available (zero S3 egress!)
     let cached_path = cache_path_for(&state.cache_dir, entry.decryption.source_object_id);
-    if cached_path.exists()
-        && let Ok(bytes) = read_file_slice(&cached_path, start, end).await
-    {
+    if let Ok(bytes) = read_file_slice(&cached_path, total_size, start, end).await {
         return build_range_response(
             bytes,
             start,
@@ -220,8 +240,16 @@ async fn serve_decrypted_stream(
     }
 }
 
-async fn read_file_slice(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+async fn read_file_slice(
+    path: &Path,
+    total_size: u64,
+    start: u64,
+    end: u64,
+) -> std::io::Result<Vec<u8>> {
     let mut file = File::open(path).await?;
+    if file.metadata().await?.len() != total_size {
+        return Err(std::io::Error::other("incomplete offline copy"));
+    }
     let len = if end >= start {
         (end - start + 1) as usize
     } else {

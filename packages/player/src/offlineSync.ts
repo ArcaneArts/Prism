@@ -31,8 +31,9 @@ export interface SyncDiff {
 
 /** What to fetch (plan order, each file once), what to drop, and what already matches. */
 export function diffPlan(plan: readonly PlannedFile[], held: readonly VaultEntry[]): SyncDiff {
-  const wanted = new Set(plan.map((f) => f.media_file_id));
-  const heldIds = new Set(held.map((h) => h.mediaFileId));
+  const wanted = new Map(plan.map((f) => [f.media_file_id, f.size_bytes]));
+  const keep = held.filter((h) => wanted.get(h.mediaFileId) === h.bytes);
+  const heldIds = new Set(keep.map((h) => h.mediaFileId));
   const seen = new Set<string>();
   const download: PlannedFile[] = [];
   for (const f of plan) {
@@ -43,7 +44,7 @@ export function diffPlan(plan: readonly PlannedFile[], held: readonly VaultEntry
   return {
     download,
     remove: held.filter((h) => !wanted.has(h.mediaFileId)),
-    keep: held.filter((h) => wanted.has(h.mediaFileId)),
+    keep,
   };
 }
 
@@ -71,7 +72,7 @@ export async function reconcile(
   const held = await vault.list();
   const diff = diffPlan(plan, held);
   const result: SyncResult = { downloaded: [], removed: [], failed: [], held: [], cancelled: false };
-  const holding = new Map(held.map((h) => [h.mediaFileId, h]));
+  const holding = new Map([...diff.keep, ...diff.remove].map((h) => [h.mediaFileId, h]));
 
   for (const [i, entry] of diff.remove.entries()) {
     if (opts.signal?.aborted) {
@@ -179,6 +180,7 @@ export function platformVault(opts: {
   store: ManifestStore;
   openDownload(request: OfflineDownloadRequest): Promise<{ delivery: string; stream_url: string; decryption?: S3DecryptionParamsDto | null }>;
   downloadDecrypted(presignedUrl: string, decryption: S3DecryptionParamsDto): Promise<string>;
+  copySizes?(sourceObjectIds: string[]): Promise<Record<string, number | null>>;
   removeCopy(sourceObjectId: string): Promise<void>;
 }): OfflineVaultAdapter {
   const read = (): ManifestEntry[] => {
@@ -192,7 +194,23 @@ export function platformVault(opts: {
   const write = (entries: ManifestEntry[]) => opts.store.setItem(opts.manifestKey, JSON.stringify(entries));
   return {
     async list() {
-      return read().map((e) => ({ mediaFileId: e.mediaFileId, bytes: e.bytes }));
+      const entries = read();
+      if (!opts.copySizes || !entries.length) {
+        return entries.map(({ mediaFileId, bytes }) => ({ mediaFileId, bytes }));
+      }
+      const sizes = await opts.copySizes([...new Set(entries.map((e) => e.sourceObjectId))]);
+      opts.signal?.throwIfAborted();
+      const present: ManifestEntry[] = [];
+      for (const entry of entries) {
+        const bytes = sizes[entry.sourceObjectId];
+        if (bytes === null) continue;
+        if (bytes == null || !Number.isSafeInteger(bytes) || bytes < 0) {
+          throw new Error("Could not check downloaded files. Try Sync now again.");
+        }
+        present.push({ ...entry, bytes });
+      }
+      if (present.length !== entries.length) write(present);
+      return present.map(({ mediaFileId, bytes }) => ({ mediaFileId, bytes }));
     },
     async download(file) {
       opts.signal?.throwIfAborted();
@@ -200,6 +218,9 @@ export function platformVault(opts: {
       opts.signal?.throwIfAborted();
       if (session.delivery !== "s3_direct" || !session.decryption) {
         throw new Error(`"${file.title}" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files`);
+      }
+      if (session.decryption.plaintext_size_bytes !== file.size_bytes) {
+        throw new Error("The file size changed. Try Sync now again.");
       }
       await opts.downloadDecrypted(session.stream_url, session.decryption);
       const entry = { mediaFileId: file.media_file_id, sourceObjectId: session.decryption.source_object_id, bytes: file.size_bytes };
@@ -210,8 +231,11 @@ export function platformVault(opts: {
       opts.signal?.throwIfAborted();
       const entries = read();
       const entry = entries.find((e) => e.mediaFileId === mediaFileId);
-      if (entry) await opts.removeCopy(entry.sourceObjectId);
-      write(entries.filter((e) => e.mediaFileId !== mediaFileId));
+      const remaining = entries.filter((e) => e.mediaFileId !== mediaFileId);
+      if (entry && !remaining.some((e) => e.sourceObjectId === entry.sourceObjectId)) {
+        await opts.removeCopy(entry.sourceObjectId);
+      }
+      write(remaining);
     },
   };
 }

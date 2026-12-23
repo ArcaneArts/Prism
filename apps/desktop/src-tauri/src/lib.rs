@@ -155,6 +155,21 @@ async fn download_offline_decrypted(
 }
 
 #[tauri::command]
+async fn offline_copy_sizes(
+    state: State<'_, DesktopAppState>,
+    source_object_ids: Vec<uuid::Uuid>,
+) -> Result<std::collections::HashMap<uuid::Uuid, Option<u64>>, String> {
+    let guard = state.loopback.lock().await;
+    let Some(server) = guard.as_ref() else {
+        return Err("loopback decryptor server is not running".into());
+    };
+    server
+        .offline_copy_sizes(source_object_ids)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
 async fn remove_offline_copy(
     state: State<'_, DesktopAppState>,
     source_object_id: uuid::Uuid,
@@ -795,6 +810,7 @@ pub fn run() {
             get_desktop_status,
             register_encrypted_stream,
             download_offline_decrypted,
+            offline_copy_sizes,
             remove_offline_copy,
             pick_local_folder,
             toggle_autostart,

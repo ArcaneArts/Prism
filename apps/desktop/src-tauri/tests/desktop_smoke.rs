@@ -1,11 +1,9 @@
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use prism_core::{CipherSuite, RelPath};
-use prism_crypto::{
-    encrypt_all, PrismCryptFileKey, PRISM_CRYPT_DEFAULT_CHUNK_SIZE,
-};
+use prism_crypto::{PRISM_CRYPT_DEFAULT_CHUNK_SIZE, PrismCryptFileKey, encrypt_all};
 use prism_desktop_lib::daemon::DesktopWorkerDaemon;
 use prism_desktop_lib::loopback_decrypt::LoopbackDecryptorServer;
 use prism_protocol::{S3DecryptionParamsDto, ServerInfoResponse};
@@ -39,7 +37,10 @@ async fn desktop_worker_daemon_lifecycle_and_clean_postgres_shutdown() {
 
     // Job counts for the tray, and a rescan of zero sources.
     let jobs = daemon.job_summary().await.expect("job summary");
-    assert_eq!((jobs.running, jobs.cloud_waiting, jobs.failed_last_hour), (0, 0, 0));
+    assert_eq!(
+        (jobs.running, jobs.cloud_waiting, jobs.failed_last_hour),
+        (0, 0, 0)
+    );
     assert_eq!(daemon.rescan_all_sources().await.unwrap(), 0);
 
     // Pause / resume jobs toggle (the worker's job loops honour it)
@@ -160,7 +161,11 @@ async fn loopback_s3_aes256gcm_range_decryptor_and_offline_cache() {
     };
 
     let local_url = loopback
-        .register_stream(presigned_url.clone(), decryption.clone(), "video/mp4".into())
+        .register_stream(
+            presigned_url.clone(),
+            decryption.clone(),
+            "video/mp4".into(),
+        )
         .await;
     let http = reqwest::Client::new();
 
@@ -195,11 +200,53 @@ async fn loopback_s3_aes256gcm_range_decryptor_and_offline_cache() {
         assert_eq!(body.as_ref(), &plaintext[start..=end]);
     }
 
+    let sizes = loopback
+        .offline_copy_sizes(vec![source_object_id])
+        .await
+        .unwrap();
+    assert_eq!(sizes[&source_object_id], None);
+
     // 3. Offline download caches DECRYPTED plaintext on local device
     let cached_file = loopback
         .download_offline_decrypted(&presigned_url, &decryption)
         .await
         .unwrap();
+    assert_eq!(std::fs::read(&cached_file).unwrap(), plaintext);
+
+    // A short copy can still satisfy a small range, but it isn't a complete download.
+    std::fs::write(&cached_file, [0u8; 1024]).unwrap();
+    let sizes = loopback
+        .offline_copy_sizes(vec![source_object_id])
+        .await
+        .unwrap();
+    assert_eq!(sizes[&source_object_id], Some(1024));
+    let first = http
+        .get(&local_url)
+        .header("Range", "bytes=0-31")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(first.bytes().await.unwrap().as_ref(), &plaintext[..32]);
+    loopback
+        .download_offline_decrypted(&presigned_url, &decryption)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&cached_file).unwrap(), plaintext);
+
+    let sizes = loopback
+        .offline_copy_sizes(vec![source_object_id])
+        .await
+        .unwrap();
+    assert_eq!(sizes[&source_object_id], Some(plaintext.len() as u64));
+    let mut stale = decryption.clone();
+    stale.plaintext_size_bytes += 1;
+    assert!(
+        loopback
+            .download_offline_decrypted(&presigned_url, &stale)
+            .await
+            .is_err()
+    );
     assert_eq!(std::fs::read(&cached_file).unwrap(), plaintext);
 
     // 4. Even if presigned URL expires/is dead, loopback serves from local decrypted offline cache!

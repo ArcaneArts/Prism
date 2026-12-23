@@ -88,6 +88,7 @@ export function localVault(deviceId: string): OfflineVaultAdapter | null {
   return platformVault({
     signal: prismClient.profileSignal,
     manifestKey: vaultManifestKey(deviceId),
+    copySizes: platform.offlineCopySizes,
     store: localStorage,
     openDownload: (request) => prismClient.openOfflineDownload(deviceId, request),
     downloadDecrypted: (url, decryption) => platform.downloadOfflineDecrypted!(url, decryption),

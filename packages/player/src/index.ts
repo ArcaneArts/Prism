@@ -94,6 +94,8 @@ export interface PlatformAdapter {
     presignedUrl: string,
     params: S3DecryptionParamsDto
   ): Promise<string>;
+  /** Desktop reports bytes on disk, or null when a copy is missing. */
+  offlineCopySizes?(sourceObjectIds: string[]): Promise<Record<string, number | null>>;
   /** Deletes one decrypted file from the offline vault (by source object). */
   removeOfflineCopy?(sourceObjectId: string): Promise<void>;
   pickLocalFolder?(): Promise<string | null>;

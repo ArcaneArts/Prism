@@ -588,9 +588,12 @@ or keep it: enabled rules resume automatically if access returns.
 Use **Sync now** on desktop or phone to save decrypted copies in the device's vault.
 The web browser can manage rules but has no local vault.
 
-If a phone loses a downloaded file or saves only part of it, choose **Sync now**.
-The phone checks file sizes against the worker's plan and downloads missing or
-wrong-sized copies again. It asks the worker for Download permission each time.
+If a desktop or phone loses a download or saves only part of it, choose
+**Sync now**. Prism compares the file sizes on disk with the plan and asks
+for Download permission again for each replacement. On desktop, playback
+falls back to the source if the local file has the wrong size. A size check
+cannot detect damage that leaves the length unchanged.
+
 If the file sizes do not add up, a file appears twice, or the plan is for
 a different device, desktop and phone apps keep their downloads and leave
 the last report in place. Try **Sync now** again. A valid empty plan still
