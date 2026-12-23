@@ -1809,6 +1809,65 @@ def range_movie(folder):
     return title, movie
 
 
+def interrupted_ranges(page, storage_url, source, movie):
+    """Exercise the open service worker stream independently of the decoder's own retries."""
+    modes = ("reset", "short", "busy", "offline", "corrupt", "missing", "corrupt-retry", "stall")
+    for index, mode in enumerate(modes):
+        # Outside the start and seek buffers. Each sample needs a fresh authenticated chunk.
+        chunk = 110 + index
+        start = chunk * 65536 + 17
+        first = 64 + chunk * 65552
+        target = f"bytes={first}-{first + 65551}"
+        attempts, held = [], []
+
+        def intercept(route):
+            if route.request.headers.get("range") != target:
+                return route.continue_()
+            attempts.append(mode)
+            if mode == "stall" and len(attempts) == 1:
+                held.append(route)
+                return
+            if mode == "offline" or (mode in ("reset", "corrupt-retry") and len(attempts) == 1):
+                return route.abort("connectionreset")
+            if len(attempts) == 1 or mode == "corrupt-retry":
+                if mode in ("busy", "missing"):
+                    return route.fulfill(status=503 if mode == "busy" else 404,
+                                         headers={"access-control-allow-origin": "*"}, body="Unavailable")
+                response = route.fetch()
+                assert response.status == 206
+                data = bytearray(response.body())
+                if mode == "short":
+                    del data[-128:]
+                else:
+                    data[-1] ^= 1
+                return route.fulfill(response=response, body=bytes(data),
+                                     headers={**response.headers, "content-length": str(len(data))})
+            route.continue_()
+
+        page.route(storage_url, intercept)
+        try:
+            result = page.evaluate("""async ([url, start]) => {
+                try {
+                    const response = await fetch(url, {headers: {Range: `bytes=${start}-${start + 127}`}});
+                    return Array.from(new Uint8Array(await response.arrayBuffer()));
+                } catch {
+                    return null;
+                }
+            }""", [source, start])
+        finally:
+            page.unroute(storage_url, intercept)
+            for route in held:
+                route.abort()
+        if mode in ("reset", "short", "busy", "stall"):
+            with movie.open("rb") as original:
+                original.seek(start)
+                assert result and bytes(result) == original.read(128), (mode, len(attempts))
+        else:
+            assert result is None, mode
+        assert len(attempts) == (1 if mode in ("corrupt", "missing") else 2), (mode, len(attempts))
+        print(f"[ok] Open stream {mode}: {len(attempts)} storage request(s), {len(result or [])} verified bytes")
+
+
 def section_s3_ranges(ctx):
     api = ctx["api"]
     title, movie = range_movie(ctx["tmp"])
@@ -1892,6 +1951,7 @@ def section_s3_ranges(ctx):
     print(f"[ok] Sought to 68.25s in {time.monotonic()-seek_time:.3f}s after expiry with one renewal, largest read {max(r[2] for r in reads)} bytes")
     held = []
     storage_url = f"http://127.0.0.1:{ctx['minio_port']}/**"
+    interrupted_ranges(page, storage_url, source, movie)
     page.route(storage_url, lambda route: held.append(route))
     page.evaluate("""url => { window.late = fetch(url, {headers: {Range: 'bytes=6000000-6000100'}})
         .then(result => result.arrayBuffer()).then(() => true, () => false); }""", source)
@@ -1913,10 +1973,24 @@ def section_s3_ranges(ctx):
     page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.currentTime > 0", arg=audio.element_handle())
     first_audio = sum(entry[2] for entry in reads)
     assert 0 < first_audio < track.stat().st_size // 2, reads
+    seek_reads = []
+
+    def lose_audio_range(route):
+        span = route.request.headers.get("range", "")
+        if span and int(span.split("=")[1].split("-")[0]) > 0.7 * track.stat().st_size:
+            seek_reads.append(span)
+            if len(seek_reads) == 1:
+                return route.abort("connectionreset")
+        route.continue_()
+
+    page.route(storage_url, lose_audio_range)
     audio.evaluate("media => { media.pause(); media.currentTime = 280.5; }")
     page.wait_for_function("media => !media.seeking && media.readyState >= 2 && Math.abs(media.currentTime - 280.5) < 0.1",
                            arg=audio.element_handle())
     assert all(status == 206 and span and length <= 1024 * 1024 for status, span, length in reads), reads
+    page.unroute(storage_url, lose_audio_range)
+    assert len(seek_reads) >= 2 and seek_reads[0] == seek_reads[1], seek_reads
+    assert audio.evaluate("a => a.paused && !a.error")
     assert sessions == [True, True] and stored_file_keys(page) == 0
     assert not streams and library_bytes(api, ctx["library"]["id"]) == before
     print(f"[ok] Audio started after {first_audio} bytes, sought to 280.5s. Zero worker media bytes for Watch and Listen")

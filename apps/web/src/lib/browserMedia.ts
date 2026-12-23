@@ -1,5 +1,5 @@
 import type { S3DecryptionParamsDto } from "@prism/api-client";
-import { describeMediaRange, DirectS3TransportError, EncryptedS3RangeReader } from "@prism/player";
+import { describeMediaRange, DirectS3TransportError, EncryptedS3RangeReader, isInterruptedS3Read } from "@prism/player";
 
 export const MEDIA_PATH = "/prism-media/";
 export const MAX_MEDIA_BLOB_BYTES = 2 * 1024 * 1024;
@@ -108,7 +108,15 @@ export async function openBrowserMedia(options: {
       previous = previous.then(async () => {
         checkOwner();
         const end = Math.min(offset + READ_BYTES, info.end);
-        const bytes = await reader.readRange(offset, end, request.signal);
+        // Keep an open stream at the same offset through one interrupted
+        // read. The reader authenticates the entire replacement before use.
+        const read = () => reader.readRange(offset, end, request.signal);
+        const bytes = await read().catch((error: unknown) => {
+          if (!isInterruptedS3Read(error)) throw error;
+          request.signal.throwIfAborted();
+          checkOwner();
+          return read();
+        });
         request.signal.throwIfAborted();
         checkOwner();
         offset = end;

@@ -319,6 +319,15 @@ export async function decryptAllWebCrypto(
 
 export class DirectS3TransportError extends Error {}
 
+// A lost connection can use the authorized worker fallback on open. An
+// HTTP error or short body must stay on the direct path even if transient.
+class InterruptedConnection extends DirectS3TransportError {}
+class InterruptedResponse extends Error {}
+
+export function isInterruptedS3Read(error: unknown): boolean {
+  return error instanceof InterruptedConnection || error instanceof InterruptedResponse;
+}
+
 export const STORAGE_IDLE_MS = 10_000;
 
 export async function fetchCiphertext(options: {
@@ -336,7 +345,7 @@ export async function fetchCiphertext(options: {
   const request = new AbortController();
   const cancel = () => request.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
-  const stalled = () => request.abort(new DirectS3TransportError("Storage stopped responding."));
+  const stalled = () => request.abort(new InterruptedConnection("Storage stopped responding."));
   let timer = setTimeout(stalled, STORAGE_IDLE_MS);
   const progress = () => {
     clearTimeout(timer);
@@ -348,7 +357,11 @@ export async function fetchCiphertext(options: {
     if (response.status !== (headers ? 206 : 200) || !response.body) {
       await response.body?.cancel();
       if (headers && response.status === 200) throw new DirectS3TransportError("Storage ignored the requested range.");
-      throw new Error(`Direct S3 fetch failed (${response.status})`);
+      const message = `Direct S3 fetch failed (${response.status})`;
+      if ([408, 500, 502, 503, 504].includes(response.status) && !response.headers.has("Retry-After")) {
+        throw new InterruptedResponse(message);
+      }
+      throw new Error(message);
     }
     progress();
     const reader = response.body.getReader();
@@ -370,13 +383,13 @@ export async function fetchCiphertext(options: {
     } finally {
       reader.releaseLock();
     }
-    if (offset !== length) throw new Error("Storage returned an incomplete response.");
+    if (offset !== length) throw new InterruptedResponse("Storage returned an incomplete response.");
     return data;
   } catch (error) {
     signal?.throwIfAborted();
     request.signal.throwIfAborted();
     if (error instanceof TypeError) {
-      throw new DirectS3TransportError("The browser couldn't reach the storage server.");
+      throw new InterruptedConnection("The browser couldn't reach the storage server.");
     }
     throw error;
   } finally {

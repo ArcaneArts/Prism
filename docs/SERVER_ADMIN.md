@@ -926,7 +926,13 @@ memory and renews expiring links without changing the player's position.
 The `/prism-media/` address works only in that tab while the player is open.
 Smaller files can play from an in-memory blob without a service worker.
 
-If a browser cannot fetch an encrypted object in Watch or Listen, Prism asks the
+During playback, a dropped connection, ten seconds without data, a
+short read or HTTP 408, 500, 502, 503 or 504 can trigger one retry of
+the same encrypted range. The browser checks ownership again and
+verifies the replacement before use. It does not retry a corrupt chunk
+or immediately repeat a request when storage specifies `Retry-After`.
+
+If opening an encrypted object fails in Watch or Listen, Prism asks the
 worker once to authorize the same file and position without direct decryption.
 This also applies if the service worker can't start for a large file. The
 worker rechecks access and bitrate limits. **Worker Direct Play** or **Worker

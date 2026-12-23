@@ -7,6 +7,7 @@ import {
   encryptAllWebCrypto,
   encryptFilePartsWebCrypto,
   fetchCiphertext,
+  isInterruptedS3Read,
   DirectS3TransportError,
   mapPlaintextRangeToCiphertext,
 } from "./prismcrypt";
@@ -119,6 +120,7 @@ describe("storage read lifetime", () => {
     if (cause === "close") player.abort();
     await vi.advanceTimersByTimeAsync(10_000);
     await result;
+    expect(await read.catch(isInterruptedS3Read)).toBe(cause === "timeout");
     expect(player.signal.aborted).toBe(cause === "close");
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -169,6 +171,17 @@ describe("storage response limits", () => {
     }
   });
 
+  it.each([200, 400, 401, 403, 404, 408, 416, 429, 500, 502, 503, 504])(
+    "only retries temporary storage responses (HTTP %i)", async (status) => {
+      const read = (headers: HeadersInit) => fetchCiphertext({
+        url: "file", start: 64, length: 80,
+        fetch: async () => new Response(null, { status, headers }),
+      }).catch(isInterruptedS3Read);
+      expect(await read({})).toBe([408, 500, 502, 503, 504].includes(status));
+      expect(await read({ "Retry-After": "60" })).toBe(false);
+    }
+  );
+
   it("does not treat a short read or HTTP denial as a CORS failure", async () => {
     for (const status of [206, 403]) {
       const read = fetchCiphertext({
@@ -177,6 +190,7 @@ describe("storage response limits", () => {
       });
       await expect(read).rejects.toThrow(status === 206 ? "incomplete" : "403");
       await expect(read).rejects.not.toBeInstanceOf(DirectS3TransportError);
+      expect(await read.catch(isInterruptedS3Read)).toBe(status === 206);
     }
   });
 });
