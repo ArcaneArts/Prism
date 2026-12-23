@@ -5,8 +5,12 @@ from pathlib import Path
 from playwright.sync_api import expect
 
 from run_phase3_web_e2e import SELECT_TEXT_JS, make_pdf
+from run_phase5_web_e2e import import_files
 from run_phase6_web_e2e import go, sign_in, wait_until
 from run_phase7_audio_e2e import run_media_test
+from run_phase7_relay_e2e import encrypted_library
+from run_phase7_renewal_e2e import run as run_remote
+from run_phase7_web_e2e import capture
 
 TITLE = "Coastal Survey"
 
@@ -15,9 +19,9 @@ def library(media):
     make_pdf(media / "Books" / f"{TITLE}.pdf", TITLE, 4)
 
 
-def prepare(api):
+def pdf_item(api, title=TITLE):
     return wait_until(lambda: next((b["id"] for b in api("GET", "/api/v1/read/home")["all_books"]
-                                   if b["title"] == TITLE), None), 30, "indexed PDF")
+                                   if b["title"] == title), None), 40, f"indexed {title}")
 
 
 def reading_page(page, number):
@@ -71,7 +75,7 @@ def offline_pdf(ctx, item):
         offset = pane.evaluate("el => { el.scrollTop = 320; return el.scrollTop; }")
         assert offset == 320
         page.wait_for_function("""() => JSON.parse(localStorage.getItem('prism_progress_queue_v1') || '[]')
-            .some(q => q.req.ebook_locator?.page_number === 2 && q.req.ebook_locator.scroll_pct !== 0.5)""",
+            .some(q => q.req.ebook_locator?.page_number === 2 && q.req.ebook_locator.scroll_pct > 0.30 && q.req.ebook_locator.scroll_pct < 0.40)""",
             timeout=4000)
         first.set_offline(False)
         wait_until(lambda: page.wait_for_timeout(30) or len(api("GET", path + "/annotations")["annotations"]) == 2,
@@ -145,5 +149,132 @@ def offline_pdf(ctx, item):
         second.close()
 
 
+# pdf.js inspects the page dictionaries up front. Each page spans four ranges
+# so we can distinguish those reads from downloading every content stream.
+REMOTE_PAGES = 12
+
+
+def raw_library(media):
+    make_pdf(media / "Books" / "Soundings.pdf", "Soundings", REMOTE_PAGES, padding=4 * 65536)
+
+
+def interrupted_storage(ctx, raw):
+    api = ctx["api"]
+    encrypted_library(api)
+    upload = ctx["worker_log"].parent / "Bathymetry.pdf"
+    make_pdf(upload, "Bathymetry", REMOTE_PAGES, padding=4 * 65536)
+    browser, page, _ = sign_in(ctx, "pdf-storage")
+    try:
+        import_files(page, [upload])
+        encrypted = pdf_item(api, "Bathymetry")
+        assert api("GET", f"/api/v1/items/{encrypted}")["files"][0]["is_encrypted_s3"]
+        streams = []
+        page.on("request", lambda r: streams.append(r.method) if "/api/v1/stream/" in r.url else None)
+        for item in (raw, encrypted):
+            api("PUT", f"/api/v1/progress/{item}", {
+                "position_ms": 0, "percent_complete": 2 / REMOTE_PAGES,
+                "ebook_locator": {"page_number": 2, "total_pages": REMOTE_PAGES, "scroll_pct": 2 / REMOTE_PAGES},
+            })
+        go(page, "read", "library")
+        for title in ("Soundings", "Bathymetry"):
+            failed, interrupted, reads, sizes, totals = [], [], [], [], set()
+            truncate = False
+
+            def storage(route):
+                req = route.request
+                byte_range = req.headers.get("range")
+                if not byte_range or req.method != "GET":
+                    route.continue_()
+                    return
+                assert "authorization" not in req.headers
+                if byte_range != "bytes=0-0" and not failed:
+                    failed.append(byte_range)
+                    route.fulfill(status=503, body="Storage unavailable", headers={"Access-Control-Allow-Origin": "*"})
+                    return
+                response = route.fetch()
+                assert response.status == 206, response.status
+                totals.add(int(response.headers["content-range"].split("/")[-1]))
+                sizes.append(int(response.headers["content-length"]))
+                reads.append(byte_range)
+                if truncate and not interrupted:
+                    interrupted.append(byte_range)
+                    # A successful HTTP response can still end before all the requested bytes arrive.
+                    route.fulfill(response=response, body=response.body()[:-1],
+                                  headers={**response.headers, "content-length": str(sizes[-1] - 1)})
+                    return
+                route.fulfill(response=response)
+
+            route_pattern = f"http://{ctx['s3_host']}/**"
+            page.route(route_pattern, storage)
+            modal = page.get_by_test_id("pdf-reader-modal")
+            with page.expect_response("**/api/v1/playback/session") as opening:
+                page.get_by_test_id(f"book-card-{title}").last.click()
+            assert opening.value.json()["delivery"] == "s3_direct"
+            wait_until(lambda: page.wait_for_timeout(30) or failed, 6, "failed storage range", interval_s=0)
+            alert = modal.get_by_role("alert")
+            expect(alert).to_be_visible(timeout=5000)
+            assert "http" not in alert.inner_text() and "token" not in alert.inner_text()
+            if title == "Soundings":
+                capture(page, modal, "pdf-storage-retry")
+            with page.expect_response("**/api/v1/playback/session") as retry:
+                alert.get_by_role("button", name="Retry").press("Enter")
+            assert retry.value.ok and retry.value.json()["delivery"] == "s3_direct"
+            expect(page.get_by_test_id("pdf-text-layer")).to_contain_text(f"{title} - Page 2")
+            expect(alert).to_have_count(0)
+            truncate = True
+            page.get_by_test_id("pdf-next-btn").click()
+            expect(alert).to_be_visible(timeout=6000)
+            assert len(interrupted) == 1
+            with page.expect_response("**/api/v1/playback/session") as reopened:
+                alert.get_by_role("button", name="Retry").click()
+            assert reopened.value.ok and reopened.value.json()["delivery"] == "s3_direct"
+            expect(page.get_by_test_id("pdf-text-layer")).to_contain_text(f"{title} - Page 3")
+            page.get_by_test_id("close-pdf-btn").click()
+            page.unroute(route_pattern, storage)
+            assert failed[0] in reads and reads.count(interrupted[0]) >= 2 and not streams
+            total, = totals
+            assert sum(sizes) < total, (sizes, total)
+            print(f"[ok] {title} recovered from a 503 at page 2 and a short read at page 3 "
+                  f"in {len(reads)} direct MinIO ranges, {sum(sizes)} of {total} bytes")
+
+            # Leave the first document range unanswered, then close the reader.
+            pending = []
+
+            def stall(route):
+                if route.request.headers.get("range") in (None, "bytes=0-0"):
+                    route.continue_()
+                else:
+                    pending.append(route)
+
+            page.route(route_pattern, stall)
+            page.get_by_test_id(f"book-card-{title}").last.click()
+            wait_until(lambda: page.wait_for_timeout(20) or pending, 6, "pending document range", interval_s=0)
+            with page.expect_event("requestfailed", predicate=lambda req: req == pending[0].request, timeout=5000):
+                page.get_by_test_id("close-pdf-btn").click()
+            for route in pending:
+                route.abort()
+            page.unroute(route_pattern, stall)
+            expect(modal).to_have_count(0)
+            print(f"[ok] Closing {title} cancelled the pending MinIO read")
+
+            # Leave a fresh request unanswered until the reader itself gives up.
+            pending.clear()
+            page.route(route_pattern, lambda route: pending.append(route))
+            page.get_by_test_id(f"book-card-{title}").last.click()
+            wait_until(lambda: page.wait_for_timeout(20) or pending, 6, "stalled read", interval_s=0)
+            with page.expect_event("requestfailed", predicate=lambda req: req == pending[0].request, timeout=15000):
+                expect(alert).to_be_visible(timeout=15000)
+            assert len(pending) == 1
+            pending[0].abort()
+            page.unroute(route_pattern)
+            page.get_by_test_id("close-pdf-btn").click()
+            wait_until(lambda: page.wait_for_timeout(20) or not page.workers, 5, "PDF worker exit", interval_s=0)
+            print(f"[ok] {title} stopped a silent storage request and released the PDF worker")
+        assert not streams
+    finally:
+        browser.close()
+
+
 if __name__ == "__main__":
-    run_media_test(library, prepare, offline_pdf)
+    run_media_test(library, pdf_item, offline_pdf)
+    run_remote(interrupted_storage, fixture=raw_library, prepare_items=lambda api: pdf_item(api, "Soundings"))

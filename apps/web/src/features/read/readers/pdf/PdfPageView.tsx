@@ -13,12 +13,14 @@ export function PdfPageView({
   scale,
   annotations,
   canvasTestId,
+  onError,
 }: {
   doc: pdfjsLib.PDFDocumentProxy;
   pageNumber: number;
   scale: number;
   annotations: AnnotationDto[];
   canvasTestId?: string;
+  onError: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
@@ -38,24 +40,22 @@ export function PdfPageView({
       canvas.height = Math.floor(viewport.height);
       setSize({ w: canvas.width, h: canvas.height });
       const ctx = canvas.getContext("2d");
-      if (!ctx) return;
+      if (!ctx) return onError();
       renderTask = page.render({ canvasContext: ctx, viewport, canvas });
-      try {
-        await renderTask.promise;
-      } catch {
-        return; // cancelled by a newer render
-      }
+      await renderTask.promise;
       if (cancelled) return;
       textDiv.replaceChildren();
       textLayer = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent(), container: textDiv, viewport });
       await textLayer.render().catch(() => undefined);
-    })();
+    })().catch(() => {
+      if (!cancelled) onError();
+    });
     return () => {
       cancelled = true;
       renderTask?.cancel();
       textLayer?.cancel();
     };
-  }, [doc, pageNumber, scale]);
+  }, [doc, pageNumber, scale, onError]);
 
   const highlights = annotations.filter((a) => a.kind !== "bookmark" && a.locator.type === "pdf_page" && a.locator.page_number === pageNumber);
 

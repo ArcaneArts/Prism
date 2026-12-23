@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Bookmark, Columns2, Moon, NotebookPen, ZoomIn, ZoomOut } from "lucide-react";
+import { Bookmark, CircleAlert, Columns2, Moon, NotebookPen, ZoomIn, ZoomOut } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
-import { IconButton, Sheet, cn } from "@prism/ui";
+import { Button, IconButton, Sheet, cn } from "@prism/ui";
 import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotations";
 import { AnnotationsPanel } from "../AnnotationsPanel";
 import { NOTES_PANEL, ReaderBar, ReaderFooter } from "../ReaderChrome";
@@ -21,7 +21,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
   const [invert, setInvert] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
-  const { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error } = usePdfDocument(book, spread);
+  const { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error, pageFailed, retry } = usePdfDocument(book, spread);
   const { pane, pages, jumpTo: jumpToPosition } = usePdfPosition(book, pageNumber, numPages);
   const annotations = useAnnotations(book.id);
   const { selection, capture, clear, dismiss } = usePdfSelection();
@@ -112,16 +112,18 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
           onScroll={() => selection && dismiss()}
         >
           {error ? (
-            <div className="mx-auto rounded-lg bg-destructive/15 p-4 text-sm text-destructive" role="alert">
-              {error}
+            <div className="mx-auto mt-8 flex max-w-sm flex-col items-center gap-3 text-center text-sm text-foreground" role="alert">
+              <CircleAlert className="h-6 w-6 text-destructive" aria-hidden />
+              <p>{error}</p>
+              <Button onClick={retry}>Retry</Button>
             </div>
           ) : !doc ? (
             <div className="mx-auto pt-16 text-sm text-muted-foreground">Loading…</div>
           ) : (
             <div ref={pages} className={cn("mx-auto flex gap-4", invert && "invert hue-rotate-180")} data-testid="pdf-canvas-container">
-              <PdfPageView doc={doc} pageNumber={pageNumber} scale={scale} annotations={annotations.annotations} canvasTestId="pdf-canvas-left" />
+              <PdfPageView doc={doc} onError={pageFailed} pageNumber={pageNumber} scale={scale} annotations={annotations.annotations} canvasTestId="pdf-canvas-left" />
               {spread && pageNumber + 1 <= numPages && (
-                <PdfPageView doc={doc} pageNumber={pageNumber + 1} scale={scale} annotations={annotations.annotations} />
+                <PdfPageView doc={doc} onError={pageFailed} pageNumber={pageNumber + 1} scale={scale} annotations={annotations.annotations} />
               )}
             </div>
           )}

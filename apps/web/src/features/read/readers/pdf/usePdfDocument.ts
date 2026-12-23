@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource } from "@prism/player";
+import { EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource, STORAGE_IDLE_MS } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
-import { pdfjsLib, PrismPdfRangeTransport } from "./pdfjs";
+import { openRangedPdf, pdfjsLib, type PdfLoad } from "./pdfjs";
 import { readerFetch } from "../../../../lib/linkRenewal";
 
 /**
@@ -21,9 +21,24 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
   const session = useReadingSession(book.id);
   const visitedPages = useRef<Set<number>>(new Set());
 
+  const pageFailed = useCallback(() => {
+    setError("Couldn’t display this page. Check the file or your connection and try again.");
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
-    let activeTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    setDoc(null);
+    setNumPages(0);
+    if (error) return;
+    setDelivery("");
+    setRangeStats("");
+    const controller = new AbortController();
+    const { signal } = controller;
+    const rangeFailed = () => {
+      if (signal.aborted) return;
+      controller.abort();
+      setError("Couldn’t read the PDF from storage. Check your connection and try again.");
+    };
+    let activeTask: PdfLoad | null = null;
     void (async () => {
       try {
         const sess = await prismClient.createPlaybackSession({
@@ -34,29 +49,31 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           subtitle_stream_index: null,
           capabilities: { video_codecs: [], audio_codecs: [], containers: ["pdf"], supports_s3_direct_decrypt: true, max_bitrate_bps: null },
         });
-        if (cancelled) return;
+        if (signal.aborted) return;
 
-        let task: pdfjsLib.PDFDocumentLoadingTask;
+        let task: PdfLoad;
         let rangeReader: EncryptedS3RangeReader | null = null;
         if (sess.delivery === "s3_direct" && sess.decryption) {
           setDelivery("Direct Encrypted S3 (Progressive Range)");
           const platform = window.__PRISM_PLATFORM__;
           if (platform?.resolveEncryptedStreamUrl) {
             const localUrl = await platform.resolveEncryptedStreamUrl(sess.stream_url, sess.decryption, "application/pdf");
+            if (signal.aborted) return;
             task = pdfjsLib.getDocument({ url: localUrl, rangeChunkSize: 65536, disableAutoFetch: true, disableStream: true });
           } else {
-            rangeReader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption, readerFetch(sess));
-            const transport = new PrismPdfRangeTransport(encryptedRangeSource(rangeReader));
-            const chunk = Math.min(65536, Math.max(256, Math.floor(rangeReader.plaintextLength / 2)));
-            task = pdfjsLib.getDocument({ range: transport, rangeChunkSize: chunk, disableAutoFetch: true, disableStream: true });
+            // pdf.js keeps the ranges it has parsed. Bound the second copy used for decryption.
+            rangeReader = new EncryptedS3RangeReader(sess.stream_url, sess.decryption, readerFetch(sess), {
+              maxCachedChunks: Math.max(1, Math.floor((2 * 1024 * 1024) / sess.decryption.chunk_size_bytes)),
+            });
+            task = openRangedPdf(encryptedRangeSource(rangeReader), signal, rangeFailed);
           }
         } else if (sess.delivery === "s3_direct") {
           setDelivery("Direct S3");
-          // Read through a renewing link: a book left open outlives the first one.
-          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess));
-          if (cancelled) return;
-          const chunk = Math.min(65536, Math.max(256, Math.floor(source.length / 2)));
-          task = pdfjsLib.getDocument({ range: new PrismPdfRangeTransport(source), rangeChunkSize: chunk, disableAutoFetch: true, disableStream: true });
+          const timer = window.setTimeout(rangeFailed, STORAGE_IDLE_MS);
+          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal)
+            .finally(() => window.clearTimeout(timer));
+          if (signal.aborted) return;
+          task = openRangedPdf(source, signal, rangeFailed);
         } else {
           setDelivery("Worker Stream");
           const url = prismClient.workerStreamUrl(sess, accessToken);
@@ -65,24 +82,24 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
 
         activeTask = task;
         const loaded = await task.promise;
-        if (cancelled) {
-          await task.destroy();
-          return;
-        }
+        if (signal.aborted) return;
         if (rangeReader) setRangeStats(`${rangeReader.fetchCount} S3 range req(s)`);
         setPageNumber((page) => Math.min(page, loaded.numPages));
         setDoc(loaded);
         setNumPages(loaded.numPages);
       } catch (err) {
-        console.error("PDF reader load error:", err);
-        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load PDF");
+        if (signal.aborted) return;
+        // pdf.js and storage errors may include signed URLs or worker tokens.
+        if (err instanceof pdfjsLib.PasswordException) setError("This PDF needs a password.");
+        else if (err instanceof pdfjsLib.InvalidPDFException) setError("This file isn’t a valid PDF.");
+        else setError("Couldn’t open the PDF. Check file access and your connection, then try again.");
       }
     })();
     return () => {
-      cancelled = true;
-      if (activeTask) void activeTask.destroy();
+      controller.abort();
+      if (activeTask) void activeTask.destroy().catch(() => undefined);
     };
-  }, [book.id, accessToken, workerId]);
+  }, [book.id, accessToken, workerId, error]);
 
   // Reading-session accounting: each newly visited page counts once; the last page completes.
   useEffect(() => {
@@ -97,5 +114,8 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
     if (!first && shown.some((p) => p >= numPages)) session.markCompleted();
   }, [pageNumber, numPages, twoPageSpread, session]);
 
-  return { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error };
+  return {
+    doc, pageNumber, setPageNumber, numPages: error ? 0 : numPages, delivery, rangeStats,
+    error, pageFailed, retry: () => setError(null),
+  };
 }

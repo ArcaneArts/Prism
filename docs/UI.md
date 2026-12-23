@@ -279,6 +279,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   zooming or resizing. Earlier versions saved only the page, so those positions start at
   the top. Turning a page also starts at the top. Selecting a highlight in Notes moves
   to its text, even on the same page. On phones the notes panel closes to show the page.
+- If a PDF cannot load or storage stops responding, **Retry** requests fresh access
+  and reopens the current page. Closing the reader cancels pending direct S3 reads.
+  The browser requests PDF structure and page data by range. PDFs with page descriptions
+  scattered throughout the file can still need every range.
 - The EPUB reader (`features/read/readers/epub/`) renders as one continuous surface across the top
   bar, Contents sidebar, reading viewport and footer, with `BarBlur` progressive edge blur tapering
   over scrolled text at both edges. Archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`)

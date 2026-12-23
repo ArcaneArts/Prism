@@ -4,7 +4,7 @@ import type { EncryptedS3RangeReader } from "./readerTransport";
 /** Anything that can read a byte range of a file: a worker stream or a direct encrypted S3 object. */
 export interface RangeSource {
   readonly length: number;
-  readRange(begin: number, end: number): Promise<Uint8Array>;
+  readRange(begin: number, end: number, signal?: AbortSignal): Promise<Uint8Array>;
 }
 
 /** HTTP Range reads against a worker stream URL (`Authorization` added by the caller). */
@@ -17,9 +17,10 @@ export class HttpRangeSource implements RangeSource {
     private readonly fetchImpl: typeof fetch = (i, init) => globalThis.fetch(i, init)
   ) {}
 
-  async readRange(begin: number, end: number): Promise<Uint8Array> {
+  async readRange(begin: number, end: number, signal?: AbortSignal): Promise<Uint8Array> {
     if (end <= begin) return new Uint8Array(0);
     const res = await this.fetchImpl(this.url, {
+      signal,
       headers: { ...this.headers, Range: `bytes=${begin}-${end - 1}` },
     });
     if (!res.ok) throw new Error(`Range read failed (${res.status})`);
@@ -32,16 +33,17 @@ export class HttpRangeSource implements RangeSource {
 
 /** A direct encrypted S3 object, decrypted chunk by chunk in the browser (0 worker bytes). */
 export function encryptedRangeSource(reader: EncryptedS3RangeReader): RangeSource {
-  return { length: reader.plaintextLength, readRange: (b, e) => reader.readRange(b, e) };
+  return { length: reader.plaintextLength, readRange: (b, e, signal) => reader.readRange(b, e, signal) };
 }
 
 /** A file whose size is unknown until the first ranged read answers with `Content-Range`. */
 export async function httpRangeSource(
   url: string,
   headers: Record<string, string> = {},
-  fetchImpl: typeof fetch = (i, init) => globalThis.fetch(i, init)
+  fetchImpl: typeof fetch = (i, init) => globalThis.fetch(i, init),
+  signal?: AbortSignal
 ): Promise<HttpRangeSource> {
-  const res = await fetchImpl(url, { headers: { ...headers, Range: "bytes=0-0" } });
+  const res = await fetchImpl(url, { signal, headers: { ...headers, Range: "bytes=0-0" } });
   if (!res.ok) throw new Error(`Couldn't open the comic (${res.status})`);
   const total = Number(res.headers.get("Content-Range")?.split("/")[1] ?? res.headers.get("Content-Length"));
   await res.arrayBuffer().catch(() => undefined);

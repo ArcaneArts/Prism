@@ -351,7 +351,7 @@ def make_epub(path: Path, title: str, series: tuple[str, float] | None, chapters
             zf.writestr(f"OEBPS/ch{i}.xhtml", f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{heading}</title></head><body><h1>{heading}</h1><p>{body}</p></body></html>')
 
 
-def make_pdf(path: Path, title: str, pages: int):
+def make_pdf(path: Path, title: str, pages: int, *, padding=0):
     """Minimal text PDF (Helvetica) with one line per page."""
     path.parent.mkdir(parents=True, exist_ok=True)
     objs = ["1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
@@ -359,6 +359,9 @@ def make_pdf(path: Path, title: str, pages: int):
     font = 3 + pages * 2
     for i in range(pages):
         content = f"BT /F1 18 Tf 72 720 Td ({title} - Page {i + 1}) Tj ET"
+        # Space out the real text streams when testing page-at-a-time range reads.
+        if padding:
+            content += "\n%" + ("." * padding) + "\n"
         objs.append(f"{3 + i * 2} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font} 0 R >> >> /Contents {4 + i * 2} 0 R >> endobj\n")
         objs.append(f"{4 + i * 2} 0 obj << /Length {len(content)} >> stream\n{content}\nendstream endobj\n")
     objs.append(f"{font} 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
