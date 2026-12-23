@@ -14,7 +14,7 @@ use axum::{Form, Json, Router};
 use prism_core::{IdentificationState, ItemKind, ProcessingState, WorkerRuntimeConfig};
 use prism_media::acoustid::{chromaprint_file, decode_fingerprint, fingerprint_similarity};
 use prism_protocol::{
-    AuthResponse, IdentifySuggestionsResponse, MediaItemDetailDto, PendingObjectDto,
+    AuthResponse, IdentifySuggestionsResponse, MediaItemDetailDto, PendingObjectDto, ServerEvent,
 };
 use prism_worker_lib::PrismWorkerHandle;
 use reqwest::Method;
@@ -396,6 +396,7 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
         })))
         .await;
     let src_id = src["id"].as_str().unwrap().to_string();
+    let mut events = handle.state.events.subscribe();
     let lib: Value = api
         .ok(Method::POST, &a, "/api/v1/admin/libraries", Some(json!({
             "name": "Everything", "content_type": "mixed", "description": null, "default_upload_source_id": null,
@@ -423,6 +424,34 @@ async fn acoustid_and_keyframe_suggestions_identify_stubborn_files() {
     let b = bob.access_token.clone();
 
     // ---- Off by default: ingestion runs, no fingerprinting happens -----------------------------
+    // The title can show up in Listen while the source is still being filed. Clients
+    // refreshing Pending then need a final notification once the source is ready.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut titled = None;
+        loop {
+            match &events.recv().await.unwrap().event {
+                ServerEvent::SourceFileDiscovered {
+                    filename,
+                    source_object_id,
+                    ..
+                } if filename == "titled.mp3" => titled = Some(*source_object_id),
+                ServerEvent::ItemProcessingUpdated {
+                    source_object_id,
+                    state: ProcessingState::Ready,
+                    ..
+                } if Some(*source_object_id) == titled => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("no ready event for titled.mp3");
+    let filed: Vec<PendingObjectDto> = api.ok(Method::GET, &a, "/api/v1/pending", None).await;
+    assert!(
+        pending_named(&filed, "titled.mp3").is_none(),
+        "ready track is still pending"
+    );
+
     let pending: Vec<PendingObjectDto> = wait_for(
         "VID_0042 uncategorized, 2 movies, generic track pending",
         120,

@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | Cycles 188–189 added macOS tray and populated upgrade tests. Repeat `bash tests/e2e/run_phase7_acceptance.sh` with the new coverage. |
+| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `01ac4d2` Phases 1–2 passed, then Phase 3 caught a stale Pending snapshot. Cycle 195 fixed the missing notification. Repeat the full chain. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4439,3 +4439,28 @@ Opening a file still uses the existing authorized fallback.
 - Phase 5 encrypted ranges, startup fallback and the browser Cast
   receiver passed along with type checks, 470 JavaScript tests, builds,
   API drift and cleanup. Physical receivers remain unverified.
+
+## Cycle 195: refresh Pending when filing finishes
+
+The first workspace run passed 435 tests. Phase 3 later saw a tagged
+song in Pending from a request made before the song appeared in Listen.
+The item and its source finish separately. A client refreshing on the
+title event could retain an old row because the worker never announced
+the final source update. The regression received no Ready event in 30 s.
+
+- Audio, books, video podcasts, already filed objects and failed matches
+  now use the same processing notification after saving the source state.
+  The test reads Pending immediately on Ready. The tagged song was gone,
+  the unnamed song remained available and only that song reached AcoustID.
+- Live sockets delivered the shared song's completion to its owner and a
+  permitted member. Private processing stayed off the member's socket and
+  file processing stayed off the restricted profile's socket. The client
+  test covered a second refresh after the first batch had already run.
+- Before and after, both full benchmark tables matched Cycle 192 by kind.
+  TMDB had 364 correct. Keyless had 360 correct and four missing movie
+  years. Neither mode had unexpected Pending, wrong or missing results.
+- Strict worker Clippy, 22 focused worker tests, web type checking, 166
+  web tests, the rebuilt worker, Phase 3 browser tests, Phase 6 live sync
+  and review, mixed relay imports to local and encrypted storage and the
+  cleanup audit passed. Maximum browser spread was 99 ms on reconnect and
+  49 ms on encrypted playback. The unskipped full chain is still due.

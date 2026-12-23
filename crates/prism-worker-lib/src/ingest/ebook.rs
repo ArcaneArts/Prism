@@ -160,15 +160,7 @@ async fn ingest_ebook(
         }
     }
 
-    catalog_repo::update_source_object_processing(
-        state.db.pool(),
-        obj.id,
-        ProcessingState::Ready,
-        None,
-        None,
-        None,
-    )
-    .await?;
+    crate::identifier::set_probe_state(state, obj.id, ProcessingState::Ready, None).await?;
     crate::online_match::enqueue(state, &lookups).await?;
     Ok(true)
 }

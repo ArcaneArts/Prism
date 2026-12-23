@@ -105,7 +105,9 @@ struct Probe {
     streams: Option<prism_media::MediaProbeResult>,
 }
 
-async fn set_probe_state(
+/// Pending depends on the source's processing state as well as the item's identity.
+/// Notify clients after the source update commits, even if they saw ItemIdentified earlier.
+pub(crate) async fn set_probe_state(
     state: &WorkerState,
     source_object_id: Uuid,
     processing: ProcessingState,
@@ -344,15 +346,7 @@ async fn probe_and_identify_inner(
         if hand_off {
             return handed_off();
         }
-        catalog_repo::update_source_object_processing(
-            state.db.pool(),
-            obj.id,
-            ProcessingState::Ready,
-            None,
-            None,
-            None,
-        )
-        .await?;
+        set_probe_state(state, obj.id, ProcessingState::Ready, None).await?;
         trickplay().await;
         return Ok(());
     }
@@ -394,15 +388,7 @@ async fn probe_and_identify_inner(
         .execute(state.db.pool())
         .await
         .map_err(|error| PrismError::Database(format!("flag unreadable items failed: {error}")))?;
-        catalog_repo::update_source_object_processing(
-            state.db.pool(),
-            obj.id,
-            ProcessingState::Uncategorized,
-            None,
-            None,
-            None,
-        )
-        .await?;
+        set_probe_state(state, obj.id, ProcessingState::Uncategorized, None).await?;
         return Ok(());
     }
 

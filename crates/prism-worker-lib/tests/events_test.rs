@@ -102,6 +102,19 @@ impl Socket {
         }
     }
 
+    async fn expect_ready(&self, filename: &str) -> Uuid {
+        let found = |e: &Value| e["type"] == "source_file_discovered" && e["filename"] == filename;
+        self.expect(filename, found).await;
+        let id = {
+            let events = self.events.lock().unwrap();
+            let event = events.iter().find(|e| found(e)).unwrap();
+            event["source_object_id"].as_str().unwrap().parse().unwrap()
+        };
+        let processing = is_about("item_processing_updated", "source_object_id", id);
+        self.expect("the file to finish processing", |e| processing(e) && e["state"] == "ready").await;
+        id
+    }
+
     fn clear(&self) {
         self.events.lock().unwrap().clear();
     }
@@ -239,6 +252,9 @@ async fn each_socket_gets_only_its_events() {
         .expect("the shared scan", is_about("source_file_discovered", "source_id", shared_source))
         .await;
 
+    let shared_object = admin_ws.expect_ready("Another.mp3").await;
+    assert_eq!(bob_ws.expect_ready("Another.mp3").await, shared_object);
+
     // Files found in the private library (creating it scans it): only the admin.
     let other_source = h
         .post(
@@ -268,10 +284,13 @@ async fn each_socket_gets_only_its_events() {
         .expect("the private scan's end", is_about("scan_progress", "source_id", other_source_id))
         .await;
     let secret = wait_for_item(&h, other_lib_id).await;
+    let private_object = admin_ws.expect_ready("Secret.mp3").await;
     settle().await;
     bob_ws.expect_none("the private scan", is_about("source_file_discovered", "source_id", other_source_id));
     bob_ws.expect_none("the private scan", is_about("scan_progress", "source_id", other_source_id));
     bob_ws.expect_none("the private item", is_about("item_identified", "item_id", secret.id));
+    bob_ws.expect_none("private processing", is_about("item_processing_updated", "source_object_id", private_object));
+    kids_ws.expect_none("file processing", is("item_processing_updated"));
     kids_ws.expect_none("file names", is("source_file_discovered"));
     kids_ws.expect_none("scan progress", is("scan_progress"));
     for s in all {

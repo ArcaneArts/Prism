@@ -75,6 +75,23 @@ describe("applyServerEvent", () => {
     vi.useRealTimers();
   });
 
+  it("refreshes Pending again when filing finishes after the title refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const qc = new QueryClient();
+      const invalidate = vi.spyOn(qc, "invalidateQueries");
+      applyServerEvent(qc, { type: "item_identified", item_id: "track", library_id: "music", title: "Arrival" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.pending() });
+      invalidate.mockClear();
+      applyServerEvent(qc, { type: "item_processing_updated", source_object_id: "song", state: "ready" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(invalidate.mock.calls.map(([filter]) => filter?.queryKey)).toEqual([queryKeys.pending()]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("refreshes storage once even when identification and multiple scans finish together", async () => {
     vi.useFakeTimers();
     const qc = new QueryClient();

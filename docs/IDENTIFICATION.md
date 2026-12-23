@@ -258,6 +258,11 @@ library is rescanned (Rescan all).
 
 ## 4. Pending
 
+A newly discovered file can appear here while the worker reads it. Listen may already
+show its title when the source is still processing. The worker sends an
+`item_processing_updated` event after saving the final state so open clients
+can refresh Pending even if they already refreshed when the title arrived.
+
 Settings > Import (Pending) lists files that need a person: unmatched video, items with suggestions, and books
 with no usable title. Each row shows what ingest made of the file (title and artist or author) and
 its strongest suggestion as a one-click accept. Identify opens the full search, prefilled from the
