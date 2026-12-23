@@ -100,6 +100,7 @@ impl WorkerState {
             generated
         };
 
+        crate::analysis::recover_copies(&config.data_dir, identity.worker_id()).await;
         let (events, _) = broadcast::channel(512);
         let (event_inbox, inbox_rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(crate::events::run_router(

@@ -78,6 +78,15 @@ Removing a key from Prism does not revoke it at TMDB.
   at identification from a sparse copy holding only the first and last 16 MiB (files up to 32 MiB
   are copied whole), so its running time is known without downloading the film. No scrub
   thumbnails are made from that copy.
+- Keep the worker data directory on storage that supports file locks.
+  Before writing a temporary analysis copy, Prism locks a small ownership
+  file alongside it. After a crash the same worker removes abandoned copies
+  on startup. It leaves active copies, symbolic links and unmarked files
+  from older versions alone. If you suspect a crash before upgrading, stop
+  the worker and review old unmarked files in `data_dir/tmp/analysis/`.
+  They can contain decrypted media.
+- Silent tracks and clips too short for a loudness measurement finish
+  analysis without a gain adjustment. Analyzing missing tracks skips them.
 - Stopping the worker during a loudness measurement puts the job back in the
   queue without counting a failed attempt. On restart the worker measures the
   track from the beginning. Playback uses only completed measurements.

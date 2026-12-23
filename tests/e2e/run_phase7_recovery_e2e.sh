@@ -7,6 +7,10 @@ python3 -Bu tests/e2e/worker_initdb.py
 start_postgres
 docker exec "$PG_ID" createdb -U prism port_conflict
 python3 -Bu tests/e2e/worker_port.py "$PG_PORT"
+start_minio
+docker exec "$PG_ID" createdb -U prism analysis
+python3 -Bu tests/e2e/worker_analysis.py "$PG_PORT" "$MINIO_PORT"
+docker rm -fv "$MINIO_ID" >/dev/null
 
 PYTHONPATH=tests/e2e python3 -Bu - "$PG_PORT" <<'PY'
 import fcntl
@@ -323,3 +327,4 @@ assert worker.returncode == 0 and not list(override.iterdir())
 assert hashlib.sha256(source.read_bytes()).digest() == original
 print("[ok] CLI override won over environment, SIGTERM cleaned only its own output")
 PY
+finish_acceptance

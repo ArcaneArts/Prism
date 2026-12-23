@@ -20,6 +20,9 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::state::{ResolvedDriver, WorkerState};
 
+mod scratch;
+pub(crate) use scratch::recover_copies;
+
 /// Chunk size for streaming an S3 object into a temp file.
 const FETCH_CHUNK: u64 = 8 * 1024 * 1024;
 
@@ -31,7 +34,7 @@ const PROBE_EDGE: u64 = 16 * 1024 * 1024;
 pub struct MaterializedFile {
     path: PathBuf,
     /// Present when `path` is a temp copy that must be removed.
-    temp: Option<tempfile::TempPath>,
+    temp: Option<scratch::CopyGuard>,
     /// Removes the download again if a cloud-only local file was downloaded for this analysis.
     _cloud: crate::cloud_files::CloudLease,
 }
@@ -141,7 +144,7 @@ pub(crate) async fn stage_remote_file(
         .await
         .map_err(|e| PrismError::Storage(format!("flush analysis temp file: {e}")))?;
     Ok(MaterializedFile {
-        path: temp.to_path_buf(),
+        path: temp.path.clone(),
         temp: Some(temp),
         _cloud: Default::default(),
     })
@@ -151,9 +154,14 @@ pub(crate) async fn stage_remote_file(
 async fn analysis_temp_file(
     state: &WorkerState,
     file: &catalog_repo::MediaFileJoinedRow,
-) -> Result<(tempfile::TempPath, tokio::fs::File)> {
+) -> Result<(scratch::CopyGuard, tokio::fs::File)> {
     let tmp_dir = state.config.data_dir.join("tmp").join("analysis");
-    tokio::fs::create_dir_all(&tmp_dir)
+    let mut builder = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+        .recursive(true)
+        .create(&tmp_dir)
         .await
         .map_err(|e| PrismError::Storage(format!("create analysis temp dir: {e}")))?;
     let ext = Path::new(&file.filename)
@@ -161,18 +169,9 @@ async fn analysis_temp_file(
         .and_then(|e| e.to_str())
         .map(|e| format!(".{e}"))
         .unwrap_or_default();
-    let named = tempfile::Builder::new()
-        .prefix("prism-analysis-")
-        .suffix(&ext)
-        .tempfile_in(&tmp_dir)
+    let (guard, file) = scratch::create(&tmp_dir, state.identity.worker_id(), &ext)
         .map_err(|e| PrismError::Storage(format!("create analysis temp file: {e}")))?;
-    let temp = named.into_temp_path();
-    let out = tokio::fs::OpenOptions::new()
-        .write(true)
-        .open(&temp)
-        .await
-        .map_err(|e| PrismError::Storage(format!("open analysis temp file: {e}")))?;
-    Ok((temp, out))
+    Ok((guard, tokio::fs::File::from_std(file)))
 }
 
 /// Writes `range` of the media file (plaintext offsets) at the file's current position.
