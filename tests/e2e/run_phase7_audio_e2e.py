@@ -492,7 +492,7 @@ os.execv(binary, [binary, *args])
                 else:
                     browser = playwright.chromium.launch(headless=True, args=["--disable-audio-output"])
                 ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log",
-                       "library_id": library["id"], "s3_host": s3_host}
+                       "library_id": library["id"], "s3_host": s3_host, "worker_pid": worker.pid}
                 exercise(ctx, items)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]

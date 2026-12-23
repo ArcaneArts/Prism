@@ -294,13 +294,13 @@ def browser_video(ctx, item_id):
     browser.close()
 
 
-def run(exercise, *, fixture=film, webkit=False):
+def run(exercise, *, fixture=film, webkit=False, pace_hls=False):
     with tempfile.TemporaryDirectory(prefix="prism-p7-s3-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         container, port = start_minio(Path(tmp))
         try:
             host = f"127.0.0.1:{port}"
             wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO bucket")
-            run_media_test(fixture, prepare, exercise, s3_host=host, webkit=webkit)
+            run_media_test(fixture, prepare, exercise, s3_host=host, webkit=webkit, pace_hls=pace_hls)
         finally:
             subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
 
