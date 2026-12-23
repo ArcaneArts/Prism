@@ -723,10 +723,10 @@ export class PrismClient {
   getMissingEpisodes(itemId: string): Promise<MissingEpisodeDto[]> {
     return this.request("GET", `/api/v1/items/${encodeURIComponent(itemId)}/missing-episodes`);
   }
-  search(q: string, tab?: string): Promise<MediaItemSummaryDto[]> {
+  search(q: string, tab?: string, signal?: AbortSignal): Promise<MediaItemSummaryDto[]> {
     const params = new URLSearchParams({ q });
     if (tab) params.set("tab", tab);
-    return this.request("GET", `/api/v1/search?${params.toString()}`);
+    return this.request("GET", `/api/v1/search?${params.toString()}`, undefined, true, { signal });
   }
   updateProgress(itemId: string, req: UpdateProgressRequest): Promise<ProgressDto> {
     return this.request(

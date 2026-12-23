@@ -108,7 +108,7 @@ export function SearchDialog({
   }, [debounced, scope, open]);
 
   const tabParam = scope === "all" ? null : scope;
-  const searchQuery = useSearch(debounced, tabParam);
+  const searchQuery = useSearch(open ? debounced : "", tabParam);
   const results = searchQuery.data ?? [];
 
   const groups = useMemo(() => {

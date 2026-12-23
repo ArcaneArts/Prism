@@ -168,6 +168,61 @@ def private_views(ctx, root):
     return profile["id"], song["id"], second["id"]
 
 
+def private_search(ctx):
+    api = ctx["api"]
+    kids = api("POST", "/api/v1/me/profiles", {
+        "name": "Young reader", "is_kids": True, "max_content_rating": "PG", "allow_unrated": False,
+    })
+    browser_ctx, page, token = sign_in(ctx, "search-switch")
+    switcher = page.get_by_test_id("profile-switcher-btn")
+    field = page.get_by_test_id("global-search-input")
+    results = page.get_by_test_id("global-search-results")
+    pending, requests = [], []
+
+    def hold(route):
+        pending.append((route, route.fetch()))
+
+    try:
+        page.keyboard.press("Control+k")
+        field.fill("Private Tone")
+        expect(results).to_contain_text("Private Tone")
+        capture(page, page.get_by_test_id("global-search-dialog"), "private-search")
+        page.get_by_test_id("search-tab-listen").click()
+        expect(results).to_contain_text("Private Tone")
+        field.press("Escape")
+        expect(field).not_to_be_visible()
+        page.keyboard.press("Control+k")
+        expect(field).to_have_value("Private Tone")
+        expect(results).to_contain_text("Private Tone")
+        page.route("**/api/v1/search?*", hold, times=1)
+        with page.expect_request("**/api/v1/search?*"):
+            field.fill("Second Tone")
+        wait_until(lambda: page.wait_for_timeout(20) or pending, 5, "main search response", interval_s=0)
+        route, response = pending[0]
+        assert any(item["title"] == "Second Tone" for item in response.json())
+        with page.expect_event("requestfailed", predicate=lambda req: req == route.request, timeout=5000):
+            field.press("Escape")
+        expect(field).not_to_be_visible()
+        page.on("request", lambda req: requests.append(req) if urlparse(req.url).path == "/api/v1/search" else None)
+        switcher.click()
+        page.get_by_test_id("profile-option-Young reader").press("Enter")
+        expect(switcher).to_have_attribute("data-active-profile", "Young reader")
+        assert api("GET", "/api/v1/me/restrictions", token=token)["profile_id"] == kids["id"]
+        route.fulfill(response=response)
+        page.keyboard.press("Control+k")
+        expect(field).to_have_value("")
+        expect(page.get_by_test_id("global-search-hint")).to_be_visible()
+        assert not requests, "closed search repeated under the next profile"
+        with page.expect_response("**/api/v1/search?*") as reply:
+            field.fill("Second Tone")
+        assert "tab=" not in reply.value.url and reply.value.json() == []
+        expect(page.get_by_test_id("global-search-empty")).to_be_visible()
+        expect(results.get_by_role("option")).to_have_count(0)
+        print("[ok] Kids search starts blank, drops a delayed main reply and returns no unrated songs")
+    finally:
+        browser_ctx.close()
+
+
 def interrupted_progress(ctx, profile_id, first, second):
     browser_ctx, page, token = sign_in(ctx, "progress-switch")
     api = ctx["api"]
@@ -973,6 +1028,7 @@ def main():
                 ctx = {"api": api, "base": base, "browser": browser, "page_errors": []}
                 progress_fixture = private_views(ctx, root)
                 interrupted_progress(ctx, *progress_fixture)
+                private_search(ctx)
                 delayed_refresh(ctx)
                 delayed_car_link(ctx)
                 member_upload(ctx, root)

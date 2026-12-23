@@ -340,6 +340,7 @@ export function App() {
       onSwitched={() => {
         setActivePlayback(null);
         setActiveBook(null);
+        setSearchOpen(false);
         go("watch");
       }}
       onSignOut={signOut}
@@ -476,6 +477,7 @@ export function App() {
         {activeBook && <BookReader book={activeBook} onClose={closeReader} />}
       </Suspense>
       <SearchDialog
+        key={profileKnown ? currentOwner : null}
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onPlayVideo={setActivePlayback}

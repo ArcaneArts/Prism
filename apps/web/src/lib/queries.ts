@@ -678,9 +678,9 @@ export function useSearch(q: string, tab: string | null) {
   const trimmed = q.trim();
   return useQuery({
     queryKey: queryKeys.search(trimmed, tab),
-    queryFn: () => prismClient.search(trimmed, tab ?? undefined),
+    queryFn: ({ signal }) => prismClient.search(trimmed, tab ?? undefined, signal),
     enabled: trimmed.length > 0,
-    staleTime: 15_000,
+    gcTime: 0,
   });
 }
 
