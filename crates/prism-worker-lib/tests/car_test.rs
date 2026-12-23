@@ -421,16 +421,30 @@ async fn car_tree_branches_order_downloads_and_profiles() {
         Some(json!({"device_name":"Kids", "platform":"android"})),
     )
     .await;
-    let held = h
-        .post(
-            "/api/v1/offline/devices/kids-phone/report",
-            json!({"files":[
-                {"media_file_id":orbit_a_file, "size_bytes":1000},
-                {"media_file_id":midnight_file, "size_bytes":1000}
-            ]}),
-        )
-        .await;
+    let report = "/api/v1/offline/devices/kids-phone/report";
+    let held: Value = ok(
+        &h,
+        Method::POST,
+        &kid_token,
+        report,
+        Some(json!({"files":[
+            {"media_file_id":orbit_a_file, "size_bytes":1000},
+            {"media_file_id":midnight_file, "size_bytes":1000}
+        ]})),
+    )
+    .await;
     assert_eq!(held["held_files"], 1);
+
+    // A late report from the parent session must not clear the Kids inventory.
+    let (status, _) = call(
+        &h,
+        Method::POST,
+        &h.token,
+        report,
+        Some(json!({"files":[]})),
+    )
+    .await;
+    assert_eq!(status, 404);
     let kids_downloads = "/api/v1/car/browse?node=downloads&device_id=kids-phone";
     let kids: CarBrowseResponse = ok(&h, Method::GET, &kid_token, kids_downloads, None).await;
     assert_eq!(titles(&kids), ["Orbit A"]);

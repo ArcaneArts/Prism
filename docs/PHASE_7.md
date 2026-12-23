@@ -19,9 +19,9 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Identification | Partial: Cycle 91 verified plaintext hashes on encrypted S3. Cycles 92–99 covered comics, generic names and tags, book credits, guessed albums and movie folders. Cycles 118–121 verified book searches, explicit release years, music review, AcoustID tags and repeat scans of release samples. Both modes identify all 25 ebooks and 54 tracks correctly. | Four keyless films still lack years. Use corroborated metadata only. Repeat both modes after identification changes. |
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycles 29 and 136–140 checked Watch Together stalls, access, reconnects, browser media keys, durable room changes and exit retries. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. Cycle 141 verified handoff between Listen and Watch, including delayed loads and commands. Cycle 165 verified fresh playback from search and paused music on relaunch. Cycle 168 verified two readers on a shared EPUB and separate Markdown downloads. Cycle 176 opened older ebooks and resumed audiobooks from Next. Cycles 177–178 verified revision checks, offline EPUB replay, conflicts, profile changes, revocation and Markdown export. | Trace intermittent starts. Test offline PDF and audio bookmarks on devices. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
-| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. Rerun AVPlayer on an awake host. |
+| Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Partial. Earlier runs reached TVOS.4, where Xcode lacked a compatible simulator. Phases 5–6 and Phase 7 passed separately on earlier builds. Cycle 182 verified the standalone Apple TV suite through sign-in and Home. | Run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
+| Integrated acceptance | Partial. Cycle 183 passed Phases 1–6 together and reached Phase 7 native browser HLS. | Reproduce the WebKit stall on the replacement stream, then rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4098,3 +4098,34 @@ keeps it until shutdown. It starts accepting requests after setup.
   The UI test signed in by code and found the scanned movie on Home in
   13.5 s. The shared Swift suite skipped four fixture-only tests. The
   integrated run and physical TV playback remain separate checks.
+
+## Cycle 183: integrated acceptance through Phase 6
+
+The car test registered a Kids phone and sent its report from the parent
+session. The worker correctly returned 404 under Cycle 172's profile rules.
+The test now reports as Kids, checks that only the allowed song survives
+and verifies that a late parent report gets 404 and leaves the song in place.
+
+- Both car tests, all four offline tests and strict Clippy passed. The full
+  Phase 7 command then passed Phases 1–6 together. Each phase left its
+  checkout unchanged and removed its services and data. Both workspace
+  runs passed 428 tests. The two benchmarks ran separately as scheduled.
+  Phase 1 used the four-second synthetic movie fallback.
+- The Apple TV simulator signed in by code and loaded Home in 7.64 s.
+  Three browsers stayed within 45 ms on local playback, 60 ms after
+  reconnect and 39 ms on encrypted MinIO. Watch and Listen direct reads
+  used zero worker media bytes. The shared Swift suite skipped four
+  fixture-dependent tests outside their live harness.
+- Identification scored 364/364 with the TMDB double and 360/364 keyless.
+  Only four keyless movie years were incomplete. Every kind had zero
+  wrong, unexpected Pending or missing results in both modes.
+- Phase 7 passed fixture isolation, recovery, restore, relay, desktop
+  pixels and the browser suites through mpv. The 21,200-item catalog's
+  Watch, Listen and Read home medians were 29.9, 68.4 and 18.5 ms.
+  Automatic VideoToolbox starts took 386 ms locally and 387 ms on MinIO.
+  The macOS AVPlayer and Android JVM car tests passed locally and on S3.
+  Physical playback remains unverified.
+- The run then stopped in `run_phase7_native_failure_e2e.py`. WebKit
+  loaded the replacement at file time 7.330 s. All nine new fragments
+  decoded, but the player clock stayed near zero for eight seconds after
+  Play. Cleanup passed. The rest of Phase 7 still needs a full run.

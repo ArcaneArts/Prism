@@ -588,7 +588,6 @@ Every kind has fewer or the same wrong answers as at Cycle 0: 49 → 31 with a T
 - `bash tests/e2e/run_phase6_acceptance.sh`, un-skipped, on 2026-12-18:
   - Phases 1, 2 and 3 passed in full, each with a clean cleanup audit. Phase 4 passed through the tvOS Simulator build (TVOS.3).
   - It stopped at TVOS.4, the Apple TV on-screen smoke test. `xcodebuild` reported "CoreSimulator is out of date. Current version (1171.7.0) is older than build version (1174.21.0)", and then that no "Apple TV 4K (3rd generation) (at 1080p)" simulator matched.
-  - The cause is the Mac, not Phase 6. Xcode was updated to 27.2 on Dec 13, but its system components weren't installed: `/Library/Developer/PrivateFrameworks/CoreSimulator.framework` is still the October 1171.7, so no simulator can boot. Installing them (`sudo xcodebuild -runFirstLaunch`, or accepting Xcode's prompt) installs system software and needs the owner's password, so it waits for the owner. The same smoke test passed in Phase 5's acceptance.
 - Everything after that step ran next:
   - Phase 4's web E2E (P4.10) passed.
   - `PRISM_SKIP_PHASE4=1 bash tests/e2e/run_phase6_acceptance.sh` passed. That covers Phase 5's checks (workspace clippy and `cargo test`, its MinIO suites, Vitest, the build, the plist checks and all seven Phase 5 E2E sections) and every Phase 6 check, each with a clean audit: no `prism-test-*` Docker resources, no stray processes, the test data removed and the tree unchanged.
@@ -597,6 +596,16 @@ Every kind has fewer or the same wrong answers as at Cycle 0: 49 → 31 with a T
   - The benchmark matched Cycle 9's counts exactly in both modes (the table above), and no kind went past `baseline.json`.
   - All 11 sections of `run_phase6_web_e2e.py` passed, and the disk check read 20 KiB.
 - Screenshots: the run saved 118 (`PRISM_P6_SHOTS`), every Phase 6 screen at desktop and phone and the setup steps and detail heroes at tablet and wide, in light and dark. Checked against each cycle's notes: missing episodes and extras, the metadata editor, video scrubbing with its trickplay frame, phone Now Playing full screen while dragging, the EPUB contents scrim, and setup's done step at desktop and phone. While dragging on a phone, the scrub bubble sits over the source badge just above the bar, as a tooltip does.
+
+**Integrated verification on 2026-12-23**
+
+The full Phase 7 runner called `run_phase6_acceptance.sh` with all earlier
+phases enabled. Phases 1–6 and their cleanup audits passed together, including
+the Apple TV sign-in test on tvOS 27.0. The benchmark now has 364 correct
+with the TMDB double and 360 correct without a key. The four incomplete
+films have no corroborated year. Neither mode produced a wrong match.
+See [Phase 7, Cycle 183](./PHASE_7.md#cycle-183-integrated-acceptance-through-phase-6)
+for the later WebKit failure.
 
 ---
 
@@ -617,4 +626,4 @@ Every kind has fewer or the same wrong answers as at Cycle 0: 49 → 31 with a T
 - [x] **Cycle 7:** resume on launch; presigned-link renewal.
 - [x] **Cycle 8:** one scrub bar for every player.
 - [x] **Cycle 9:** UI audit fixes and first-run setup.
-- [ ] **Cycle 10:** `run_phase6_acceptance.sh` green, docs and screenshots.
+- [x] **Cycle 10:** `run_phase6_acceptance.sh` green, docs and screenshots.
