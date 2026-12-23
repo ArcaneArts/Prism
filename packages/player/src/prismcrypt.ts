@@ -319,6 +319,8 @@ export async function decryptAllWebCrypto(
 
 export class DirectS3TransportError extends Error {}
 
+const STORAGE_IDLE_MS = 10_000;
+
 export async function fetchCiphertext(options: {
   fetch: typeof fetch;
   url: string;
@@ -328,19 +330,34 @@ export async function fetchCiphertext(options: {
 }): Promise<Uint8Array<ArrayBuffer>> {
   const { fetch, url, start, length, signal } = options;
   const headers = start === undefined ? undefined : { Range: `bytes=${start}-${start + length - 1}` };
+  signal?.throwIfAborted();
+  // Bound silence before headers and between chunks, including the final EOF.
+  // Only cancel this read so the player can still request an authorized fallback.
+  const request = new AbortController();
+  const cancel = () => request.abort(signal?.reason);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const stalled = () => request.abort(new DirectS3TransportError("Storage stopped responding."));
+  let timer = setTimeout(stalled, STORAGE_IDLE_MS);
+  const progress = () => {
+    clearTimeout(timer);
+    timer = setTimeout(stalled, STORAGE_IDLE_MS);
+  };
   try {
-    const response = await fetch(url, { headers, signal, cache: "no-store" });
+    const response = await fetch(url, { headers, signal: request.signal, cache: "no-store" });
+    request.signal.throwIfAborted();
     if (response.status !== (headers ? 206 : 200) || !response.body) {
       await response.body?.cancel();
       if (headers && response.status === 200) throw new DirectS3TransportError("Storage ignored the requested range.");
       throw new Error(`Direct S3 fetch failed (${response.status})`);
     }
+    progress();
     const reader = response.body.getReader();
     const data = new Uint8Array(length);
     let offset = 0;
     try {
       while (true) {
         const { done, value } = await reader.read();
+        request.signal.throwIfAborted();
         if (done) break;
         if (value.length > length - offset) {
           await reader.cancel();
@@ -348,6 +365,7 @@ export async function fetchCiphertext(options: {
         }
         data.set(value, offset);
         offset += value.length;
+        if (value.length) progress();
       }
     } finally {
       reader.releaseLock();
@@ -355,10 +373,15 @@ export async function fetchCiphertext(options: {
     if (offset !== length) throw new Error("Storage returned an incomplete response.");
     return data;
   } catch (error) {
-    if (error instanceof TypeError && !signal?.aborted) {
+    signal?.throwIfAborted();
+    request.signal.throwIfAborted();
+    if (error instanceof TypeError) {
       throw new DirectS3TransportError("The browser couldn't reach the storage server.");
     }
     throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
 }
 

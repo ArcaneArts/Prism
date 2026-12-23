@@ -44,7 +44,7 @@ screenshots for review.
     sending media through the worker. Android starts with no download folders and repeats sync
     without downloading again. Both phones repair missing and truncated copies. Pausing each
     rule clears the corresponding vault and report.
-  * s3_fallback: Watch and Listen play directly, then recover from a browser CORS failure via
+  * s3_fallback: Watch and Listen play directly, then recover from CORS errors and stalls via
     authorized worker ranges. Denial, corruption and closing the player don't start another stream.
   * s3_ranges: Play and seek large encrypted files without downloading the whole object.
 
@@ -1690,8 +1690,9 @@ def section_s3_fallback(ctx):
         if not audio:
             api("PUT", f"/api/v1/progress/{item['id']}", {"position_ms": 5250, "percent_complete": 0.2625}, token=token)
         page = browser.new_page()
-        page.set_default_timeout(12_000)
+        page.set_default_timeout(18_000 if mode == "stall" else 12_000)
         sessions, streams, storage, held = [], [], [], []
+        failed = []
 
         def observe(response):
             path = urlsplit(response.url).path
@@ -1703,7 +1704,7 @@ def section_s3_fallback(ctx):
         def bucket(route):
             response = route.fetch()
             storage.append(response.status)
-            if mode == "hold":
+            if mode in ("hold", "stall"):
                 held.append(route)
             elif mode == "forbidden":
                 route.fulfill(status=403, headers={"access-control-allow-origin": "*"}, body="Forbidden")
@@ -1719,6 +1720,7 @@ def section_s3_fallback(ctx):
                 route.fulfill(response=response, headers={**response.headers, "access-control-allow-origin": "https://other.invalid"})
 
         page.on("response", observe)
+        page.on("requestfailed", lambda req: failed.append(req) if urlsplit(req.url).port == ctx["minio_port"] else None)
         page.route(f"http://127.0.0.1:{ctx['minio_port']}/**", bucket)
         page.goto(ctx["base"], wait_until="networkidle")
         before = library_bytes(api, ctx["library"]["id"])
@@ -1754,7 +1756,10 @@ def section_s3_fallback(ctx):
             element.evaluate("media => { media.pause(); media.currentTime = 13.4; }")
             page.wait_for_function("media => !media.seeking && media.readyState >= 2 && Math.abs(media.currentTime - 13.4) < 0.1",
                                    arg=element.element_handle())
-            if mode == "cors":
+            if mode == "stall":
+                assert len(held) == 1 and failed == [held[0].request], "stalled bucket read wasn't aborted"
+                held[0].abort()
+            if mode in ("cors", "stall"):
                 assert streams and all(entry == (206, f"/api/v1/stream/{file['id']}") for entry in streams), streams
                 sample = element.evaluate("""async media => {
                     const result = await fetch(media.src, {headers:{Range:'bytes=12345-12408'}});
@@ -1765,7 +1770,7 @@ def section_s3_fallback(ctx):
         assert sessions[0][0] == 200 and sessions[0][1]["capabilities"]["supports_s3_direct_decrypt"]
         if not audio:
             assert sessions[0][1]["start_position_ms"] == 5250, sessions
-        if mode in ("cors", "revoked"):
+        if mode in ("cors", "stall", "revoked"):
             assert len(sessions) == 2, sessions
             first = sessions[0][1]
             assert sessions[1] == (403 if mode == "revoked" else 200, {
@@ -1775,7 +1780,7 @@ def section_s3_fallback(ctx):
         else:
             assert len(sessions) == 1, sessions
         served = library_bytes(api, ctx["library"]["id"]) - before
-        if mode == "cors":
+        if mode in ("cors", "stall"):
             assert served >= 64, served
         else:
             assert not streams and served == 0, (streams, served)
@@ -1786,6 +1791,7 @@ def section_s3_fallback(ctx):
     for audio in (False, True):
         play("direct", audio)
         play("cors", audio)
+        play("stall", audio)
     for mode in ("forbidden", "corrupt", "hold", "revoked"):
         play(mode)
     browser.close()
@@ -1926,12 +1932,15 @@ def section_s3_ranges(ctx):
         for history in (reads, streams, renewals, sessions, links):
             history.clear()
         page.on("response", observe)
+        stalled = []
 
         def intercept(route):
             assert route.request.headers.get("range") == "bytes=64-65615"
             response = route.fetch()
             assert response.status == 206
-            if mode == "cors":
+            if mode == "stall":
+                stalled.append(route)
+            elif mode == "cors":
                 route.fulfill(response=response, headers={**response.headers, "access-control-allow-origin": "https://other.invalid"})
             elif mode == "corrupt":
                 data = bytearray(response.body())
@@ -1947,11 +1956,14 @@ def section_s3_ranges(ctx):
         go(page, "watch", "movies")
         page.get_by_test_id(f"media-card-{title}").first.click(position={"x": 20, "y": 20})
         page.get_by_test_id("detail-play-btn").click()
-        if mode in ("blocked", "cors"):
+        if mode in ("blocked", "cors", "stall"):
             video = page.get_by_test_id("prism-video-element")
             page.wait_for_function("media => !media.paused && media.readyState >= 2 && media.videoWidth === 640 && media.currentTime > 0",
                                    arg=video.element_handle())
             assert sessions == [True, False] and streams and all(status == 206 for status in streams), (sessions, streams)
+            if mode == "stall":
+                assert len(stalled) == 1
+                stalled[0].abort()
         else:
             alert = page.get_by_test_id("video-player-modal").get_by_role("alert")
             assert ("403" if mode == "denied" else "verify the encrypted media") in alert.inner_text()
@@ -1960,7 +1972,7 @@ def section_s3_ranges(ctx):
         print(f"[ok] Large movie {mode}: direct capabilities {sessions}, worker responses {streams}")
         browser.close()
 
-    for mode in ("blocked", "cors", "denied", "corrupt"):
+    for mode in ("blocked", "cors", "stall", "denied", "corrupt"):
         failure(mode)
 
 

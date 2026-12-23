@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { vectors } from "../../mobile-native/test-vectors/prismcrypt_v1_vectors.json";
 import {
   bytesToBase64,
@@ -98,6 +98,56 @@ describe("PrismCrypt v1 WebCrypto AES-256-GCM", () => {
     expect(plan.lastChunk).toBe(2);
     expect(plan.leadingPlaintextOffset).toBe(70_000 - 65536);
     expect(plan.expectedPlaintextLen).toBe(70_000);
+  });
+});
+
+describe("storage read lifetime", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(["timeout", "close"])("aborts the storage connection before headers on %s", async (cause) => {
+    const player = new AbortController();
+    const read = fetchCiphertext({
+      url: "file", length: 4, signal: player.signal,
+      fetch: (_, init) => new Promise((_, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new TypeError("Connection closed")));
+      }),
+    });
+    const result = cause === "close"
+      ? expect(read).rejects.toMatchObject({ name: "AbortError" })
+      : expect(read).rejects.toBeInstanceOf(DirectS3TransportError);
+    if (cause === "close") player.abort();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await result;
+    expect(player.signal.aborted).toBe(cause === "close");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([true, false])("resets the idle timer on bytes, including a slow range (stalled: %s)", async (stall) => {
+    let stream: ReadableStreamDefaultController<Uint8Array>;
+    const read = fetchCiphertext({
+      url: "file", start: 64, length: 2,
+      fetch: async (_, init) => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller;
+          init?.signal?.addEventListener("abort", () => controller.error(new DOMException("Closed", "AbortError")));
+        },
+      }), { status: 206 }),
+    });
+    const result = stall
+      ? expect(read).rejects.toBeInstanceOf(DirectS3TransportError)
+      : expect(read).resolves.toEqual(Uint8Array.of(1, 2));
+    await vi.advanceTimersByTimeAsync(8_000);
+    stream!.enqueue(Uint8Array.of(1));
+    await vi.advanceTimersByTimeAsync(8_000);
+    if (stall) {
+      await vi.advanceTimersByTimeAsync(2_000);
+    } else {
+      stream!.enqueue(Uint8Array.of(2));
+      stream!.close();
+    }
+    await result;
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
