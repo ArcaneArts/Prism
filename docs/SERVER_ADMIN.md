@@ -632,7 +632,11 @@ Desktop downloads write verified chunks to a private temporary file in
 the cache. Leave room for the new copy alongside the old one during
 repair. Prism publishes the replacement only after checking the complete
 response. On failure or cancellation, it keeps the existing copy and
-removes the temporary download.
+removes the temporary download. If the desktop app is killed during a
+download, reopen it to clear interrupted copies. Recovery only removes
+marked Prism downloads that are no longer locked. It leaves older
+unmarked temporary files alone. If the cache filesystem cannot lock or
+mark a download, Prism logs a warning and that copy lacks crash cleanup.
 
 If a desktop or phone loses a download or saves only part of it, choose
 **Sync now**. Prism compares the file sizes on disk with the plan and asks

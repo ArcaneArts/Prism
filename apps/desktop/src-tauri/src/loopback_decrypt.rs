@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fs::{self, TryLockError};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,7 +49,7 @@ pub struct LoopbackDecryptorServer {
 
 impl LoopbackDecryptorServer {
     pub async fn start(cache_dir: PathBuf) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(&cache_dir)?;
+        let cache_dir = tokio::task::spawn_blocking(move || prepare_cache(cache_dir)).await??;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let local_addr = listener.local_addr()?;
         let state = LoopbackState {
@@ -167,7 +168,7 @@ impl LoopbackDecryptorServer {
         // Publish only a complete, authenticated copy. Dropping TempPath on error
         // or cancellation unlinks the partial file, including during an active write.
         let target = self.offline_cache_path(decryption.source_object_id);
-        let (file, partial) = tempfile::NamedTempFile::new_in(&self.state.cache_dir)?.into_parts();
+        let (file, partial) = start_partial(&self.state.cache_dir)?;
         let mut output = File::from_std(file);
         let mut remaining = decryption.plaintext_size_bytes;
         let mut consumed = PRISM_CRYPT_HEADER_LEN as u64;
@@ -198,8 +199,8 @@ impl LoopbackDecryptorServer {
         );
         output.flush().await?;
         output.sync_all().await?;
-        drop(output);
         partial.persist(&target)?;
+        drop(output);
         Ok(target)
     }
 
@@ -216,6 +217,69 @@ impl LoopbackDecryptorServer {
         let _ = self.shutdown_tx.send(true);
         let _ = self.task.await;
     }
+}
+
+const PART_PREFIX: &str = ".prism-download-";
+const PART_SUFFIX: &str = ".part";
+
+fn start_partial(cache: &Path) -> std::io::Result<(fs::File, tempfile::TempPath)> {
+    let temp = tempfile::NamedTempFile::new_in(cache)?;
+    // Take the lock before exposing a recoverable name. A second app may be
+    // starting against this cache while the first is still writing.
+    if let Err(error) = temp.as_file().try_lock() {
+        tracing::warn!(%error, "offline download will only be cleaned up on normal exit");
+        return Ok(temp.into_parts());
+    }
+    let name = format!("{PART_PREFIX}{}{PART_SUFFIX}", uuid::Uuid::now_v7());
+    let path = cache.join(name);
+    match temp.persist_noclobber(&path) {
+        Ok(file) => Ok((file, tempfile::TempPath::try_from_path(path)?)),
+        Err(error) => {
+            tracing::warn!(%error, "could not mark offline download for crash recovery");
+            Ok(error.file.into_parts())
+        }
+    }
+}
+
+fn recover_partial(entry: fs::DirEntry) -> std::io::Result<()> {
+    let name = entry.file_name();
+    let Some(id) = name
+        .to_str()
+        .and_then(|s| s.strip_prefix(PART_PREFIX)?.strip_suffix(PART_SUFFIX))
+    else {
+        return Ok(());
+    };
+    if !uuid::Uuid::parse_str(id)
+        .is_ok_and(|uuid| uuid.get_version_num() == 7 && uuid.to_string() == id)
+        || !entry.file_type()?.is_file()
+    {
+        return Ok(());
+    }
+    let file = fs::File::open(entry.path())?;
+    match file.try_lock() {
+        Ok(()) => fs::remove_file(entry.path()),
+        Err(TryLockError::WouldBlock) => Ok(()),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn prepare_cache(cache: PathBuf) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(&cache)?;
+    let entries = match fs::read_dir(&cache) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(%error, "could not inspect interrupted offline downloads");
+            return Ok(cache);
+        }
+    };
+    for entry in entries {
+        if let Err(error) = entry.and_then(recover_partial)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, "could not clean up an interrupted offline download");
+        }
+    }
+    Ok(cache)
 }
 
 fn cache_path_for(cache_dir: &Path, source_object_id: uuid::Uuid) -> PathBuf {

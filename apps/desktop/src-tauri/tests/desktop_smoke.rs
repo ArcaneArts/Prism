@@ -279,6 +279,19 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
     use tokio::net::TcpListener;
     use tokio::time::{sleep, timeout};
 
+    // The parent kills this copy of the test before any destructors can run.
+    const CHILD: &str = "PRISM_TEST_INTERRUPTED_DOWNLOAD";
+    if std::env::var_os(CHILD).is_some() {
+        let (dir, url, params): (std::path::PathBuf, String, S3DecryptionParamsDto) =
+            serde_json::from_reader(std::io::stdin()).unwrap();
+        let server = LoopbackDecryptorServer::start(dir).await.unwrap();
+        server
+            .download_offline_decrypted(&url, &params)
+            .await
+            .unwrap();
+        panic!("interrupted download finished");
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let server = LoopbackDecryptorServer::start(dir.path().to_owned())
         .await
@@ -300,7 +313,7 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
     };
     std::fs::write(&target, b"previous").unwrap();
     let split = PRISM_CRYPT_HEADER_LEN + chunk + PRISM_CRYPT_TAG_LEN;
-    for reason in ["cancel", "damaged", "short", "extra", "ok"] {
+    for reason in ["kill", "cancel", "damaged", "short", "extra", "ok"] {
         let mut payload = encrypted.clone();
         match reason {
             "damaged" => *payload.last_mut().unwrap() ^= 1,
@@ -335,7 +348,6 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
                 let _ = socket.write_all(&payload[split..]).await;
             }
         });
-        let mut save = Box::pin(server.download_offline_decrypted(&url, &params));
         let partial = async {
             loop {
                 for entry in std::fs::read_dir(dir.path()).unwrap() {
@@ -347,10 +359,68 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
                 sleep(Duration::from_millis(10)).await;
             }
         };
+        if reason == "kill" {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "desktop_download_streams_privately_and_keeps_the_previous_copy_on_failure",
+                ])
+                .env(CHILD, "1")
+                .stdin(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let args = serde_json::to_vec(&(dir.path(), &url, &params)).unwrap();
+            child.stdin.take().unwrap().write_all(&args).await.unwrap();
+            let path = timeout(Duration::from_secs(10), partial)
+                .await
+                .expect("child never wrote the first chunk");
+            let reopen = async || {
+                LoopbackDecryptorServer::start(dir.path().to_owned())
+                    .await
+                    .unwrap()
+                    .shutdown()
+                    .await
+            };
+            reopen().await;
+            assert!(path.is_file(), "a second server removed a live download");
+            child.kill().await.unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), &data[..chunk]);
+            drop(resume);
+            origin.await.unwrap();
+            let unrelated = dir.path().join(".prism-download-foreign.part");
+            std::fs::write(&unrelated, b"unrelated").unwrap();
+            let folder = dir
+                .path()
+                .join(format!(".prism-download-{}.part", Uuid::now_v7()));
+            std::fs::create_dir(&folder).unwrap();
+            #[cfg(unix)]
+            let link = dir
+                .path()
+                .join(format!(".prism-download-{}.part", Uuid::now_v7()));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            reopen().await;
+            assert!(!path.exists(), "decrypted partial survived a restart");
+            assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+            assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
+            std::fs::remove_file(unrelated).unwrap();
+            std::fs::remove_dir(folder).unwrap();
+            #[cfg(unix)]
+            {
+                assert!(link.is_symlink());
+                std::fs::remove_file(link).unwrap();
+            }
+            continue;
+        }
+        let mut save = Box::pin(server.download_offline_decrypted(&url, &params));
         tokio::select! {
             early = &mut save => panic!("finished before receiving the file: {early:?}"),
             path = timeout(Duration::from_secs(3), partial) => {
                 let path = path.expect("first verified chunk was not written while the origin waited");
+                // Windows holds a mandatory lock until publication. The kill case
+                // above reads the exact same bytes after the process exits.
+                #[cfg(not(windows))]
                 assert_eq!(std::fs::read(&path).unwrap(), &data[..chunk]);
                 #[cfg(unix)] {
                     use std::os::unix::fs::PermissionsExt;
