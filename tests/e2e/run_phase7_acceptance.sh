@@ -35,8 +35,13 @@ PRISM_TEST_MINIO_ACCESS_KEY=prismminio PRISM_TEST_MINIO_SECRET_KEY=prismminiosec
     --test audio_selection_test --test launch_and_renew_test -- --test-threads=2
 disk_check 'after overlapping sources and uploads'
 
-echo '=== P7.3: sealed restore, failure recovery and encrypted media on managed and external PostgreSQL ==='
+echo '=== P7.3: populated worker upgrades on managed and external PostgreSQL ==='
 start_postgres
+docker exec "$PG_ID" createdb -U prism upgrade
+PRISM_TEST_UPGRADE_DATABASE_URL="postgres://prism:prismpass@127.0.0.1:$PG_PORT/upgrade" \
+  cargo test --locked -p prism-worker-lib --test transcode_settings_test populated_upgrade -- --include-ignored --nocapture
+
+echo '=== P7.3: sealed restore, failure recovery and encrypted media on managed and external PostgreSQL ==='
 docker exec "$PG_ID" createdb -U prism restore_retry
 PRISM_TEST_RESTORE_DATABASE_URL="postgres://prism:prismpass@127.0.0.1:$PG_PORT/restore_retry" \
   cargo test --locked -p prism-cli --test restore_failure_test

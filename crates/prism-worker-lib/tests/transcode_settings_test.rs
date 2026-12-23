@@ -1,4 +1,6 @@
 mod common;
+#[path = "transcode_settings/populated_upgrade.rs"]
+mod populated_upgrade;
 
 use std::path::Path;
 use std::process::Command;
@@ -55,6 +57,11 @@ async fn fixture(worker: &Harness, path: &Path) -> Uuid {
 
 async fn movie(worker: &Harness, dir: &Path) -> Uuid {
     let path = dir.join("film.mp4");
+    write_movie(&path);
+    fixture(worker, &path).await
+}
+
+fn write_movie(path: &Path) {
     assert!(Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -73,11 +80,10 @@ async fn movie(worker: &Harness, dir: &Path) -> Uuid {
             "-c:a",
             "aac"
         ])
-        .arg(&path)
+        .arg(path)
         .status()
         .unwrap()
         .success());
-    fixture(worker, &path).await
 }
 
 fn play(worker: &Harness, item: Uuid, codec: &str) -> reqwest::RequestBuilder {
@@ -100,20 +106,30 @@ fn cast(worker: &Harness, item: Uuid) -> reqwest::RequestBuilder {
 }
 
 async fn check_output(worker: &Harness, request: reqwest::RequestBuilder, seconds: u32) -> Value {
+    verify_hls(&worker.http, &worker.base, &worker.token, request, seconds).await
+}
+
+async fn verify_hls(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+    request: reqwest::RequestBuilder,
+    seconds: u32,
+) -> Value {
     let response = request.send().await.unwrap().error_for_status().unwrap();
     let result: Value = response.json().await.unwrap();
     let (url, signed) = match result["stream_url"].as_str() {
-        Some(path) => (format!("{}{path}", worker.base), false),
+        Some(path) => (format!("{base}{path}"), false),
         None => (result["url"].as_str().unwrap().to_owned(), true),
     };
     let url = url::Url::parse(&url).unwrap();
     assert!(url.path().ends_with("/index.m3u8"));
     let fetch = |name: &str| {
-        let request = worker.http.get(url.join(name).unwrap());
+        let request = http.get(url.join(name).unwrap());
         if signed {
             request
         } else {
-            request.bearer_auth(&worker.token)
+            request.bearer_auth(token)
         }
     };
     let playlist = timeout(Duration::from_secs(10), async {

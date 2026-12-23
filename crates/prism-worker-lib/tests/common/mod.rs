@@ -112,24 +112,24 @@ pub struct Harness {
 impl Harness {
     /// Metadata providers point at `provider_base` (a mock server), or nowhere when `None`.
     pub async fn start(media: &Path, provider_base: Option<&str>) -> Self {
+        Self::start_with(media, Self::provider_config(provider_base)).await
+    }
+
+    pub fn provider_config(provider_base: Option<&str>) -> WorkerRuntimeConfig {
         let base_url = Some(provider_base.unwrap_or("http://127.0.0.1:9").to_string());
-        Self::start_with(
-            media,
-            WorkerRuntimeConfig {
-                musicbrainz_api_base_url: base_url.clone(),
-                coverart_api_base_url: base_url.clone(),
-                openlibrary_api_base_url: base_url.clone(),
-                audnexus_api_base_url: base_url.clone(),
-                audible_api_base_url: base_url.clone(),
-                lrclib_api_base_url: base_url.clone(),
-                deezer_api_base_url: Some("http://127.0.0.1:9".into()),
-                itunes_api_base_url: Some("http://127.0.0.1:9".into()),
-                tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
-                tmdb_api_base_url: Some("http://127.0.0.1:9".into()),
-                ..Default::default()
-            },
-        )
-        .await
+        WorkerRuntimeConfig {
+            musicbrainz_api_base_url: base_url.clone(),
+            coverart_api_base_url: base_url.clone(),
+            openlibrary_api_base_url: base_url.clone(),
+            audnexus_api_base_url: base_url.clone(),
+            audible_api_base_url: base_url.clone(),
+            lrclib_api_base_url: base_url.clone(),
+            deezer_api_base_url: Some("http://127.0.0.1:9".into()),
+            itunes_api_base_url: Some("http://127.0.0.1:9".into()),
+            tvmaze_api_base_url: Some("http://127.0.0.1:9".into()),
+            tmdb_api_base_url: Some("http://127.0.0.1:9".into()),
+            ..Default::default()
+        }
     }
 
     /// Like [`Harness::start`], with the provider settings of `config` (its address, data dir,
