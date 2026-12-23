@@ -1,4 +1,5 @@
 use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -25,18 +26,41 @@ impl EmbeddedPostgres {
         fs::create_dir_all(data_dir)
             .map_err(|e| PrismError::Database(format!("failed to create data_dir: {e}")))?;
 
-        let postgres = bin_dir.join("postgres");
         if !pgdata_dir.join("PG_VERSION").exists() {
             info!(pgdata = %pgdata_dir.display(), "initializing embedded PostgreSQL cluster");
             initialize_cluster(&bin_dir.join("initdb"), data_dir, &pgdata_dir)?;
         }
 
-        let port = pick_free_port()?;
+        // The OS cannot reserve our ephemeral port across PostgreSQL's bind.
+        // Only retry an actual collision, never an arbitrary startup failure.
+        for _ in 0..3 {
+            let port = pick_free_port()?;
+            if let Some(instance) = Self::launch(&bin_dir, data_dir, &pgdata_dir, port).await? {
+                let url = format!("postgres://{PG_SUPERUSER}@127.0.0.1:{port}/{PG_DB_NAME}");
+                return Ok((instance, url));
+            }
+            warn!(port, "managed database port was taken during startup");
+        }
+        Err(PrismError::Database(
+            "could not acquire a private PostgreSQL port after three attempts. See postgres.log in the worker data directory".into(),
+        ))
+    }
+
+    /// None means another listener took the selected port.
+    async fn launch(
+        bin_dir: &Path,
+        data_dir: &Path,
+        pgdata_dir: &Path,
+        port: u16,
+    ) -> Result<Option<Self>> {
+        let launch_id = prism_core::new_id().to_string();
+        let log_path = data_dir.join("postgres.log");
         let log_file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(data_dir.join("postgres.log"))
+            .open(&log_path)
             .map_err(|e| PrismError::Database(format!("failed to open postgres.log: {e}")))?;
+        let log_start = log_file.metadata().ok().map(|meta| meta.len());
         let log_err = log_file
             .try_clone()
             .map_err(|e| PrismError::Database(format!("failed to clone log handle: {e}")))?;
@@ -45,10 +69,10 @@ impl EmbeddedPostgres {
         // The cluster is created with `--locale=C`. Started with an empty or unusable locale
         // (a launchd agent, a bare shell with `LANG=""`), macOS postgres stops at startup with
         // "postmaster became multithreaded during startup", so hand it a valid one.
-        let child = Command::new(&postgres)
+        let child = Command::new(bin_dir.join("postgres"))
             .env("LC_ALL", "C")
             .arg("-D")
-            .arg(&pgdata_dir)
+            .arg(pgdata_dir)
             .arg("-h")
             .arg("127.0.0.1")
             .arg("-p")
@@ -61,13 +85,15 @@ impl EmbeddedPostgres {
             .arg("shared_buffers=32MB")
             .arg("-c")
             .arg("max_connections=100")
+            .arg("-c")
+            .arg(format!("prism.launch_id={launch_id}"))
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err))
             .spawn()
             .map_err(|e| PrismError::Database(format!("failed to spawn postgres: {e}")))?;
 
         let mut instance = Self {
-            bin_dir,
+            bin_dir: bin_dir.to_owned(),
             port,
             child: Some(child),
         };
@@ -77,8 +103,23 @@ impl EmbeddedPostgres {
         loop {
             if let Some(child) = instance.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
+                    let recent = log_start
+                        .and_then(|offset| startup_log(&log_path, offset).ok())
+                        .unwrap_or_default();
+                    if recent.contains("could not bind IPv4 address")
+                        && recent.contains("Address already in use")
+                    {
+                        return Ok(None);
+                    }
+                    let reason = if recent.contains("could not create shared memory segment") {
+                        "PostgreSQL could not allocate shared memory"
+                    } else if recent.contains("lock file \"postmaster.pid\" already exists") {
+                        "another PostgreSQL process may be using this data directory"
+                    } else {
+                        "check the PostgreSQL startup diagnostics"
+                    };
                     return Err(PrismError::Database(format!(
-                        "embedded postgres exited prematurely with {status}"
+                        "embedded postgres exited prematurely with {status}: {reason}. See postgres.log in the worker data directory"
                     )));
                 }
             }
@@ -89,21 +130,31 @@ impl EmbeddedPostgres {
                 .await
             {
                 Ok(pool) => {
-                    let exists: Option<i32> =
-                        sqlx::query_scalar("SELECT 1 FROM pg_database WHERE datname = $1")
-                            .bind(PG_DB_NAME)
-                            .fetch_optional(&pool)
-                            .await
-                            .map_err(|e| PrismError::Database(format!("check db failed: {e}")))?;
-
-                    if exists.is_none() {
+                    // A different PostgreSQL server can already be accepting
+                    // connections while our child is still trying to bind.
+                    let mut connection = pool.acquire().await.map_err(|e| {
+                        PrismError::Database(format!("connect to managed PostgreSQL failed: {e}"))
+                    })?;
+                    let (owner, exists): (Option<String>, bool) = sqlx::query_as(
+                        "SELECT current_setting('prism.launch_id', true),
+                                EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)",
+                    )
+                    .bind(PG_DB_NAME)
+                    .fetch_one(&mut *connection)
+                    .await
+                    .map_err(|e| PrismError::Database(format!("check db failed: {e}")))?;
+                    if owner.as_deref() != Some(launch_id.as_str()) {
+                        return Ok(None);
+                    }
+                    if !exists {
                         sqlx::query(&format!("CREATE DATABASE {PG_DB_NAME}"))
-                            .execute(&pool)
+                            .execute(&mut *connection)
                             .await
                             .map_err(|e| {
                                 PrismError::Database(format!("create database failed: {e}"))
                             })?;
                     }
+                    drop(connection);
                     pool.close().await;
                     break;
                 }
@@ -119,8 +170,7 @@ impl EmbeddedPostgres {
             }
         }
 
-        let db_url = format!("postgres://{PG_SUPERUSER}@127.0.0.1:{port}/{PG_DB_NAME}");
-        Ok((instance, db_url))
+        Ok(Some(instance))
     }
 
     pub fn port(&self) -> u16 {
@@ -214,6 +264,16 @@ fn run_initdb(initdb: &Path, destination: &Path) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+// Classify this attempt only. PostgreSQL logs may contain paths, SQL or
+// credentials, so never forward the raw text to clients or the worker log.
+fn startup_log(path: &Path, offset: u64) -> std::io::Result<String> {
+    let mut log = fs::File::open(path)?;
+    log.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    log.take(16 * 1024).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn child_exited(child: &mut Child) -> bool {

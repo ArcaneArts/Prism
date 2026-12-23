@@ -29,6 +29,12 @@ preserve it and check `postgres.log` before attempting recovery. Prism
 doesn't replace or empty it. External PostgreSQL uses `DATABASE_URL`
 and skips local initialization.
 
+Managed PostgreSQL uses a separate loopback port. If another listener
+takes it during startup, Prism tries up to three ports and checks which
+server answered before creating a database. For other startup errors,
+check `postgres.log` in the worker data directory. Keep that log private.
+It can include SQL statements and local paths.
+
 Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
 `0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
 fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links),
