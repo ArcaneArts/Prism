@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use super::db_err;
 use super::playlists::{history_sql, HistoryAccess};
+use super::profiles::ProfileScope;
 
 #[derive(Debug, Clone, FromRow)]
 pub struct AnnotationRow {
@@ -85,8 +86,7 @@ const ANNOTATION_COLS: &str = "id, user_id, profile_id, item_id, kind, locator_t
 
 pub async fn create_annotation(
     pool: &PgPool,
-    user_id: Uuid,
-    profile_id: Option<Uuid>,
+    scope: ProfileScope,
     item_id: Uuid,
     input: &AnnotationInput<'_>,
 ) -> Result<AnnotationRow> {
@@ -98,8 +98,8 @@ pub async fn create_annotation(
          RETURNING {ANNOTATION_COLS}"
     ))
     .bind(prism_core::new_id())
-    .bind(user_id)
-    .bind(profile_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .bind(item_id)
     .bind(input.kind)
     .bind(input.locator_type)
@@ -117,10 +117,29 @@ pub async fn create_annotation(
     .map_err(db_err("create_annotation"))
 }
 
+/// Resolve the owning item so the worker can recheck library and rating access.
+pub async fn annotation_item(
+    pool: &PgPool,
+    scope: ProfileScope,
+    annotation_id: Uuid,
+) -> Result<Uuid> {
+    sqlx::query_scalar(
+        "SELECT item_id FROM annotations WHERE id = $1 AND user_id = $2
+         AND profile_id IS NOT DISTINCT FROM $3 AND deleted_at IS NULL",
+    )
+    .bind(annotation_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("annotation_item"))?
+    .ok_or_else(|| PrismError::NotFound(format!("annotation {annotation_id}")))
+}
+
 /// Updates the editable fields (note, colour, kind) of the caller's own annotation.
 pub async fn update_annotation(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     annotation_id: Uuid,
     kind: Option<&str>,
     note_markdown: Option<&str>,
@@ -129,13 +148,14 @@ pub async fn update_annotation(
     sqlx::query_as::<_, AnnotationRow>(&format!(
         "UPDATE annotations SET kind = COALESCE($3, kind), note_markdown = COALESCE($4, note_markdown),
              color = COALESCE($5, color), updated_at = NOW()
-         WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING {ANNOTATION_COLS}"
+         WHERE id = $1 AND user_id = $2 AND profile_id IS NOT DISTINCT FROM $6 AND deleted_at IS NULL RETURNING {ANNOTATION_COLS}"
     ))
     .bind(annotation_id)
-    .bind(user_id)
+    .bind(scope.user_id)
     .bind(kind)
     .bind(note_markdown)
     .bind(color)
+    .bind(scope.profile_id)
     .fetch_optional(pool)
     .await
     .map_err(db_err("update_annotation"))?
@@ -143,12 +163,18 @@ pub async fn update_annotation(
 }
 
 /// Soft-deletes (tombstones) so other devices syncing with `since` learn about the deletion.
-pub async fn delete_annotation(pool: &PgPool, user_id: Uuid, annotation_id: Uuid) -> Result<()> {
+pub async fn delete_annotation(
+    pool: &PgPool,
+    scope: ProfileScope,
+    annotation_id: Uuid,
+) -> Result<()> {
     let res = sqlx::query(
-        "UPDATE annotations SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+        "UPDATE annotations SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2
+         AND profile_id IS NOT DISTINCT FROM $3 AND deleted_at IS NULL",
     )
     .bind(annotation_id)
-    .bind(user_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .execute(pool)
     .await
     .map_err(db_err("delete_annotation"))?;
@@ -162,34 +188,37 @@ pub async fn delete_annotation(pool: &PgPool, user_id: Uuid, annotation_id: Uuid
 /// tombstones) for incremental cross-device sync; without, only live annotations.
 pub async fn list_annotations(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     item_id: Uuid,
     since: Option<DateTime<Utc>>,
 ) -> Result<Vec<AnnotationRow>> {
     sqlx::query_as::<_, AnnotationRow>(&format!(
         "SELECT {ANNOTATION_COLS} FROM annotations
-         WHERE user_id = $1 AND item_id = $2
+         WHERE user_id = $1 AND item_id = $2 AND profile_id IS NOT DISTINCT FROM $4
            AND (($3::timestamptz IS NULL AND deleted_at IS NULL) OR ($3::timestamptz IS NOT NULL AND updated_at > $3))
          ORDER BY COALESCE(page_number, 0), COALESCE(position_ms, 0), cfi_range, created_at"
     ))
-    .bind(user_id)
+    .bind(scope.user_id)
     .bind(item_id)
     .bind(since)
+    .bind(scope.profile_id)
     .fetch_all(pool)
     .await
     .map_err(db_err("list_annotations"))
 }
 
-/// Every live annotation the user has, grouped by item (most recently annotated item first).
-pub async fn list_all_annotations(pool: &PgPool, user_id: Uuid) -> Result<Vec<AnnotationRow>> {
+/// Every live annotation on this profile, grouped by item (most recently annotated item first).
+pub async fn list_all_annotations(
+    pool: &PgPool,
+    scope: ProfileScope,
+) -> Result<Vec<AnnotationRow>> {
     sqlx::query_as::<_, AnnotationRow>(&format!(
-        "SELECT {ANNOTATION_COLS} FROM annotations a
-         WHERE user_id = $1 AND deleted_at IS NULL
-         ORDER BY (SELECT MAX(b.updated_at) FROM annotations b
-                   WHERE b.user_id = a.user_id AND b.item_id = a.item_id AND b.deleted_at IS NULL) DESC,
-                  item_id, created_at"
+        "SELECT {ANNOTATION_COLS} FROM annotations
+         WHERE user_id = $1 AND profile_id IS NOT DISTINCT FROM $2 AND deleted_at IS NULL
+         ORDER BY MAX(updated_at) OVER (PARTITION BY item_id) DESC, item_id, created_at"
     ))
-    .bind(user_id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .fetch_all(pool)
     .await
     .map_err(db_err("list_all_annotations"))

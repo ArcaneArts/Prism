@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use prism_core::PrismError;
+use prism_db::repos::profiles::ProfileScope;
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo, reading as reading_repo};
 use prism_protocol::annotations_md::{self, AnnotatedTitle};
 use prism_protocol::{
@@ -193,13 +194,14 @@ pub async fn list_annotations(
     Path(item_id): Path<Uuid>,
     Query(q): Query<SinceQuery>,
 ) -> AppResult<Json<AnnotationListResponse>> {
-    visible_item(&state, &auth, item_id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    viewer.item(&state, item_id).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(state.db.pool())
         .await
         .map_err(|e| PrismError::Database(format!("clock: {e}")))?;
     let rows =
-        reading_repo::list_annotations(state.db.pool(), auth.user.id, item_id, q.since).await?;
+        reading_repo::list_annotations(state.db.pool(), viewer.scope, item_id, q.since).await?;
     let mut annotations: Vec<AnnotationDto> = rows.iter().map(annotation_dto).collect();
     annotations.sort_by(annotations_md::compare_annotations);
     Ok(Json(AnnotationListResponse {
@@ -214,7 +216,8 @@ pub async fn create_annotation(
     Path(item_id): Path<Uuid>,
     Json(req): Json<CreateAnnotationRequest>,
 ) -> AppResult<(StatusCode, Json<AnnotationDto>)> {
-    let item = visible_item(&state, &auth, item_id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let item = viewer.item(&state, item_id).await?;
     validate_locator(&item, &req.locator)?;
     validate_color(req.color.as_deref())?;
     validate_note(req.note_markdown.as_deref())?;
@@ -256,11 +259,9 @@ pub async fn create_annotation(
             *end_position_ms,
         ),
     };
-    let profile = auth.active_profile_id(&state).await?;
     let row = reading_repo::create_annotation(
         state.db.pool(),
-        auth.user.id,
-        profile,
+        viewer.scope,
         item_id,
         &reading_repo::AnnotationInput {
             kind: req.kind.as_str(),
@@ -277,17 +278,33 @@ pub async fn create_annotation(
         },
     )
     .await?;
+    annotations_changed(&state, viewer.scope, item_id);
+    Ok((StatusCode::CREATED, Json(annotation_dto(&row))))
+}
+
+fn annotations_changed(state: &WorkerState, scope: ProfileScope, item_id: Uuid) {
     state.emit_to(
         ServerEvent::AnnotationsChanged {
-            user_id: auth.user.id,
+            user_id: scope.user_id,
             item_id,
         },
         crate::events::Audience::Profile {
-            user_id: auth.user.id,
-            profile_id: auth.active_profile_id(&state).await?,
+            user_id: scope.user_id,
+            profile_id: scope.profile_id,
         },
     );
-    Ok((StatusCode::CREATED, Json(annotation_dto(&row))))
+}
+
+async fn annotation_target(
+    state: &WorkerState,
+    auth: &AuthUser,
+    annotation_id: Uuid,
+) -> AppResult<(ProfileScope, Uuid)> {
+    let viewer = Viewer::load(state, auth).await?;
+    let item_id =
+        reading_repo::annotation_item(state.db.pool(), viewer.scope, annotation_id).await?;
+    viewer.item(state, item_id).await?;
+    Ok((viewer.scope, item_id))
 }
 
 pub async fn update_annotation(
@@ -298,25 +315,17 @@ pub async fn update_annotation(
 ) -> AppResult<Json<AnnotationDto>> {
     validate_color(req.color.as_deref())?;
     validate_note(req.note_markdown.as_deref())?;
+    let (scope, item_id) = annotation_target(&state, &auth, annotation_id).await?;
     let row = reading_repo::update_annotation(
         state.db.pool(),
-        auth.user.id,
+        scope,
         annotation_id,
         req.kind.map(|k| k.as_str()),
         req.note_markdown.as_deref(),
         req.color.as_deref(),
     )
     .await?;
-    state.emit_to(
-        ServerEvent::AnnotationsChanged {
-            user_id: auth.user.id,
-            item_id: row.item_id,
-        },
-        crate::events::Audience::Profile {
-            user_id: auth.user.id,
-            profile_id: auth.active_profile_id(&state).await?,
-        },
-    );
+    annotations_changed(&state, scope, item_id);
     Ok(Json(annotation_dto(&row)))
 }
 
@@ -325,26 +334,9 @@ pub async fn delete_annotation(
     auth: AuthUser,
     Path(annotation_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    let item_id: Option<Uuid> =
-        sqlx::query_scalar("SELECT item_id FROM annotations WHERE id = $1 AND user_id = $2")
-            .bind(annotation_id)
-            .bind(auth.user.id)
-            .fetch_optional(state.db.pool())
-            .await
-            .map_err(|e| PrismError::Database(format!("delete_annotation: {e}")))?;
-    reading_repo::delete_annotation(state.db.pool(), auth.user.id, annotation_id).await?;
-    if let Some(item_id) = item_id {
-        state.emit_to(
-            ServerEvent::AnnotationsChanged {
-                user_id: auth.user.id,
-                item_id,
-            },
-            crate::events::Audience::Profile {
-                user_id: auth.user.id,
-                profile_id: auth.active_profile_id(&state).await?,
-            },
-        );
-    }
+    let (scope, item_id) = annotation_target(&state, &auth, annotation_id).await?;
+    reading_repo::delete_annotation(state.db.pool(), scope, annotation_id).await?;
+    annotations_changed(&state, scope, item_id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -395,10 +387,10 @@ pub async fn export_item_annotations(
     auth: AuthUser,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Response> {
-    let scope = auth.scope(&state).await?;
-    let item = visible_item(&state, &auth, item_id).await?;
-    let summary = enrich_summary(&state, scope, &item).await?;
-    let rows = reading_repo::list_annotations(state.db.pool(), auth.user.id, item_id, None).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let item = viewer.item(&state, item_id).await?;
+    let summary = enrich_summary(&state, viewer.scope, &item).await?;
+    let rows = reading_repo::list_annotations(state.db.pool(), viewer.scope, item_id, None).await?;
     let dtos: Vec<AnnotationDto> = rows.iter().map(annotation_dto).collect();
     let md = annotations_md::render_item_markdown(
         &item.title,
@@ -413,9 +405,8 @@ pub async fn export_all_annotations(
     State(state): State<WorkerState>,
     auth: AuthUser,
 ) -> AppResult<Response> {
-    let scope = auth.scope(&state).await?;
     let viewer = Viewer::load(&state, &auth).await?;
-    let rows = reading_repo::list_all_annotations(state.db.pool(), auth.user.id).await?;
+    let rows = reading_repo::list_all_annotations(state.db.pool(), viewer.scope).await?;
     // Group (rows arrive grouped by item, most recently annotated first).
     let mut groups: Vec<(Uuid, Vec<AnnotationDto>)> = Vec::new();
     for row in &rows {
@@ -431,7 +422,7 @@ pub async fn export_all_annotations(
         .filter(|(id, _)| visible.contains_key(id))
         .collect();
     let items = in_order(groups.iter().map(|(id, _)| *id), &visible);
-    let summaries = enrich_summaries(&state, scope, &items).await?;
+    let summaries = enrich_summaries(&state, viewer.scope, &items).await?;
     let titled: Vec<(String, Option<String>, Vec<AnnotationDto>)> = groups
         .into_iter()
         .zip(summaries)

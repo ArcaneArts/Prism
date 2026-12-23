@@ -240,6 +240,11 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     The worker saves membership, host, control and closure changes in Postgres
     before announcing them. If the write fails, the old permissions stay in
     effect. Restore database access and retry the change.
+  - Notes, highlights and bookmarks belong to the active profile. Export them
+    from that profile before deleting it. Migration `0025` keeps the existing
+    owners and removes a profile's annotations when you delete the profile.
+    Older workers reassigned notes to the main profile on deletion. The upgrade
+    cannot distinguish those notes from the main reader's own notes.
   - Deleting a profile signs out devices using it, including car companions. It ends
     their Cast links and stops their open transcodes. Other profiles stay signed in.
     If you deleted a restricted profile before migration `0017`, sign out its devices

@@ -28,7 +28,7 @@ start_postgres
 export PRISM_TEST_EXTERNAL_PG_URL="postgres://prism:prismpass@127.0.0.1:$PG_PORT/prism"
 
 echo "=== P3.2 Phase 3 repos + SQL/Rust rating-rank parity (embedded + Docker PG16) ==="
-cargo test -p prism-db --test db_integration
+cargo test -p prism-db --test db_integration --test reading_profile_migration_test
 cargo test -p prism-core
 
 echo "=== P3.3 Phase 3 worker suites ==="

@@ -252,6 +252,12 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 ### Comics & EPUB reader
 
+- Notes, highlights and bookmarks sync across devices on the same profile.
+  Both the reader's Markdown download and **Read → Progress → Export notes**
+  include only that profile's annotations on accessible titles. Deleting a
+  profile permanently removes its annotations. The confirmation focuses
+  Cancel and keeps the dialog open if the request fails.
+
 - The EPUB reader (`features/read/readers/epub/`) renders as one continuous surface across the top
   bar, Contents sidebar, reading viewport and footer, with `BarBlur` progressive edge blur tapering
   over scrolled text at both edges. Archive-relative images (`<img>`, SVG `<image>`, CSS `url(...)`)

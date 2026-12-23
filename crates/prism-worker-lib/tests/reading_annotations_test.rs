@@ -788,6 +788,45 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
             Some(json!({"profile_id":kids["id"]})),
         )
         .await;
+    // This book is visible to both profiles. Notes and tombstones are private.
+    for path in [&anns, &format!("{anns}?since={since}")] {
+        let listed: AnnotationListResponse = api.ok(Method::GET, &a, path, None).await;
+        assert!(
+            listed.annotations.is_empty(),
+            "Kids inherited {} entries from main",
+            listed.annotations.len()
+        );
+    }
+    let private: AnnotationDto = api.ok(Method::POST, &a, &anns, Some(json!({
+        "kind": "note", "locator": {"type": "epub_cfi", "cfi_range": "epubcfi(/6/2!/4/2/1:0)"},
+        "note_markdown": "Only this reader"
+    }))).await;
+    for path in [
+        format!("{anns}/export"),
+        "/api/v1/me/annotations/export".to_string(),
+    ] {
+        let text = api
+            .call(Method::GET, &a, &path, None)
+            .await
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(text.contains("Only this reader"));
+        assert!(
+            !text.contains("Ownership matters")
+                && !text.contains("Field Guide")
+                && !text.contains("The Long Listen")
+        );
+    }
+    let main_note = format!("/api/v1/annotations/{}", ch1.id);
+    assert_eq!(
+        api.status(Method::PATCH, &a, &main_note, Some(json!({"color":"pink"})))
+            .await,
+        404
+    );
+    assert_eq!(api.status(Method::DELETE, &a, &main_note, None).await, 404);
     let empty: Vec<ReadingGoalDto> = api
         .ok(Method::GET, &a, "/api/v1/me/reading-goals", None)
         .await;
@@ -817,6 +856,30 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
             Some(json!({"profile_id":null,"password":"alice-password"})),
         )
         .await;
+    let private_path = format!("/api/v1/annotations/{}", private.id);
+    assert_eq!(
+        api.status(
+            Method::PATCH,
+            &a,
+            &private_path,
+            Some(json!({"color":"pink"}))
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        api.status(Method::DELETE, &a, &private_path, None).await,
+        404
+    );
+    let main_again: AnnotationListResponse = api.ok(Method::GET, &a, &anns, None).await;
+    assert_eq!(
+        main_again
+            .annotations
+            .iter()
+            .map(|n| n.id)
+            .collect::<Vec<_>>(),
+        [bookmark.id, ch1.id]
+    );
     let combined: Vec<ReadingGoalDto> = api
         .ok(Method::GET, &a, "/api/v1/me/reading-goals", None)
         .await;
@@ -919,6 +982,36 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
         .ok::<Vec<SeriesProgressDto>>(Method::GET, &d, "/api/v1/me/series-progress", None)
         .await
         .is_empty());
+    // Knowing a note ID is not enough after the title becomes unavailable.
+    let bob_note: AnnotationDto = api.ok(Method::POST, &b, &anns, Some(json!({
+        "kind": "bookmark", "locator": {"type": "epub_cfi", "cfi_range": "epubcfi(/6/2!/4/2/1:0)"}
+    }))).await;
+    let bob: serde_json::Value = api.ok(Method::GET, &b, "/api/v1/auth/me", None).await;
+    let grants = format!(
+        "/api/v1/admin/users/{}/permissions",
+        bob["id"].as_str().unwrap()
+    );
+    let path = format!("/api/v1/annotations/{}", bob_note.id);
+    assert!((200..300).contains(
+        &api.status(Method::PUT, &a, &grants, Some(json!({"permissions":[]})))
+            .await
+    ));
+    assert_eq!(
+        api.status(
+            Method::PATCH,
+            &b,
+            &path,
+            Some(json!({"note_markdown":"lost"}))
+        )
+        .await,
+        404
+    );
+    assert_eq!(api.status(Method::DELETE, &b, &path, None).await, 404);
+    assert!((200..300).contains(&api.status(Method::PUT, &a, &grants, Some(read_perm)).await));
+    let recovered: AnnotationListResponse = api.ok(Method::GET, &b, &anns, None).await;
+    assert_eq!(recovered.annotations.len(), 1);
+    assert_eq!(recovered.annotations[0].id, bob_note.id);
+    assert_eq!(recovered.annotations[0].note_markdown, None);
     let _ = three;
 
     assert_eq!(

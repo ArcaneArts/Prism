@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Baby, Lock, Plus, Trash2, UserRound } from "lucide-react";
 import type { ProfileDto } from "@prism/api-client";
 import { Button, Dialog, IconButton, List, ListRow, errorText } from "@prism/ui";
@@ -19,20 +19,61 @@ const limits = (p: ProfileDto) =>
 export function ManageProfilesDialog({ profiles, onClose, userId }: { profiles: ProfileDto[]; onClose: () => void; userId?: string }) {
   const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<ProfileDto | null>(null);
   const refresh = () =>
     qc.invalidateQueries({ queryKey: userId ? queryKeys.admin.userPart(userId, "profiles") : queryKeys.profiles() });
 
+  const remove = useMutation({
+    networkMode: "always",
+    retry: false,
+    mutationFn: (id: string) => userId ? prismClient.deleteUserProfile(userId, id) : prismClient.deleteProfile(id),
+    onSuccess: async () => {
+      await refresh();
+      setDeleting(null);
+    },
+  });
+
   if (adding) return <NewProfileDialog userId={userId} onCreated={refresh} onBack={() => setAdding(false)} />;
 
-  const remove = async (p: ProfileDto) => {
-    try {
-      await (userId ? prismClient.deleteUserProfile(userId, p.id) : prismClient.deleteProfile(p.id));
-      await refresh();
-    } catch (err) {
-      setError(errorText(err));
-    }
-  };
+  if (deleting) {
+    const cancel = () => {
+      if (remove.isPending) return;
+      remove.reset();
+      setDeleting(null);
+    };
+    return (
+      <Dialog
+        key="delete"
+        open
+        onClose={cancel}
+        title="Delete profile?"
+        error={remove.error && errorText(remove.error)}
+        errorTestId="delete-profile-error"
+        footer={
+          <>
+            <Button type="button" size="sm" variant="ghost" data-autofocus disabled={remove.isPending} onClick={cancel}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(deleting.id)}
+              data-testid="delete-profile-confirm"
+            >
+              {remove.isPending ? "Deleting…" : remove.error ? "Retry deletion" : "Delete profile"}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm [overflow-wrap:anywhere]">
+          Deleting <strong><bdi>{deleting.name}</bdi></strong> permanently removes this profile’s notes, highlights,
+          bookmarks and progress. Devices using this profile will sign out. Your library files stay in place.
+        </p>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog
@@ -41,7 +82,6 @@ export function ManageProfilesDialog({ profiles, onClose, userId }: { profiles: 
       title="Profiles"
       closeTestId="close-profiles-dialog"
       data-testid="profiles-dialog"
-      error={error}
       footer={
         <Button size="sm" onClick={() => setAdding(true)} data-testid="add-profile-open">
           <Plus className="h-4 w-4" /> Add profile
@@ -65,7 +105,7 @@ export function ManageProfilesDialog({ profiles, onClose, userId }: { profiles: 
               detail={limits(p)}
               data-testid={`profile-row-${p.name}`}
               trailing={
-                <IconButton icon={Trash2} label={`Delete ${p.name}`} size="sm" onClick={() => void remove(p)} data-testid={`delete-profile-${p.name}`} />
+                <IconButton icon={Trash2} label={`Delete ${p.name}`} size="sm" onClick={() => setDeleting(p)} data-testid={`delete-profile-${p.name}`} />
               }
             />
           ))}

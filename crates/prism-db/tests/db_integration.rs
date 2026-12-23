@@ -1465,10 +1465,10 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     );
 
     // ---- Annotations (EPUB CFI, PDF page rects, audiobook timestamps) with tombstone sync ----
+    let owner = profiles::ProfileScope::main(f.admin);
     let hl = reading::create_annotation(
         pool,
-        f.admin,
-        None,
+        owner,
         f.book,
         &reading::AnnotationInput {
             kind: "highlight",
@@ -1484,8 +1484,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     assert!(matches!(
         reading::create_annotation(
             pool,
-            f.admin,
-            None,
+            owner,
             f.book,
             &reading::AnnotationInput {
                 kind: "highlight",
@@ -1499,8 +1498,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     let rects = serde_json::json!([{"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.03}]);
     reading::create_annotation(
         pool,
-        f.admin,
-        None,
+        owner,
         f.book,
         &reading::AnnotationInput {
             kind: "note",
@@ -1515,8 +1513,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     .unwrap();
     reading::create_annotation(
         pool,
-        f.admin,
-        None,
+        owner,
         f.audiobook,
         &reading::AnnotationInput {
             kind: "bookmark",
@@ -1528,12 +1525,12 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
-    let anns = reading::list_annotations(pool, f.admin, f.book, None)
+    let anns = reading::list_annotations(pool, owner, f.book, None)
         .await
         .unwrap();
     assert_eq!(anns.len(), 2);
     assert!(
-        reading::list_annotations(pool, f.member, f.book, None)
+        reading::list_annotations(pool, profiles::ProfileScope::main(f.member), f.book, None)
             .await
             .unwrap()
             .is_empty(),
@@ -1541,35 +1538,37 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     );
     let checkpoint = chrono::Utc::now();
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let edited = reading::update_annotation(
-        pool,
-        f.admin,
-        hl.id,
-        None,
-        Some("Litany against fear"),
-        None,
-    )
-    .await
-    .unwrap();
+    let edited =
+        reading::update_annotation(pool, owner, hl.id, None, Some("Litany against fear"), None)
+            .await
+            .unwrap();
     assert_eq!(
         (edited.note_markdown.as_deref(), edited.color.as_deref()),
         (Some("Litany against fear"), Some("yellow"))
     );
     assert!(matches!(
-        reading::update_annotation(pool, f.member, hl.id, None, Some("x"), None).await,
+        reading::update_annotation(
+            pool,
+            profiles::ProfileScope::main(f.member),
+            hl.id,
+            None,
+            Some("x"),
+            None
+        )
+        .await,
         Err(PrismError::NotFound(_))
     ));
-    reading::delete_annotation(pool, f.admin, hl.id)
+    reading::delete_annotation(pool, owner, hl.id)
         .await
         .unwrap();
     assert_eq!(
-        reading::list_annotations(pool, f.admin, f.book, None)
+        reading::list_annotations(pool, owner, f.book, None)
             .await
             .unwrap()
             .len(),
         1
     );
-    let delta = reading::list_annotations(pool, f.admin, f.book, Some(checkpoint))
+    let delta = reading::list_annotations(pool, owner, f.book, Some(checkpoint))
         .await
         .unwrap();
     assert_eq!(delta.len(), 1);
@@ -1779,9 +1778,37 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         .unwrap()
         .is_empty());
 
+    let child = profiles::ProfileScope::new(f.member, Some(kids.id));
+    reading::create_annotation(
+        pool,
+        child,
+        f.book,
+        &reading::AnnotationInput {
+            kind: "bookmark",
+            locator_type: "pdf_page",
+            page_number: Some(8),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reading::list_all_annotations(pool, child)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     profiles::delete_profile(pool, f.member, kids.id)
         .await
         .unwrap();
+    assert!(
+        reading::list_all_annotations(pool, profiles::ProfileScope::main(f.member))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a deleted profile's notes must not move to main"
+    );
     for session_id in [s.session.id, rotated.id, Uuid::new_v4()] {
         assert!(!sessions::is_session_active(pool, session_id).await.unwrap());
         assert!(matches!(
