@@ -75,3 +75,27 @@ async fn losing_the_temp_directory_does_not_leak_a_shared_memory_slot() {
     drop(instance);
     assert!(!allocated(), "leaked segment {segment} for {pid}");
 }
+
+#[tokio::test]
+async fn existing_data_directory_is_never_replaced_or_emptied() {
+    let root = tempfile::tempdir().unwrap();
+    let pgdata = root.path().join("pgdata");
+    std::fs::create_dir(&pgdata).unwrap();
+    let marker = pgdata.join("owner-file");
+    std::fs::write(&marker, b"keep").unwrap();
+    assert!(EmbeddedPostgres::start(root.path()).await.is_err());
+    assert_eq!(std::fs::read(&marker).unwrap(), b"keep");
+    std::fs::remove_file(&marker).unwrap();
+
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&pgdata.metadata().unwrap());
+    let (db, _) = EmbeddedPostgres::start(root.path()).await.unwrap();
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&pgdata.metadata().unwrap()),
+        inode
+    );
+    drop(db);
+    assert!(pgdata.join("global/pg_control").is_file());
+    assert!(!pgdata.join("postmaster.pid").exists());
+}

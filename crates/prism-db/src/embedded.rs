@@ -25,32 +25,10 @@ impl EmbeddedPostgres {
         fs::create_dir_all(data_dir)
             .map_err(|e| PrismError::Database(format!("failed to create data_dir: {e}")))?;
 
-        let initdb = bin_dir.join("initdb");
         let postgres = bin_dir.join("postgres");
-
         if !pgdata_dir.join("PG_VERSION").exists() {
-            fs::create_dir_all(&pgdata_dir)
-                .map_err(|e| PrismError::Database(format!("failed to create pgdata dir: {e}")))?;
             info!(pgdata = %pgdata_dir.display(), "initializing embedded PostgreSQL cluster");
-            let out = Command::new(&initdb)
-                .arg("-D")
-                .arg(&pgdata_dir)
-                .arg("-U")
-                .arg(PG_SUPERUSER)
-                .arg("--auth=trust")
-                .arg("--encoding=UTF8")
-                .arg("--locale=C")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| PrismError::Database(format!("failed to execute initdb: {e}")))?;
-            if !out.status.success() {
-                return Err(PrismError::Database(format!(
-                    "initdb failed ({}): {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr)
-                )));
-            }
+            initialize_cluster(&bin_dir.join("initdb"), data_dir, &pgdata_dir)?;
         }
 
         let port = pick_free_port()?;
@@ -184,6 +162,58 @@ impl EmbeddedPostgres {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+fn initialize_cluster(initdb: &Path, data_dir: &Path, pgdata: &Path) -> Result<()> {
+    // Keep owner-provided directories (including mount points) in place.
+    // initdb itself enforces the empty-directory rule.
+    if pgdata
+        .try_exists()
+        .map_err(|e| PrismError::Database(format!("failed to access pgdata: {e}")))?
+    {
+        return run_initdb(initdb, pgdata);
+    }
+
+    // PG_VERSION is written well before the cluster is usable. Only publish
+    // a successful initdb, on the same volume, so an interruption is retryable.
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let staging = builder
+        .prefix(".prism-initdb-")
+        .tempdir_in(data_dir)
+        .map_err(|e| {
+            PrismError::Database(format!("failed to stage PostgreSQL initialization: {e}"))
+        })?;
+    run_initdb(initdb, staging.path())?;
+    fs::rename(staging.path(), pgdata)
+        .map_err(|e| PrismError::Database(format!("failed to publish PostgreSQL cluster: {e}")))?;
+    let _ = staging.keep();
+    Ok(())
+}
+
+fn run_initdb(initdb: &Path, destination: &Path) -> Result<()> {
+    let out = Command::new(initdb)
+        .arg("-D")
+        .arg(destination)
+        .arg("-U")
+        .arg(PG_SUPERUSER)
+        .arg("--auth=trust")
+        .arg("--encoding=UTF8")
+        .arg("--locale=C")
+        .output()
+        .map_err(|e| PrismError::Database(format!("failed to execute initdb: {e}")))?;
+    if !out.status.success() {
+        return Err(PrismError::Database(format!(
+            "initdb failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(())
 }
 
 fn child_exited(child: &mut Child) -> bool {

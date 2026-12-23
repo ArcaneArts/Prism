@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tests/e2e/acceptance_fixtures.sh
 build_acceptance_worker
+python3 -Bu tests/e2e/worker_initdb.py
 start_postgres
 docker exec "$PG_ID" createdb -U prism port_conflict
 python3 -Bu tests/e2e/worker_port.py "$PG_PORT"

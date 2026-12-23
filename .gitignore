@@ -18,6 +18,7 @@ dist/
 .prism-dev/
 pgdata/
 **/pgdata/
+.prism-initdb-*/
 .prism-tmp/
 **/.prism-tmp/
 .playwright/

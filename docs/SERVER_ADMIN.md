@@ -10,6 +10,19 @@ For a second worker, choose its own data directory and a free address
 with `--bind` or `PRISM_BIND_ADDR`. A bind failure leaves both the data
 directory and provider settings untouched.
 
+On first start with managed PostgreSQL, Prism creates a private directory
+beside the future `pgdata` and renames it to `pgdata` after `initdb`
+succeeds. If initialization stops, restart the worker with the same data
+directory. A power loss or forced exit can leave a `.prism-initdb-*`
+directory. Prism ignores these on restart and never uses them as backups.
+
+A pre-existing `pgdata` directory stays in place, including a separate
+mount. If you supplied an empty directory, PostgreSQL initializes it in
+place. If an earlier installation left an incomplete database there,
+preserve it and check `postgres.log` before attempting recovery. Prism
+doesn't replace or empty it. External PostgreSQL uses `DATABASE_URL`
+and skips local initialization.
+
 Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
 `0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
 fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links),
