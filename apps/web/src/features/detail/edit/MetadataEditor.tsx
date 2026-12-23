@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ImageUp, Lock } from "lucide-react";
 import type { ArtworkCandidateDto, ArtworkSlot, MediaItemDetailDto, UpdateItemMetadataRequest } from "@prism/api-client";
-import { Button, Dialog, Field, Input, Switch, Textarea, cn, errorText, toast } from "@prism/ui";
+import { ArtworkImage, Button, Dialog, Field, Input, Switch, Textarea, cn, errorText, toast } from "@prism/ui";
 import { invalidateMediaHomes, queryKeys } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { artUrl } from "../parts";
@@ -270,7 +270,7 @@ function Thumb({
   const body = (
     <>
       <span className={cn("relative block overflow-hidden rounded-md bg-muted", shape, selected && onClick && "ring-2 ring-primary")}>
-        {url ? <img src={url} alt="" loading="lazy" className="h-full w-full object-cover" /> : null}
+        {url ? <ArtworkImage src={url} alt="" loading="lazy" className="h-full w-full object-cover" /> : null}
         {selected && onClick && (
           <span className="absolute right-1 top-1 rounded-full bg-primary p-0.5 text-primary-foreground">
             <Check className="h-3 w-3" />

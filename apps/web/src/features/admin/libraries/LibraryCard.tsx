@@ -1,6 +1,6 @@
 import { Cloud, Folder, Library } from "lucide-react";
 import type { LibraryDto, LibraryStatsDto, SourceDto } from "@prism/api-client";
-import { cn } from "@prism/ui";
+import { ArtworkImage, cn } from "@prism/ui";
 import { openLibrary } from "../../../lib/detailStore";
 import { formatBytes } from "../../../lib/format";
 import { kindCount, mediaCount, typeLabel, useLibraryLook } from "./look";
@@ -32,7 +32,7 @@ export function LibraryCard({ lib, stats, sources }: { lib: LibraryDto; stats?: 
     >
       {/* The picture, blurred into the card; then the color glowing in from the corner. */}
       {image && (
-        <img src={image} alt="" aria-hidden className="absolute inset-0 -z-20 size-full scale-125 object-cover opacity-45 blur-3xl saturate-150 transition-opacity duration-500 group-hover:opacity-60" />
+        <ArtworkImage src={image} alt="" aria-hidden className="absolute inset-0 -z-20 size-full scale-125 object-cover opacity-45 blur-3xl saturate-150 transition-opacity duration-500 group-hover:opacity-60" />
       )}
       <div
         aria-hidden
@@ -47,7 +47,7 @@ export function LibraryCard({ lib, stats, sources }: { lib: LibraryDto; stats?: 
         style={{ background: `linear-gradient(150deg, color-mix(in oklab, ${color} 70%, #000), color-mix(in oklab, ${color} 25%, #000))` }}
       >
         {image ? (
-          <img src={image} alt="" className="size-full object-cover" />
+          <ArtworkImage src={image} alt="" className="size-full object-cover" />
         ) : (
           <Library className="size-10" style={{ color: `color-mix(in oklab, ${color} 30%, #fff)` }} />
         )}

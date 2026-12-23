@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
-import { IconButton, Scrubber, cn } from "@prism/ui";
+import { ArtworkImage, IconButton, Scrubber, cn } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { Transport } from "./Transport";
 import type { PlayerEngine } from "./usePlayerEngine";
@@ -37,7 +37,7 @@ export function MiniBar({ engine, coverUrl }: { engine: PlayerEngine; coverUrl: 
       <div className="mx-auto grid h-16 max-w-7xl grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 px-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:gap-4">
         <div className="flex min-w-0 items-center gap-3 pr-2 sm:pr-0">
           {coverUrl && (
-            <img
+            <ArtworkImage
               src={coverUrl}
               alt=""
               className="h-10 w-10 shrink-0 rounded-md object-cover shadow-md ring-1 ring-white/10"

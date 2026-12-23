@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Film, Info, Mic, Play, Tv, Users } from "lucide-react";
 import type { MediaItemSummaryDto, WatchPartyRoomDto } from "@prism/api-client";
-import { ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
+import { ArtworkImage, ActionButton, Badge, Button, Dialog, EmptyState, Field, Input, PageActions, PosterCard, Progressive } from "@prism/ui";
 import { MoviesView } from "../features/watch/movies/MoviesView";
 import { Grid, Row } from "../features/watch/shelves";
 import { openTitle } from "../lib/detailStore";
@@ -145,7 +145,7 @@ export function WatchTab({ section, onPlayItem, onGoPending }: WatchTabProps) {
           {home?.featured ? (
             <div className="relative overflow-hidden rounded-2xl border border-border bg-muted min-h-[240px] md:min-h-[280px] flex items-end">
               {backdropUrl(home.featured) && (
-                <img
+                <ArtworkImage
                   src={backdropUrl(home.featured)!}
                   alt={home.featured.title}
                   className="absolute inset-0 h-full w-full object-cover opacity-35"

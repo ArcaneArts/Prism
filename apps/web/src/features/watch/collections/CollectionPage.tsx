@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Film, GripVertical, Layers, Pencil, Trash2, Tv, X } from "lucide-react";
 import type { CollectionDto, MediaItemSummaryDto } from "@prism/api-client";
-import { EmptyState, Field, IconButton, List, ListRow, PosterCard, Textarea, cn, toast } from "@prism/ui";
+import { ArtworkImage, EmptyState, Field, IconButton, List, ListRow, PosterCard, Textarea, cn, toast } from "@prism/ui";
 import { AppearanceDialog } from "../../../components/AppearanceDialog";
 import { goBack, openTitle } from "../../../lib/detailStore";
 import { invalidateCollections, runAction, useCollection } from "../../../lib/queries";
@@ -248,7 +248,7 @@ function Arrange({ collection: c, items }: { collection: CollectionDto; items: M
 
 function CollectionArtThumb({ item }: { item: MediaItemSummaryDto }) {
   const src = artUrl(item.poster_artifact_id);
-  return src ? <img src={src} alt="" loading="lazy" className="size-full object-cover" /> : <CollectionArt />;
+  return src ? <ArtworkImage src={src} alt="" loading="lazy" className="size-full object-cover" /> : <CollectionArt />;
 }
 
 function EditCollectionDialog({ collection: c, items, onClose }: { collection: CollectionDto; items: MediaItemSummaryDto[]; onClose: () => void }) {
@@ -262,7 +262,7 @@ function EditCollectionDialog({ collection: c, items, onClose }: { collection: C
       preview={(p) => (
         <div className="aspect-[2/3] w-16 shrink-0 overflow-hidden rounded-lg ring-1 ring-wash/10">
           {p.src ? (
-            <img src={p.src} alt="" className="size-full object-cover" />
+            <ArtworkImage src={p.src} alt="" className="size-full object-cover" />
           ) : (
             <CollectionCover collection={{ ...c, image_artifact_id: null, color: p.color }} tiles={itemTiles(items)} />
           )}

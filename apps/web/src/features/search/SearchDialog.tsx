@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Disc3, Film, Headphones, Mic, Play, Search, Tv, type LucideIcon } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { Dialog, IconButton, Input, List, ListRow, Segmented, Skeleton } from "@prism/ui";
+import { ArtworkImage, Dialog, IconButton, Input, List, ListRow, Segmented, Skeleton } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { openTitle } from "../../lib/detailStore";
 import { useSearch } from "../../lib/queries";
@@ -236,7 +236,7 @@ export function SearchDialog({
                     key={item.id}
                     leading={
                       cover ? (
-                        <img
+                        <ArtworkImage
                           src={cover}
                           alt=""
                           className="h-10 w-10 rounded-md object-cover bg-muted"

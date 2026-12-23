@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ProfileDto } from "@prism/api-client";
 import { Baby } from "lucide-react";
-import { cn } from "@prism/ui";
+import { ArtworkImage, cn } from "@prism/ui";
 
 /** Up to two initials: "Dan Miller" → "DM", "kiddo" → "K". */
 function initials(name: string): string {
@@ -46,7 +46,7 @@ export function ProfileAvatar({
   const [failed, setFailed] = useState<string | null>(null);
   const base = cn("grid shrink-0 place-items-center overflow-hidden rounded-full font-semibold leading-none", SIZES[size], className);
   if (src && failed !== src) {
-    return <img src={src} alt="" aria-hidden onError={() => setFailed(src)} className={cn(base, "object-cover")} />;
+    return <ArtworkImage src={src} alt="" aria-hidden onError={() => setFailed(src)} className={cn(base, "object-cover")} />;
   }
   const hue = hueFor(name);
   const style = color

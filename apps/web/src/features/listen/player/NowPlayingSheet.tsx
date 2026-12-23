@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { BookHeadphones, Disc3, Mic, ShieldCheck } from "lucide-react";
 import { formatDurationMs } from "@prism/player";
-import { ArtPlaceholder, Badge, Scrubber } from "@prism/ui";
+import { ArtworkImage, ArtPlaceholder, Badge, Scrubber } from "@prism/ui";
 import { useAudioStore } from "../../../lib/audioStore";
 import { CastActiveBar, CastButtons } from "../../cast";
 import { AudioBookmarks } from "./AudioBookmarks";
@@ -63,7 +63,7 @@ export function NowPlayingSheet({
         <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center sm:gap-6">
           <div className="aspect-square w-36 shrink-0 overflow-hidden rounded-2xl bg-muted shadow-[0_18px_42px_-12px_color-mix(in_oklab,var(--accent)_55%,transparent)] ring-1 ring-white/10 sm:w-44">
             {coverUrl ? (
-              <img src={coverUrl} alt={item.title} className="h-full w-full object-cover" />
+              <ArtworkImage src={coverUrl} alt={item.title} className="h-full w-full object-cover" />
             ) : (
               <ArtPlaceholder
                 seed={item.title}

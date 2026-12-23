@@ -243,8 +243,12 @@ def raw_readers(ctx, _items):
     with relay(api) as receiver:
         browser, page, _ = sign_in(ctx, "raw-books")
         reads = []
+        images = []
 
         def observe(response):
+            if response.url.startswith(receiver.base + "/api/v1/artifacts/") and response.request.method == "GET":
+                images.append((response.status, bool(urlsplit(response.url).query),
+                               "x-prism-relay-token" in response.request.headers))
             if response.request.method == "GET" and response.url.startswith(receiver.base + "/api/v1/stream/"):
                 assert not urlsplit(response.url).query
                 assert "no-store" in response.headers.get("cache-control", "")
@@ -264,10 +268,25 @@ def raw_readers(ctx, _items):
         page.get_by_test_id("pdf-next-btn").click()
         page.get_by_text("Page 2 of 3").wait_for(timeout=8000)
         page.get_by_test_id("close-pdf-btn").click()
+        comic = page.get_by_test_id("book-card-Vault Rangers #9: Cipher Night")
+        comic.scroll_into_view_if_needed()
+        page.wait_for_function("""card => {
+            const cover = card.querySelector('img');
+            return cover?.complete && cover.naturalWidth > 0 &&
+                card.closest('[data-card-text]').style.getPropertyValue('--card-accent');
+        }""", arg=comic.element_handle(), timeout=5000)
+        assert images == [(200, False, True)], images
+        source = comic.locator("img").first.evaluate("img => img.src")
+        assert source.startswith("blob:")
+        assert page.evaluate("async source => (await (await fetch(source)).blob()).size", source) > 0
+        print("[ok] Read decoded the cover and its accent with one linked artwork request and no query token")
         open_comic(page, "Vault Rangers #9: Cipher Night")
         page.get_by_test_id("comic-next-btn").click()
         wait_indicator(page, "Page 2 of 5")
         assert len({path for path, _ in reads}) == 3 and reads[-1][1] == 206
+        page.get_by_test_id("close-comic-btn").click()
+        go(page, "watch", "movies")
+        page.wait_for_function("async source => fetch(source).then(() => false, () => true)", arg=source, timeout=5000)
         browser.close()
         print(f"[ok] Relay opened EPUB, PDF and CBZ and advanced each to the second chapter or page in {len(reads)} file reads")
 

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { ArtworkImage } from "./artwork";
 import { ChevronLeft, ChevronRight, Play } from "lucide-react";
 import { Progressive } from "../lib/hooks";
 import { cn } from "../lib/utils";
@@ -71,7 +72,7 @@ function CollageCell({ tile, icon, className }: { tile: CollageTile; icon?: Reac
   return (
     <div className={cn("relative min-h-0 min-w-0 overflow-hidden", className)}>
       {tile.src && !failed ? (
-        <img src={tile.src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+        <ArtworkImage src={tile.src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
       ) : (
         <ArtPlaceholder seed={tile.seed} icon={icon} />
       )}
@@ -224,11 +225,11 @@ export function PosterCard({
           ) : showArt && mosaic ? (
             <div className="grid h-full w-full grid-cols-2 grid-rows-2 transition duration-500 group-hover:scale-105">
               {mosaic.map((src) => (
-                <img key={src} src={src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+                <ArtworkImage key={src} src={src} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover" />
               ))}
             </div>
           ) : showArt ? (
-            <img src={arts[0]} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
+            <ArtworkImage src={arts[0]} alt="" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />
           ) : (
             (placeholder ?? <ArtPlaceholder seed={title} icon={placeholderIcon} />)
           )}

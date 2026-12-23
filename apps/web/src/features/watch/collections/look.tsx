@@ -1,6 +1,6 @@
 import { Layers } from "lucide-react";
 import type { CollectionDto, MediaItemSummaryDto } from "@prism/api-client";
-import { Collage, type CollageTile } from "@prism/ui";
+import { ArtworkImage, Collage, type CollageTile } from "@prism/ui";
 import { artUrl } from "../../detail/parts";
 
 /**
@@ -32,7 +32,7 @@ export function CollectionArt({ color }: { color?: string | null }) {
 /** The cover as drawn in a frame: the picture, else the collage, else the color. */
 export function CollectionCover({ collection, tiles }: { collection: CollectionDto; tiles: CollageTile[] }) {
   const image = collectionImage(collection);
-  if (image) return <img src={image} alt="" className="size-full object-cover" />;
+  if (image) return <ArtworkImage src={image} alt="" className="size-full object-cover" />;
   return <Collage tiles={tiles} seed={collection.name} icon={Layers} empty={<CollectionArt color={collection.color} />} />;
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Play, Tv, X } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { Button } from "@prism/ui";
+import { ArtworkImage, Button } from "@prism/ui";
 import { artUrl } from "../features/detail/parts";
 
 const COUNTDOWN_SECS = 10;
@@ -51,7 +51,7 @@ export function UpNextOverlay({
     >
       <div className="flex items-start gap-3">
         {thumb ? (
-          <img
+          <ArtworkImage
             src={thumb}
             alt=""
             className="h-14 w-24 shrink-0 rounded-md object-cover bg-zinc-800"

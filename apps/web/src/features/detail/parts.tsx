@@ -2,7 +2,7 @@ import { useState, type ComponentType, type ReactNode } from "react";
 import { Play, Shuffle } from "lucide-react";
 import type { MediaItemSummaryDto, MissingEpisodeDto } from "@prism/api-client";
 import { formatDurationMs } from "@prism/player";
-import { ArtPlaceholder, List, ListRow, cn } from "@prism/ui";
+import { ArtworkImage, ArtPlaceholder, List, ListRow, cn } from "@prism/ui";
 import { useAudioStore } from "../../lib/audioStore";
 import { prismClient } from "../../lib/store";
 
@@ -159,7 +159,7 @@ export function EpisodeRow({
     >
       <div className={cn("relative shrink-0 overflow-hidden rounded-xl bg-muted ring-1 ring-wash/5", square ? "aspect-square w-20 md:w-24" : "aspect-video w-36 sm:w-48 md:w-64")}>
         {art && !failed ? (
-          <img src={art} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-105", !episode.backdrop_artifact_id && !episode.poster_artifact_id && "opacity-60")} />
+          <ArtworkImage src={art} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-105", !episode.backdrop_artifact_id && !episode.poster_artifact_id && "opacity-60")} />
         ) : (
           <ArtPlaceholder seed={episode.title} />
         )}

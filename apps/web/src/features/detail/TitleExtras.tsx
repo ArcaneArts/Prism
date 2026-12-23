@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronRight, Film, Play, Tv } from "lucide-react";
 import type { CreditDto, MediaFileDto, MediaItemDetailDto, MediaItemSummaryDto } from "@prism/api-client";
-import { ArtPlaceholder, List, ListRow, PosterCard, cn } from "@prism/ui";
+import { ArtworkImage, ArtPlaceholder, List, ListRow, PosterCard, cn } from "@prism/ui";
 import { openCollection, openTitle } from "../../lib/detailStore";
 import { formatBytes } from "../../lib/format";
 import { useItemCollections } from "../../lib/queries";
@@ -200,7 +200,7 @@ function ExtraCard({ extra, fallbackArt, onPlay }: { extra: MediaItemSummaryDto;
     >
       <div className="relative aspect-video overflow-hidden rounded-xl bg-muted ring-1 ring-wash/5 transition group-focus-visible:ring-2 group-focus-visible:ring-ring">
         {art && !failed ? (
-          <img src={art} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-105", !own && "opacity-45 saturate-50")} />
+          <ArtworkImage src={art} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-full w-full object-cover transition duration-500 group-hover:scale-105", !own && "opacity-45 saturate-50")} />
         ) : (
           <ArtPlaceholder seed={extra.title} />
         )}

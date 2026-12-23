@@ -576,6 +576,23 @@ export class PrismClient {
     return { vtt, sprite };
   }
 
+  relayArtworkPath(url: string): string | null {
+    if (!this.relay || !url.startsWith(this.relay.url + "/api/v1/artifacts/")) return null;
+    const path = url.slice(this.relay.url.length);
+    return /^\/api\/v1\/artifacts\/[a-f0-9-]+$/i.test(path) ? path : null;
+  }
+
+  async loadRelayArtwork(url: string, signal: AbortSignal): Promise<Blob> {
+    const path = this.relayArtworkPath(url);
+    if (!path) throw new Error("The relay connection changed.");
+    const profile = this.profileSignal;
+    profile.throwIfAborted();
+    const image = await this.requestFile(path, signal);
+    const blob = await image.blob();
+    profile.throwIfAborted();
+    return blob;
+  }
+
   // Auth & Info
   getInfo(): Promise<ServerInfoResponse> {
     return this.request("GET", "/api/v1/info");

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useArtworkSource } from "../components/artwork";
 interface Accent { color: string; on: string }
 
 const cache = new Map<string, Accent | null>();
@@ -123,9 +124,10 @@ export function accentFromHex(hex: string | null | undefined): Accent | null {
 
 export function useArtworkAccent(coverUrl: string | null): Accent | null {
   const [, refresh] = useState(0);
+  const source = useArtworkSource(coverUrl);
 
   useEffect(() => {
-    if (!coverUrl || cache.has(coverUrl)) return;
+    if (!coverUrl || !source || cache.has(coverUrl)) return;
 
     let cancelled = false;
     const finish = (accent: Accent | null) => {
@@ -157,11 +159,11 @@ export function useArtworkAccent(coverUrl: string | null): Accent | null {
     img.onerror = () => {
       finish(null);
     };
-    img.src = coverUrl;
+    img.src = source;
     return () => {
       cancelled = true;
     };
-  }, [coverUrl]);
+  }, [coverUrl, source]);
 
   return coverUrl ? cache.get(coverUrl) ?? null : null;
 }

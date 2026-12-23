@@ -20,7 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { ActivityDto, ActivityJobDto } from "@prism/api-client";
-import { Button, EmptyState, List, SectionHeader, Skeleton, cn, errorText, toast } from "@prism/ui";
+import { ArtworkImage, Button, EmptyState, List, SectionHeader, Skeleton, cn, errorText, toast } from "@prism/ui";
 import { useActivity } from "../../../lib/queries";
 import { navigateTo } from "../../../lib/navigation";
 import { prismClient } from "../../../lib/store";
@@ -277,7 +277,7 @@ function Leading({ job, done }: { job: ActivityJobDto; done: boolean }) {
   return (
     <div className="relative size-10 shrink-0">
       {art ? (
-        <img src={art} alt="" loading="lazy" className="size-10 rounded-md object-cover" />
+        <ArtworkImage src={art} alt="" loading="lazy" className="size-10 rounded-md object-cover" />
       ) : (
         <div className="grid size-10 place-items-center rounded-full bg-tint-950 text-tint-300">
           <Icon className="h-[18px] w-[18px]" />

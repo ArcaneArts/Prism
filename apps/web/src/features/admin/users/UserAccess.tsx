@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Gauge, Library, ShieldCheck, Star, UserCheck } from "lucide-react";
 import type { LibraryDto, UserDto, UserLibraryPermissionDto } from "@prism/api-client";
-import { List, ListRow, Select, Skeleton, Switch, errorText, toast } from "@prism/ui";
+import { ArtworkImage, List, ListRow, Select, Skeleton, Switch, errorText, toast } from "@prism/ui";
 import { queryKeys, useLibraries, useUserPermissions } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
 import { DetailSection } from "../../detail/parts";
@@ -154,7 +154,7 @@ function LibraryMark({ lib }: { lib: LibraryDto }) {
   const { image, color } = useLibraryLook(lib);
   return (
     <div className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg" style={{ background: `color-mix(in oklab, ${color} 45%, #0a0a0d)` }}>
-      {image ? <img src={image} alt="" className="size-full object-cover" /> : <Library className="size-[18px] text-white/85" />}
+      {image ? <ArtworkImage src={image} alt="" className="size-full object-cover" /> : <Library className="size-[18px] text-white/85" />}
     </div>
   );
 }

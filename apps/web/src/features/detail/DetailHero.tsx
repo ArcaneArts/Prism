@@ -1,5 +1,5 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { ArtPlaceholder, ProgressiveBlur, accentFromHex, cn, useArtworkAccent } from "@prism/ui";
+import { ArtworkImage, ArtPlaceholder, ProgressiveBlur, accentFromHex, cn, useArtworkAccent } from "@prism/ui";
 import { useDetailStore } from "../../lib/detailStore";
 import { backdropFits } from "./heroArt";
 
@@ -94,7 +94,7 @@ function BackdropHero({ backdrop, onUnfit, ...text }: DetailHeroProps & { backdr
   const [shown, setShown] = useState(false);
   return (
     <section className={cn("relative isolate flex min-h-[min(82vh,44rem)] items-end overflow-hidden bg-[var(--detail-bg)]", UNDER_SIDEBAR)}>
-      <img
+      <ArtworkImage
         src={backdrop}
         alt=""
         onLoad={(e) => {
@@ -125,7 +125,7 @@ function CoverHero({ cover, covers, coverShape = "square", placeholderIcon, plac
   return (
     <section className={cn("relative isolate overflow-hidden bg-[var(--detail-bg)]", UNDER_SIDEBAR)}>
       {ambient && (
-        <img src={ambient} alt="" aria-hidden className="absolute inset-0 -z-20 h-full w-full scale-125 object-cover opacity-55 blur-3xl saturate-150" />
+        <ArtworkImage src={ambient} alt="" aria-hidden className="absolute inset-0 -z-20 h-full w-full scale-125 object-cover opacity-55 blur-3xl saturate-150" />
       )}
       <div className="absolute inset-0 -z-10 bg-gradient-to-b from-transparent via-[color-mix(in_oklab,var(--detail-bg)_55%,transparent)] to-[var(--detail-bg)]" />
       <div
@@ -168,10 +168,10 @@ function Cover({
     >
       {mosaic ? (
         <div className="grid h-full w-full grid-cols-2 grid-rows-2">
-          {mosaic.map((src) => <img key={src} src={src} alt="" className="h-full w-full object-cover" />)}
+          {mosaic.map((src) => <ArtworkImage key={src} src={src} alt="" className="h-full w-full object-cover" />)}
         </div>
       ) : single && !failed ? (
-        <img src={single} alt="" onError={() => setFailed(true)} className="h-full w-full object-cover" />
+        <ArtworkImage src={single} alt="" onError={() => setFailed(true)} className="h-full w-full object-cover" />
       ) : (
         (placeholder ?? <ArtPlaceholder seed={title} icon={icon} />)
       )}

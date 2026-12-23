@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CollectionDto, MediaItemSummaryDto } from "@prism/api-client";
 import { ArrowLeft, Clapperboard, Film, Home, Layers, LogOut, Play, RotateCcw, Tv } from "lucide-react";
-import { ArtPlaceholder, Badge, Button, EmptyState, List, ListRow, PosterCard, ProgressiveBlur, Skeleton, cn } from "@prism/ui";
+import { ArtworkImage, ArtPlaceholder, Badge, Button, EmptyState, List, ListRow, PosterCard, ProgressiveBlur, Skeleton, cn } from "@prism/ui";
 import { VideoPlayerModal } from "../../components/VideoPlayerModal";
 import { EffectsProvider } from "../../effects";
 import { artUrl, inProgress, nextUp, runtime } from "../detail/parts";
@@ -88,7 +88,7 @@ function TvDetail({
       <div className="relative overflow-hidden px-12 pb-12 pt-10">
         {backdrop && (
           <>
-            <img src={backdrop} alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35" />
+            <ArtworkImage src={backdrop} alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35" />
             <ProgressiveBlur
               direction="up"
               className="absolute inset-x-0 bottom-0 h-64"
@@ -391,7 +391,7 @@ function TvSignedIn() {
                     data-testid="tv-hero"
                   >
                     {artUrl(home.featured.backdrop_artifact_id ?? home.featured.poster_artifact_id) ? (
-                      <img
+                      <ArtworkImage
                         src={artUrl(home.featured.backdrop_artifact_id ?? home.featured.poster_artifact_id)!}
                         alt=""
                         className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-45"

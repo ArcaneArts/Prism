@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { HardDrive, Inbox, Library, Pencil, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { LibraryDto } from "@prism/api-client";
-import { EmptyState, Field, Select, Skeleton, cn, toast } from "@prism/ui";
+import { ArtworkImage, EmptyState, Field, Select, Skeleton, cn, toast } from "@prism/ui";
 import { AppearanceDialog } from "../../../components/AppearanceDialog";
 import { ActivitySection } from "../../import";
 import { goBack } from "../../../lib/detailStore";
@@ -230,7 +230,7 @@ function EditLibraryDialog({ lib, color, onClose }: { lib: LibraryDto; color: st
           className="grid size-20 shrink-0 place-items-center overflow-hidden rounded-xl ring-1 ring-white/10"
           style={{ background: `linear-gradient(150deg, color-mix(in oklab, ${p.color ?? color} 70%, #000), color-mix(in oklab, ${p.color ?? color} 25%, #000))` }}
         >
-          {p.src ? <img src={p.src} alt="" className="size-full object-cover" /> : <Library className="size-8 text-white/80" />}
+          {p.src ? <ArtworkImage src={p.src} alt="" className="size-full object-cover" /> : <Library className="size-8 text-white/80" />}
         </div>
       )}
       extra={

@@ -148,6 +148,16 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(preview.vtt).toBe("WEBVTT");
     expect(preview.sprite.type).toBe("image/jpeg");
     expect(new Uint8Array(await preview.sprite.arrayBuffer())).toEqual(new Uint8Array([255, 216, 255]));
+    const cover = client.absoluteUrl("/api/v1/artifacts/abcd-1234");
+    const image = await client.loadRelayArtwork(cover, new AbortController().signal);
+    expect(image.type).toBe("image/jpeg");
+    expect(calls.at(-1)?.url).toBe(cover);
+    for (const untrusted of [cover + "?token=bad", cover + "/another", "https://unrelated/api/v1/artifacts/abc"]) {
+      expect(client.relayArtworkPath(untrusted)).toBeNull();
+    }
+    client.resetSession();
+    await expect(client.loadRelayArtwork(cover, new AbortController().signal)).rejects.toThrow("relay connection changed");
+    expect(calls).toHaveLength(7);
   });
 
   it.each(["POST", "PATCH"])("does not repeat an ambiguous %s, but permits later writes on a linked relay", async (method) => {
