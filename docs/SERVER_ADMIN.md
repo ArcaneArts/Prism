@@ -253,6 +253,13 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     `expected_updated_at` in the PATCH body or DELETE query. Keep its
     full precision. A stale revision returns HTTP 409. Clients omitting
     these optional fields retain the original behavior.
+    The shared client keeps unsynced edits in browser local storage under
+    the server, user and profile. Replay waits for the worker to confirm
+    the current profile. A missing reply can cause a second request with
+    the same ID or revision. Check the saved note before treating a retry
+    conflict as a failed save. A browser's local drafts are outside worker
+    backups. On shared devices, sync or export drafts before clearing site
+    data. Signing out does not erase unsynced text from browser storage.
   - Bookshelves belong to one profile. Migration `0026` keeps existing shelves,
     order and membership on main because the previous schema did not record
     the profile. Two readers can now reuse the same shelf name. Removing a

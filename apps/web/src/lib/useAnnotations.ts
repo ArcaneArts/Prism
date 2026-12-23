@@ -1,52 +1,89 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AnnotationDto, CreateAnnotationRequest, UpdateAnnotationRequest } from "@prism/api-client";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import type { AnnotationDto, CreateAnnotationRequest } from "@prism/api-client";
 import { compareAnnotations } from "@prism/player";
+import {
+  changeNote, createNote, onAnnotationSync, pendingAnnotations, replayAnnotations, restoreSyncedNote, sameEdit,
+  type PendingAnnotation,
+} from "./annotationSync";
+import { confirmedProgressTarget, onProgressProfile } from "./progressSync";
 import { prismClient } from "./store";
 import { useServerEvent } from "./serverEvents";
 
-/** Fallback for a dropped event socket; changes normally arrive as `annotations_changed`. */
 const POLL_MS = 30_000;
 
-/**
- * Highlights / bookmarks / notes for one item, kept in sync across devices: a full fetch, then
- * incremental `since` pulls (edits + tombstones) when another device changes them (an
- * `annotations_changed` event), after local edits, on focus and every 30 s as a fallback.
- */
 export function useAnnotations(itemId: string | null) {
-  const [byId, setById] = useState<Map<string, AnnotationDto>>(new Map());
+  const target = useSyncExternalStore(onProgressProfile, confirmedProgressTarget);
+  // Each title and login has its own cursor. A late pull must not restore a just-deleted
+  // highlight, replace a local draft or publish another title's annotations.
+  const scope = useMemo(() => ({
+    disposed: false, denied: false, cursor: null as string | null, pulling: false, again: false, revision: 0,
+    rows: new Map<string, AnnotationDto>(),
+  }), [target, itemId]);
+  const [view, setView] = useState<{
+    scope: typeof scope; denied: boolean; annotations: AnnotationDto[]; pending: PendingAnnotation[];
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const cursor = useRef<string | null>(null);
-  const inFlight = useRef(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const active = useCallback(
+    () => itemId && target && !scope.disposed && target === confirmedProgressTarget(),
+    [target, scope, itemId],
+  );
 
-  const merge = useCallback((list: AnnotationDto[]) => {
-    if (list.length === 0) return;
-    setById((prev) => {
-      const next = new Map(prev);
-      for (const a of list) {
-        const existing = next.get(a.id);
-        if (existing && Date.parse(existing.updated_at) > Date.parse(a.updated_at)) continue;
-        if (a.deleted_at) next.delete(a.id);
-        else next.set(a.id, a);
-      }
-      return next;
-    });
-  }, []);
+  const publish = useCallback(() => {
+    if (!target || !itemId || !active()) return;
+    if (scope.denied) {
+      setView({ scope, denied: true, annotations: [], pending: [] });
+      return;
+    }
+    const pending = pendingAnnotations(target, itemId);
+    const rows = new Map(scope.rows);
+    for (const { value, remove, conflict } of pending) {
+      if (remove && !conflict) rows.delete(value.id);
+      else rows.set(value.id, value);
+    }
+    setView({ scope, denied: false, annotations: [...rows.values()].sort(compareAnnotations), pending });
+  }, [active, scope, itemId, target]);
 
   const pull = useCallback(async () => {
-    if (!itemId || inFlight.current) return;
-    inFlight.current = true;
-    try {
-      const res = await prismClient.listAnnotations(itemId, cursor.current);
-      if (cursor.current === null) setById(new Map(res.annotations.map((a) => [a.id, a])));
-      else merge(res.annotations);
-      cursor.current = res.server_time;
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Annotation sync failed");
-    } finally {
-      inFlight.current = false;
+    if (!itemId || !active()) return;
+    if (scope.pulling) {
+      scope.again = true;
+      return;
     }
-  }, [itemId, merge]);
+    scope.pulling = true;
+    try {
+      do {
+        scope.again = false;
+        const revision = scope.revision;
+        const res = await prismClient.listAnnotations(itemId, scope.cursor);
+        if (!active()) return;
+        if (revision !== scope.revision) {
+          scope.again = true;
+          continue;
+        }
+        scope.denied = false;
+        if (!scope.cursor) scope.rows.clear();
+        for (const a of res.annotations) {
+          if (a.deleted_at) scope.rows.delete(a.id);
+          else scope.rows.set(a.id, a);
+        }
+        scope.cursor = res.server_time;
+        setSyncError(null);
+        publish();
+      } while (scope.again);
+    } catch (err) {
+      if (!active()) return;
+      if (typeof err === "object" && err && "status" in err && (err.status === 403 || err.status === 404)) {
+        scope.denied = true;
+        scope.cursor = null;
+        scope.rows.clear();
+      }
+      setSyncError("Could not refresh notes. Prism will try again.");
+      publish();
+    } finally {
+      scope.pulling = false;
+    }
+  }, [itemId, active, scope, publish]);
 
   useServerEvent(
     (evt) => {
@@ -56,49 +93,70 @@ export function useAnnotations(itemId: string | null) {
   );
 
   useEffect(() => {
-    cursor.current = null;
-    setById(new Map());
-    if (!itemId) return;
-    void pull();
-    const timer = window.setInterval(() => void pull(), POLL_MS);
-    const onFocus = () => void pull();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [itemId, pull]);
-
-  const create = useCallback(
-    async (req: CreateAnnotationRequest) => {
-      if (!itemId) throw new Error("no item");
-      const created = await prismClient.createAnnotation(itemId, req);
-      merge([created]);
-      return created;
-    },
-    [itemId, merge]
-  );
-
-  const update = useCallback(
-    async (id: string, req: UpdateAnnotationRequest) => {
-      const updated = await prismClient.updateAnnotation(id, req);
-      merge([updated]);
-      return updated;
-    },
-    [merge]
-  );
-
-  const remove = useCallback(async (id: string) => {
-    await prismClient.deleteAnnotation(id);
-    setById((prev) => {
-      const next = new Map(prev);
-      next.delete(id);
-      return next;
+    setError(null);
+    setSyncError(null);
+    if (!target || !itemId) return;
+    scope.disposed = false;
+    const unsubscribe = onAnnotationSync(({ value, conflict }, remote) => {
+      if (!active() || value.item_id !== itemId) return;
+      if (remote !== undefined) {
+        scope.revision++;
+        if (remote) scope.rows.set(remote.id, remote);
+        else scope.rows.delete(value.id);
+        setSyncError(null);
+      }
+      publish();
+      if (conflict) void pull();
     });
-  }, []);
+    void pull();
+    const retry = () => {
+      void replayAnnotations();
+      void pull();
+    };
+    const timer = window.setInterval(retry, POLL_MS);
+    window.addEventListener("focus", retry);
+    return () => {
+      scope.disposed = true;
+      unsubscribe();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", retry);
+    };
+  }, [target, itemId, scope, active, publish, pull]);
 
-  const annotations = useMemo(() => [...byId.values()].sort(compareAnnotations), [byId]);
-  return { annotations, create, update, remove, refresh: pull, error };
+  async function write<T>(operation: () => Promise<T>) {
+    if (!active()) {
+      setError("Wait for your profile to connect, then try again.");
+      return null;
+    }
+    if (scope.denied) return null;
+    setError(null);
+    try {
+      const result = await operation();
+      return active() ? result : null;
+    } catch (err) {
+      if (active()) setError(err instanceof Error ? err.message : "Could not save the note.");
+      return null;
+    }
+  }
+
+  const pending = view?.scope === scope ? view.pending : [];
+  return {
+    annotations: view?.scope === scope ? view.annotations : [],
+    pending,
+    owner: target?.owner,
+    denied: view?.scope === scope && view.denied,
+    create: (req: CreateAnnotationRequest) => write(() => createNote(target!, itemId!, req)),
+    update: (a: AnnotationDto, text: string) => write(() => {
+      // A draft can sync while the editor is open. Adopt its worker timestamp only
+      // if the saved text, kind and color still match what the reader started with.
+      const current = scope.rows.get(a.id);
+      return changeNote(target!, current && sameEdit(a, current) ? current : a, text);
+    }),
+    remove: (a: AnnotationDto) => write(() => changeNote(target!, a, null)),
+    restoreSynced: (entry: PendingAnnotation) => write(() => restoreSyncedNote(target!, entry)),
+    refresh: pull,
+    error: error ?? (pending.length ? null : syncError),
+  };
 }
 
 export type AnnotationsApi = ReturnType<typeof useAnnotations>;

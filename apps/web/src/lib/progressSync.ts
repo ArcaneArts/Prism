@@ -33,14 +33,29 @@ function readRemembered(): RememberedProfile | null {
 }
 
 const queue = new ProgressQueue(localProgressStorage(), (itemId, req) => prismClient.updateProgress(itemId, req));
-let confirmed: (RememberedProfile & { signal: AbortSignal }) | null = null;
+let confirmed: (RememberedProfile & ProgressTarget) | null = null;
+const profileListeners = new Set<() => void>();
+
+export function onProgressProfile(listener: () => void) {
+  profileListeners.add(listener);
+  return () => { profileListeners.delete(listener); };
+}
+
+function targetFor({ serverUrl, userId, profileId }: RememberedProfile): ProgressTarget {
+  return {
+    owner: `${serverUrl}|${userId}|${profileId ?? "main"}`,
+    profileKey: profileId ?? userId,
+    signal: prismClient.profileSignal,
+  };
+}
 
 /** The session's profile, as last learned from the worker (`null` = the main profile). */
 export function rememberProgressProfile(profileId: string | null): void {
   const { serverUrl, user } = useAuthStore.getState();
   if (!user) return;
   const profile = { serverUrl, userId: user.id, profileId };
-  confirmed = { ...profile, signal: prismClient.profileSignal };
+  confirmed = { ...profile, ...targetFor(profile) };
+  for (const listener of profileListeners) listener();
   try {
     localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
   } catch {}
@@ -49,10 +64,18 @@ export function rememberProgressProfile(profileId: string | null): void {
 function progressTarget(): ProgressTarget | null {
   const { serverUrl, user } = useAuthStore.getState();
   if (!user) return null;
-  const signal = prismClient.profileSignal;
-  const known = confirmed?.signal === signal ? confirmed : readRemembered();
-  const profile = known && known.serverUrl === serverUrl && known.userId === user.id ? known.profileId : null;
-  return { owner: `${serverUrl}|${user.id}|${profile ?? "main"}`, profileKey: profile ?? user.id, signal };
+  const target = confirmedProgressTarget();
+  if (target) return target;
+  const known = readRemembered();
+  const profileId = known && known.serverUrl === serverUrl && known.userId === user.id ? known.profileId : null;
+  return targetFor({ serverUrl, userId: user.id, profileId });
+}
+
+/** Replay private writes only after the worker has confirmed this login's profile. */
+export function confirmedProgressTarget(): ProgressTarget | null {
+  const { serverUrl, user } = useAuthStore.getState();
+  return confirmed && confirmed.signal === prismClient.profileSignal && !confirmed.signal.aborted
+    && confirmed.serverUrl === serverUrl && confirmed.userId === user?.id ? confirmed : null;
 }
 
 export function progressOwner(): string | null {
@@ -89,8 +112,8 @@ export function saveProgress(itemId: string, req: UpdateProgressRequest, qc?: Qu
 
 /** Sends what was queued while offline. Runs on start, on reconnect and when the browser is back online. */
 export async function replayProgress(qc: QueryClient): Promise<FlushResult | null> {
-  const target = progressTarget();
-  if (!target || confirmed?.signal !== target.signal || queue.pending(target.owner).length === 0) return null;
+  const target = confirmedProgressTarget();
+  if (!target || queue.pending(target.owner).length === 0) return null;
   const result = await queue.flush(target);
   if (!stillActive(target)) return null;
   for (const { itemId, progress } of result.stale) adopt(qc, itemId, progress);

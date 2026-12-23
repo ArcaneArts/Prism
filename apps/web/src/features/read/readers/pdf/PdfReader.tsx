@@ -38,6 +38,10 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
       note_markdown: null,
       color,
     });
+    if (!created) {
+      setShowAnnotations(true);
+      return;
+    }
     clear();
     if (withNote) {
       setShowAnnotations(true);
@@ -47,7 +51,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
 
   const toggleBookmark = async () => {
     if (pageBookmark) {
-      await annotations.remove(pageBookmark.id);
+      await annotations.remove(pageBookmark);
       return;
     }
     await annotations.create({
@@ -117,6 +121,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
         </div>
         {showAnnotations && (
           <AnnotationsPanel
+            key={`${annotations.owner}:${book.id}`}
             title={book.title}
             author={book.author_or_artist}
             api={annotations}

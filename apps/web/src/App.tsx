@@ -22,6 +22,7 @@ import { LinkDeviceDialog, isTvMode, readInitialLinkParams } from "./features/tv
 import { MODES, accentFor, applyAccent, resolveTarget, useMediaQuery, useNavigation, type Mode } from "./lib/navigation";
 import { prefetchMediaHomes, queryKeys, useRestrictions } from "./lib/queries";
 import { applyServerEvent, catchUp, dispatchReconnected, dispatchServerEvent } from "./lib/serverEvents";
+import { replayAnnotations } from "./lib/annotationSync";
 import { rememberProgressProfile, replayProgress } from "./lib/progressSync";
 import { launchOwner, reopenAt, type LaunchState } from "./lib/launchState";
 import { useResumeOnLaunch } from "./lib/resumeOnLaunch";
@@ -144,6 +145,7 @@ export function App() {
           catchUp(qc);
           dispatchReconnected();
           void replayProgress(qc);
+          void replayAnnotations();
         },
       },
     );
@@ -156,7 +158,8 @@ export function App() {
     if (!hasSession || !profileKnown) return;
     rememberProgressProfile(activeProfileId);
     void replayProgress(qc);
-  }, [hasSession, profileKnown, activeProfileId, qc]);
+    void replayAnnotations();
+  }, [hasSession, profileKnown, activeProfileId, eventsScope, qc]);
   // Resume on launch: mode, section, pages, the audio bar and the video or book in front come back
   // for this profile on this device (from the worker on a device with nothing saved).
   const [device] = useState(() => ({ id: localDeviceId(), platform: localDeviceDefaults().platform }));
@@ -208,7 +211,10 @@ export function App() {
   });
   useEffect(() => {
     if (!hasSession) return;
-    const onOnline = () => void replayProgress(qc);
+    const onOnline = () => {
+      void replayProgress(qc);
+      void replayAnnotations();
+    };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
   }, [hasSession, qc]);

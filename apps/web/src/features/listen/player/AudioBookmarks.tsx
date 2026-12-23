@@ -26,6 +26,7 @@ export function AudioBookmarks({
   return (
     <div data-testid="audio-bookmarks">
       <AnnotationsPanel
+        key={`${api.owner}:${itemId}`}
         title={title}
         author={author}
         api={api}

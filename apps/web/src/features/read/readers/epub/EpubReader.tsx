@@ -180,6 +180,10 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
       note_markdown: null,
       color,
     });
+    if (!created) {
+      setShowAnnotations(true);
+      return;
+    }
     clear();
     if (withNote) {
       setShowAnnotations(true);
@@ -190,7 +194,7 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
   const toggleBookmark = async () => {
     if (!chapter) return;
     if (chapterBookmark) {
-      await annotations.remove(chapterBookmark.id);
+      await annotations.remove(chapterBookmark);
       return;
     }
     await annotations.create({
@@ -331,6 +335,7 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
 
         {showAnnotations && (
           <AnnotationsPanel
+            key={`${annotations.owner}:${book.id}`}
             title={book.title}
             author={book.author_or_artist}
             api={annotations}

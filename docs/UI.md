@@ -262,10 +262,16 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   volume when selected, including books outside the latest 100 on Read
   home. A failed lookup leaves the button focused for keyboard retry.
 - Notes, highlights and bookmarks sync across devices on the same profile.
-  Both the reader's Markdown download and **Read → Progress → Export notes**
-  include only that profile's annotations on accessible titles. Deleting a
-  profile permanently removes its annotations. The confirmation focuses
-  Cancel and keeps the dialog open if the request fails.
+  If the connection drops while reading, you can still add, edit and delete
+  them. **Saved on this device** means Prism will retry for the same profile.
+  The open title's Markdown download includes those changes. **Read → Progress
+  → Export notes** includes only notes already synced to the worker.
+- If another reader changes the same note, your draft stays on the device.
+  Download Markdown to keep a copy. **Use synced version** asks before
+  discarding your local change and checks the worker first. If the worker
+  denies access to the title, the panel hides notes and disables export.
+- Deleting a profile permanently removes its annotations on the worker.
+  The confirmation focuses Cancel and keeps the dialog open if the request fails.
 
 - The EPUB reader (`features/read/readers/epub/`) renders as one continuous surface across the top
   bar, Contents sidebar, reading viewport and footer, with `BarBlur` progressive edge blur tapering
