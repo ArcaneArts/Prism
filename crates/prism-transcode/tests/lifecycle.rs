@@ -246,6 +246,53 @@ async fn published_remote_remux_reaching_the_limit_cannot_be_replayed() {
 }
 
 #[tokio::test]
+async fn only_a_verified_replay_serves_the_end_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = TranscodeManager::new(dir.path().into());
+    let completed = request(TranscodeInput::Local(clip(dir.path())));
+    let replay = completed.session_id;
+    let output = manager
+        .start_session(completed)
+        .await
+        .unwrap()
+        .publish()
+        .unwrap();
+    let playlist = "index.m3u8";
+    let full = std::fs::read(output.join(playlist)).unwrap();
+    let open = full
+        .trim_ascii_end()
+        .strip_suffix(b"#EXT-X-ENDLIST")
+        .unwrap();
+    assert_eq!(
+        manager.read_asset(replay, playlist, None).await.unwrap(),
+        full
+    );
+    manager.stop_session(replay).await;
+
+    // Serve the same bytes from an unverified job. Hold its input before
+    // the first packet so FFmpeg cannot replace the playlist under test.
+    let (job, address, connected) = blocked_remote().await;
+    let session = job.session_id;
+    let opener = manager.clone();
+    let task = tokio::spawn(async move { opener.start_session(job).await });
+    timeout(Duration::from_secs(5), connected)
+        .await
+        .unwrap()
+        .unwrap();
+    let pending = dir.path().join(session.to_string()).join(playlist);
+    std::fs::write(&pending, &full).unwrap();
+    assert_eq!(
+        manager.read_asset(session, playlist, None).await.unwrap(),
+        open
+    );
+    assert_eq!(std::fs::read(&pending).unwrap(), full);
+    manager.stop_session(session).await;
+    assert!(task.await.unwrap().is_err());
+    assert!(!pending.exists());
+    assert_input_closed(address).await;
+}
+
+#[tokio::test]
 async fn lost_segment_invalidates_a_finished_stream() {
     damage_before_finish(|path| std::fs::remove_file(path).unwrap()).await;
     damage_before_finish(|path| {
@@ -264,21 +311,30 @@ async fn damage_before_finish(damage: impl FnOnce(&Path)) {
     let status = pending.status.clone();
     let output = pending.publish().unwrap();
     assert!(status.failure().is_none());
+    // Opening only guarantees the first fragment. Wait until the live
+    // playlist actually advertises the fragment we are about to damage.
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let bytes = manager
+                .read_asset(session, "index.m3u8", None)
+                .await
+                .unwrap();
+            let index = std::str::from_utf8(&bytes).unwrap();
+            assert!(!index.contains("#EXT-X-ENDLIST"));
+            if index.lines().any(|line| line == "seg_00001.m4s") {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("second fragment was never published");
     let second = output.join("seg_00001.m4s");
     let bytes = manager
         .read_asset(session, "seg_00001.m4s", None)
         .await
         .unwrap();
     assert_eq!(bytes, std::fs::read(&second).unwrap());
-    let playlist = output.join("index.m3u8");
-    let index = std::fs::read_to_string(&playlist).unwrap();
-    assert!(index.contains("seg_00001.m4s") && !index.contains("#EXT-X-ENDLIST"));
-    std::fs::write(playlist, format!("{index}#EXT-X-ENDLIST\n")).unwrap();
-    let growing = manager
-        .read_asset(session, "index.m3u8", None)
-        .await
-        .unwrap();
-    assert_eq!(growing, index.as_bytes());
     damage(&second);
     finish.send(()).unwrap();
     assert_reaped(&manager, &output).await;

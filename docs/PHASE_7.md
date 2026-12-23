@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `1aa1b0a` Phases 1–6 passed and Phase 7 stopped on native HLS recovery. Cycle 202 fixed that path. Repeat the full chain. |
+| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `89993de` Phases 1–6 and Phase 7 recovery passed. Cycle 203 isolated a concurrent playlist write in the transcode tests. Repeat the full chain. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4643,3 +4643,27 @@ still seeks to the requested file time.
   and 34.0 ms, down from 116.9, 248.9 and 55.1 ms in the previous
   integrated run. They remain above the earlier baseline. Investigate
   the variation separately.
+
+## Cycle 203: test HLS completion without racing FFmpeg
+
+On `89993de` Phase 7 stopped in the lost segment test. The test
+appended a premature end marker to a five-fragment playlist. FFmpeg
+replaced it with six fragments before the read. Neither response
+contained an end marker, so the byte comparison was testing two
+different snapshots.
+
+The completion test now serves the same FFmpeg playlist from a verified
+replay and a job held before its first input packet. Only the replay
+includes the final marker. The test checks the exact response bytes
+and unchanged file on disk. A separate live conversion waits for
+the second fragment to appear in the playlist before damaging it.
+Removal and one-byte truncation both prevented replay and released
+the input, scratch and conversion slot. Worker behavior is unchanged.
+
+- All 16 lifecycle tests passed in 12 consecutive eight-thread runs.
+  All 45 transcode tests, strict crate Clippy and cleanup passed.
+- The preceding integrated run passed both 438-test workspace runs.
+  Browser room drift peaked at 70 ms on reconnect and 64 ms after
+  a 1.24 s encrypted stall. Identification had 364 correct with TMDB
+  and 360 correct plus four missing years without a key. Both modes
+  had zero wrong, unexpected Pending or missing items.
