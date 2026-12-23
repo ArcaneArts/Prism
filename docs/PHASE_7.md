@@ -20,7 +20,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycles 29 and 136–140 checked Watch Together stalls, access, reconnects, browser media keys, durable room changes and exit retries. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. Cycle 141 verified handoff between Listen and Watch, including delayed loads and commands. Cycle 165 verified fresh playback from search and paused music on relaunch. Cycle 168 verified two readers on a shared EPUB and separate Markdown downloads. Cycle 176 opened older ebooks and resumed audiobooks from Next. Cycles 177–178 verified revision checks, offline EPUB replay, conflicts, profile changes, revocation and Markdown export. | Trace intermittent starts. Test offline PDF and audio bookmarks on devices. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. Rerun AVPlayer on an awake host. |
-| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86 and 161 measured catalog latency on 21,200 items. | Check touch, focus and reduced motion across screens. Compare direct, remux, audio and full conversion on the same fixture, including sustained playback under load. |
+| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. | Investigate Listen home latency. Check touch, focus and reduced motion across screens and longer play under load. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
 ## Cycle 1: private HLS sessions
@@ -3939,3 +3939,49 @@ local changes. The library export uses the worker's synced copy.
   Phase 3 web and cleanup passed. Pending text stays in browser local
   storage without separate encryption. Offline cold starts and physical
   device sync still need testing.
+
+## Cycle 179: compare playback paths during scans
+
+Three runs of `run_phase7_playback_perf_e2e.py` each played the same synthetic 36-second,
+960×540 WebM with 5.1 audio on the same Mac and embedded worker build.
+Each Chromium context advertised VP9 and Opus. The only changes were
+an MP4-only container list, a two-channel limit or a 1.5 Mbps cap.
+The worker chose the path. A separate default-client channel test
+recovered from AAC rejection in two opens and decoded 880 Hz on both
+sides. The table excludes that retry.
+
+| Path | Play to first frame (ms) | Seek (ms) | Sampled CPU (s) | Peak RSS (MiB) | Scratch (MiB) | Worker media (MiB) | Output speed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Direct | 496–512 | 18–19 | 0.35–0.37 | 91.8–92.1 | 0 | 10.30 | — |
+| Remux | 412–512 | 16–19 | 0.19–0.25 | 85.4–92.4 | 7.82 | 7.82 | 209–336× |
+| Stereo conversion | 431–530 | 19–21 | 0.29–0.60 | 113.1–114.1 | 8.35 | 8.35 | 85–153× |
+| Adaptive software encode | 562–579 | 18–19 | 7.93–9.72 | 457.0–459.1 | 7.61 | 5.36 | 16–20× |
+
+- The browser rendered the opening marker, played through three scans,
+  sought to the red frame at 26.500 s and played to the end. All 12 runs
+  measured 879 Hz before and after seeking, with one session, zero stalls,
+  zero dropped frames and empty scratch after stop. These seeks were to
+  generated content. Cycle 68 covers seeking beyond it.
+- Media totals use the worker's stream and transcode counters, including
+  repeated ranges. The input was 8.12 MiB. Output speed divides the clip
+  length by time from request to observing all final playlists. Samples
+  every 75 ms plus collection time include the worker, supervisor and
+  FFmpeg. Brief peaks and process exits can be missed, especially for
+  remux. CPU is a lower bound. Browser and database costs are separate.
+- For comparisons on this host, investigate repeated medians above 1 s
+  to first frame, 100 ms for a buffered seek or 575 MiB peak for full
+  conversion, or below 10× for this encode. Repeat on slower hosts to
+  establish their own baselines. Keep checking decoded output and cleanup
+  on every host.
+
+Three independent `perf_probe_test` runs each seeded 21,200 items and
+timed 13 endpoints with 25 samples after three warmups. All passed,
+including fixture cleanup. Watch, Listen, Read and search p95 exceeded
+Cycle 161's 73.9, 104.2, 32.4 and 16.7 ms. Listen's median stayed
+between 143.6 and 148.6 ms despite the variation in its tail.
+
+| Run | Watch home p95 (ms) | Listen home p95 (ms) | Read home p95 (ms) | starlight search p95 (ms) |
+|---|---:|---:|---:|---:|
+| 1 | 100.0 | 381.8 | 60.0 | 53.7 |
+| 2 | 181.7 | 161.5 | 49.3 | 26.6 |
+| 3 | 186.2 | 178.2 | 53.6 | 27.7 |
