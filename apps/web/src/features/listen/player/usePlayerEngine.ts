@@ -278,7 +278,7 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           if (signal.aborted) return;
         } else {
           const local = source.kind === "session"
-            ? `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken)}`
+            ? prismClient.workerStreamUrl(sess, accessToken)
             : source.url;
           setDeliveryLabel(source.kind === "session" ? "Worker Stream" : sess.decryption ? "Direct Encrypted S3" : "Direct S3");
           const resolvedUrl = await sourceFor(currentItem.id, sess.media_file_id, local);

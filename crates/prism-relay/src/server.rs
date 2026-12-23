@@ -41,6 +41,7 @@ struct WorkerTunnel {
     tx: mpsc::Sender<RelayTunnelMessage>,
     keys: HashMap<String, Vec<u8>>,
     native_hls: BTreeMap<Uuid, Vec<u8>>,
+    native_files: BTreeMap<Uuid, Vec<u8>>,
     client_tokens: HashMap<String, (String, Instant)>,
 }
 
@@ -57,6 +58,20 @@ impl WorkerTunnel {
         }
         if !matches!(*req.method(), Method::GET | Method::HEAD) || req.uri().query().is_some() {
             return false;
+        }
+        if let Some(path) = req.uri().path().strip_prefix("/api/v1/stream/") {
+            let Some((session, token)) = path.split_once("/native/") else {
+                return false;
+            };
+            let Ok(id) = Uuid::parse_str(session) else {
+                return false;
+            };
+            return !token.is_empty()
+                && !token.contains('/')
+                && self
+                    .native_files
+                    .get(&id)
+                    .is_some_and(|hash| bool::from(hash.ct_eq(&prism_crypto::hash_token(token))));
         }
         let Some(path) = req.uri().path().strip_prefix("/api/v1/transcode/") else {
             return false;
@@ -221,6 +236,7 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
         tx,
         keys: HashMap::new(),
         native_hls: BTreeMap::new(),
+        native_files: BTreeMap::new(),
         client_tokens: HashMap::new(),
     });
     info!(worker_id = %worker_id, "1:1 worker connected to prism-relay");
@@ -241,7 +257,10 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
                 if let Ok(msg) = serde_json::from_str::<RelayTunnelMessage>(&txt) {
                     match msg {
                         RelayTunnelMessage::SyncKeys {
-                            keys, native_hls, ..
+                            keys,
+                            native_hls,
+                            native_files,
+                            ..
                         } => {
                             let mut map = HashMap::new();
                             for (kid, hash_hex) in keys {
@@ -263,6 +282,7 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
                             });
                             tunnel.keys = map;
                             tunnel.native_hls = native_hls;
+                            tunnel.native_files = native_files;
                         }
                         RelayTunnelMessage::HttpResponse { req_id, .. } => {
                             if let Some(waiter) = state

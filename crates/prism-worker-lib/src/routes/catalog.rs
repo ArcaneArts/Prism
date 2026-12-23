@@ -1086,13 +1086,11 @@ pub async fn update_progress(
 
 /// Worker HTTP Range stream endpoint (`200 OK` / `206 Partial Content`).
 /// Used for raw local drives and fallback worker-decrypted S3 reads.
-pub(crate) async fn stream_file(
+pub async fn stream_file(
     State(state): State<WorkerState>,
     auth: AuthUser,
     Path(file_id): Path<Uuid>,
-    method: Method,
-    offset: Option<axum::Extension<RelayFileOffset>>,
-    headers: HeaderMap,
+    request: Request,
 ) -> AppResult<Response> {
     let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
         .await?
@@ -1111,29 +1109,44 @@ pub(crate) async fn stream_file(
         .map(prism_transcode::BitrateLimit::new)
         .transpose()?;
     super::playback::check_original_bitrate(&file, limit)?;
+    file_response(&state, &file, auth.user.id, item.library_id, request).await
+}
 
+pub(super) async fn file_response(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+    user_id: Uuid,
+    library_id: Uuid,
+    request: Request,
+) -> AppResult<Response> {
+    let (parts, _) = request.into_parts();
     let source = storage_repo::get_source(state.db.pool(), file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
     let driver = state.resolve_source_driver(&source).await?;
     let total_size = file.size_bytes as u64;
 
-    let (start, end, is_partial) = parse_range_header(&headers, total_size)?;
+    let (start, end, is_partial) = parse_range_header(&parts.headers, total_size)?;
     let content_type = guess_mime_from_filename(&file.filename);
 
     let length = end - start;
-    let body = if method == Method::HEAD {
+    let body = if parts.method == Method::HEAD {
         Body::empty()
     } else {
-        let range = match offset {
-            Some(axum::Extension(RelayFileOffset(relative))) => {
+        let range = match parts.extensions.get::<RelayFileOffset>().copied() {
+            Some(RelayFileOffset(relative)) => {
                 if relative > length || (relative == length && relative != 0) {
                     return Err(PrismError::BadRequest("Invalid stream offset.".into()).into());
                 }
                 let cursor = start + relative;
                 cursor..cursor.saturating_add(1024 * 1024).min(end)
             }
-            None if auth.via_relay && length > MAX_RESPONSE_BODY_BYTES as u64 => {
+            None if parts
+                .extensions
+                .get::<crate::dashboard::ViaRelay>()
+                .is_some()
+                && length > MAX_RESPONSE_BODY_BYTES as u64 =>
+            {
                 return Err(
                     PrismError::BadRequest("Update the relay to stream this file.".into()).into(),
                 );
@@ -1141,7 +1154,7 @@ pub(crate) async fn stream_file(
             None => start..end,
         };
         let expected = range.end - range.start;
-        let bytes = crate::analysis::read_file_range(&state, &file, &driver, range).await?;
+        let bytes = crate::analysis::read_file_range(state, file, &driver, range).await?;
         if bytes.len() as u64 != expected {
             return Err(PrismError::Internal("Incomplete media read.".into()).into());
         }
@@ -1170,8 +1183,8 @@ pub(crate) async fn stream_file(
         .map_err(|e| PrismError::Internal(format!("response build failed: {e}")))?;
     // A ranged read is playback; a whole-file read is a download (or a reader loading a book).
     res.extensions_mut().insert(crate::dashboard::TrafficTag {
-        user_id: Some(auth.user.id),
-        library_id: Some(item.library_id),
+        user_id: Some(user_id),
+        library_id: Some(library_id),
         kind: if is_partial { "stream" } else { "download" },
     });
     Ok(res)

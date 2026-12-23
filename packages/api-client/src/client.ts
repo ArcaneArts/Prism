@@ -340,6 +340,19 @@ export class PrismClient {
     return `${this.baseUrl}${path}`;
   }
 
+  workerStreamUrl(
+    session: Pick<PlaybackSessionResponse, "stream_url" | "session_id" | "media_file_id">,
+    accessToken: string | null,
+  ): string {
+    const path = session.stream_url;
+    if (path.startsWith(`/api/v1/stream/${session.session_id}/native/`)) {
+      if (!this.relay) throw new Error("The relay connection changed. Open this item again.");
+      return `${this.relay.url}${path}`;
+    }
+    if (path !== `/api/v1/stream/${session.media_file_id}`) throw new Error("Unexpected file link from the worker.");
+    return `${this.activeBaseUrl}${path}?token=${encodeURIComponent(accessToken ?? "")}`;
+  }
+
   /**
    * Authenticates with the optional 1:1 prism-relay using WebCrypto
    * `HMAC-SHA256(SHA-256(linkage_key), challenge_nonce)` without sending the raw linkage key.

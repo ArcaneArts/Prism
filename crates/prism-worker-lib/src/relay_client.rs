@@ -201,19 +201,31 @@ async fn build_sync_keys_msg(state: &WorkerState) -> prism_core::Result<RelayTun
         .into_iter()
         .map(|k| (k.key_id, hex::encode(k.key_hash)))
         .collect();
-    let mut grants = Vec::new();
-    for (id, _) in state.transcoder.active_sessions().await {
-        if let Some((sign_in, hash)) = state.live.native_hls_grant(id) {
-            grants.push((id, sign_in, hash));
-        }
-    }
+    let conversions = state
+        .transcoder
+        .active_sessions()
+        .await
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let grants = state.live.relay_grants(&conversions);
     let mut native_hls = std::collections::BTreeMap::new();
+    let mut native_files = std::collections::BTreeMap::new();
     if !grants.is_empty() {
-        let sessions: Vec<_> = grants.iter().map(|(_, sign_in, _)| *sign_in).collect();
-        let linked = sessions_repo::linked_sessions(state.db.pool(), &sessions).await?;
-        for (id, sign_in, hash) in grants {
-            if linked.contains(&sign_in) {
-                native_hls.insert(id, hash);
+        let sessions: Vec<_> = grants.iter().map(|grant| grant.sign_in).collect();
+        let linked: std::collections::HashSet<_> =
+            sessions_repo::linked_sessions(state.db.pool(), &sessions)
+                .await?
+                .into_iter()
+                .collect();
+        for grant in grants {
+            if linked.contains(&grant.sign_in) {
+                let links = if grant.is_file {
+                    &mut native_files
+                } else {
+                    &mut native_hls
+                };
+                links.insert(grant.session_id, grant.hash);
             }
         }
     }
@@ -221,6 +233,7 @@ async fn build_sync_keys_msg(state: &WorkerState) -> prism_core::Result<RelayTun
         worker_id: state.identity.worker_id().to_string(),
         keys,
         native_hls,
+        native_files,
     })
 }
 

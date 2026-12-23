@@ -736,6 +736,13 @@ up to 1 MiB at a time, preserving the requested byte range. The worker
 checks access on each read. If access ends during a download, the transfer
 stops before the expected length. Discard an incomplete download.
 
+Watch, Listen and Read can open worker files through a linked relay. The
+app uses a private URL for one file so players can read it without account
+headers. Keep it out of logs. The link works only through the relay and
+lasts up to 12 hours. Signing out, changing profiles or restarting the
+worker ends it earlier. The worker checks current access on every read.
+Closing a player alone does not invalidate this file URL.
+
 When a direct playlist write loses its reply, check the refreshed list before
 trying again. A disconnected client cannot tell whether the worker saved the
 change. New writes can still use an established relay connection.

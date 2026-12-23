@@ -47,6 +47,20 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     vi.unstubAllGlobals();
   });
 
+  it("restricts account tokens to direct file URLs and keeps signed files on their relay", () => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+    });
+    const direct = { stream_url: "/api/v1/stream/file", media_file_id: "file", session_id: "play" };
+    expect(client.workerStreamUrl(direct, "a+b")).toBe("http://worker/api/v1/stream/file?token=a%2Bb");
+    const signed = { ...direct, stream_url: "/api/v1/stream/play/native/private" };
+    expect(client.workerStreamUrl(signed, "a+b")).toBe("https://relay/api/v1/stream/play/native/private");
+    expect(() => client.workerStreamUrl({ ...signed, session_id: "other" }, "a+b")).toThrow();
+    expect(() => client.workerStreamUrl({ ...direct, stream_url: "https://unrelated/file" }, "a+b")).toThrow();
+    client.resetSession();
+    expect(() => client.workerStreamUrl(signed, "a+b")).toThrow();
+  });
+
   it("uses direct connection when reachable and never touches relay", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ worker_id: "w1" }), { status: 200 })

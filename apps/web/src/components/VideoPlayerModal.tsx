@@ -345,7 +345,7 @@ export function VideoPlayerModal({
           } else if (res.delivery === "worker_hls") {
             url = nativeHlsUrl(res);
           } else {
-            url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+            url = prismClient.workerStreamUrl(res, accessToken);
           }
           if (cancelled) return;
           setStatusMsg("Starting mpv...");
@@ -503,7 +503,7 @@ export function VideoPlayerModal({
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
-          const url = `${prismClient.absoluteUrl(res.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          const url = prismClient.workerStreamUrl(res, accessToken);
           video.src = url;
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");

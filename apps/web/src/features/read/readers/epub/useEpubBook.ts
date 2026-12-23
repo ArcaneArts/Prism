@@ -11,7 +11,7 @@ async function fetchEpubBytes(
   accessToken: string | null,
 ): Promise<Uint8Array> {
   if (sess.delivery !== "s3_direct") {
-    const url = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+    const url = prismClient.workerStreamUrl(sess, accessToken);
     const r = await fetch(url);
     if (!r.ok) throw new Error(`EPUB fetch failed (${r.status})`);
     return new Uint8Array(await r.arrayBuffer());

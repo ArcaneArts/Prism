@@ -162,6 +162,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::catalog::stream_file),
         )
         .route(
+            "/api/v1/stream/{session_id}/native/{token}",
+            get(routes::playback::serve_native_file),
+        )
+        .route(
             "/api/v1/playback/session",
             post(routes::playback::create_playback_session),
         )

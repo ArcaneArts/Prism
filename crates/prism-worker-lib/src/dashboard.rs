@@ -232,7 +232,7 @@ pub struct OpenedPlayback {
     /// The sign-in that opened it (for the device).
     pub auth_session_id: Uuid,
     pub(crate) player: Option<PlayerPresence>,
-    pub(crate) native_hls_hash: Option<Vec<u8>>,
+    pub(crate) native_link_hash: Option<Vec<u8>>,
     pub item_id: Uuid,
     pub library_id: Uuid,
     /// The file the session streams, for renewing its link.
@@ -279,6 +279,13 @@ pub(crate) struct ConversionReceipt {
 struct ConversionAttempt {
     created: Instant,
     receipt: Arc<tokio::sync::Mutex<Option<ConversionReceipt>>>,
+}
+
+pub(crate) struct RelayPlaybackGrant {
+    pub session_id: Uuid,
+    pub sign_in: Uuid,
+    pub hash: Vec<u8>,
+    pub is_file: bool,
 }
 
 #[derive(Default)]
@@ -336,12 +343,12 @@ impl LivePlayback {
                     && original.library_id == retry.library_id
                     && original.item_id == retry.item_id
                     && original.media_file_id == retry.media_file_id
-                    && original.native_hls_hash.is_some()
+                    && original.native_link_hash.is_some()
             })
             .ok_or_else(|| {
                 PrismError::Conflict("Reopen playback to start a new conversion.".into())
             })?;
-        original.native_hls_hash = retry.native_hls_hash;
+        original.native_link_hash = retry.native_link_hash;
         original.via_relay = true;
         Ok(original.decision_reason.clone())
     }
@@ -385,30 +392,47 @@ impl LivePlayback {
                     return None;
                 }
                 playback.player = None;
-                playback.native_hls_hash.take().map(|_| playback.session_id)
+                playback.native_link_hash.take()?;
+                (playback.delivery == "transcode").then_some(playback.session_id)
             })
             .collect()
     }
 
-    pub(crate) fn native_hls_grant(&self, session_id: Uuid) -> Option<(Uuid, Vec<u8>)> {
-        let opened = self.native_playback(session_id)?;
-        opened
-            .via_relay
-            .then_some((opened.auth_session_id, opened.native_hls_hash?))
-    }
-
-    fn native_playback(&self, session_id: Uuid) -> Option<OpenedPlayback> {
-        let opened = self.live_session(session_id)?;
-        (opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) > Utc::now()).then_some(opened)
-    }
-
-    pub(crate) fn native_hls_session(
+    pub(crate) fn relay_grants(
         &self,
-        session_id: Uuid,
-        token: &str,
-    ) -> Option<OpenedPlayback> {
-        let opened = self.native_playback(session_id)?;
-        if opened.native_hls_hash.as_ref()? != &prism_crypto::hash_token(token) {
+        conversions: &std::collections::HashSet<Uuid>,
+    ) -> Vec<RelayPlaybackGrant> {
+        let opened = self
+            .opened
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let cutoff = Utc::now() - TimeDelta::hours(FORGET_AFTER_HOURS);
+        opened
+            .values()
+            .filter_map(|playback| {
+                if !playback.via_relay || playback.opened_at <= cutoff {
+                    return None;
+                }
+                let is_file = match playback.delivery {
+                    "direct" => true,
+                    "transcode" if conversions.contains(&playback.session_id) => false,
+                    _ => return None,
+                };
+                Some(RelayPlaybackGrant {
+                    session_id: playback.session_id,
+                    sign_in: playback.auth_session_id,
+                    hash: playback.native_link_hash.clone()?,
+                    is_file,
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn native_session(&self, session_id: Uuid, token: &str) -> Option<OpenedPlayback> {
+        let opened = self.live_session(session_id)?;
+        if opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) <= Utc::now()
+            || opened.native_link_hash.as_ref()? != &prism_crypto::hash_token(token)
+        {
             return None;
         }
         Some(opened)

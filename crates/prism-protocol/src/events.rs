@@ -73,6 +73,8 @@ pub enum RelayTunnelMessage {
         keys: Vec<(String, String)>,
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         native_hls: std::collections::BTreeMap<Uuid, Vec<u8>>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        native_files: std::collections::BTreeMap<Uuid, Vec<u8>>,
     },
     HttpRequest {
         req_id: Uuid,

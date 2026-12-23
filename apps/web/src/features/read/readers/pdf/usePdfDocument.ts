@@ -61,7 +61,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           task = pdfjsLib.getDocument({ range: new PrismPdfRangeTransport(source), rangeChunkSize: chunk, disableAutoFetch: true, disableStream: true });
         } else {
           setDelivery("Worker Stream");
-          const url = `${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(accessToken ?? "")}`;
+          const url = prismClient.workerStreamUrl(sess, accessToken);
           task = pdfjsLib.getDocument({ url, rangeChunkSize: 65536, disableAutoFetch: true });
         }
 

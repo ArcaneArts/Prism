@@ -247,7 +247,7 @@ pub async fn create_playback_session(
     let duration_ms = file_duration_ms.or(item.duration_ms);
 
     let mut pending = None;
-    let mut native_hls_hash = None;
+    let mut native_link_hash = None;
     let mut response = match &decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
@@ -276,7 +276,13 @@ pub async fn create_playback_session(
             session_id,
             media_file_id: primary_file.id,
             delivery: DeliveryMode::WorkerStream,
-            stream_url: format!("/api/v1/stream/{}", primary_file.id),
+            stream_url: if auth.via_relay {
+                let token = prism_crypto::generate_opaque_token();
+                native_link_hash = Some(prism_crypto::hash_token(&token));
+                format!("/api/v1/stream/{session_id}/native/{token}")
+            } else {
+                format!("/api/v1/stream/{}", primary_file.id)
+            },
             content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
             native_hls_url: None,
             stream_start_ms: None,
@@ -325,7 +331,7 @@ pub async fn create_playback_session(
                 (Some(start), description)
             };
             let token = prism_crypto::generate_opaque_token();
-            native_hls_hash = Some(prism_crypto::hash_token(&token));
+            native_link_hash = Some(prism_crypto::hash_token(&token));
 
             PlaybackSessionResponse {
                 session_id,
@@ -354,7 +360,7 @@ pub async fn create_playback_session(
         primary_file,
         &decision,
     );
-    opened.native_hls_hash = native_hls_hash;
+    opened.native_link_hash = native_link_hash;
     let scope = ProfileScope::new(auth.user.id, opened.profile_id);
     let _grant = match lock_playback(
         state.db.pool(),
@@ -431,7 +437,7 @@ fn playback_record(
         profile_id,
         auth_session_id: auth.session_id,
         player: Some(Default::default()),
-        native_hls_hash: None,
+        native_link_hash: None,
         item_id: item.id,
         library_id: item.library_id,
         media_file_id: file.id,
@@ -593,13 +599,52 @@ pub async fn serve_transcode_asset(
     transcode_asset(&state, &auth, &opened, &filename).await
 }
 
+pub(crate) async fn serve_native_file(
+    State(state): State<WorkerState>,
+    Path((session_id, token)): Path<(Uuid, String)>,
+    request: axum::extract::Request,
+) -> AppResult<Response> {
+    let via_relay = request
+        .extensions()
+        .get::<crate::dashboard::ViaRelay>()
+        .is_some();
+    let opened = state
+        .live
+        .native_session(session_id, &token)
+        .filter(|playback| via_relay && playback.via_relay && playback.delivery == "direct")
+        .ok_or_else(|| PrismError::Unauthorized("invalid or expired playback link".into()))?;
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), opened.media_file_id)
+        .await?
+        .filter(|file| file.item_id == opened.item_id)
+        .ok_or_else(|| PrismError::NotFound("playback file unavailable".into()))?;
+    let grant = lock_playback(
+        state.db.pool(),
+        opened.auth_session_id,
+        ProfileScope::new(opened.user_id, opened.profile_id),
+        opened.library_id,
+        &file,
+        PlaybackPurpose::Stream,
+    )
+    .await?;
+    drop(check_delivery(grant, &file, None)?);
+    let mut response =
+        super::catalog::file_response(&state, &file, opened.user_id, opened.library_id, request)
+            .await?;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    Ok(response)
+}
+
 pub async fn serve_native_hls_asset(
     State(state): State<WorkerState>,
     Path((session_id, token, filename)): Path<(Uuid, String, String)>,
 ) -> AppResult<Response> {
     let opened = state
         .live
-        .native_hls_session(session_id, &token)
+        .native_session(session_id, &token)
+        .filter(|playback| playback.delivery == "transcode")
         .ok_or_else(|| PrismError::Unauthorized("invalid or expired playback link".into()))?;
     let auth = AuthUser::from_session(
         &state,

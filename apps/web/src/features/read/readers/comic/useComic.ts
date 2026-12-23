@@ -73,7 +73,7 @@ export function useComic(book: MediaItemSummaryDto) {
             src = await httpRangeSource(sess.stream_url, {}, readerFetch(sess));
           } else {
             setDelivery("Worker Stream (Ranged Zip)");
-            src = await httpRangeSource(`${prismClient.absoluteUrl(sess.stream_url)}?token=${encodeURIComponent(tokenRef.current ?? "")}`);
+            src = await httpRangeSource(prismClient.workerStreamUrl(sess, tokenRef.current));
           }
           const opened = await ZipComic.open(
             src,

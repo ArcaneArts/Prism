@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 from contextlib import contextmanager
 from http.client import IncompleteRead
 from urllib.parse import urljoin, urlsplit
@@ -16,12 +17,15 @@ from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
 
+from run_phase3_web_e2e import make_epub, make_pdf
+from run_phase4_web_e2e import load_fixture_module, open_comic, wait_indicator
 from run_phase5_web_e2e import import_files, library_bytes, movie_by_title, range_movie, stored_file_keys
 from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, audio, go, listen_item, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import FILM, VIDEO, hear, prepare, run_media_test, sign_in
 from run_phase7_listen_e2e import attach_listen_meter
 from run_phase7_native_hls_e2e import decode
+import run_phase7_players_e2e as players
 from run_phase7_renewal_e2e import run as run_remote
 
 
@@ -139,6 +143,133 @@ def raw_ranges(ctx, item_id):
                 raise AssertionError("The relay finished a cancelled sign-in's download")
         print(f"[ok] Relay matched {total} bytes across whole, explicit, suffix and far reads. "
               f"First block after {started}/{size} bytes, cancellation stopped at {cancelled}, sign-out cut the transfer")
+
+
+def raw_players(ctx, _items):
+    api = ctx["api"]
+    session = "/api/v1/playback/session"
+    with relay(api) as receiver:
+        for watch in (True, False):
+            label = "Watch" if watch else "Listen"
+            if watch:
+                browser, page, token = sign_in(ctx, "raw-Watch")
+            else:
+                member = api("POST", "/api/v1/admin/users", {
+                    "username": "listener", "display_name": "Listener", "password": ADMIN_PASSWORD, "is_admin": False,
+                })
+                grants = f"/api/v1/admin/users/{member['id']}/permissions"
+                allowed = {"permissions": [{
+                    "library_id": ctx["library_id"], "access_level": "read", "can_delete": False, "can_download": False,
+                }]}
+                api("PUT", grants, allowed)
+                browser, page, token = sign_in(ctx, "raw-Listen", username="listener")
+            delivered = []
+
+            def observe(response):
+                if response.request.method == "GET" and response.url.startswith(receiver.base + "/api/v1/stream/"):
+                    assert not {"authorization", "x-prism-relay-token"}.intersection(response.request.headers)
+                    delivered.append((response.status, bool(urlsplit(response.url).query)))
+
+            page.on("response", observe)
+            page.route(api.base + session, lambda route: route.abort("connectionrefused"))
+            if watch:
+                page.get_by_test_id(f"media-card-{players.FILM}").first.click(position={"x": 20, "y": 20})
+            else:
+                attach_listen_meter(page)
+            with page.expect_response(receiver.base + session, timeout=12000) as opened:
+                if watch:
+                    page.get_by_test_id("detail-play-btn").click()
+                else:
+                    players.open_album(page)
+            data = opened.value.json()
+            assert data["delivery"] == "worker_stream", data["delivery"]
+            wait_until(lambda: page.wait_for_timeout(50) or delivered, 8, "media response")
+            assert all(status in (200, 206) and not query for status, query in delivered), delivered
+            player = page.get_by_test_id(VIDEO if watch else "prism-audio-element")
+            page.wait_for_function("media => media.error || media.currentTime > 0.5",
+                                   arg=player.element_handle(), timeout=10000)
+            assert delivered and all(status in (200, 206) and not query for status, query in delivered), delivered
+            path = data["stream_url"]
+            assert player.evaluate("media => media.currentSrc") == receiver.base + path
+            assert receiver("GET", path + "?extra=1", raw=True)[0] == 403
+            assert receiver("DELETE", path, raw=True)[0] == 403
+            assert receiver("GET", path + "x", raw=True)[0] == 403
+            assert receiver("GET", path.replace(data["session_id"], str(uuid.uuid4())), raw=True)[0] == 403
+            assert api("GET", path, raw=True)[0] in (401, 403, 404)
+            assert receiver("HEAD", path, raw=True)[0] == 200
+            player.evaluate("media => { media.currentTime = 35; }")
+            page.wait_for_function("media => !media.seeking && media.currentTime > 35.3",
+                                   arg=player.element_handle(), timeout=10000)
+            if watch:
+                assert player.evaluate("video => video.videoWidth > 0 && video.getVideoPlaybackQuality().totalVideoFrames > 0")
+                kids = api("POST", "/api/v1/me/profiles", {
+                    "name": "Away", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+                })
+                api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"]}, token=token)
+                api("POST", "/api/v1/me/profiles/select", {"profile_id": None, "password": ADMIN_PASSWORD}, token=token)
+            else:
+                heard = hear(player, 290)
+                api("PUT", grants, {"permissions": []})
+                assert receiver("HEAD", path, raw=True)[0] == 403
+                api("PUT", grants, allowed)
+                assert receiver("HEAD", path, raw=True)[0] == 200
+                assert api("POST", "/api/v1/auth/logout", token=token, raw=True)[0] == 204
+            assert receiver("GET", path, raw=True)[0] in (401, 403, 404)
+            wait_until(lambda: receiver("HEAD", path, raw=True)[0] == 403, 5, "withdrawing file link")
+            browser.close()
+            result = "decoded video" if watch else f"decoded {heard} Hz"
+            print(f"[ok] Linked {label} {result} after a seek to 35 s, no account token in URL, old link revoked")
+
+
+def reading_files(media):
+    books = media / "Books"
+    make_epub(books / "Sea Glass.epub", "Sea Glass", None, [
+        ("First", "The tide fell."), ("Second", "We found the shells."),
+    ])
+    make_pdf(books / "Field Notes.pdf", "Field Notes", 3)
+    comics = load_fixture_module("generate_comic_fixtures")
+    with zipfile.ZipFile(books / "Vault Rangers 009.cbz", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("ComicInfo.xml", comics.comic_info("Vault Rangers", "9", "Cipher Night", "Ada Vance", 2023, False, 5))
+        for name, data in comics.pages(5):
+            archive.writestr(name, data)
+
+
+def books_ready(api):
+    wait_until(lambda: len(api("GET", "/api/v1/read/home")["all_books"]) == 3, 45, "three books")
+
+
+def raw_readers(ctx, _items):
+    api = ctx["api"]
+    with relay(api) as receiver:
+        browser, page, _ = sign_in(ctx, "raw-books")
+        reads = []
+
+        def observe(response):
+            if response.request.method == "GET" and response.url.startswith(receiver.base + "/api/v1/stream/"):
+                assert not urlsplit(response.url).query
+                assert "no-store" in response.headers.get("cache-control", "")
+                assert response.status in (200, 206)
+                reads.append((urlsplit(response.url).path, response.status))
+
+        page.on("response", observe)
+        go(page, "read", "library")
+        page.route(api.base + "/api/v1/playback/session", lambda route: route.abort("connectionrefused"))
+        page.get_by_test_id("book-card-Sea Glass").click(timeout=8000)
+        page.get_by_test_id("epub-content-viewport").filter(has_text="The tide fell.").wait_for(timeout=8000)
+        page.get_by_test_id("epub-next-btn").click()
+        page.get_by_test_id("epub-content-viewport").filter(has_text="We found the shells.").wait_for(timeout=8000)
+        page.get_by_test_id("close-epub-btn").click()
+        page.get_by_test_id("book-card-Field Notes").click(timeout=8000)
+        page.get_by_text("Page 1 of 3").wait_for(timeout=8000)
+        page.get_by_test_id("pdf-next-btn").click()
+        page.get_by_text("Page 2 of 3").wait_for(timeout=8000)
+        page.get_by_test_id("close-pdf-btn").click()
+        open_comic(page, "Vault Rangers #9: Cipher Night")
+        page.get_by_test_id("comic-next-btn").click()
+        wait_indicator(page, "Page 2 of 5")
+        assert len({path for path, _ in reads}) == 3 and reads[-1][1] == 206
+        browser.close()
+        print(f"[ok] Relay opened EPUB, PDF and CBZ and advanced each to the second chapter or page in {len(reads)} file reads")
 
 
 def recover_conversion(ctx, receiver, client, headers, body):
@@ -627,6 +758,8 @@ def fixture(media):
 
 if __name__ == "__main__":
     run_media_test(large_movie, prepare, raw_ranges)
+    run_media_test(players.library, players.prepare, raw_players)
+    run_media_test(reading_files, books_ready, raw_readers)
     run_media_test(fixture, prepare, exercise, webkit=True)
     run_media_test(fixture, prepare, fallback, webkit=True)
     run_media_test(fixture, prepare, lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=True)
