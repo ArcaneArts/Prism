@@ -351,3 +351,57 @@ async fn home_shelves_preserve_progress_episode_numbers_and_profile_limits() {
     }
     h.worker.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn listen_resume_limits_apply_to_each_kind_after_visibility_and_progress_filters() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let pool = h.worker.state.db.pool();
+    let me: Value = h.get("/api/v1/auth/me").await;
+    let user = Uuid::parse_str(me["id"].as_str().unwrap()).unwrap();
+    let s = seed(pool, h.library.id, h.source.id, user).await;
+    let kid = h
+        .post(
+            "/api/v1/me/profiles",
+            json!({"name":"Child", "is_kids":true, "max_content_rating":"PG", "allow_unrated":true}),
+        )
+        .await;
+    let profile = Uuid::parse_str(kid["id"].as_str().unwrap()).unwrap();
+    exec(
+        pool,
+        "INSERT INTO playback_progress (user_id, profile_id, item_id, position_ms)
+         VALUES ($1, $2, $3, 13000)",
+        &[user, profile, s.audiobook],
+    )
+    .await;
+    // Twenty-one unfinished episodes, followed by a completed, a reset and a restricted one.
+    exec(
+        pool,
+        "WITH episodes AS (
+            INSERT INTO media_items (id, library_id, item_kind, client_tab, title, sort_title, content_rating)
+            SELECT gen_random_uuid(), $1, 'podcast_episode', 'listen', n::text, n::text,
+                   CASE WHEN n = 24 THEN 'R' ELSE 'PG' END
+            FROM generate_series(1, 24) n RETURNING id, title::int AS n
+         )
+         INSERT INTO playback_progress (user_id, profile_id, item_id, position_ms, completed, last_played_at)
+         SELECT $2, $3, id, CASE WHEN n = 23 THEN 0 ELSE 1000 END, n = 22,
+                NOW() + make_interval(secs => n) FROM episodes",
+        &[h.library.id, user, profile],
+    )
+    .await;
+    let home = format!("/api/v1/listen/home?library_id={}", h.library.id);
+    let parent: Value = h.get(&home).await;
+    assert_eq!(parent["continue_listening"].as_array().unwrap().len(), 1);
+    check(find(&parent["continue_listening"], s.track), &s);
+    h.post("/api/v1/me/profiles/select", json!({"profile_id": profile}))
+        .await;
+    let child: Value = h.get(&home).await;
+    let rows = child["continue_listening"].as_array().unwrap();
+    assert_eq!(rows.len(), 21);
+    for (row, number) in rows.iter().zip((2..=21).rev()) {
+        assert_eq!(row["title"], number.to_string());
+    }
+    assert_eq!(rows[20]["id"], s.audiobook.to_string());
+    assert_eq!(rows[20]["progress"]["position_ms"], 13000);
+    h.worker.shutdown().await;
+}

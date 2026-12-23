@@ -533,21 +533,27 @@ pub async fn listen_home(
     let pending_count = visible_pending_count(&mut *snapshot, &restrictions, &lib_ids).await?;
     let continue_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
         r#"
+        WITH ranked AS (
+            SELECT pp.item_id, pp.last_played_at,
+                   ROW_NUMBER() OVER (PARTITION BY mi.item_kind ORDER BY pp.last_played_at DESC, mi.id) AS position
+            FROM playback_progress pp
+            JOIN media_items mi ON mi.id = pp.item_id
+            WHERE pp.profile_key = $1
+              AND mi.library_id = ANY($2)
+              AND pp.completed = FALSE
+              AND pp.position_ms > 0
+              AND mi.client_tab = 'listen'
+              AND {vis}
+        )
         SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
                mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
                mi.rating_community, mi.content_rating, mi.external_ids, mi.poster_artifact_id,
                mi.backdrop_artifact_id, mi.trickplay_vtt_artifact_id, mi.trickplay_sprite_artifact_id,
                mi.metadata_locked, mi.added_at, mi.updated_at
-        FROM playback_progress pp
-        JOIN media_items mi ON mi.id = pp.item_id
-        WHERE pp.profile_key = $1
-          AND mi.library_id = ANY($2)
-          AND pp.completed = FALSE
-          AND pp.position_ms > 0
-          AND mi.client_tab = 'listen'
-          AND {vis}
-        ORDER BY pp.last_played_at DESC
-        LIMIT 20
+        FROM ranked
+        JOIN media_items mi ON mi.id = ranked.item_id
+        WHERE ranked.position <= 20
+        ORDER BY ranked.last_played_at DESC, mi.id
         "#,
         vis = visibility_predicate("mi.id", 3)
     ))

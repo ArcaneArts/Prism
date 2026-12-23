@@ -240,5 +240,67 @@ def listen(ctx, prepared):
     browser.close()
 
 
+def mixed_library(media):
+    library(media)
+    audio(media / "Podcasts" / "Night Signals" / "Episode 12 - The Long Wave.mp3", 24, 550)
+    for number in range(3, 21):
+        title = f"Current {number}"
+        audio(media / "Music" / "Blue Shoal" / "Shorelines" / f"{number} {title}.mp3", 8, 210 + number,
+              tags={"artist": "Blue Shoal", "album": "Shorelines", "title": title, "track": str(number)})
+
+
+def mixed_progress(api):
+    _, chapters = tracks(api)
+    book = listen_item(api, "audiobook", BOOK)
+    episode = wait_until(lambda: listen_item(api, "podcast_episode", "The Long Wave"), 35, "podcast")
+
+    def all_songs():
+        songs = api("GET", "/api/v1/listen/items?kind=track")
+        return songs if len(songs) == 20 else None
+
+    songs = wait_until(all_songs, 35, "twenty songs")
+    positions = [(book, 10000), (episode, 5250)] + [(song, 2000) for song in songs]
+    for item, position in positions:
+        api("PUT", f"/api/v1/progress/{item['id']}", {
+            "position_ms": position, "percent_complete": position / item["duration_ms"],
+        })
+    return book, chapters[1], episode
+
+
+def resume_shelves(ctx, prepared):
+    book, second, episode = prepared
+    browser, page, _ = sign_in(ctx, "resume-shelves")
+    try:
+        attach_listen_meter(page)
+        go(page, "listen", "music")
+        heading = page.get_by_role("heading", name="Continue listening", exact=True)
+        page.get_by_test_id("browse-tile-audiobooks").wait_for()
+        assert not heading.count()
+        for category, item, offset, tone in [
+            ("audiobooks", book, 10000 - second["start_ms"], 660),
+            ("podcasts", episode, 5250, 550),
+        ]:
+            page.get_by_test_id(f"browse-tile-{category}").click()
+            heading.wait_for(timeout=7000)
+            card = heading.locator("../..").get_by_test_id(f"audio-card-{item['title']}-play")
+            with page.expect_response(SESSION) as opened:
+                card.press("Enter")
+            request = opened.value.request.post_data_json
+            assert opened.value.ok and request["item_id"] == item["id"]
+            assert abs(request["start_position_ms"] - offset) < 100, request["start_position_ms"]
+            if category == "audiobooks":
+                assert opened.value.json()["media_file_id"] == second["media_file_id"]
+            element = page.get_by_test_id("prism-audio-element")
+            measured = hear(element, tone)
+            seconds = element.evaluate("audio => audio.currentTime")
+            assert offset / 1000 - 0.1 <= seconds < offset / 1000 + 2, seconds
+            print(f"[ok] After twenty newer songs, {category} resumed at {seconds:.3f} s in file, {measured} Hz")
+            page.get_by_test_id("mini-player").get_by_role("button", name="Stop", exact=True).click()
+            page.get_by_test_id("mini-player").wait_for(state="hidden")
+    finally:
+        browser.close()
+
+
 if __name__ == "__main__":
+    run_media_test(mixed_library, mixed_progress, resume_shelves)
     run_media_test(library, tracks, listen, pace_hls=True)

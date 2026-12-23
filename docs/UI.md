@@ -226,7 +226,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 - Music skips completion percentages in search and progress bars on covers. Return via the
   **Recent playlists** shelf at the top of Music (played or changed most recently; playing a
-  playlist moves it to the front). Audiobooks and podcasts keep their continue-listening rail.
+  playlist moves it to the front). Audiobooks and podcasts each show up
+  to 20 unfinished titles for the active profile and library. Playing songs or episodes
+  cannot push a book off its **Continue listening** shelf.
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks
   and episodes resume from their saved position, and remember their own playback speed and
   `Skip silence` toggle (`GET / PUT /api/v1/items/{id}/prefs`) independently per book or episode.
