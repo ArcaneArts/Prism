@@ -252,6 +252,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 ### Comics & EPUB reader
 
+- **Read → Progress** counts only volumes the profile can open. Next shows
+  the first unfinished one in series order, keeping its original number.
 - Notes, highlights and bookmarks sync across devices on the same profile.
   Both the reader's Markdown download and **Read → Progress → Export notes**
   include only that profile's annotations on accessible titles. Deleting a

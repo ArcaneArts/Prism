@@ -1695,7 +1695,8 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
-    let series = reading::series_progress(pool, profiles::ProfileScope::main(f.admin), &[f.lib1])
+    let unrestricted = profiles::ContentRestrictions::unrestricted();
+    let series = reading::series_progress(pool, owner, &[f.lib1], &unrestricted)
         .await
         .unwrap();
     let dune = series
@@ -1708,7 +1709,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
         (Some(messiah), Some(2.0))
     );
     assert!(
-        reading::series_progress(pool, profiles::ProfileScope::main(f.admin), &[])
+        reading::series_progress(pool, owner, &[], &unrestricted)
             .await
             .unwrap()
             .is_empty(),

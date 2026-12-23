@@ -685,8 +685,13 @@ pub async fn series_progress(
     auth: AuthUser,
 ) -> AppResult<Json<Vec<SeriesProgressDto>>> {
     let viewer = Viewer::load(&state, &auth).await?;
-    let rows =
-        reading_repo::series_progress(state.db.pool(), viewer.scope, &viewer.libraries).await?;
+    let rows = reading_repo::series_progress(
+        state.db.pool(),
+        viewer.scope,
+        &viewer.libraries,
+        &viewer.restrictions,
+    )
+    .await?;
     Ok(Json(
         rows.into_iter()
             .map(|r| SeriesProgressDto {

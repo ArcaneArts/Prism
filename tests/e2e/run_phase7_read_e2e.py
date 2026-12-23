@@ -14,7 +14,7 @@ TEXT = "We found the shells at low tide."
 
 
 def library(media):
-    make_epub(media / "Books" / f"{TITLE}.epub", TITLE, None, [("The beach", TEXT)])
+    make_epub(media / "Books" / f"{TITLE}.epub", TITLE, ("Tide Pools", 1.0), [("The beach", TEXT)])
 
 
 def prepare(api):
@@ -40,7 +40,29 @@ def note(page, selection, text):
     expect(page.get_by_test_id("annotation-note")).to_have_text(text)
 
 
+def restricted_series(ctx):
+    ctx["api"]("POST", "/api/v1/me/profiles", {
+        "name": "Rated only", "is_kids": True, "max_content_rating": "PG", "allow_unrated": False,
+    })
+    browser, page, _ = sign_in(ctx, "rated-reader")
+    try:
+        go(page, "read", "progress")
+        row = page.get_by_test_id("series-Tide Pools")
+        expect(row).to_contain_text(TITLE)
+        expect(row).to_have_attribute("data-total", "1")
+        page.get_by_test_id("profile-switcher-btn").click()
+        page.get_by_test_id("profile-option-Rated only").click()
+        expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", "Rated only")
+        go(page, "read", "progress")
+        expect(page.get_by_test_id("series-progress")).to_contain_text("No series yet.")
+        expect(row).to_have_count(0)
+        print("[ok] Read hid the unrated series, count and next book when switching profiles")
+    finally:
+        browser.close()
+
+
 def private_notes(ctx, item):
+    restricted_series(ctx)
     api = ctx["api"]
     api("POST", "/api/v1/me/profiles", {
         "name": "Reader", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,

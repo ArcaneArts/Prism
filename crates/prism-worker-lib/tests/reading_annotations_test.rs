@@ -1012,7 +1012,67 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
     assert_eq!(recovered.annotations.len(), 1);
     assert_eq!(recovered.annotations[0].id, bob_note.id);
     assert_eq!(recovered.annotations[0].note_markdown, None);
-    let _ = three;
+    // Rating limits apply before computing counts and choosing the next volume.
+    let pool = handle.state.db.pool();
+    sqlx::query("UPDATE audiobook_details SET series_name = 'Audio Only', series_index = 1 WHERE item_id = $1")
+        .bind(audiobook).execute(pool).await.unwrap();
+    sqlx::query("UPDATE media_items SET content_rating = 'R' WHERE id = ANY($1)")
+        .bind([one, three, audiobook].as_slice())
+        .execute(pool)
+        .await
+        .unwrap();
+    let series_path = "/api/v1/me/series-progress";
+    let unrestricted: Vec<SeriesProgressDto> = api.ok(Method::GET, &a, series_path, None).await;
+    assert!(unrestricted
+        .iter()
+        .any(|s| s.next_item_id == Some(audiobook)));
+    assert!(unrestricted
+        .iter()
+        .any(|s| s.total_items == 3 && s.completed_items == 1));
+    let _: serde_json::Value = api
+        .ok(
+            Method::POST,
+            &a,
+            "/api/v1/me/profiles/select",
+            Some(json!({"profile_id":kids["id"]})),
+        )
+        .await;
+    let limited: Vec<SeriesProgressDto> = api.ok(Method::GET, &a, series_path, None).await;
+    assert_eq!(
+        limited.len(),
+        1,
+        "hidden audiobook series leaked: {limited:?}"
+    );
+    let visible = &limited[0];
+    assert_eq!(
+        (
+            visible.total_items,
+            visible.completed_items,
+            visible.in_progress_items
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(
+        (
+            visible.next_item_id,
+            visible.next_item_title.as_deref(),
+            visible.next_series_index
+        ),
+        (Some(two), Some("Saga Two"), Some(2.0))
+    );
+    assert_eq!(
+        api.status(Method::DELETE, &a, &private_path, None).await,
+        404
+    );
+    sqlx::query("UPDATE media_items SET content_rating = 'PG' WHERE id = $1")
+        .bind(audiobook)
+        .execute(pool)
+        .await
+        .unwrap();
+    let allowed: Vec<SeriesProgressDto> = api.ok(Method::GET, &a, series_path, None).await;
+    assert!(allowed
+        .iter()
+        .any(|s| s.kind == "audiobook" && s.next_item_id == Some(audiobook)));
 
     assert_eq!(
         before,

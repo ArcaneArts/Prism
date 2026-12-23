@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::db_err;
 use super::playlists::{history_sql, HistoryAccess};
-use super::profiles::ProfileScope;
+use super::profiles::{rating_predicate, ContentRestrictions, ProfileScope};
 
 #[derive(Debug, Clone, FromRow)]
 pub struct AnnotationRow {
@@ -406,10 +406,12 @@ pub async fn goal_progress(
 /// plus the next unfinished entry (lowest series index not completed).
 pub async fn series_progress(
     pool: &PgPool,
-    scope: super::profiles::ProfileScope,
+    scope: ProfileScope,
     library_ids: &[Uuid],
+    restrictions: &ContentRestrictions,
 ) -> Result<Vec<SeriesProgressRow>> {
-    sqlx::query_as::<_, SeriesProgressRow>(
+    let (rank, allow_unrated) = restrictions.sql_binds();
+    sqlx::query_as::<_, SeriesProgressRow>(&format!(
         "WITH entries AS (
             SELECT e.series_name, 'ebook' AS kind, e.series_index, i.id, i.title, i.sort_title
             FROM ebook_details e JOIN media_items i ON i.id = e.item_id
@@ -422,6 +424,7 @@ pub async fn series_progress(
             SELECT en.*, COALESCE(p.completed, FALSE) AS done,
                    (p.item_id IS NOT NULL AND NOT p.completed AND p.percent_complete > 0) AS started
             FROM entries en LEFT JOIN playback_progress p ON p.item_id = en.id AND p.profile_key = $1
+            WHERE {allowed}
         )
         SELECT j.series_name, j.kind,
                COUNT(*)::BIGINT AS total_items,
@@ -436,9 +439,12 @@ pub async fn series_progress(
         ) nxt ON TRUE
         GROUP BY j.series_name, j.kind, nxt.id, nxt.title, nxt.series_index
         ORDER BY j.series_name, j.kind",
-    )
+        allowed = rating_predicate("en.id", 3)
+    ))
     .bind(scope.key())
     .bind(library_ids)
+    .bind(rank)
+    .bind(allow_unrated)
     .fetch_all(pool)
     .await
     .map_err(db_err("series_progress"))
