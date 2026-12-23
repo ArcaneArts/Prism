@@ -39,8 +39,19 @@ pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
 
 pub fn measure_r128_file_with_cancel(
     path: &Path,
-    mut cancelled: impl FnMut() -> bool,
+    cancelled: impl FnMut() -> bool,
 ) -> Result<LoudnessMeasurement> {
+    analyze_r128_file(path, cancelled)?
+        .ok_or_else(|| err("integrated", "silent or too short to gate"))
+}
+
+/// A decoded track can have no blocks above the R128 gate. Return `None`
+/// for that completed analysis so background jobs can leave gain unset.
+/// Opening, decoding, cancellation and meter failures remain errors.
+pub fn analyze_r128_file(
+    path: &Path,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Option<LoudnessMeasurement>> {
     let file = File::open(path).map_err(|e| err("open", e))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -120,8 +131,11 @@ pub fn measure_r128_file_with_cancel(
 
     let meter = meter.ok_or_else(|| err("decode", "no audio frames"))?;
     let integrated = meter.loudness_global().map_err(|e| err("integrated", e))?;
+    if integrated == f64::NEG_INFINITY && frames > 0 {
+        return Ok(None);
+    }
     if !integrated.is_finite() {
-        return Err(err("integrated", "silent or too short to gate"));
+        return Err(err("integrated", "invalid loudness"));
     }
     let lra = meter.loudness_range().unwrap_or(0.0);
     let channels = meter.channels();
@@ -134,7 +148,7 @@ pub fn measure_r128_file_with_cancel(
     } else {
         f64::NEG_INFINITY
     };
-    Ok(LoudnessMeasurement {
+    Ok(Some(LoudnessMeasurement {
         integrated_lufs: integrated,
         loudness_range_lu: if lra.is_finite() { lra } else { 0.0 },
         true_peak_dbtp,
@@ -144,7 +158,7 @@ pub fn measure_r128_file_with_cancel(
         } else {
             0
         },
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -259,5 +273,16 @@ pub(crate) mod tests {
         let p = dir.path().join("silence.wav");
         write_sine_wav(&p, 1000.0, -200.0, 3.0, 2, 48_000);
         assert!(measure_r128_file(&p).is_err());
+        assert_eq!(analyze_r128_file(&p, || false).unwrap(), None);
+    }
+
+    #[test]
+    fn short_audio_completes_without_gain_but_invalid_input_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("short.wav");
+        write_sine_wav(&path, 1000.0, -20.0, 0.1, 1, 48_000);
+        assert_eq!(analyze_r128_file(&path, || false).unwrap(), None);
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(analyze_r128_file(&path, || false).is_err());
     }
 }

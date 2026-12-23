@@ -269,45 +269,26 @@ pub async fn run_loudness_job(state: &WorkerState, source_object_id: uuid::Uuid)
     let materialized = materialize_media_file(state, &file).await?;
     let (job, _keep_alive) = tokio::sync::oneshot::channel::<()>();
     let measured = tokio::task::spawn_blocking(move || {
-        prism_media::loudness::measure_r128_file_with_cancel(materialized.path(), || {
-            job.is_closed()
-        })
+        prism_media::loudness::analyze_r128_file(materialized.path(), || job.is_closed())
     })
     .await
-    .map_err(|e| PrismError::Internal(format!("r128 task panicked: {e}")))?;
-    match measured {
-        Ok(m) => {
-            markers_repo::upsert_loudness(
-                state.db.pool(),
-                source_object_id,
-                Some(file.item_id),
-                "r128",
-                Some(m.integrated_lufs as f32),
-                Some(m.loudness_range_lu as f32),
-                m.true_peak_dbtp
-                    .is_finite()
-                    .then_some(m.true_peak_dbtp as f32),
-                Some(m.track_gain_db as f32),
-                None,
-            )
-            .await?;
-            Ok(())
-        }
-        Err(e) => {
-            // Record the attempt so the file is not re-queued forever; playback then uses 0 dB.
-            markers_repo::upsert_loudness(
-                state.db.pool(),
-                source_object_id,
-                Some(file.item_id),
-                "r128",
-                None,
-                None,
-                None,
-                None,
-                None,
-            )
-            .await?;
-            Err(e)
-        }
-    }
+    .map_err(|e| PrismError::Internal(format!("r128 task panicked: {e}")))??;
+    // A silent or very short track has been fully analyzed. Persist a
+    // no-gain result so neither retries nor the missing-analysis sweep
+    // download it again. Failed reads and decodes still reach the job queue.
+    let m = measured.as_ref();
+    markers_repo::upsert_loudness(
+        state.db.pool(),
+        source_object_id,
+        Some(file.item_id),
+        "r128",
+        m.map(|m| m.integrated_lufs as f32),
+        m.map(|m| m.loudness_range_lu as f32),
+        m.map(|m| m.true_peak_dbtp as f32)
+            .filter(|peak| peak.is_finite()),
+        m.map(|m| m.track_gain_db as f32),
+        None,
+    )
+    .await?;
+    Ok(())
 }

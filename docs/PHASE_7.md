@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `f0ae5be` Phases 1–6 and 35 Phase 7 invocations passed before the series test mistook a seek for Up Next. Cycle 197 fixed the test and a separate HLS startup error. Repeat the full chain. |
+| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `ef6f0ca` Phases 1–5 passed. Phase 6 caught a redundant encrypted audio download. Cycle 199 fixed it and repeated both Phase 6 MinIO suites. Repeat the full chain. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4539,3 +4539,25 @@ to keep Close on the same row.
   native failure recovery, real headless mpv, Chromium soundtrack,
   typecheck, 166 web tests and cleanup passed. Reviewed WebKit playback,
   Chromium captions and Retry in both themes at 390/820/1280/1920 px.
+
+## Cycle 199: stop retrying silent audio
+
+An encrypted MP3 was back in analysis scratch during Phase 6. The
+worker had decoded the whole track and found no audio above the R128
+gate. It recorded no gain but reported an error, scheduling another
+download after 30 seconds. The regression showed the first job queued
+again with the silence error.
+
+The worker now records a completed analysis with no gain for silence
+and clips too short to measure. Open, decode and meter errors still
+reach the retry queue without recording a completed measurement.
+Callers requiring a numeric measurement still get an error for silence.
+
+- The encrypted MP3, PDF and large MP4 test passed twice (41.22 and
+  38.15 seconds). The MP3 finished in one attempt with no gain, the
+  missing-analysis sweep enqueued zero jobs, and scratch was empty.
+  The test now fails on directory read errors too.
+- Five loudness tests, including a 100 ms tone, invalid input and
+  cancellation, passed. Live MinIO playlist, restart, rescan and
+  removal tests and all 16 launch and renewal tests passed. Clippy
+  with warnings denied and both cleanup audits passed.

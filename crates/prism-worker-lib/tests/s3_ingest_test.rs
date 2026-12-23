@@ -77,6 +77,40 @@ async fn encrypted_s3_audio_and_books_are_filed_from_their_contents() {
         .await;
     assert_eq!(detail["files"][0]["is_encrypted_s3"], true);
 
+    // The tagged MP3 is silent. A completed measurement with no usable gain
+    // must not schedule repeated downloads of the same encrypted audio.
+    let job = wait_for(
+        &h,
+        "/api/v1/admin/jobs",
+        "the first loudness result",
+        |jobs| {
+            jobs.as_array()?
+                .iter()
+                .find(|j| {
+                    j["job_type"] == "analyze_loudness"
+                        && (j["state"] == "succeeded" || j["error_message"].is_string())
+                })
+                .cloned()
+        },
+    )
+    .await;
+    assert_eq!(job["state"], "succeeded", "{job}");
+    assert_eq!(job["attempts"], 1, "{job}");
+    let loudness: Value = h
+        .get(&format!(
+            "/api/v1/items/{}/loudness",
+            track["id"].as_str().unwrap()
+        ))
+        .await;
+    assert_eq!(loudness["method"], "r128", "{loudness}");
+    assert!(loudness["integrated_lufs"].is_null(), "{loudness}");
+    assert!(loudness["track_gain_db"].is_null(), "{loudness}");
+
+    let sweep = h
+        .post("/api/v1/admin/loudness/analyze", serde_json::json!({}))
+        .await;
+    assert_eq!(sweep["enqueued"], 0, "{sweep}");
+
     let pdf = dir.path().join("scan0001.pdf");
     common::write_pdf(
         &pdf,
@@ -183,8 +217,9 @@ async fn encrypted_s3_audio_and_books_are_filed_from_their_contents() {
     // Nothing decrypted is left behind once identification is done.
     let tmp = h.worker.state.config.data_dir.join("tmp").join("analysis");
     let left: Vec<_> = std::fs::read_dir(&tmp)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
-        .unwrap_or_default();
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
     assert!(
         left.is_empty(),
         "temp copies left in {}: {left:?}",
