@@ -1578,41 +1578,44 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     );
 
     // ---- Bookshelves, goals & series progress ----
-    let shelf = reading::create_bookshelf(pool, f.admin, "Sci-Fi Classics", None)
+    let unrestricted = profiles::ContentRestrictions::unrestricted();
+    let shelf = reading::create_bookshelf(pool, owner, "Sci-Fi Classics", None)
         .await
         .unwrap();
     assert!(matches!(
-        reading::create_bookshelf(pool, f.admin, "sci-fi classics", None).await,
+        reading::create_bookshelf(pool, owner, "sci-fi classics", None).await,
         Err(PrismError::Conflict(_))
     ));
-    reading::add_to_bookshelf(pool, shelf.id, f.book)
+    reading::add_to_bookshelf(pool, owner, shelf.id, f.book)
         .await
         .unwrap();
-    reading::add_to_bookshelf(pool, shelf.id, f.book)
+    reading::add_to_bookshelf(pool, owner, shelf.id, f.book)
         .await
         .unwrap();
-    reading::add_to_bookshelf(pool, shelf.id, f.audiobook)
+    reading::add_to_bookshelf(pool, owner, shelf.id, f.audiobook)
         .await
         .unwrap();
     assert_eq!(
-        reading::get_bookshelf(pool, shelf.id)
+        reading::list_bookshelves(pool, owner, &[f.lib1], &unrestricted, Some(shelf.id))
             .await
-            .unwrap()
-            .unwrap()
+            .unwrap()[0]
             .item_count,
         2
     );
     assert_eq!(
-        reading::list_bookshelf_item_ids(pool, shelf.id)
+        reading::list_bookshelf_item_ids(pool, owner, shelf.id)
             .await
             .unwrap(),
         vec![f.book, f.audiobook]
     );
-    reading::remove_from_bookshelf(pool, shelf.id, f.audiobook)
+    reading::remove_from_bookshelf(pool, owner, shelf.id, f.audiobook)
         .await
         .unwrap();
     assert_eq!(
-        reading::list_bookshelves(pool, f.admin).await.unwrap()[0].item_count,
+        reading::list_bookshelves(pool, owner, &[f.lib1], &unrestricted, None)
+            .await
+            .unwrap()[0]
+            .item_count,
         1
     );
 
@@ -1695,7 +1698,6 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
-    let unrestricted = profiles::ContentRestrictions::unrestricted();
     let series = reading::series_progress(pool, owner, &[f.lib1], &unrestricted)
         .await
         .unwrap();

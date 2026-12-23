@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::routes::catalog::{enrich_summaries, enrich_summary};
-use crate::routes::playlists::{in_order, summaries, visible_item, Viewer};
+use crate::routes::playlists::{in_order, summaries, Viewer};
 use crate::state::WorkerState;
 
 const READABLE_KINDS: [&str; 2] = ["ebook", "unclassified_ebook"];
@@ -456,31 +456,25 @@ fn shelf_dto(row: &reading_repo::BookshelfRow) -> BookshelfDto {
 
 async fn own_shelf(
     state: &WorkerState,
-    auth: &AuthUser,
+    viewer: &Viewer,
     shelf_id: Uuid,
 ) -> AppResult<reading_repo::BookshelfRow> {
-    match reading_repo::get_bookshelf(state.db.pool(), shelf_id).await? {
-        Some(row) if row.user_id == auth.user.id => Ok(row),
-        _ => Err(PrismError::NotFound("bookshelf not found".into()).into()),
-    }
+    reading_repo::list_bookshelves(
+        state.db.pool(),
+        viewer.scope,
+        &viewer.libraries,
+        &viewer.restrictions,
+        Some(shelf_id),
+    )
+    .await?
+    .pop()
+    .ok_or_else(|| PrismError::NotFound("bookshelf not found".into()).into())
 }
 
-fn validate_shelf_name(
-    state_names: &[reading_repo::BookshelfRow],
-    name: &str,
-    except: Option<Uuid>,
-) -> AppResult<()> {
+fn validate_shelf_name(name: &str) -> AppResult<()> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 120 {
         return Err(bad("bookshelf name must be 1-120 characters"));
-    }
-    if state_names
-        .iter()
-        .any(|s| Some(s.id) != except && s.name.to_lowercase() == name.to_lowercase())
-    {
-        return Err(
-            PrismError::Conflict(format!("a bookshelf named '{name}' already exists")).into(),
-        );
     }
     Ok(())
 }
@@ -489,7 +483,15 @@ pub async fn list_bookshelves(
     State(state): State<WorkerState>,
     auth: AuthUser,
 ) -> AppResult<Json<Vec<BookshelfDto>>> {
-    let rows = reading_repo::list_bookshelves(state.db.pool(), auth.user.id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let rows = reading_repo::list_bookshelves(
+        state.db.pool(),
+        viewer.scope,
+        &viewer.libraries,
+        &viewer.restrictions,
+        None,
+    )
+    .await?;
     Ok(Json(rows.iter().map(shelf_dto).collect()))
 }
 
@@ -498,11 +500,10 @@ pub async fn create_bookshelf(
     auth: AuthUser,
     Json(req): Json<UpsertBookshelfRequest>,
 ) -> AppResult<(StatusCode, Json<BookshelfDto>)> {
-    let existing = reading_repo::list_bookshelves(state.db.pool(), auth.user.id).await?;
-    validate_shelf_name(&existing, &req.name, None)?;
+    validate_shelf_name(&req.name)?;
     let row = reading_repo::create_bookshelf(
         state.db.pool(),
-        auth.user.id,
+        auth.scope(&state).await?,
         &req.name,
         req.description.as_deref(),
     )
@@ -515,9 +516,10 @@ pub async fn get_bookshelf(
     auth: AuthUser,
     Path(shelf_id): Path<Uuid>,
 ) -> AppResult<Json<BookshelfDetailResponse>> {
-    let row = own_shelf(&state, &auth, shelf_id).await?;
     let viewer = Viewer::load(&state, &auth).await?;
-    let ids = reading_repo::list_bookshelf_item_ids(state.db.pool(), shelf_id).await?;
+    let row = own_shelf(&state, &viewer, shelf_id).await?;
+    let ids =
+        reading_repo::list_bookshelf_item_ids(state.db.pool(), viewer.scope, shelf_id).await?;
     let items = summaries(&state, &viewer, &ids)
         .await?
         .into_iter()
@@ -535,17 +537,17 @@ pub async fn update_bookshelf(
     Path(shelf_id): Path<Uuid>,
     Json(req): Json<UpsertBookshelfRequest>,
 ) -> AppResult<Json<BookshelfDto>> {
-    own_shelf(&state, &auth, shelf_id).await?;
-    let existing = reading_repo::list_bookshelves(state.db.pool(), auth.user.id).await?;
-    validate_shelf_name(&existing, &req.name, Some(shelf_id))?;
+    validate_shelf_name(&req.name)?;
+    let viewer = Viewer::load(&state, &auth).await?;
     reading_repo::rename_bookshelf(
         state.db.pool(),
+        viewer.scope,
         shelf_id,
         &req.name,
         req.description.as_deref(),
     )
     .await?;
-    let row = own_shelf(&state, &auth, shelf_id).await?;
+    let row = own_shelf(&state, &viewer, shelf_id).await?;
     Ok(Json(shelf_dto(&row)))
 }
 
@@ -554,8 +556,7 @@ pub async fn delete_bookshelf(
     auth: AuthUser,
     Path(shelf_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    own_shelf(&state, &auth, shelf_id).await?;
-    reading_repo::delete_bookshelf(state.db.pool(), shelf_id).await?;
+    reading_repo::delete_bookshelf(state.db.pool(), auth.scope(&state).await?, shelf_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -565,13 +566,15 @@ pub async fn add_bookshelf_item(
     Path(shelf_id): Path<Uuid>,
     Json(req): Json<BookshelfItemRequest>,
 ) -> AppResult<Json<BookshelfDto>> {
-    own_shelf(&state, &auth, shelf_id).await?;
-    let item = visible_item(&state, &auth, req.item_id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    let item = viewer.item(&state, req.item_id).await?;
     if !SHELF_KINDS.contains(&item.item_kind.as_str()) {
         return Err(bad("only books and audiobooks can be shelved"));
     }
-    reading_repo::add_to_bookshelf(state.db.pool(), shelf_id, req.item_id).await?;
-    Ok(Json(shelf_dto(&own_shelf(&state, &auth, shelf_id).await?)))
+    reading_repo::add_to_bookshelf(state.db.pool(), viewer.scope, shelf_id, req.item_id).await?;
+    Ok(Json(shelf_dto(
+        &own_shelf(&state, &viewer, shelf_id).await?,
+    )))
 }
 
 pub async fn remove_bookshelf_item(
@@ -579,8 +582,10 @@ pub async fn remove_bookshelf_item(
     auth: AuthUser,
     Path((shelf_id, item_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
-    own_shelf(&state, &auth, shelf_id).await?;
-    reading_repo::remove_from_bookshelf(state.db.pool(), shelf_id, item_id).await?;
+    let viewer = Viewer::load(&state, &auth).await?;
+    own_shelf(&state, &viewer, shelf_id).await?;
+    viewer.item(&state, item_id).await?;
+    reading_repo::remove_from_bookshelf(state.db.pool(), viewer.scope, shelf_id, item_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

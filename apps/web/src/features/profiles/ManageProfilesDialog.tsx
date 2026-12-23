@@ -68,7 +68,7 @@ export function ManageProfilesDialog({ profiles, onClose, userId }: { profiles: 
         }
       >
         <p className="text-sm [overflow-wrap:anywhere]">
-          Deleting <strong><bdi>{deleting.name}</bdi></strong> permanently removes this profile’s notes, highlights,
+          Deleting <strong><bdi>{deleting.name}</bdi></strong> permanently removes this profile’s bookshelves, notes, highlights,
           bookmarks and progress. Devices using this profile will sign out. Your library files stay in place.
         </p>
       </Dialog>

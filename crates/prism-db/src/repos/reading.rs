@@ -226,83 +226,137 @@ pub async fn list_all_annotations(
 
 // ---- Bookshelves -------------------------------------------------------------------------------
 
-const SHELF_SELECT: &str = "SELECT b.id, b.user_id, b.name, b.description, b.sort_order, b.created_at, b.updated_at,
-    (SELECT COUNT(*) FROM bookshelf_items bi WHERE bi.bookshelf_id = b.id) AS item_count FROM bookshelves b";
+// Let the unique index arbitrate concurrent requests as well as ordinary duplicates.
+fn shelf_error(op: &'static str, name: &str, error: sqlx::Error) -> PrismError {
+    match db_err(op)(error) {
+        PrismError::Conflict(_) => PrismError::Conflict(format!(
+            "a bookshelf named '{}' already exists",
+            name.trim()
+        )),
+        other => other,
+    }
+}
 
 pub async fn create_bookshelf(
     pool: &PgPool,
-    user_id: Uuid,
+    scope: ProfileScope,
     name: &str,
     description: Option<&str>,
 ) -> Result<BookshelfRow> {
-    let id = prism_core::new_id();
-    sqlx::query(
-        "INSERT INTO bookshelves (id, user_id, name, description, sort_order)
-         VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM bookshelves WHERE user_id = $2))",
+    sqlx::query_as::<_, BookshelfRow>(
+        "INSERT INTO bookshelves (id, user_id, profile_id, name, description, sort_order)
+         VALUES ($1, $2, $3, $4, $5, (SELECT COALESCE(MAX(sort_order) + 1, 0) FROM bookshelves
+                 WHERE user_id = $2 AND profile_key = $6))
+         RETURNING id, user_id, name, description, sort_order, created_at, updated_at, 0::bigint AS item_count",
     )
-    .bind(id)
-    .bind(user_id)
+    .bind(prism_core::new_id())
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
     .bind(name.trim())
     .bind(description)
-    .execute(pool)
+    .bind(scope.key())
+    .fetch_one(pool)
     .await
-    .map_err(db_err("create_bookshelf"))?;
-    get_bookshelf(pool, id)
-        .await?
-        .ok_or_else(|| PrismError::Database("bookshelf vanished".into()))
+    .map_err(|err| shelf_error("create_bookshelf", name, err))
 }
 
-pub async fn rename_bookshelf(
+/// Fetch one or all shelves. Count only books the reader can still open.
+pub async fn list_bookshelves(
     pool: &PgPool,
-    shelf_id: Uuid,
-    name: &str,
-    description: Option<&str>,
-) -> Result<()> {
-    sqlx::query(
-        "UPDATE bookshelves SET name = $2, description = $3, updated_at = NOW() WHERE id = $1",
-    )
-    .bind(shelf_id)
-    .bind(name.trim())
-    .bind(description)
-    .execute(pool)
-    .await
-    .map_err(db_err("rename_bookshelf"))?;
-    Ok(())
-}
-
-pub async fn get_bookshelf(pool: &PgPool, shelf_id: Uuid) -> Result<Option<BookshelfRow>> {
-    sqlx::query_as::<_, BookshelfRow>(&format!("{SHELF_SELECT} WHERE b.id = $1"))
-        .bind(shelf_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(db_err("get_bookshelf"))
-}
-
-pub async fn list_bookshelves(pool: &PgPool, user_id: Uuid) -> Result<Vec<BookshelfRow>> {
+    scope: ProfileScope,
+    libraries: &[Uuid],
+    restrictions: &ContentRestrictions,
+    shelf_id: Option<Uuid>,
+) -> Result<Vec<BookshelfRow>> {
+    let (rank, allow_unrated) = restrictions.sql_binds();
     sqlx::query_as::<_, BookshelfRow>(&format!(
-        "{SHELF_SELECT} WHERE b.user_id = $1 ORDER BY b.sort_order, b.name"
+        "SELECT b.id, b.user_id, b.name, b.description, b.sort_order, b.created_at, b.updated_at,
+            (SELECT COUNT(*) FROM bookshelf_items bi JOIN media_items i ON i.id = bi.item_id
+             WHERE bi.bookshelf_id = b.id AND i.library_id = ANY($3) AND {allowed}) AS item_count
+         FROM bookshelves b WHERE b.user_id = $1 AND b.profile_key = $2
+           AND ($6::uuid IS NULL OR b.id = $6)
+         ORDER BY b.sort_order, b.name",
+        allowed = rating_predicate("i.id", 4)
     ))
-    .bind(user_id)
+    .bind(scope.user_id)
+    .bind(scope.key())
+    .bind(libraries)
+    .bind(rank)
+    .bind(allow_unrated)
+    .bind(shelf_id)
     .fetch_all(pool)
     .await
     .map_err(db_err("list_bookshelves"))
 }
 
-pub async fn delete_bookshelf(pool: &PgPool, shelf_id: Uuid) -> Result<()> {
-    sqlx::query("DELETE FROM bookshelves WHERE id = $1")
-        .bind(shelf_id)
-        .execute(pool)
-        .await
-        .map_err(db_err("delete_bookshelf"))?;
+/// Resolve a rule target without loading a shelf's contents.
+pub async fn bookshelf_name(
+    pool: &PgPool,
+    scope: ProfileScope,
+    id: Uuid,
+) -> Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT name FROM bookshelves WHERE user_id = $1 AND profile_key = $2 AND id = $3",
+    )
+    .bind(scope.user_id)
+    .bind(scope.key())
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("bookshelf_name"))
+}
+
+pub async fn rename_bookshelf(
+    pool: &PgPool,
+    scope: ProfileScope,
+    shelf_id: Uuid,
+    name: &str,
+    description: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE bookshelves SET name = $4, description = $5, updated_at = NOW()
+         WHERE user_id = $1 AND profile_key = $2 AND id = $3",
+    )
+    .bind(scope.user_id)
+    .bind(scope.key())
+    .bind(shelf_id)
+    .bind(name.trim())
+    .bind(description)
+    .execute(pool)
+    .await
+    .map_err(|err| shelf_error("rename_bookshelf", name, err))?;
     Ok(())
 }
 
-pub async fn add_to_bookshelf(pool: &PgPool, shelf_id: Uuid, item_id: Uuid) -> Result<()> {
+pub async fn delete_bookshelf(pool: &PgPool, scope: ProfileScope, shelf_id: Uuid) -> Result<()> {
+    let result =
+        sqlx::query("DELETE FROM bookshelves WHERE user_id = $1 AND profile_key = $2 AND id = $3")
+            .bind(scope.user_id)
+            .bind(scope.key())
+            .bind(shelf_id)
+            .execute(pool)
+            .await
+            .map_err(db_err("delete_bookshelf"))?;
+    if result.rows_affected() == 0 {
+        return Err(PrismError::NotFound("bookshelf not found".into()));
+    }
+    Ok(())
+}
+
+pub async fn add_to_bookshelf(
+    pool: &PgPool,
+    scope: ProfileScope,
+    shelf_id: Uuid,
+    item_id: Uuid,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO bookshelf_items (bookshelf_id, item_id, position)
-         VALUES ($1, $2, (SELECT COALESCE(MAX(position) + 1, 0) FROM bookshelf_items WHERE bookshelf_id = $1))
+         SELECT id, $4, (SELECT COALESCE(MAX(position) + 1, 0) FROM bookshelf_items WHERE bookshelf_id = $3)
+         FROM bookshelves WHERE user_id = $1 AND profile_key = $2 AND id = $3
          ON CONFLICT DO NOTHING",
     )
+    .bind(scope.user_id)
+    .bind(scope.key())
     .bind(shelf_id)
     .bind(item_id)
     .execute(pool)
@@ -311,20 +365,38 @@ pub async fn add_to_bookshelf(pool: &PgPool, shelf_id: Uuid, item_id: Uuid) -> R
     Ok(())
 }
 
-pub async fn remove_from_bookshelf(pool: &PgPool, shelf_id: Uuid, item_id: Uuid) -> Result<()> {
-    sqlx::query("DELETE FROM bookshelf_items WHERE bookshelf_id = $1 AND item_id = $2")
-        .bind(shelf_id)
-        .bind(item_id)
-        .execute(pool)
-        .await
-        .map_err(db_err("remove_from_bookshelf"))?;
+pub async fn remove_from_bookshelf(
+    pool: &PgPool,
+    scope: ProfileScope,
+    shelf_id: Uuid,
+    item_id: Uuid,
+) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM bookshelf_items bi USING bookshelves b
+        WHERE b.user_id = $1 AND b.profile_key = $2 AND b.id = $3
+          AND bi.bookshelf_id = b.id AND bi.item_id = $4",
+    )
+    .bind(scope.user_id)
+    .bind(scope.key())
+    .bind(shelf_id)
+    .bind(item_id)
+    .execute(pool)
+    .await
+    .map_err(db_err("remove_from_bookshelf"))?;
     Ok(())
 }
 
-pub async fn list_bookshelf_item_ids(pool: &PgPool, shelf_id: Uuid) -> Result<Vec<Uuid>> {
+pub async fn list_bookshelf_item_ids(
+    pool: &PgPool,
+    scope: ProfileScope,
+    shelf_id: Uuid,
+) -> Result<Vec<Uuid>> {
     sqlx::query_scalar(
-        "SELECT item_id FROM bookshelf_items WHERE bookshelf_id = $1 ORDER BY position, added_at",
+        "SELECT bi.item_id FROM bookshelf_items bi JOIN bookshelves b ON bi.bookshelf_id = b.id
+         WHERE b.user_id = $1 AND b.profile_key = $2 AND b.id = $3 ORDER BY bi.position, bi.added_at",
     )
+    .bind(scope.user_id)
+    .bind(scope.key())
     .bind(shelf_id)
     .fetch_all(pool)
     .await

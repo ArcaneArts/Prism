@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { OfflineDeviceDto, OfflineRuleDto, OfflineRuleKind } from "@prism/api-client";
 import { Button, Dialog, Field, Input, Select } from "@prism/ui";
-import { queryKeys, useBookshelves, useListenItems, usePlaylists, useWatchHome } from "../../lib/queries";
+import { queryKeys, useBookshelves, useListenItems, usePlaylists, useProfiles, useWatchHome } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { RULE_KINDS } from "./offline";
 
@@ -25,6 +25,8 @@ export function RuleDialog({ device, rule, onClose }: { device: OfflineDeviceDto
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const playlists = usePlaylists(kind === "playlist").data ?? [];
+  const profile = useProfiles();
+  const ownDevice = profile.isSuccess && (profile.data.active_profile_id ?? null) === (device.profile_id ?? null);
   const shelves = useBookshelves().data ?? [];
   const shows = useWatchHome(null).data?.recent_series ?? [];
   const books = useListenItems("audiobook", { libraryId: null, enabled: kind === "audiobook_in_progress" }).data ?? [];
@@ -97,7 +99,7 @@ export function RuleDialog({ device, rule, onClose }: { device: OfflineDeviceDto
             }}
             data-testid="offline-rule-kind"
           >
-            {RULE_KINDS.map((k) => (
+            {RULE_KINDS.filter((k) => k.kind !== "bookshelf" || ownDevice).map((k) => (
               <option key={k.kind} value={k.kind}>
                 {k.label}
               </option>

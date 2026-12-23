@@ -963,6 +963,112 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
             .collect::<Vec<_>>(),
         ["tablet"]
     );
+    // Only the shelf's profile can attach it to its own device. Managing the
+    // device from main must not expose another profile's shelf or reading list.
+    let rules = format!("{tab}/rules");
+    let main_rule = json!({"kind":"bookshelf", "target_id":shelf_id});
+    for token in [&kid_token, &h.token] {
+        assert_eq!(
+            call(&h, Method::POST, token, &rules, Some(main_rule.clone()))
+                .await
+                .0,
+            404
+        );
+    }
+    let private: Value = ok(
+        &h,
+        Method::POST,
+        &kid_token,
+        "/api/v1/bookshelves",
+        Some(json!({"name":"Quiet time"})),
+    )
+    .await;
+    let id = private["id"].as_str().unwrap();
+    let _: Value = ok(
+        &h,
+        Method::POST,
+        &kid_token,
+        &format!("/api/v1/bookshelves/{id}/items"),
+        Some(json!({"item_id":book})),
+    )
+    .await;
+    let want = json!({"kind":"bookshelf","target_id":id});
+    let device: OfflineDeviceDto =
+        ok(&h, Method::POST, &kid_token, &rules, Some(want.clone())).await;
+    let rule = device.rules.last().unwrap();
+    assert_eq!(rule.target_name.as_deref(), Some("Quiet time"));
+    let current: OfflinePlanResponse = ok(
+        &h,
+        Method::GET,
+        &kid_token,
+        "/api/v1/offline/plan?device_id=tablet",
+        None,
+    )
+    .await;
+    assert_eq!(
+        titles(&current),
+        ["Sunny Show 2", "Sunny Show 3", "The Long Listen"]
+    );
+    let parent: OfflineDeviceListResponse =
+        ok(&h, Method::GET, &h.token, "/api/v1/offline/devices", None).await;
+    let unavailable = parent
+        .devices
+        .iter()
+        .find(|d| d.device_id == "tablet")
+        .unwrap()
+        .rules
+        .iter()
+        .find(|r| r.id == rule.id)
+        .unwrap();
+    assert!(
+        unavailable.target_unavailable
+            && unavailable.target_id.is_none()
+            && unavailable.target_name.is_none()
+    );
+    let preview: OfflinePlanResponse = ok(
+        &h,
+        Method::GET,
+        &h.token,
+        "/api/v1/offline/plan?device_id=tablet",
+        None,
+    )
+    .await;
+    assert_eq!(titles(&preview), titles(&parent_view));
+    assert!(!preview.skipped.iter().any(|s| s.rule_id == rule.id));
+    assert_eq!(
+        call(
+            &h,
+            Method::PUT,
+            &h.token,
+            &format!("{rules}/{}", rule.id),
+            Some(want)
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        call(
+            &h,
+            Method::DELETE,
+            &kid_token,
+            &format!("/api/v1/bookshelves/{id}"),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    let after: OfflinePlanResponse = ok(
+        &h,
+        Method::GET,
+        &kid_token,
+        "/api/v1/offline/plan?device_id=tablet",
+        None,
+    )
+    .await;
+    assert_eq!(titles(&after), titles(&kid_plan));
+
     // A kid on the laptop's account session can't widen it either: the session's own limit applies.
     let kid_on_laptop_profile = login(&h, "kid-on-laptop").await;
     let _: Value = ok(

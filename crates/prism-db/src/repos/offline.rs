@@ -356,7 +356,7 @@ fn rule_sql(kind: &str) -> Option<String> {
         // A bookshelf's books in shelf order.
         "bookshelf" => format!(
             "SELECT {} FROM bookshelf_items bi
-             JOIN bookshelves b ON b.id = bi.bookshelf_id AND b.user_id = $6
+             JOIN bookshelves b ON b.id = bi.bookshelf_id AND b.user_id = $6 AND b.profile_key = $9
              JOIN media_items mi ON mi.id = bi.item_id
              LEFT JOIN ebook_details eb ON eb.item_id = mi.id
              WHERE bi.bookshelf_id = $7 AND mi.library_id = ANY($1)

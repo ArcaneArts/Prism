@@ -108,6 +108,7 @@ enum RuleTarget {
 async fn resolve_target(
     state: &WorkerState,
     viewer: &Viewer,
+    active: Option<Uuid>,
     kind: OfflineRuleKind,
     target_id: Option<Uuid>,
 ) -> Result<RuleTarget> {
@@ -124,12 +125,12 @@ async fn resolve_target(
             .map_or(RuleTarget::Unavailable, |row| {
                 RuleTarget::Playlist(Box::new(row))
             }),
-        OfflineRuleKind::Bookshelf => reading_repo::get_bookshelf(pool, id)
+        // Main can manage a child's device, but only the shelf owner can
+        // see its name or use its membership to build a download plan.
+        OfflineRuleKind::Bookshelf if active != viewer.scope.profile_id => RuleTarget::Unavailable,
+        OfflineRuleKind::Bookshelf => reading_repo::bookshelf_name(pool, viewer.scope, id)
             .await?
-            .filter(|shelf| shelf.user_id == viewer.user_id)
-            .map_or(RuleTarget::Unavailable, |shelf| {
-                RuleTarget::Named(shelf.name)
-            }),
+            .map_or(RuleTarget::Unavailable, RuleTarget::Named),
         _ => {
             let Some(item) = prism_db::repos::catalog::get_media_item(pool, id).await? else {
                 return Ok(RuleTarget::Unavailable);
@@ -146,6 +147,7 @@ async fn resolve_target(
 async fn device_dto(
     state: &WorkerState,
     auth: &AuthUser,
+    active: Option<Uuid>,
     d: OfflineDeviceRow,
 ) -> Result<OfflineDeviceDto> {
     let viewer = device_viewer(state, auth, &d).await?;
@@ -154,7 +156,7 @@ async fn device_dto(
         let Some(kind) = parse_kind(&r.kind) else {
             continue;
         };
-        let target = resolve_target(state, &viewer, kind, r.target_id).await?;
+        let target = resolve_target(state, &viewer, active, kind, r.target_id).await?;
         let target_unavailable = matches!(target, RuleTarget::Unavailable);
         let target_name = match target {
             RuleTarget::Playlist(row) => Some(row.name),
@@ -197,7 +199,7 @@ pub async fn list_devices(
         if profile.is_some() && d.profile_id != profile {
             continue;
         }
-        devices.push(device_dto(&state, &auth, d).await?);
+        devices.push(device_dto(&state, &auth, profile, d).await?);
     }
     Ok(Json(OfflineDeviceListResponse { devices }))
 }
@@ -229,7 +231,7 @@ pub async fn upsert_device(
     )
     .await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, &auth, d).await?))
+    Ok(Json(device_dto(&state, &auth, profile, d).await?))
 }
 
 /// A sub-profile may only touch devices registered under it.
@@ -255,6 +257,7 @@ pub async fn delete_device(
 async fn check_rule(
     state: &WorkerState,
     viewer: &Viewer,
+    active: Option<Uuid>,
     req: &UpsertOfflineRuleRequest,
 ) -> Result<i32> {
     let count = req.item_count.unwrap_or(3);
@@ -264,7 +267,7 @@ async fn check_rule(
         )));
     }
     if matches!(
-        resolve_target(state, viewer, req.kind, req.target_id).await?,
+        resolve_target(state, viewer, active, req.kind, req.target_id).await?,
         RuleTarget::Unavailable
     ) {
         return Err(match (req.kind, req.target_id) {
@@ -284,9 +287,10 @@ pub async fn create_rule(
     Json(req): Json<UpsertOfflineRuleRequest>,
 ) -> AppResult<(StatusCode, Json<OfflineDeviceDto>)> {
     let d = device_or_404(&state, &auth, &device_id).await?;
-    guard_profile(auth.active_profile_id(&state).await?, &d)?;
+    let active = auth.active_profile_id(&state).await?;
+    guard_profile(active, &d)?;
     let viewer = device_viewer(&state, &auth, &d).await?;
-    let count = check_rule(&state, &viewer, &req).await?;
+    let count = check_rule(&state, &viewer, active, &req).await?;
     repo::create_rule(
         state.db.pool(),
         auth.user.id,
@@ -300,7 +304,7 @@ pub async fn create_rule(
     let d = device_or_404(&state, &auth, &device_id).await?;
     Ok((
         StatusCode::CREATED,
-        Json(device_dto(&state, &auth, d).await?),
+        Json(device_dto(&state, &auth, active, d).await?),
     ))
 }
 
@@ -312,7 +316,8 @@ pub async fn update_rule(
     Json(req): Json<UpsertOfflineRuleRequest>,
 ) -> AppResult<Json<OfflineDeviceDto>> {
     let d = device_or_404(&state, &auth, &device_id).await?;
-    guard_profile(auth.active_profile_id(&state).await?, &d)?;
+    let active = auth.active_profile_id(&state).await?;
+    guard_profile(active, &d)?;
     let rule = repo::get_rule(state.db.pool(), auth.user.id, rule_id)
         .await?
         .filter(|r| r.device_id == device_id)
@@ -327,13 +332,13 @@ pub async fn update_rule(
         && req.target_id.is_none()
         && rule.kind == kind_str(req.kind)
         && matches!(
-            resolve_target(&state, &viewer, req.kind, rule.target_id).await?,
+            resolve_target(&state, &viewer, active, req.kind, rule.target_id).await?,
             RuleTarget::Unavailable
         )
     {
         return Err(PrismError::NotFound("rule target not found".into()).into());
     }
-    let count = check_rule(&state, &viewer, &req).await?;
+    let count = check_rule(&state, &viewer, active, &req).await?;
     repo::update_rule(
         state.db.pool(),
         auth.user.id,
@@ -345,7 +350,7 @@ pub async fn update_rule(
     )
     .await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, &auth, d).await?))
+    Ok(Json(device_dto(&state, &auth, active, d).await?))
 }
 
 /// `DELETE /api/v1/offline/devices/{device_id}/rules/{rule_id}`.
@@ -355,14 +360,15 @@ pub async fn delete_rule(
     Path((device_id, rule_id)): Path<(String, Uuid)>,
 ) -> AppResult<Json<OfflineDeviceDto>> {
     let d = device_or_404(&state, &auth, &device_id).await?;
-    guard_profile(auth.active_profile_id(&state).await?, &d)?;
+    let active = auth.active_profile_id(&state).await?;
+    guard_profile(active, &d)?;
     let rule = repo::get_rule(state.db.pool(), auth.user.id, rule_id).await?;
     if rule.is_none_or(|r| r.device_id != device_id) {
         return Err(PrismError::NotFound("rule not found".into()).into());
     }
     repo::delete_rule(state.db.pool(), auth.user.id, rule_id).await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, &auth, d).await?))
+    Ok(Json(device_dto(&state, &auth, active, d).await?))
 }
 
 pub async fn download(
@@ -443,7 +449,8 @@ pub async fn report(
     Json(req): Json<OfflineReportRequest>,
 ) -> AppResult<Json<OfflineDeviceDto>> {
     let d = device_or_404(&state, &auth, &device_id).await?;
-    guard_profile(auth.active_profile_id(&state).await?, &d)?;
+    let active = auth.active_profile_id(&state).await?;
+    guard_profile(active, &d)?;
     let files: Vec<(Uuid, i64)> = req
         .files
         .iter()
@@ -454,7 +461,7 @@ pub async fn report(
         profiles_repo::resolve_restrictions(state.db.pool(), d.user_id, d.profile_id).await?;
     repo::replace_held_files(state.db.pool(), &d, &files, &libraries, &limits).await?;
     let d = device_or_404(&state, &auth, &device_id).await?;
-    Ok(Json(device_dto(&state, &auth, d).await?))
+    Ok(Json(device_dto(&state, &auth, active, d).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -562,7 +569,7 @@ pub async fn plan(
         let Some(kind) = parse_kind(&r.kind) else {
             continue;
         };
-        let items = match resolve_target(&state, &viewer, kind, r.target_id).await? {
+        let items = match resolve_target(&state, &viewer, active, kind, r.target_id).await? {
             RuleTarget::Unavailable => continue,
             RuleTarget::Playlist(row) if row.kind == "smart" => {
                 let mut ids = smart_item_ids(&state, &viewer, &row).await?;

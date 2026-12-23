@@ -61,6 +61,23 @@ def restricted_series(ctx):
         browser.close()
 
 
+def create_shelf(page, *, add_book):
+    go(page, "read", "library")
+    chip = page.get_by_test_id("shelf-chip-Favorites")
+    page.get_by_test_id("new-shelf-open").click()
+    page.get_by_test_id("new-shelf-name").fill("Favorites")
+    with page.expect_response(lambda res: res.url.endswith("/bookshelves") and res.request.method == "POST") as saved:
+        page.get_by_test_id("create-shelf-btn").click()
+    assert saved.value.status == 201
+    expect(chip).to_have_attribute("data-count", "0")
+    page.get_by_test_id("shelf-chip-all").click()
+    if add_book:
+        page.get_by_test_id(f"shelf-menu-{TITLE}").click()
+        page.get_by_test_id("shelf-option-Favorites").click()
+        expect(chip).to_have_attribute("data-count", "1")
+    return saved.value.json()["id"]
+
+
 def private_notes(ctx, item):
     restricted_series(ctx)
     api = ctx["api"]
@@ -70,6 +87,7 @@ def private_notes(ctx, item):
     first, main, _ = sign_in(ctx, "reader-main")
     second, tablet, _ = sign_in(ctx, "reader-tablet")
     try:
+        main_shelf = create_shelf(main, add_book=True)
         assert open_notes(main, item) == []
         note(main, "found the shells", "Private main note")
         initial = open_notes(tablet, item)
@@ -79,6 +97,12 @@ def private_notes(ctx, item):
         tablet.get_by_test_id("profile-switcher-btn").click()
         tablet.get_by_test_id("profile-option-Reader").click()
         expect(tablet.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", "Reader")
+        with tablet.expect_response("**/api/v1/bookshelves") as listed:
+            go(tablet, "read", "library")
+        assert listed.value.json() == []
+        expect(tablet.get_by_test_id("shelf-chip-Favorites")).to_have_count(0)
+        child_shelf = create_shelf(tablet, add_book=False)
+        assert child_shelf != main_shelf
         assert open_notes(tablet, item) == []
         expect(tablet.get_by_test_id("annotation-note")).to_have_count(0)
         note(tablet, "low tide", "Private kids note")
@@ -96,6 +120,27 @@ def private_notes(ctx, item):
 
         main.get_by_test_id("close-epub-btn").click()
 
+        expect(main.get_by_test_id("shelf-chip-Favorites")).to_have_attribute("data-count", "1")
+        print("[ok] Profiles kept separate shelves with the same name and different membership")
+
+        tablet.get_by_test_id("close-epub-btn").click()
+        go(tablet, "settings", "offline")
+        tablet.get_by_test_id("offline-register-this").click()
+        tablet.get_by_test_id("offline-add-rule").click()
+        tablet.get_by_test_id("offline-rule-kind").select_option("bookshelf")
+        tablet.get_by_test_id("offline-rule-target").select_option(child_shelf)
+        tablet.get_by_test_id("offline-rule-save").click()
+        expect(tablet.get_by_test_id("settings-offline")).to_contain_text("books from Favorites")
+        go(main, "settings", "offline")
+        expect(main.get_by_test_id("settings-offline")).to_contain_text("Bookshelf unavailable")
+        expect(main.get_by_test_id("settings-offline")).not_to_contain_text("Favorites")
+        main.get_by_test_id("offline-add-rule").click()
+        kinds = main.get_by_test_id("offline-rule-kind")
+        expect(kinds).to_be_visible()
+        expect(kinds.locator('option[value="bookshelf"]')).to_have_count(0)
+        main.keyboard.press("Escape")
+        print("[ok] The device owner configured the shelf, while main could see neither its name nor a shelf picker")
+
         def open_profiles(width):
             main.set_viewport_size({"width": width, "height": 844})
             container = main.locator("header" if width == 390 else "aside")
@@ -112,6 +157,7 @@ def private_notes(ctx, item):
         warning = main.get_by_role("dialog", name="Delete profile?")
         expect(warning).to_contain_text("Reader")
         expect(warning).to_contain_text("permanently removes")
+        expect(warning).to_contain_text("bookshelves")
         expect(main.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
         main.keyboard.press("Escape")
         expect(remove).to_be_visible()
@@ -127,6 +173,8 @@ def private_notes(ctx, item):
         expect(main.get_by_test_id("profiles-dialog")).to_be_visible()
         expect(remove).to_have_count(0)
         assert len(deletions) == 2
+        kept = api("GET", "/api/v1/bookshelves")
+        assert [(s["id"], s["item_count"]) for s in kept] == [(main_shelf, 1)]
         remaining = api("GET", f"/api/v1/items/{item}/annotations")["annotations"]
         assert [row["note_markdown"] for row in remaining] == ["Private main note"]
         print("[ok] Cancel kept the profile, 503 allowed retry, confirmed deletion left only the main reader's note")

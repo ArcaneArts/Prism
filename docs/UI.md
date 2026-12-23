@@ -252,6 +252,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 ### Comics & EPUB reader
 
+- Shelves and their names are private to each profile. Counts include only
+  books still visible to that reader. Removing library access hides a book
+  from its shelf and restoring access brings it back in the same position.
 - **Read → Progress** counts only volumes the profile can open. Next shows
   the first unfinished one in series order, keeping its original number.
 - Notes, highlights and bookmarks sync across devices on the same profile.
@@ -286,7 +289,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Settings → Offline lists the account's registered offline devices (or just the active
   sub-profile's devices). Each device has a space budget (optional GB cap) and ordered rules:
   next episodes of shows in progress (or one show), audiobooks in progress, latest podcast
-  episodes, a playlist, or a bookshelf.
+  episodes, a playlist, or a bookshelf. The bookshelf option appears only
+  when the device is registered to the active profile.
 - The page shows synced files and bytes alongside the worker's evaluated plan
   (`GET /api/v1/offline/plan`) and any items skipped for budget or profile limits. On desktop and
   mobile apps, `Sync now` reconciles the local decrypted vault with the plan and reports held

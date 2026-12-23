@@ -788,6 +788,61 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
             Some(json!({"profile_id":kids["id"]})),
         )
         .await;
+    let shelves = "/api/v1/bookshelves";
+    assert!(
+        api.ok::<Vec<BookshelfDto>>(Method::GET, &a, shelves, None)
+            .await
+            .is_empty(),
+        "Kids inherited the main shelf"
+    );
+    let main_shelf = format!("{shelves}/{}", shelf.id);
+    for (method, path, body) in [
+        (Method::GET, main_shelf.clone(), None),
+        (
+            Method::PATCH,
+            main_shelf.clone(),
+            Some(json!({"name":"Changed"})),
+        ),
+        (Method::DELETE, main_shelf.clone(), None),
+        (
+            Method::POST,
+            format!("{main_shelf}/items"),
+            Some(json!({"item_id": two})),
+        ),
+        (Method::DELETE, format!("{main_shelf}/items/{one}"), None),
+    ] {
+        assert_eq!(api.status(method, &a, &path, body).await, 404, "{path}");
+    }
+    let child_shelf: BookshelfDto = api
+        .ok(
+            Method::POST,
+            &a,
+            shelves,
+            Some(json!({"name": "All-time favorites", "description":"Private"})),
+        )
+        .await;
+    let child_path = format!("{shelves}/{}", child_shelf.id);
+    for item in [one, two] {
+        let _: BookshelfDto = api
+            .ok(
+                Method::POST,
+                &a,
+                &format!("{child_path}/items"),
+                Some(json!({"item_id": item})),
+            )
+            .await;
+    }
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            shelves,
+            Some(json!({"name":"ALL-TIME FAVORITES"}))
+        )
+        .await,
+        409
+    );
+
     // This book is visible to both profiles. Notes and tombstones are private.
     for path in [&anns, &format!("{anns}?since={since}")] {
         let listed: AnnotationListResponse = api.ok(Method::GET, &a, path, None).await;
@@ -856,6 +911,10 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
             Some(json!({"profile_id":null,"password":"alice-password"})),
         )
         .await;
+    assert_eq!(api.status(Method::GET, &a, &child_path, None).await, 404);
+    let own: Vec<BookshelfDto> = api.ok(Method::GET, &a, shelves, None).await;
+    assert_eq!(own.len(), 1);
+    assert_eq!((own[0].id, own[0].item_count), (shelf.id, 2));
     let private_path = format!("/api/v1/annotations/{}", private.id);
     assert_eq!(
         api.status(
@@ -991,6 +1050,23 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
         "/api/v1/admin/users/{}/permissions",
         bob["id"].as_str().unwrap()
     );
+    let shared: BookshelfDto = api
+        .ok(
+            Method::POST,
+            &b,
+            shelves,
+            Some(json!({"name":"Shared books"})),
+        )
+        .await;
+    let bob_shelf = format!("{shelves}/{}", shared.id);
+    let _: BookshelfDto = api
+        .ok(
+            Method::POST,
+            &b,
+            &format!("{bob_shelf}/items"),
+            Some(json!({"item_id":one})),
+        )
+        .await;
     let path = format!("/api/v1/annotations/{}", bob_note.id);
     assert!((200..300).contains(
         &api.status(Method::PUT, &a, &grants, Some(json!({"permissions":[]})))
@@ -1007,7 +1083,23 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
         404
     );
     assert_eq!(api.status(Method::DELETE, &b, &path, None).await, 404);
+    let revoked: BookshelfDetailResponse = api.ok(Method::GET, &b, &bob_shelf, None).await;
+    assert_eq!(revoked.shelf.item_count, 0);
+    assert!(revoked.items.is_empty());
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &b,
+            &format!("{bob_shelf}/items/{one}"),
+            None
+        )
+        .await,
+        404
+    );
     assert!((200..300).contains(&api.status(Method::PUT, &a, &grants, Some(read_perm)).await));
+    let restored: BookshelfDetailResponse = api.ok(Method::GET, &b, &bob_shelf, None).await;
+    assert_eq!(restored.shelf.item_count, 1);
+    assert_eq!(restored.items[0].id, one);
     let recovered: AnnotationListResponse = api.ok(Method::GET, &b, &anns, None).await;
     assert_eq!(recovered.annotations.len(), 1);
     assert_eq!(recovered.annotations[0].id, bob_note.id);
@@ -1037,6 +1129,34 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
             Some(json!({"profile_id":kids["id"]})),
         )
         .await;
+    let child_shelves: Vec<BookshelfDto> = api.ok(Method::GET, &a, shelves, None).await;
+    assert_eq!(child_shelves.len(), 1);
+    assert_eq!(
+        (child_shelves[0].id, child_shelves[0].item_count),
+        (child_shelf.id, 1)
+    );
+    let detail: BookshelfDetailResponse = api.ok(Method::GET, &a, &child_path, None).await;
+    assert_eq!(detail.shelf.item_count, 1);
+    assert_eq!(detail.items.iter().map(|x| x.id).collect::<Vec<_>>(), [two]);
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &a,
+            &format!("{child_path}/items/{one}"),
+            None
+        )
+        .await,
+        404
+    );
+    let changed: BookshelfDto = api
+        .ok(
+            Method::PATCH,
+            &a,
+            &child_path,
+            Some(json!({"name":"Read soon"})),
+        )
+        .await;
+    assert_eq!(changed.item_count, 1);
     let limited: Vec<SeriesProgressDto> = api.ok(Method::GET, &a, series_path, None).await;
     assert_eq!(
         limited.len(),

@@ -245,6 +245,10 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     owners and removes a profile's annotations when you delete the profile.
     Older workers reassigned notes to the main profile on deletion. The upgrade
     cannot distinguish those notes from the main reader's own notes.
+  - Bookshelves belong to one profile. Migration `0026` keeps existing shelves,
+    order and membership on main because the previous schema did not record
+    the profile. Two readers can now reuse the same shelf name. Removing a
+    profile removes its shelves and leaves the source files intact.
   - Deleting a profile signs out devices using it, including car companions. It ends
     their Cast links and stops their open transcodes. Other profiles stay signed in.
     If you deleted a restricted profile before migration `0017`, sign out its devices
@@ -542,6 +546,12 @@ and a storage budget (`/api/v1/offline/devices/{device_id}/rules`). The worker e
 budget and to what both the device's profile and the asking session may play. The plan carries
 no keys. Devices report what they hold with `POST …/report`. Settings shows the file count and
 space used.
+
+A bookshelf rule requires the active profile and the registered device to
+belong to the shelf owner. When managing another profile's device, main sees
+**Bookshelf unavailable** and its preview omits those books. Switch to that
+profile to manage the shelf. For a child device with a pre-upgrade rule on
+a main shelf, create a shelf under the child profile and replace the rule.
 
 For members, **View** allows playback. Offline plans also require **Download**
 (`can_download`), independently of write access. Owners and admins have access to all
