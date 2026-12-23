@@ -922,7 +922,7 @@ async fn ensure_item_visible_for_prefs(
     state: &WorkerState,
     auth: &AuthUser,
     item_id: Uuid,
-) -> Result<(), PrismError> {
+) -> Result<(ProfileScope, String), PrismError> {
     let row = catalog_repo::get_media_item(state.db.pool(), item_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("media item not found".into()))?;
@@ -936,7 +936,10 @@ async fn ensure_item_visible_for_prefs(
             "this item is restricted for the active profile".into(),
         ));
     }
-    Ok(())
+    Ok((
+        ProfileScope::new(auth.user.id, restrictions.profile_id),
+        row.item_kind,
+    ))
 }
 
 pub async fn get_user_item_prefs(
@@ -944,12 +947,12 @@ pub async fn get_user_item_prefs(
     auth: AuthUser,
     Path(item_id): Path<Uuid>,
 ) -> AppResult<Json<UserItemPrefsDto>> {
-    ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
-    let row =
-        users_repo::get_user_item_prefs(state.db.pool(), auth.scope(&state).await?, item_id).await?;
+    let (scope, _) = ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
+    let row = users_repo::get_user_item_prefs(state.db.pool(), scope, item_id).await?;
     Ok(Json(UserItemPrefsDto {
         playback_rate: row.playback_rate,
         skip_silence: row.skip_silence,
+        audio_language: row.audio_language,
     }))
 }
 
@@ -959,7 +962,21 @@ pub async fn set_user_item_prefs(
     Path(item_id): Path<Uuid>,
     Json(req): Json<UpdateUserItemPrefsRequest>,
 ) -> AppResult<Json<UserItemPrefsDto>> {
-    ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
+    let (scope, kind) = ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
+    let audio_language = if let Some(language) = req.audio_language {
+        if req.expected_profile_key != Some(scope.key()) {
+            return Err(PrismError::Conflict("The active profile has changed.".into()).into());
+        }
+        if kind != "series" {
+            return Err(PrismError::BadRequest("Choose a TV series.".into()).into());
+        }
+        Some(
+            crate::sidecar_subs::track_language(&language)
+                .ok_or_else(|| PrismError::BadRequest("Invalid soundtrack language.".into()))?,
+        )
+    } else {
+        None
+    };
     if let Some(rate) = req.playback_rate {
         if !rate.is_finite() || !(0.5..=3.0).contains(&rate) {
             return Err(
@@ -969,15 +986,17 @@ pub async fn set_user_item_prefs(
     }
     let row = users_repo::upsert_user_item_prefs(
         state.db.pool(),
-        auth.scope(&state).await?,
+        scope,
         item_id,
         req.playback_rate,
         req.skip_silence,
+        audio_language.as_deref(),
     )
     .await?;
     Ok(Json(UserItemPrefsDto {
         playback_rate: row.playback_rate,
         skip_silence: row.skip_silence,
+        audio_language: row.audio_language,
     }))
 }
 

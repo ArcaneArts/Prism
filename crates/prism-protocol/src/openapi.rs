@@ -97,6 +97,7 @@ use crate::watch_party::*;
         CreatePlaybackSessionRequest,
         S3DecryptionParamsDto,
         PlaybackSessionResponse,
+        SeriesTracksDto,
         PlayerState,
         PlayerSnapshot,
         QueueRepeat,

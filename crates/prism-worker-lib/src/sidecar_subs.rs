@@ -143,6 +143,27 @@ const LANGUAGES: &[(&str, &str, &str, &str)] = &[
     ("zh", "chi", "zho", "chinese"),
 ];
 
+pub(crate) fn track_language(tag: &str) -> Option<String> {
+    if tag.len() > 160 {
+        return None;
+    }
+    let lower = tag.trim().to_ascii_lowercase();
+    let mut parts = lower.split(['-', '_']);
+    let base = parts.next()?;
+    if parts.any(|part| {
+        !(1..=8).contains(&part.len()) || !part.bytes().all(|digit| digit.is_ascii_alphanumeric())
+    }) {
+        return None;
+    }
+    if matches!(base, "und" | "mul" | "zxx" | "mis") {
+        return None;
+    }
+    language_code(base).or_else(|| {
+        ((2..=3).contains(&base.len()) && base.bytes().all(|letter| letter.is_ascii_alphabetic()))
+            .then(|| base.to_owned())
+    })
+}
+
 fn language_code(word: &str) -> Option<String> {
     // "hi" is taken by SDH above; Hindi files use "hin" or "hindi".
     // Region variants (pt-BR, en_US) arrive split into words, so the bare code is enough.
@@ -240,6 +261,18 @@ mod tests {
         "Shows/Severance/Season 01/Severance - S01E02.mkv",
         "Movies/Arrival (2016)/Arrival.2016.1080p.mkv",
     ];
+
+    #[test]
+    fn track_languages_accept_aliases_but_not_unknown_or_malformed_tags() {
+        for tag in ["fr", "FRE", "fra", "French", "fr_CA"] {
+            assert_eq!(track_language(tag).as_deref(), Some("fr"));
+        }
+        assert_eq!(track_language("pt-BR").as_deref(), Some("pt"));
+        assert_eq!(track_language("cym").as_deref(), Some("cym"));
+        for tag in ["", "und", "mul", "mis", "zxx", "12", "fr-", "fr-?!"] {
+            assert_eq!(track_language(tag), None);
+        }
+    }
 
     #[test]
     fn same_folder_names_with_language_and_flags() {

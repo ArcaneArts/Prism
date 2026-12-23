@@ -48,7 +48,7 @@ interface PlaybackSelection {
 }
 
 type PlaybackDetails = Pick<PlaybackSessionResponse,
-  "media_file_id" | "delivery" | "decision_reason" | "markers"
+  "media_file_id" | "delivery" | "decision_reason" | "markers" | "series_tracks"
 > & { encrypted: boolean };
 
 interface VideoPlayerModalProps {
@@ -148,10 +148,11 @@ export function VideoPlayerModal({
     if (video && video.readyState >= 1) return Math.floor(mediaPositionMs(video));
     return workerRetry?.positionMs ?? selection.positionMs;
   };
+  const audioIndex = selection.audioIndex ?? session?.series_tracks?.audio_stream_index ?? null;
   const castSource = {
     itemId,
     mediaFileId: selection.fileId ?? session?.media_file_id ?? null,
-    audioStreamIndex: selection.audioIndex,
+    audioStreamIndex: audioIndex,
     mediaEl: videoEl,
   };
   const airplay = useAirPlay({
@@ -181,6 +182,16 @@ export function VideoPlayerModal({
   castingActiveRef.current = casting.castState.active;
   const reportPlayer = usePlayerPresence(!partyRoom && !workerRetry && !casting.castState.active && !casting.airplayActive);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
+  const trackProfile = prismClient.profileSignal;
+  const rememberAudio = (language: string | null | undefined) => {
+    const series = session?.series_tracks;
+    if (trackProfile.aborted || !series || !language || /^(und|mul|mis|zxx)$/i.test(language)) return;
+    void prismClient.setItemPrefs(series.series_id, {
+      expected_profile_key: series.profile_key, audio_language: language,
+    }).catch(() => {
+      if (!trackProfile.aborted) toast("Could not save this series’ soundtrack preference.", "error");
+    });
+  };
   const selectTrack = (fileId: string | null, audioIndex: number | null) => {
     const video = videoRef.current;
     const point = mpvEngine ? mpvPointRef.current : selection;
@@ -326,9 +337,12 @@ export function VideoPlayerModal({
         });
         if (cancelled) return;
         const res = source.session;
-        const { media_file_id, delivery, decision_reason, markers, subtitles } = res;
+        const { media_file_id, delivery, decision_reason, markers, subtitles, series_tracks } = res;
+        if (resume.audioIndex === null && series_tracks?.audio_stream_index != null) {
+          resume = { ...resume, audioIndex: series_tracks.audio_stream_index };
+        }
         directS3 = delivery === "s3_direct";
-        setSession({ media_file_id, delivery, decision_reason, markers, encrypted: Boolean(res.decryption) });
+        setSession({ media_file_id, delivery, decision_reason, markers, series_tracks, encrypted: Boolean(res.decryption) });
 
         if (useMpv) {
           let url: string;
@@ -692,9 +706,15 @@ export function VideoPlayerModal({
           )}
           {!partyRoom && !casting.castState.active && !casting.airplayActive && (
             <VideoTrackControls versions={versions} fileId={selection.fileId ?? session?.media_file_id ?? null}
-              audioIndex={selection.audioIndex} native={wantMpv && session?.delivery !== "worker_hls"}
+              audioIndex={audioIndex} native={wantMpv && session?.delivery !== "worker_hls"}
               disabled={casting.castState.busy || partyBusy}
-              onSelect={selectTrack} />
+              onSelect={(file, index) => {
+                if (index !== null) {
+                  const tracks = versions.find(version => version.id === file)?.audio_streams;
+                  rememberAudio(tracks?.find(track => track.index === index)?.language);
+                }
+                selectTrack(file, index);
+              }} />
           )}
           {!error && !workerRetry && !partyRoom && session && !mpvEngine && (
             <Button
@@ -813,7 +833,8 @@ export function VideoPlayerModal({
               )}
             </div>
             {mpvEngine && (
-              <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} trickplayCues={trickplayCues} marks={scrubMarks} />
+              <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} onAudioSelected={rememberAudio}
+                trickplayCues={trickplayCues} marks={scrubMarks} />
             )}
           </div>
         )}

@@ -5127,6 +5127,16 @@
               "null"
             ]
           },
+          "series_tracks": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SeriesTracksDto"
+              }
+            ]
+          },
           "session_id": {
             "type": "string",
             "format": "uuid"
@@ -6353,6 +6363,30 @@
           "total_items": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "SeriesTracksDto": {
+        "type": "object",
+        "required": [
+          "series_id",
+          "profile_key"
+        ],
+        "properties": {
+          "audio_stream_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "profile_key": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "series_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -7896,6 +7930,19 @@
       "UpdateUserItemPrefsRequest": {
         "type": "object",
         "properties": {
+          "audio_language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_profile_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
           "playback_rate": {
             "type": [
               "number",
@@ -8393,6 +8440,12 @@
           "skip_silence"
         ],
         "properties": {
+          "audio_language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "playback_rate": {
             "type": [
               "number",

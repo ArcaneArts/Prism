@@ -18,11 +18,13 @@ function trackLabel(t: PlayerTrack): string {
 export function MpvStage({
   engine,
   converted,
+  onAudioSelected,
   trickplayCues = [],
   marks = [],
 }: {
   engine: PlayerEngine;
   converted: boolean;
+  onAudioSelected: (language: string | null | undefined) => void;
   trickplayCues?: readonly TrickplayCue[];
   /** Intro and credits, ticked on the bar. */
   marks?: readonly ScrubMark[];
@@ -137,7 +139,12 @@ export function MpvStage({
             aria-label="Audio"
             className="w-auto"
             value={String(audio.find((t) => t.selected)?.id ?? "")}
-            onChange={(e) => void engine.setAudioTrack(Number(e.target.value))}
+            onChange={(event) => {
+              const track = audio.find(candidate => candidate.id === Number(event.target.value));
+              if (!track) return;
+              void engine.setAudioTrack(track.id).then(() => onAudioSelected(track.lang))
+                .catch(() => setNotice("Could not switch audio tracks."));
+            }}
             data-testid="mpv-audio-select"
           >
             {audio.map((t) => (

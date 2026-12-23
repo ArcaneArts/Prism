@@ -14,7 +14,7 @@ use prism_db::repos::{
 };
 use prism_protocol::{
     ApiErrorResponse, CreatePlaybackSessionRequest, PlaybackSessionResponse, RenewedPlaybackDto,
-    S3DecryptionParamsDto, SubtitleTrackDto,
+    S3DecryptionParamsDto, SeriesTracksDto, SubtitleTrackDto,
 };
 use prism_storage::{EncryptedS3Driver, PresignHeaders, S3Driver, StorageDriver};
 use prism_transcode::{
@@ -142,6 +142,47 @@ pub(crate) fn stream_profile(
     })
 }
 
+async fn episode_tracks(
+    state: &WorkerState,
+    scope: ProfileScope,
+    item: &catalog_repo::MediaItemRow,
+    file: &catalog_repo::MediaFileJoinedRow,
+    restrictions: &prism_db::repos::profiles::ContentRestrictions,
+    requested: Option<i32>,
+) -> prism_core::Result<Option<SeriesTracksDto>> {
+    if item.item_kind != "episode" {
+        return Ok(None);
+    }
+    let Some((series_id, language)) =
+        users_repo::series_soundtrack(state.db.pool(), scope, item.id).await?
+    else {
+        return Ok(None);
+    };
+    if !prism_db::repos::profiles::item_allowed(state.db.pool(), series_id, restrictions).await? {
+        return Ok(None);
+    }
+    let audio_stream_index = requested.or_else(|| {
+        let wanted = language?;
+        prism_media::probe::audio_streams(&file.probe_data)
+            .into_iter()
+            .filter(|track| {
+                track
+                    .language
+                    .as_deref()
+                    .and_then(crate::sidecar_subs::track_language)
+                    .as_deref()
+                    == Some(wanted.as_str())
+            })
+            .min_by_key(|track| !track.is_default)
+            .map(|track| track.index)
+    });
+    Ok(Some(SeriesTracksDto {
+        series_id,
+        profile_key: scope.key(),
+        audio_stream_index,
+    }))
+}
+
 pub async fn create_playback_session(
     State(state): State<WorkerState>,
     auth: AuthUser,
@@ -182,7 +223,20 @@ pub async fn create_playback_session(
         });
     }
 
-    let profile = stream_profile(primary_file, driver_kind, req.audio_stream_index)?;
+    let scope = ProfileScope::new(auth.user.id, restrictions.profile_id);
+    let series_tracks = episode_tracks(
+        &state,
+        scope,
+        &item,
+        primary_file,
+        &restrictions,
+        req.audio_stream_index,
+    )
+    .await?;
+    let audio = series_tracks
+        .as_ref()
+        .map_or(req.audio_stream_index, |tracks| tracks.audio_stream_index);
+    let profile = stream_profile(primary_file, driver_kind, audio)?;
     let retry = if req.retry_video_decode {
         Some(VideoRetry::Decode)
     } else {
@@ -259,6 +313,7 @@ pub async fn create_playback_session(
             PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
+                series_tracks,
                 delivery: DeliveryMode::S3Direct,
                 stream_url: link.url,
                 content_type: Some(guess_mime_from_filename(&primary_file.filename).into()),
@@ -275,6 +330,7 @@ pub async fn create_playback_session(
         PlaybackDecision::WorkerDirectStream { reason } => PlaybackSessionResponse {
             session_id,
             media_file_id: primary_file.id,
+            series_tracks,
             delivery: DeliveryMode::WorkerStream,
             stream_url: if auth.via_relay {
                 let token = prism_crypto::generate_opaque_token();
@@ -336,6 +392,7 @@ pub async fn create_playback_session(
             PlaybackSessionResponse {
                 session_id,
                 media_file_id: primary_file.id,
+                series_tracks,
                 delivery: DeliveryMode::WorkerHls,
                 stream_url: format!("/api/v1/transcode/{session_id}/index.m3u8"),
                 content_type: None,
@@ -371,7 +428,6 @@ pub async fn create_playback_session(
             );
         }
     }
-    let scope = ProfileScope::new(auth.user.id, opened.profile_id);
     let _grant = match lock_playback(
         state.db.pool(),
         auth.session_id,

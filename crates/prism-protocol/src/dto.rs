@@ -843,9 +843,18 @@ pub struct S3DecryptionParamsDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SeriesTracksDto {
+    pub series_id: Uuid,
+    pub profile_key: Uuid,
+    pub audio_stream_index: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PlaybackSessionResponse {
     pub session_id: Uuid,
     pub media_file_id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series_tracks: Option<SeriesTracksDto>,
     pub delivery: DeliveryMode,
     pub stream_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]

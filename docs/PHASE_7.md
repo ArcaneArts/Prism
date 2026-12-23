@@ -9,7 +9,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
 | HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. | Test physical receivers and native switching under changing bandwidth. |
-| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. | Test Apple TV timing, language preferences, codec/profile, native surround output, image subtitles and physical HDR output. |
+| Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. Cycle 157 verified series soundtrack preferences across Up Next, mpv and a second browser. | Test Apple TV timing, subtitle preferences, codec/profile, native surround output, image subtitles and physical HDR output. |
 | Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. Cycle 146 measured encrypted Listen through the relay with one renewal and zero proxied media bytes. Cycle 147 verified revoked relay renewal and fresh access in Watch and Listen. Cycle 150 verified large authenticated relay file reads and cancellation. Cycle 151 verified linked Watch, Listen, EPUB, PDF and CBZ file reads. Cycles 152–154 verified in-app artwork, card tint and browser and mpv subtitles after relay fallback. Cycle 155 verified relay playback after app reload and token rotation. | Test stalled direct connections and OS media artwork. Measure peak memory during remote seeks. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. | Measure aggregate disk use under load. Prove device, bandwidth, provider, network, scan and offline settings under load. |
@@ -3513,3 +3513,25 @@ metadata job waiting for a provider. The harness killed the worker after
 - Phase 6 live sync and multi-episode checks passed with the original
   cleanup audit. Worker unit tests, 11 catalog tests, activity, audiobook,
   podcast and lyrics tests and strict worker Clippy passed.
+
+## Cycle 157: remember the soundtrack language for each series
+
+On `c60af6f`, Chromium played the chosen French track at 879 Hz and Up Next
+switched back to English at 439 Hz. The worker now matches the profile's
+choice against the current episode's stream tags before choosing how to
+play the file. An explicit stream selection takes precedence. The preference
+uses the existing per-item table and a new nullable column.
+
+- French moved from stream 2 to 3 and its tag changed from `fra` to `fre`.
+  The browser played the French tone on both. A second browser heard English
+  on an episode without French, then French on a file where it was the default.
+  Both played directly. Reopening the alternate track used HLS.
+- A separate profile played English and rejected the previous profile's
+  delayed write with 409. A member's preference was private. Removing library
+  access blocked reads and writes. Choosing English in headless libmpv
+  changed the next episode opened by a fresh browser.
+- Generated API checks, type checks, 416 TypeScript and five desktop tests,
+  builds, strict Clippy, profile state, item preferences and audio selection
+  with MinIO passed. Phase 7 audio passed. Series, Phase 6 live sync,
+  multi-episode playback and cleanup passed after the shutdown fix. Next check captions
+  across episodes and an explicit Off choice.

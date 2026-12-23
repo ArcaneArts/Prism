@@ -1491,6 +1491,7 @@ export interface components {
             /** Format: uuid */
             media_file_id: string;
             native_hls_url?: string | null;
+            series_tracks?: null | components["schemas"]["SeriesTracksDto"];
             /** Format: uuid */
             session_id: string;
             /** Format: int64 */
@@ -1841,6 +1842,14 @@ export interface components {
             series_name: string;
             /** Format: int64 */
             total_items: number;
+        };
+        SeriesTracksDto: {
+            /** Format: int32 */
+            audio_stream_index?: number | null;
+            /** Format: uuid */
+            profile_key: string;
+            /** Format: uuid */
+            series_id: string;
         };
         ServerEvent: {
             /** @enum {string} */
@@ -2274,6 +2283,9 @@ export interface components {
             cloud_download_enabled?: boolean | null;
         };
         UpdateUserItemPrefsRequest: {
+            audio_language?: string | null;
+            /** Format: uuid */
+            expected_profile_key?: string | null;
             /** Format: double */
             playback_rate?: number | null;
             skip_silence?: boolean | null;
@@ -2422,6 +2434,7 @@ export interface components {
         };
         /** @description Per-user, per-item playback overrides (e.g. audiobook speed and skip silence). */
         UserItemPrefsDto: {
+            audio_language?: string | null;
             /** Format: double */
             playback_rate?: number | null;
             skip_silence: boolean;

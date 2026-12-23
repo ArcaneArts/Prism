@@ -330,8 +330,13 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - The HTML5 player header shows **Version** for multiple copies and **Audio track** for
   multiple soundtracks on the active copy. The track label includes available language,
   title, codec and channels. Track numbers distinguish otherwise identical choices.
-- Changing audio keeps the version, position, speed and pause state. Changing versions
-  uses the new file's default audio. Choose tracks before casting or joining a room.
+- Choosing a tagged soundtrack on a TV episode saves that language for your
+  profile and series across devices. Up Next and version changes match by
+  language, even if track numbers change. If several tracks match, Watch
+  prefers the default, then the first match. If none match, the episode plays
+  its own default and keeps your preference for later episodes.
+- Changing audio keeps the version, position, speed and pause state. Other videos
+  use the new file's default audio on version changes. Choose tracks before casting or joining a room.
   For direct playback, mpv has its own track controls. During conversion, use
   **Audio track** in the header to change the soundtrack, just as in HTML5.
 - Choose SRT or WebVTT subtitles in the browser's video controls. On the same

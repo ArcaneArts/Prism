@@ -80,12 +80,18 @@ pub struct PlaybackPreferencesDto {
 pub struct UserItemPrefsDto {
     pub playback_rate: Option<f64>,
     pub skip_silence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateUserItemPrefsRequest {
     pub playback_rate: Option<f64>,
     pub skip_silence: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_profile_key: Option<Uuid>,
 }
 
 // ---- Playlists ---------------------------------------------------------------------------------
