@@ -351,9 +351,15 @@ worker. Passphrases come from `--passphrase-file`, then `PRISM_PASSPHRASE`, then
 - **`prism backup verify worker.prismbak`** decrypts everything, checks each file's BLAKE3 against
   the manifest and lists the dump with `pg_restore -l`.
 - **`prism backup restore worker.prismbak --data-dir new-data`** needs an empty data folder and an
-  empty database (it refuses either otherwise), restores the dump, writes `master.key` (mode
-  0600) and copies the artwork. Start the worker on that folder; people sign in with their old
-  passwords and encrypted S3 files still open.
+  empty database. Prism unpacks the backup privately on the destination volume. It restores the
+  database in one transaction before installing artwork and `master.key` (mode 0600). A rejected
+  SQL command rolls back the database and leaves the folder empty for retry. Keep space for the
+  unpacked backup and the restored cluster. If newer PostgreSQL tools send an unsupported
+  `SET transaction_timeout` to an older server, Prism uses `psql` from the same tools directory
+  and temporary space for the expanded SQL. Only that setting is removed. Check the target
+  PostgreSQL log for the underlying error if restore fails. Start the worker on the restored
+  folder with the same database setting. People can sign in with their old passwords and
+  open encrypted S3 files as long as the original storage is available.
 - **`prism keys export -o kek.prismkey`** / **`prism keys import kek.prismkey`** escrow the master
   key on its own. `prism keys show` prints its fingerprint (the first 8 bytes of its BLAKE3) to
   compare copies. Import refuses to replace a different key unless given `--force`.
@@ -1056,7 +1062,8 @@ local storage). Another browser sees it again only while the server still has no
 - `crates/prism-cli/tests/roundtrip_test.rs`: back up a live worker holding an encrypted MinIO
   file, check the key and dump aren't readable in the file, verify, reject a wrong passphrase
   (library and binary), restore into a new folder, sign in and decrypt the file bit-exact, then
-  export and import the key.
+  export and import the key. Phase 7 also restores through the CLI into external PostgreSQL.
+  `restore_failure_test.rs` checks rollback and retry after a rejected row on both database modes.
 - `crates/prism-worker-lib/tests/comics_test.rs`: CBZ, RAR and zip-named-`.cbr` comics
   scanned, the manifest, ranged CBZ reads, worker pages byte-exact, the saved page; with
   `PRISM_TEST_MINIO_ENDPOINT` set, an encrypted CBR served by the worker and an encrypted CBZ

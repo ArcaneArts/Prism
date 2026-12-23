@@ -249,6 +249,9 @@ async fn backup_restore_keeps_logins_and_encrypted_files() {
     };
 
     // 2. A live backup while the worker runs.
+    let artwork = Path::new("artifacts/fixture/cover.jpg");
+    std::fs::create_dir_all(data.join(artwork).parent().unwrap()).unwrap();
+    std::fs::write(data.join(artwork), b"fixture cover").unwrap();
     let bak = work.path().join("worker.prismbak");
     let report = backup::create(backup::CreateOptions {
         data_dir: &data,
@@ -310,23 +313,50 @@ async fn backup_restore_keeps_logins_and_encrypted_files() {
     .to_string()
     .contains("isn't empty"));
 
-    let insp = inspect::inspect(&restored, None).await.unwrap();
-    assert!(insp.migrations.iter().all(|m| m.success) && insp.migrations.len() >= 9);
-    assert_eq!(insp.tables.iter().find(|t| t.table == "users").unwrap().rows, 1);
-
-    let worker2 = PrismWorkerHandle::start(config(&restored), None).await.unwrap();
-    let base2 = format!("http://{}", worker2.local_addr);
-    assert!(login(&base2, "wrong-password").await.status().is_client_error());
-    let auth: Value = login(&base2, "admin-password").await.error_for_status().unwrap().json().await.unwrap();
-    let api2 = Api { http: reqwest::Client::new(), base: base2.clone(), token: auth["access_token"].as_str().unwrap().into() };
-    let info = api2.get("/api/v1/info").await;
-    assert_eq!(Some(info["worker_id"].as_str().unwrap()), report.manifest.worker_id.as_deref());
-    let libs = api2.get("/api/v1/libraries").await;
-    assert!(libs.as_array().unwrap().iter().any(|l| l["id"] == lib_id.as_str()));
-    if let Some(id) = &s3_item {
-        assert_eq!(fetch_decrypted(&api2, id).await, mp4_bytes, "decrypted bytes differ after restore");
+    let mut destinations = vec![("managed", config(&restored))];
+    if let Ok(url) = std::env::var("PRISM_TEST_RESTORE_DATABASE_URL") {
+        let mut external = config(&work.path().join("external"));
+        let result = Command::new(env!("CARGO_BIN_EXE_prism"))
+            .args(["backup", "restore"])
+            .arg(&bak)
+            .arg("--data-dir")
+            .arg(&external.data_dir)
+            .env("DATABASE_URL", &url)
+            .env("PRISM_PASSPHRASE", PASS)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        external.database_url = Some(url);
+        destinations.push(("external", external));
     }
-    worker2.shutdown().await;
+
+    for (mode, cfg) in destinations {
+        assert_eq!(std::fs::read(cfg.data_dir.join(artwork)).unwrap(), b"fixture cover");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::metadata(cfg.data_dir.join("master.key")).unwrap().permissions();
+            assert_eq!(perms.mode() & 0o777, 0o600);
+        }
+        let insp = inspect::inspect(&cfg.data_dir, cfg.database_url.as_deref()).await.unwrap();
+        assert!(insp.migrations.iter().all(|m| m.success) && insp.migrations.len() >= 9);
+        assert_eq!(insp.tables.iter().find(|t| t.table == "users").unwrap().rows, 1);
+
+        let worker2 = PrismWorkerHandle::start(cfg, None).await.unwrap();
+        let base2 = format!("http://{}", worker2.local_addr);
+        assert!(login(&base2, "wrong-password").await.status().is_client_error());
+        let auth: Value = login(&base2, "admin-password").await.error_for_status().unwrap().json().await.unwrap();
+        let api2 = Api { http: reqwest::Client::new(), base: base2.clone(), token: auth["access_token"].as_str().unwrap().into() };
+        let info = api2.get("/api/v1/info").await;
+        assert_eq!(Some(info["worker_id"].as_str().unwrap()), report.manifest.worker_id.as_deref());
+        let libs = api2.get("/api/v1/libraries").await;
+        assert!(libs.as_array().unwrap().iter().any(|l| l["id"] == lib_id.as_str()));
+        if let Some(id) = &s3_item {
+            assert_eq!(fetch_decrypted(&api2, id).await, mp4_bytes, "decrypted bytes differ after restore");
+            eprintln!("Verified {} decrypted bytes after {mode} restore", mp4_bytes.len());
+        }
+        worker2.shutdown().await;
+    }
 
     // 4. Key escrow round trip.
     let escrow = work.path().join("worker.prismkey");

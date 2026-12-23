@@ -1,7 +1,8 @@
 //! Finding a worker's PostgreSQL and running `pg_dump` / `pg_restore` against it.
 
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -165,30 +166,87 @@ pub fn list(dump_file: &Path) -> Result<usize> {
         .count())
 }
 
-/// Restores a dump into an empty database.
-///
-/// A dump made by a newer pg_dump can carry settings an older server doesn't know (PostgreSQL
-/// 17's `transaction_timeout`); pg_restore reports and skips those. Any other error fails.
+/// Restore schema and data together. Only a successful process can publish the backup.
 pub fn restore(url: &str, dump_file: &Path) -> Result<()> {
     let output = Command::new(tool("pg_restore")?)
-        .arg("--no-owner")
-        .arg("--no-privileges")
-        .arg("--dbname")
-        .arg(url)
+        .env("LC_ALL", "C")
+        .args(["--no-owner", "--no-privileges"])
+        .args(["--single-transaction", "--dbname", url])
         .arg(dump_file)
         .output()
         .context("couldn't run pg_restore")?;
     if output.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let real: Vec<&str> = stderr
-        .lines()
-        .filter(|l| l.contains("error:") && !l.contains("transaction_timeout"))
-        .filter(|l| !l.contains("errors ignored on restore"))
-        .collect();
-    if real.is_empty() {
-        return Ok(());
+    // PostgreSQL 17 clients issue this SET even for a dump from a 16 server.
+    // Retry the aborted transaction without that one statement. Never infer
+    // success by filtering errors (which can include private rows).
+    if output.status.code() == Some(1)
+        && String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .any(|line| line == "Command was: SET transaction_timeout = 0;")
+    {
+        return restore_without_transaction_timeout(url, dump_file);
     }
-    bail!("pg_restore failed:\n{}", real.join("\n"))
+    bail!("database restore failed (pg_restore, {}). Check the target PostgreSQL log, permissions and available space.", output.status)
+}
+
+fn restore_without_transaction_timeout(url: &str, dump_file: &Path) -> Result<()> {
+    // Finish generating the script before executing it. A truncated pipe must
+    // never let psql commit a prefix of the dump. Keep the plaintext private.
+    let mut script = tempfile::tempfile()?;
+    let status = Command::new(tool("pg_restore")?)
+        .args(["--no-owner", "--no-privileges", "--file=-"])
+        .arg(dump_file)
+        .stdout(script.try_clone()?)
+        .stderr(Stdio::null())
+        .status()
+        .context("couldn't generate a compatible restore script")?;
+    if !status.success() {
+        bail!("database restore failed (pg_restore, {status}). Check the archive and temporary disk space.");
+    }
+    // Change just the generated setting before the first SQL object. The same
+    // text inside a function or COPY row is user data.
+    script.rewind()?;
+    let mut header = Vec::new();
+    (&mut script).take(4096).read_to_end(&mut header)?;
+    let mut offset = 0;
+    for line in header.split_inclusive(|b| *b == b'\n') {
+        let text = line.trim_ascii();
+        if text == b"SET transaction_timeout = 0;" {
+            break;
+        }
+        if !text.is_empty()
+            && !text.starts_with(b"--")
+            && !text.starts_with(b"\\restrict ")
+            && !text.starts_with(b"SET ")
+        {
+            bail!("database restore failed: unexpected pg_restore header");
+        }
+        offset += line.len();
+    }
+    if offset == header.len() {
+        bail!("database restore failed: pg_restore header missing transaction_timeout");
+    }
+    script.seek(SeekFrom::Start(offset as u64))?;
+    script.write_all(b"--")?;
+    script.rewind()?;
+    let status = Command::new(tool("psql")?)
+        .args([
+            "--no-psqlrc",
+            "--set=ON_ERROR_STOP=on",
+            "--single-transaction",
+            "--dbname",
+            url,
+            "--file=-",
+        ])
+        .stdin(script)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("couldn't run psql for an older PostgreSQL server")?;
+    if !status.success() {
+        bail!("database restore failed (psql, {status}). Check the target PostgreSQL log, permissions and available space.");
+    }
+    Ok(())
 }

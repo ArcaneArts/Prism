@@ -84,9 +84,7 @@ pub async fn create(o: CreateOptions<'_>) -> Result<CreateReport> {
     };
     pool.close().await;
 
-    let staging = tempfile::Builder::new()
-        .prefix(".prism-backup-")
-        .tempdir_in(parent_dir(o.out))
+    let staging = private_dir(".prism-backup-", parent_dir(o.out))
         .context("couldn't create a staging folder next to the output")?;
     let dump_path = staging.path().join("database.dump");
     pg::dump(&db.url, &dump_path)?;
@@ -157,9 +155,7 @@ pub struct Opened {
 
 /// Decrypts, unpacks and checks every entry against the manifest.
 pub fn open(path: &Path, passphrase: &str, scratch: &Path) -> Result<Opened> {
-    let dir = tempfile::Builder::new()
-        .prefix(".prism-restore-")
-        .tempdir_in(scratch)
+    let dir = private_dir(".prism-restore-", scratch)
         .context("couldn't create a temp folder")?;
     let tar_path = dir.path().join("backup.tar");
     {
@@ -176,6 +172,9 @@ pub fn open(path: &Path, passphrase: &str, scratch: &Path) -> Result<Opened> {
     let mut archive = tar::Archive::new(BufReader::new(file));
     for e in archive.entries()? {
         let mut e = e?;
+        if !e.header().entry_type().is_file() && !e.header().entry_type().is_dir() {
+            bail!("the backup contains a link or special file");
+        }
         // unpack_in refuses paths that escape `root`.
         if !e.unpack_in(&root)? {
             bail!("the backup contains an unsafe path");
@@ -239,12 +238,14 @@ pub async fn restore(o: RestoreOptions<'_>) -> Result<Manifest> {
         );
     }
     fs::create_dir_all(o.data_dir)?;
-    let opened = open(o.backup, o.passphrase, &std::env::temp_dir())?;
+    // Stage on the destination volume. A failed restore drops the new
+    // cluster with the unpacked files, leaving the empty folder reusable.
+    let opened = open(o.backup, o.passphrase, o.data_dir)?;
     let root = opened.root();
-
-    let db = match o.database_url {
+    let external = o.database_url.filter(|url| !url.trim().is_empty());
+    let db = match external {
         Some(url) => Database::open(o.data_dir, Some(url)).await?,
-        None => Database::create_embedded(o.data_dir).await?,
+        None => Database::create_embedded(opened.dir.path()).await?,
     };
     let pool = db.pool().await?;
     let tables: i64 = sqlx::query_scalar(
@@ -259,13 +260,16 @@ pub async fn restore(o: RestoreOptions<'_>) -> Result<Manifest> {
     pg::restore(&db.url, &root.join("database.dump"))?;
     drop(db);
 
-    let key_path = o.data_dir.join("master.key");
-    fs::write(&key_path, fs::read(root.join("master.key"))?)?;
-    restrict(&key_path);
+    if external.is_none() {
+        fs::rename(opened.dir.path().join("pgdata"), o.data_dir.join("pgdata"))?;
+    }
     let artifacts = root.join("artifacts");
     if artifacts.is_dir() {
-        copy_tree(&artifacts, &o.data_dir.join("artifacts"))?;
+        fs::rename(artifacts, o.data_dir.join("artifacts"))?;
     }
+    let key_path = root.join("master.key");
+    restrict(&key_path);
+    fs::rename(key_path, o.data_dir.join("master.key"))?;
     Ok(opened.manifest)
 }
 
@@ -279,17 +283,14 @@ impl Database {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    for e in walkdir::WalkDir::new(from) {
-        let e = e?;
-        let dest = to.join(e.path().strip_prefix(from)?);
-        if e.file_type().is_dir() {
-            fs::create_dir_all(&dest)?;
-        } else {
-            fs::copy(e.path(), &dest)?;
-        }
+fn private_dir(prefix: &str, parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    Ok(())
+    builder.prefix(prefix).tempdir_in(parent)
 }
 
 fn parent_dir(p: &Path) -> &Path {

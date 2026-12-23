@@ -67,10 +67,10 @@ touch "$TEST_DATA_DIR/sibling"
 
 for scenario in success failure interrupt; do
   result=0
-  DATABASE_URL=unused PRISM_TEST_EXTERNAL_DATABASE_URL=unused PRISM_TEST_MINIO_ENDPOINT=unused PRISM_TRANSCODE_TEMP_DIR=unused \
+  DATABASE_URL=unused PRISM_TEST_RESTORE_DATABASE_URL=unused PRISM_TEST_EXTERNAL_DATABASE_URL=unused PRISM_TEST_MINIO_ENDPOINT=unused PRISM_TRANSCODE_TEMP_DIR=unused \
     bash -euo pipefail -s -- "$scenario" "$TEST_DATA_DIR" "$MINIO_PORT" <<'RUN' || result=$?
 source tests/e2e/acceptance_fixtures.sh
-[[ -z "${DATABASE_URL+x}${PRISM_TEST_EXTERNAL_DATABASE_URL+x}${PRISM_TEST_MINIO_ENDPOINT+x}${PRISM_TRANSCODE_TEMP_DIR+x}" ]]
+[[ -z "${DATABASE_URL+x}${PRISM_TEST_RESTORE_DATABASE_URL+x}${PRISM_TEST_EXTERNAL_DATABASE_URL+x}${PRISM_TEST_MINIO_ENDPOINT+x}${PRISM_TRANSCODE_TEMP_DIR+x}" ]]
 [[ "$TEST_DATA_DIR" != "$2" ]]
 echo "$TEST_DATA_DIR" > "$2/child-dir"
 echo "$PRISM_ACCEPTANCE_LABEL" > "$2/child-label"
