@@ -334,10 +334,12 @@ describe("session ownership", () => {
   });
 
   it("does not clear a new login when the previous sign-out finishes", async () => {
-    const { state } = await signedIn();
+    const { state, client } = await signedIn();
+    const previous = client.profileSignal;
     const logout = heldResponse();
     send.mockReturnValueOnce(logout.pending);
     const pending = state().signOut();
+    expect(previous.aborted).toBe(true);
     state().setAuth(auth("bo"));
     logout.release(new Response(null, { status: 204 }));
     await pending;

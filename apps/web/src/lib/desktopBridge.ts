@@ -83,11 +83,32 @@ export function initDesktopBridge(): void {
         decryption,
         contentType: mimeType,
       }),
-    downloadOfflineDecrypted: (presignedUrl, decryption) =>
-      tauri.invoke<string>("download_offline_decrypted", {
-        presignedUrl,
-        decryption,
-      }),
+    async downloadOfflineDecrypted(presignedUrl, decryption, signal) {
+      signal?.throwIfAborted();
+      // Allocate the handle before sending the URL so even an immediate abort
+      // can retire the transfer before the native command starts.
+      const downloadId = await tauri.invoke<number>("begin_offline_download");
+      let discard: Promise<unknown> | undefined;
+      const cancel = () => {
+        discard ??= tauri.invoke("finish_offline_download", { downloadId, publish: false })
+          .catch(() => console.warn("[prism] could not discard an offline download"));
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      window.addEventListener("pagehide", cancel, { once: true });
+      try {
+        signal?.throwIfAborted();
+        await tauri.invoke("download_offline_decrypted", { downloadId, presignedUrl, decryption });
+        signal?.throwIfAborted();
+      } catch (error) {
+        cancel();
+        await discard;
+        throw error;
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+        window.removeEventListener("pagehide", cancel);
+      }
+      return tauri.invoke<string>("finish_offline_download", { downloadId, publish: true });
+    },
     offlineCopySizes: (sourceObjectIds) =>
       tauri.invoke<Record<string, number | null>>("offline_copy_sizes", { sourceObjectIds }),
     removeOfflineCopy: (sourceObjectId) => tauri.invoke<void>("remove_offline_copy", { sourceObjectId }),

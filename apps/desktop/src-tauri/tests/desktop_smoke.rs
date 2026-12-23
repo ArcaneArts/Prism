@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use prism_core::{CipherSuite, RelPath};
 use prism_crypto::{PRISM_CRYPT_DEFAULT_CHUNK_SIZE, PrismCryptFileKey, encrypt_all};
 use prism_desktop_lib::daemon::DesktopWorkerDaemon;
-use prism_desktop_lib::loopback_decrypt::LoopbackDecryptorServer;
+use prism_desktop_lib::loopback_decrypt::{LoopbackDecryptorServer, OfflineDownload};
 use prism_protocol::{S3DecryptionParamsDto, ServerInfoResponse};
 use prism_storage::{PresignHeaders, S3Config, S3Credentials, S3Driver, StorageDriver};
 use uuid::Uuid;
@@ -313,7 +313,9 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
     };
     std::fs::write(&target, b"previous").unwrap();
     let split = PRISM_CRYPT_HEADER_LEN + chunk + PRISM_CRYPT_TAG_LEN;
-    for reason in ["kill", "cancel", "damaged", "short", "extra", "ok"] {
+    for reason in [
+        "kill", "cancel", "sign out", "late", "damaged", "short", "extra", "ok",
+    ] {
         let mut payload = encrypted.clone();
         match reason {
             "damaged" => *payload.last_mut().unwrap() ^= 1,
@@ -413,7 +415,13 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
             }
             continue;
         }
-        let mut save = Box::pin(server.download_offline_decrypted(&url, &params));
+        let mut resources = tauri::ResourceTable::default();
+        let id = resources.add(OfflineDownload::default());
+        let mut save = Box::pin(server.stage_offline_download(
+            &resources.get::<OfflineDownload>(id).unwrap(),
+            &url,
+            &params,
+        ));
         tokio::select! {
             early = &mut save => panic!("finished before receiving the file: {early:?}"),
             path = timeout(Duration::from_secs(3), partial) => {
@@ -432,11 +440,29 @@ async fn desktop_download_streams_privately_and_keeps_the_previous_copy_on_failu
         if reason == "cancel" {
             drop(save);
             drop(resume);
+        } else if reason == "sign out" {
+            drop(resources.take::<OfflineDownload>(id).unwrap());
+            let result = timeout(Duration::from_secs(2), save)
+                .await
+                .expect("sign-out waited for the origin");
+            assert!(result.unwrap_err().to_string().contains("cancelled"));
+            drop(resume);
         } else {
             resume.send(()).unwrap();
             let result = save.await;
-            if reason == "ok" {
-                assert_eq!(result.unwrap(), target);
+            let download = resources.take::<OfflineDownload>(id).unwrap();
+            if reason == "ok" || reason == "late" {
+                result.unwrap();
+                assert_eq!(
+                    std::fs::read(&target).unwrap(),
+                    b"previous",
+                    "published before confirmation"
+                );
+                if reason == "ok" {
+                    assert_eq!(download.publish().unwrap(), target);
+                } else {
+                    drop(download);
+                }
             } else {
                 let message = result.unwrap_err().to_string();
                 assert!(!message.contains("private-example"));

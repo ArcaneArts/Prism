@@ -553,18 +553,38 @@ def section_offline(ctx):
 
     allow_download(True)
     dctx = ctx["browser"].new_context(viewport={"width": 1280, "height": 800})
-    dctx.add_init_script(
-        "localStorage.setItem('prism_offline_device_id', 'desktop-e2e-vault');"
-        "window.__VAULT_CALLS__ = []; window.__COPY_SIZES__ = {};"
-        "window.__PRISM_PLATFORM__ = {"
-        "  runtime: 'desktop',"
-        "  getSecret: async () => null, setSecret: async () => {}, deleteSecret: async () => {},"
-        "  offlineCopySizes: async ids => Object.fromEntries(ids.map(id => [id, window.__COPY_SIZES__[id] ?? null])),"
-        "  downloadOfflineDecrypted: async (url, dec) => { window.__COPY_SIZES__[dec.source_object_id] = dec.plaintext_size_bytes;"
-        "    window.__VAULT_CALLS__.push(['dl', dec.source_object_id]); return '/vault/' + dec.source_object_id; },"
-        "  removeOfflineCopy: async (id) => { window.__VAULT_CALLS__.push(['rm', id]); }"
-        "};"
-    )
+    # Drive the real desktop adapter. Only its Tauri transport is doubled.
+    dctx.add_init_script("""{
+        localStorage.setItem("prism_offline_device_id", "desktop-e2e-vault");
+        window.__VAULT_CALLS__ = [];
+        window.__COPY_SIZES__ = {};
+        const pending = new Map();
+        let next = 0;
+        window.__TAURI_INTERNALS__ = { async invoke(cmd, args) {
+            if (cmd === "offline_copy_sizes") {
+                return Object.fromEntries(args.sourceObjectIds.map(id => [id, window.__COPY_SIZES__[id] ?? null]));
+            }
+            if (cmd === "begin_offline_download") return ++next;
+            if (cmd === "download_offline_decrypted") {
+                pending.set(args.downloadId, args.decryption);
+                if (window.holdDownload) await new Promise(resolve => { window.releaseDownload = resolve; });
+            }
+            if (cmd === "finish_offline_download") {
+                const dec = pending.get(args.downloadId);
+                pending.delete(args.downloadId);
+                const id = dec.source_object_id;
+                window.__VAULT_CALLS__.push([args.publish ? "dl" : "discard", id]);
+                if (args.publish) {
+                    window.__COPY_SIZES__[id] = dec.plaintext_size_bytes;
+                    return "/vault/" + id;
+                }
+            }
+            if (cmd === "remove_offline_copy") {
+                delete window.__COPY_SIZES__[args.sourceObjectId];
+                window.__VAULT_CALLS__.push(["rm", args.sourceObjectId]);
+            }
+        } };
+    }""")
     dpage = dctx.new_page()
     dpage.goto(ctx["base"], wait_until="networkidle")
     dpage.get_by_test_id("auth-username").fill(member["username"])
@@ -637,6 +657,38 @@ def section_offline(ctx):
     )
     vault_calls = dpage.evaluate("() => window.__VAULT_CALLS__")
     assert vault_calls == [["dl", obj]] * 3 + [["rm", obj]], vault_calls
+    # Hold the result after the native write. Sign out must discard the staged
+    # file before the next login, even if the old transfer later reports success.
+    dpage.locator('[data-testid^="offline-rule-toggle-"]').first.click()
+    dpage.get_by_test_id("offline-plan-list").wait_for()
+    reports = []
+    dpage.on("request", lambda req: reports.append(req.method) if req.url == report_url else None)
+    dpage.evaluate("window.holdDownload = true")
+    dpage.get_by_test_id("offline-sync-now").click()
+    dpage.wait_for_function("!!window.releaseDownload")
+    logout = []
+    dpage.route("**/api/v1/auth/logout", lambda route: logout.append(route), times=1)
+    dpage.get_by_test_id("profile-switcher-btn").click()
+    dpage.get_by_test_id("sign-out-btn").click()
+    wait_until(lambda: dpage.wait_for_timeout(20) or logout, 5, "held logout", interval_s=0)
+    dpage.wait_for_function("window.__VAULT_CALLS__.at(-1)[0] === 'discard'", timeout=5000)
+    logout[0].continue_()
+    dpage.get_by_test_id("auth-username").wait_for()
+    dpage.get_by_test_id("auth-username").fill("admin")
+    dpage.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+    dpage.get_by_test_id("auth-submit").click()
+    dpage.get_by_test_id("nav-admin").wait_for()
+    assert dpage.evaluate("JSON.parse(localStorage.getItem('prism_session_v1')).user.username") == "admin"
+    dpage.evaluate("""async () => {
+        window.releaseDownload();
+        await new Promise(resolve => setTimeout(resolve, 0));
+    }""")
+    assert dpage.evaluate("window.__VAULT_CALLS__") == vault_calls + [["discard", obj]]
+    assert dpage.evaluate("Object.keys(window.__COPY_SIZES__)") == []
+    assert dpage.evaluate("""Object.keys(localStorage).filter(k => k.startsWith("prism_offline_vault:"))
+        .every(k => JSON.parse(localStorage.getItem(k)).length === 0)""")
+    assert not reports, "old desktop transfer reported files after sign-out"
+    print("[ok] Sign-out discarded the staged copy. A late success under a new login wrote no file or report")
     dctx.close()
     print("[ok] Offline vault sync: restoring Download let Sync now store the encrypted S3 book and remove it when paused")
 

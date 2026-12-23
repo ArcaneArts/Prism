@@ -631,8 +631,10 @@ The web browser can manage rules but has no local vault.
 Desktop downloads write verified chunks to a private temporary file in
 the cache. Leave room for the new copy alongside the old one during
 repair. Prism publishes the replacement only after checking the complete
-response. On failure or cancellation, it keeps the existing copy and
-removes the temporary download. If the desktop app is killed during a
+response and confirming the initiating profile is still active. Signing
+out or switching profiles cancels a pending desktop download. On failure
+or cancellation, Prism keeps the existing copy and removes the temporary
+download. If the desktop app is killed during a
 download, reopen it to clear interrupted copies. Recovery only removes
 marked Prism downloads that are no longer locked. It leaves older
 unmarked temporary files alone. If the cache filesystem cannot lock or

@@ -91,7 +91,7 @@ export function localVault(deviceId: string): OfflineVaultAdapter | null {
     copySizes: platform.offlineCopySizes,
     store: localStorage,
     openDownload: (request) => prismClient.openOfflineDownload(deviceId, request),
-    downloadDecrypted: (url, decryption) => platform.downloadOfflineDecrypted!(url, decryption),
+    downloadDecrypted: (url, decryption, signal) => platform.downloadOfflineDecrypted!(url, decryption, signal),
     removeCopy: (sourceObjectId) => platform.removeOfflineCopy!(sourceObjectId),
   });
 }

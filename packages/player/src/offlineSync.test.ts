@@ -224,6 +224,26 @@ describe("platformVault", () => {
     await expect(vault.download(file("old"))).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it.each(["download", "remove"])("ignores a late native %s after sign-out", async (action) => {
+    const ctrl = new AbortController();
+    let manifest = JSON.stringify([{ mediaFileId: "old", sourceObjectId: "saved", bytes: 7 }]);
+    const signOut = () => {
+      ctrl.abort();
+      manifest = "next account";
+    };
+    const vault = platformVault({
+      signal: ctrl.signal,
+      manifestKey: "manifest",
+      store: { getItem: () => manifest, setItem: (_key, value) => { manifest = value; } },
+      openDownload: async () => ({ delivery: "s3_direct", stream_url: "object", decryption: decryption("id") }),
+      downloadDecrypted: async () => { signOut(); return "late"; },
+      removeCopy: async () => signOut(),
+    });
+    const pending = action === "download" ? vault.download(file("new", 7)) : vault.remove("old");
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(manifest).toBe("next account");
+  });
+
   function setup(delivery = "s3_direct", copySizes?: (ids: string[]) => Promise<Record<string, number | null>>) {
     const map = new Map<string, string>();
     const store = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) };

@@ -179,7 +179,7 @@ export function platformVault(opts: {
   manifestKey: string;
   store: ManifestStore;
   openDownload(request: OfflineDownloadRequest): Promise<{ delivery: string; stream_url: string; decryption?: S3DecryptionParamsDto | null }>;
-  downloadDecrypted(presignedUrl: string, decryption: S3DecryptionParamsDto): Promise<string>;
+  downloadDecrypted(presignedUrl: string, decryption: S3DecryptionParamsDto, signal?: AbortSignal): Promise<string>;
   copySizes?(sourceObjectIds: string[]): Promise<Record<string, number | null>>;
   removeCopy(sourceObjectId: string): Promise<void>;
 }): OfflineVaultAdapter {
@@ -222,7 +222,8 @@ export function platformVault(opts: {
       if (session.decryption.plaintext_size_bytes !== file.size_bytes) {
         throw new Error("The file size changed. Try Sync now again.");
       }
-      await opts.downloadDecrypted(session.stream_url, session.decryption);
+      await opts.downloadDecrypted(session.stream_url, session.decryption, opts.signal);
+      opts.signal?.throwIfAborted();
       const entry = { mediaFileId: file.media_file_id, sourceObjectId: session.decryption.source_object_id, bytes: file.size_bytes };
       write([...read().filter((e) => e.mediaFileId !== file.media_file_id), entry]);
       return { mediaFileId: entry.mediaFileId, bytes: entry.bytes };
@@ -234,6 +235,7 @@ export function platformVault(opts: {
       const remaining = entries.filter((e) => e.mediaFileId !== mediaFileId);
       if (entry && !remaining.some((e) => e.sourceObjectId === entry.sourceObjectId)) {
         await opts.removeCopy(entry.sourceObjectId);
+        opts.signal?.throwIfAborted();
       }
       write(remaining);
     },

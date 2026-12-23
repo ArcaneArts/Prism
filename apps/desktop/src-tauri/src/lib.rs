@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use daemon::{DesktopDaemonStatus, DesktopWorkerDaemon};
-use loopback_decrypt::LoopbackDecryptorServer;
+use loopback_decrypt::{LoopbackDecryptorServer, OfflineDownload};
 use media_controls::OsMediaControls;
 use mpv_engine::{MpvEngine, MpvEvent, MpvLoadMode, MpvRenderTarget, MpvSidecar, MpvTrackDto};
 use prism_protocol::S3DecryptionParamsDto;
@@ -138,20 +138,47 @@ async fn register_encrypted_stream(
 }
 
 #[tauri::command]
+fn begin_offline_download(webview: tauri::Webview) -> tauri::ResourceId {
+    webview.resources_table().add(OfflineDownload::default())
+}
+
+#[tauri::command]
 async fn download_offline_decrypted(
     state: State<'_, DesktopAppState>,
+    webview: tauri::Webview,
+    download_id: tauri::ResourceId,
     presigned_url: String,
     decryption: S3DecryptionParamsDto,
-) -> Result<String, String> {
-    let guard = state.loopback.lock().await;
-    let Some(server) = guard.as_ref() else {
-        return Err("loopback decryptor server is not running".into());
+) -> Result<(), String> {
+    let transfer = {
+        let guard = state.loopback.lock().await;
+        let Some(server) = guard.as_ref() else {
+            return Err("loopback decryptor server is not running".into());
+        };
+        let download = webview
+            .resources_table()
+            .get::<OfflineDownload>(download_id)
+            .map_err(|_| "offline download cancelled")?;
+        server.stage_offline_download(&download, &presigned_url, &decryption)
     };
-    let path = server
-        .download_offline_decrypted(&presigned_url, &decryption)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
+    transfer.await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn finish_offline_download(
+    webview: tauri::Webview,
+    download_id: tauri::ResourceId,
+    publish: bool,
+) -> Result<Option<String>, String> {
+    let download = webview
+        .resources_table()
+        .take::<OfflineDownload>(download_id)
+        .map_err(|_| "offline download no longer active")?;
+    if !publish {
+        return Ok(None);
+    }
+    let path = download.publish().map_err(|error| error.to_string())?;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -824,7 +851,9 @@ pub fn run_with_context(
         .invoke_handler(tauri::generate_handler![
             get_desktop_status,
             register_encrypted_stream,
+            begin_offline_download,
             download_offline_decrypted,
+            finish_offline_download,
             offline_copy_sizes,
             remove_offline_copy,
             pick_local_folder,

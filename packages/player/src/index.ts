@@ -92,7 +92,8 @@ export interface PlatformAdapter {
   ): Promise<string>;
   downloadOfflineDecrypted?(
     presignedUrl: string,
-    params: S3DecryptionParamsDto
+    params: S3DecryptionParamsDto,
+    signal?: AbortSignal
   ): Promise<string>;
   /** Desktop reports bytes on disk, or null when a copy is missing. */
   offlineCopySizes?(sourceObjectIds: string[]): Promise<Record<string, number | null>>;

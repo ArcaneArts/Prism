@@ -136,6 +136,8 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
   },
   signOut: async () => {
     const session = prismClient.sessionSignal;
+    // Stop in-flight profile work immediately, even if the worker is unreachable.
+    prismClient.invalidateProfile();
     await prismClient.logout().catch(() => undefined);
     if (!session.aborted) get().clearAuth();
   },

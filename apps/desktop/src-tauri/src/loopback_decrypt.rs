@@ -37,6 +37,7 @@ pub struct RegisteredEncryptedStream {
 struct LoopbackState {
     streams: Arc<RwLock<HashMap<String, RegisteredEncryptedStream>>>,
     cache_dir: PathBuf,
+    download_slot: Arc<tokio::sync::Mutex<()>>,
     http: reqwest::Client,
 }
 
@@ -47,6 +48,41 @@ pub struct LoopbackDecryptorServer {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// Owned by the initiating WebView until it confirms the profile is still
+/// active. Removing the resource cancels a read or discards its staged copy.
+pub struct OfflineDownload {
+    lifetime: watch::Sender<()>,
+    ready: std::sync::OnceLock<StagedCopy>,
+}
+
+impl tauri::Resource for OfflineDownload {}
+
+impl Default for OfflineDownload {
+    fn default() -> Self {
+        Self {
+            lifetime: watch::channel(()).0,
+            ready: std::sync::OnceLock::new(),
+        }
+    }
+}
+
+struct StagedCopy {
+    partial: tempfile::TempPath,
+    target: PathBuf,
+    // Keep the crash-recovery lock until the rename.
+    _output: File,
+}
+
+impl OfflineDownload {
+    pub fn publish(self: Arc<Self>) -> anyhow::Result<PathBuf> {
+        let copy = Arc::into_inner(self)
+            .and_then(|download| download.ready.into_inner())
+            .ok_or_else(|| anyhow::anyhow!("offline download is not complete"))?;
+        copy.partial.persist(&copy.target)?;
+        Ok(copy.target)
+    }
+}
+
 impl LoopbackDecryptorServer {
     pub async fn start(cache_dir: PathBuf) -> anyhow::Result<Self> {
         let cache_dir = tokio::task::spawn_blocking(move || prepare_cache(cache_dir)).await??;
@@ -55,6 +91,7 @@ impl LoopbackDecryptorServer {
         let state = LoopbackState {
             streams: Arc::new(RwLock::new(HashMap::new())),
             cache_dir,
+            download_slot: Arc::default(),
             http: reqwest::Client::new(),
         };
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -143,10 +180,51 @@ impl LoopbackDecryptorServer {
         presigned_url: &str,
         decryption: &S3DecryptionParamsDto,
     ) -> anyhow::Result<PathBuf> {
+        let download = Arc::new(OfflineDownload::default());
+        self.stage_offline_download(&download, presigned_url, decryption)
+            .await?;
+        download.publish()
+    }
+
+    /// Neither the server lock nor a strong reference to the WebView's
+    /// download handle may be held while waiting for the upstream object.
+    pub fn stage_offline_download<'a>(
+        &self,
+        download: &Arc<OfflineDownload>,
+        presigned_url: &'a str,
+        decryption: &'a S3DecryptionParamsDto,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send + use<'a> {
+        let state = self.state.clone();
+        let mut shutdown = self.shutdown_tx.subscribe();
+        let mut cancelled = download.lifetime.subscribe();
+        let handle = Arc::downgrade(download);
+        async move {
+            let copy = tokio::select! {
+                biased;
+                _ = cancelled.changed() => anyhow::bail!("offline download cancelled"),
+                _ = shutdown.changed() => anyhow::bail!("desktop server stopped"),
+                result = Self::fetch_offline_copy(&state, presigned_url, decryption) => result?,
+            };
+            let download = handle
+                .upgrade()
+                .ok_or_else(|| anyhow::anyhow!("offline download cancelled"))?;
+            download
+                .ready
+                .set(copy)
+                .map_err(|_| anyhow::anyhow!("offline download already complete"))
+        }
+    }
+
+    async fn fetch_offline_copy(
+        state: &LoopbackState,
+        presigned_url: &str,
+        decryption: &S3DecryptionParamsDto,
+    ) -> anyhow::Result<StagedCopy> {
+        // Keep the existing one-at-a-time policy without blocking playback or quit.
+        let _slot = state.download_slot.lock().await;
         let file_key = parse_file_key(decryption)?;
 
-        let response = self
-            .state
+        let response = state
             .http
             .get(presigned_url)
             .send()
@@ -167,8 +245,8 @@ impl LoopbackDecryptorServer {
 
         // Publish only a complete, authenticated copy. Dropping TempPath on error
         // or cancellation unlinks the partial file, including during an active write.
-        let target = self.offline_cache_path(decryption.source_object_id);
-        let (file, partial) = start_partial(&self.state.cache_dir)?;
+        let target = cache_path_for(&state.cache_dir, decryption.source_object_id);
+        let (file, partial) = start_partial(&state.cache_dir)?;
         let mut output = File::from_std(file);
         let mut remaining = decryption.plaintext_size_bytes;
         let mut consumed = PRISM_CRYPT_HEADER_LEN as u64;
@@ -199,9 +277,11 @@ impl LoopbackDecryptorServer {
         );
         output.flush().await?;
         output.sync_all().await?;
-        partial.persist(&target)?;
-        drop(output);
-        Ok(target)
+        Ok(StagedCopy {
+            partial,
+            target,
+            _output: output,
+        })
     }
 
     /// Deletes one decrypted file from the offline cache. Missing is fine.
