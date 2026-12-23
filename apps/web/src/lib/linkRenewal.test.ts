@@ -21,6 +21,65 @@ describe("direct link lifetime", () => {
     vi.useRealTimers();
   });
 
+  function directPlayer() {
+    const playback = new AbortController();
+    const media = Object.assign(new EventTarget(), {
+      autoplay: true, paused: true, ended: false, seeking: false, readyState: 0, currentTime: 0,
+      HAVE_NOTHING: 0, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, webkitCurrentPlaybackTargetIsWireless: false,
+    });
+    const session = { ...link(), expires_at: new Date(Date.now() + 7_200_000).toISOString() };
+    const apply = vi.fn(async () => { media.dispatchEvent(new Event("loadstart")); });
+    const onFailed = vi.fn();
+    renew.mockImplementation(async () => ({ ...session, stream_url: "fresh" }));
+    keepLinkFresh({ session, media: media as unknown as HTMLMediaElement, signal: playback.signal, apply, onFailed });
+    return { playback, media, apply, onFailed };
+  }
+
+  it("allows slow direct reads and one recovery per interruption", async () => {
+    const { playback, media, apply, onFailed } = directPlayer();
+    media.dispatchEvent(new Event("loadstart"));
+    await vi.advanceTimersByTimeAsync(8000);
+    media.dispatchEvent(new Event("progress"));
+    await vi.advanceTimersByTimeAsync(8000);
+    media.dispatchEvent(new Event("waiting"));
+    expect(renew).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(apply).toHaveBeenCalledTimes(1);
+    Object.assign(media, { readyState: 4, paused: false, currentTime: 1 });
+    media.dispatchEvent(new Event("playing"));
+    media.dispatchEvent(new Event("timeupdate"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(renew).toHaveBeenCalledTimes(1);
+    Object.assign(media, { readyState: 1, seeking: true, currentTime: 68 });
+    media.dispatchEvent(new Event("seeking"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(apply).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(renew).toHaveBeenCalledTimes(2);
+    expect(onFailed).toHaveBeenCalledExactlyOnceWith("The renewed link couldn't load this file.");
+    expect(vi.getTimerCount()).toBe(0);
+    playback.abort();
+  });
+
+  it("doesn't reload paused, buffered, wireless or closed playback after silence", async () => {
+    const { playback, media, onFailed } = directPlayer();
+    for (const state of [
+      { paused: true, readyState: 2 }, { paused: false, readyState: 4 },
+      { paused: false, readyState: 1, webkitCurrentPlaybackTargetIsWireless: true },
+    ]) {
+      Object.assign(media, state);
+      media.dispatchEvent(new Event("waiting"));
+      await vi.advanceTimersByTimeAsync(11_000);
+    }
+    media.webkitCurrentPlaybackTargetIsWireless = false;
+    media.dispatchEvent(new Event("waiting"));
+    playback.abort();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(renew).not.toHaveBeenCalled();
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([401, 403, 404, 429, 503])("distinguishes denied range renewal from temporary HTTP %i errors", async (status) => {
     const onDenied = vi.fn();
     const session = { ...link(), stream_url: "song" };

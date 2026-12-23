@@ -32,6 +32,61 @@ def music_and_movie(media, movie_fixture=make_subtitled_movie):
     return movie_fixture(media)
 
 
+def stalled_direct(ctx, item_id):
+    """Leave the original bucket GET unanswered on a normal two-hour link."""
+    api = ctx["api"]
+    wait_until(lambda: listen_item(api, "track", SONG), 45, "song on MinIO")
+    api("PUT", f"/api/v1/progress/{item_id}", {"position_ms": 5250, "percent_complete": 5.25 / 24})
+    prefix = f"http://{ctx['s3_host']}/"
+    for watch in (True, False):
+        kind = "watch" if watch else "listen"
+        browser, page, _ = sign_in(ctx, f"stall-{kind}")
+        sessions, _ = observe_jobs(page)
+        held, renewals = [], []
+
+        def intercept(route):
+            if not renewals or (not watch and len(sessions) == 1):
+                held.append(route)
+            else:
+                route.continue_()
+
+        page.on("response", lambda response: renewals.append(response.status) if response.url.endswith("/renew") else None)
+        page.route(prefix + "**", intercept)
+        if watch:
+            page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+            start = page.get_by_test_id("detail-play-btn")
+        else:
+            go(page, "listen", "music")
+            page.get_by_test_id("browse-tile-songs").click()
+            start = page.get_by_test_id(f"track-row-{SONG}").get_by_role("button", name=f"Play {SONG}")
+        media = page.get_by_test_id(VIDEO if watch else "prism-audio-element")
+        with page.expect_response(SESSION) as opened:
+            start.click()
+        assert opened.value.json()["delivery"] == "s3_direct"
+        if watch:
+            assert opened.value.request.post_data_json["start_position_ms"] == 5250
+        started = time.monotonic()
+        with page.expect_response(RENEW, timeout=15_000) as renewed:
+            wait_until(lambda: page.wait_for_timeout(30) or held, 4, "stalled storage GET", interval_s=0)
+        assert renewed.value.ok
+        if not watch:
+            page.get_by_test_id("mini-player-subtitle").filter(has_text="Press Play to retry").wait_for(timeout=15_000)
+            assert media.evaluate("el => el.paused && !el.hasAttribute('src')")
+            assert len(sessions) == 1 and len({route.request.url for route in held}) == 2
+            page.get_by_test_id("mini-player-toggle").click()
+        page.wait_for_function("el => !el.paused && el.readyState >= 2 && el.currentTime > .2",
+                               arg=media.element_handle(), timeout=5000)
+        position = media.evaluate("el => el.currentTime")
+        assert not watch or 5.25 <= position < 7, position
+        assert media.evaluate("el => el.currentSrc").startswith(prefix)
+        assert renewals == [200] and len(sessions) == (1 if watch else 2), renewals
+        assert all(response.json()["delivery"] == "s3_direct" for response in sessions)
+        print(f"[ok] {kind} recovered at {position:.3f}s after {time.monotonic() - started:.2f}s, one renewal")
+        for route in held:
+            route.abort()
+        browser.close()
+
+
 def early_refusals(ctx, item_id):
     wait_until(lambda: listen_item(ctx["api"], "track", SONG), 45, "song on MinIO")
     for watch in (True, False):
@@ -294,18 +349,20 @@ def browser_video(ctx, item_id):
     browser.close()
 
 
-def run(exercise, *, fixture=film, webkit=False, pace_hls=False):
+def run(exercise, *, fixture=film, webkit=False, pace_hls=False, link_ttl=10):
     with tempfile.TemporaryDirectory(prefix="prism-p7-s3-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         container, port = start_minio(Path(tmp))
         try:
             host = f"127.0.0.1:{port}"
             wait_until(lambda: sigv4(host, "PUT", f"/{S3_BUCKET}") == 200, 60, "MinIO bucket")
-            run_media_test(fixture, prepare, exercise, s3_host=host, webkit=webkit, pace_hls=pace_hls)
+            run_media_test(fixture, prepare, exercise, s3_host=host, webkit=webkit, pace_hls=pace_hls, link_ttl=link_ttl)
         finally:
             subprocess.run(["docker", "rm", "-f", "-v", container], check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
+    run(stalled_direct, fixture=music_and_movie, link_ttl=None)
+    run(stalled_direct, fixture=lambda media: music_and_movie(media, film), webkit=True, link_ttl=None)
     run(early_refusals, fixture=music_and_movie)
     run(early_refusals, fixture=lambda media: music_and_movie(media, film), webkit=True)
     run(mpv)

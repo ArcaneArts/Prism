@@ -451,7 +451,7 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None):
+def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None, link_ttl=10):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         media = root / "media"
@@ -463,8 +463,8 @@ def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, web
         originals = digests()
         env = {key: value for key, value in os.environ.items()
                if key != "DATABASE_URL" and not key.startswith("PRISM_")}
-        if s3_host:
-            env["PRISM_PLAYBACK_LINK_TTL_SECS"] = "10"
+        if s3_host and link_ttl is not None:
+            env["PRISM_PLAYBACK_LINK_TTL_SECS"] = str(link_ttl)
         if pace_hls:
             wrapper = root / "ffmpeg"
             wrapper.write_text(f"""#!{sys.executable}

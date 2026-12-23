@@ -319,7 +319,7 @@ export async function decryptAllWebCrypto(
 
 export class DirectS3TransportError extends Error {}
 
-const STORAGE_IDLE_MS = 10_000;
+export const STORAGE_IDLE_MS = 10_000;
 
 export async function fetchCiphertext(options: {
   fetch: typeof fetch;

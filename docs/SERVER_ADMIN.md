@@ -649,11 +649,18 @@ Changing the song, chapter or video cancels the old
 session's renewal. Next starts a new song at zero, even while the previous
 song's replacement link is loading. Restoring the queue on launch is separate.
 
-If the browser reports that a direct media link failed before its expiry,
-Watch and Listen ask the worker for a new link immediately. They resume from
-the last good position, even if the browser reset its clock or paused on error.
-If the replacement also fails before playback advances, Prism stops and shows
-an error instead of repeatedly requesting links.
+When the browser plays a signed S3 URL directly, Watch and Listen request
+a fresh link on a media error or after 10 seconds without progress while
+waiting for data. They keep the requested start or last good position,
+even if the browser reports a paused player before the first frame.
+If the replacement also fails before playback advances, Prism stops and
+offers a retry. Paused playback with a loaded frame needs no stall recovery.
+
+When the browser decrypts a file itself, 10 seconds without headers or
+further bytes cancels the storage read. During opening, that timeout makes
+Prism request the same file through the worker, which checks access again.
+Closing the player, a readable access denial or an integrity error stops
+the open without requesting that fallback.
 
 For signed links loaded directly by the web player or desktop mpv, a network
 failure, timeout, HTTP 408, 429 or 5xx gets up to three more renewal attempts,

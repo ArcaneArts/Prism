@@ -1,5 +1,5 @@
 import { PrismApiError, type PlaybackSessionResponse, type RenewedPlaybackDto } from "@prism/api-client";
-import { MIN_RENEW_MARGIN_MS, renewAt, renewingFetch } from "@prism/player";
+import { MIN_RENEW_MARGIN_MS, STORAGE_IDLE_MS, renewAt, renewingFetch } from "@prism/player";
 import { errorText } from "@prism/ui";
 import type { PlaybackPoint } from "../features/cast/airplay";
 import { prismClient } from "./store";
@@ -35,8 +35,14 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
   let retries = 0;
   let resume = false;
   let recoveryStart: number | null = null;
+  let idle: number | undefined;
+  const stopWaiting = () => {
+    window.clearTimeout(idle);
+    idle = undefined;
+  };
 
   const fail = (message: string) => {
+    stopWaiting();
     window.clearTimeout(timer);
     state = "failed";
     if (!signal.aborted) onFailed(message);
@@ -96,15 +102,40 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
     media.pause();
     wake();
   }, { signal });
-  media?.addEventListener("error", () => {
-    if (!media.error || media.error.code === MediaError.MEDIA_ERR_ABORTED || state === "failed") return;
+  const recover = () => {
+    stopWaiting();
+    if (!media || signal.aborted || state === "failed") return;
     if (state === "scheduled" && recoveryStart !== null) {
       fail("The renewed link couldn't load this file.");
       return;
     }
     recoveryStart = media.currentTime;
     if (state === "scheduled") void renew();
+  };
+  media?.addEventListener("error", () => {
+    if (media.error && media.error.code !== MediaError.MEDIA_ERR_ABORTED) recover();
   }, { signal });
+  if (media) {
+    // A stalled GET may never raise a media error. Watch for missing data
+    // only while loading a requested frame, not during a pause or buffered play.
+    const waiting = () => !media.error && !media.ended &&
+      !("webkitCurrentPlaybackTargetIsWireless" in media && media.webkitCurrentPlaybackTargetIsWireless) &&
+      (media.seeking || (media.readyState < media.HAVE_FUTURE_DATA &&
+        (!media.paused || (media.autoplay && media.readyState === media.HAVE_NOTHING))));
+    const monitor = (event: Event) => {
+      if (state === "failed" || !waiting()) return stopWaiting();
+      if (event.type === "progress" || event.type === "loadedmetadata" || event.type === "loadeddata") stopWaiting();
+      idle ??= window.setTimeout(() => {
+        idle = undefined;
+        if (waiting()) recover();
+      }, STORAGE_IDLE_MS);
+    };
+    for (const event of ["loadstart", "play", "waiting", "seeking", "progress", "loadedmetadata",
+      "loadeddata", "seeked", "playing", "canplay", "pause", "ended"]) {
+      media.addEventListener(event, monitor, { signal });
+    }
+    signal.addEventListener("abort", stopWaiting, { once: true });
+  }
   media?.addEventListener("timeupdate", () => {
     if (recoveryStart === null || state !== "scheduled" || media.error || media.paused || media.seeking) return;
     if (media.readyState >= media.HAVE_CURRENT_DATA && media.currentTime > recoveryStart) recoveryStart = null;
@@ -123,9 +154,11 @@ export function keepLinkFresh({ session, signal, media, apply, onFailed }: Renew
  */
 export function swapMediaSource(el: HTMLMediaElement, url: string, signal: AbortSignal, lastGood: PlaybackPoint): void {
   signal.throwIfAborted();
-  const at = el.error ? lastGood.positionMs / 1000 : el.currentTime;
-  const rate = el.error ? lastGood.rate : el.playbackRate;
-  const wasPlaying = el.error ? !lastGood.paused : !el.paused && !el.ended;
+  // Before metadata, an autoplaying video still reports paused and may have no clock.
+  const useSaved = el.error || el.readyState === el.HAVE_NOTHING;
+  const at = useSaved ? lastGood.positionMs / 1000 : el.currentTime;
+  const rate = useSaved ? lastGood.rate : el.playbackRate;
+  const wasPlaying = useSaved ? !lastGood.paused : !el.paused && !el.ended;
   el.src = url;
   if (at > 0) el.currentTime = at;
   el.playbackRate = rate;
