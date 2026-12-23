@@ -478,7 +478,8 @@ def section_audio(ctx, item_id):
     browser_context.close()
 
 
-def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None, link_ttl=10):
+def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None, link_ttl=10,
+                   after_restart=None):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         media = root / "media"
@@ -520,11 +521,20 @@ os.execv(binary, [binary, *args])
                     browser = playwright.chromium.launch(headless=True, args=["--disable-audio-output"])
                 ctx = {"base": base, "api": api, "browser": browser, "page_errors": [], "worker_log": root / "worker.log",
                        "library_id": library["id"], "s3_host": s3_host, "worker_pid": worker.pid}
-                exercise(ctx, items)
+                result = exercise(ctx, items)
+                if after_restart is not None:
+                    assert not browser.contexts, "Close the first client before restarting the worker"
+                    stop_worker(worker, log)
+                    assert worker.returncode == 0, worker.returncode
+                    restarted_log = root / "restarted.log"
+                    worker, log, base = start_worker(env, root / "worker", restarted_log)
+                    ctx.update(base=base, api=Api(base, api.token), worker_log=restarted_log, worker_pid=worker.pid)
+                    after_restart(ctx, result)
                 browser.close()
                 assert not ctx["page_errors"], ctx["page_errors"]
         finally:
-            stop_worker(worker, log)
+            if not log.closed:
+                stop_worker(worker, log)
         assert worker.returncode == 0, worker.returncode
         assert not any((root / "worker" / "tmp" / "analysis").glob("*")), "analysis copy left after shutdown"
         assert originals and digests() == originals

@@ -248,6 +248,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   book in front. Audio or video that was playing comes back paused 5 s earlier; paused, it comes
   back where it was. Nothing starts by itself. Settings > General > Startup turns it off per
   device.
+- In Now Playing, bookmark the current time in an audiobook or podcast and
+  add a note even if the connection drops. The time counts from the start
+  of the whole book. Selecting a bookmark while paused keeps playback paused,
+  including when the chapter is in a different file.
 - Now Playing: on phones (below 640 px) it takes the whole screen, over the page, the audio bar and
   the tab bar, with a chevron at the top to close it (`now-playing-collapse`). Wider screens open
   it above the bar.
