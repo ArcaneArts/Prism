@@ -38,6 +38,9 @@ identification caches, covered in [`IDENTIFICATION.md`](./IDENTIFICATION.md).
 - Stopping the worker during a loudness measurement puts the job back in the
   queue without counting a failed attempt. On restart the worker measures the
   track from the beginning. Playback uses only completed measurements.
+- A pending online metadata or lyrics lookup also goes back into the queue
+  on shutdown. The worker can stop while the provider is unavailable and
+  retry the lookup after restart without spending a retry attempt.
 
 ## 2. Collections
 

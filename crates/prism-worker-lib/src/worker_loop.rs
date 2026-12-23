@@ -127,7 +127,8 @@ async fn run_lane(
                         run.await
                     }
                 };
-                let interruptible = lane == JobLane::Cloud || job.job_type == "analyze_loudness";
+                let interruptible = matches!(lane, JobLane::Cloud | JobLane::Online)
+                    || job.job_type == "analyze_loudness";
                 let result = tokio::select! {
                     biased;
                     _ = wait_for_shutdown(&mut shutdown_rx), if interruptible => None,

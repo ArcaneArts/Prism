@@ -223,6 +223,72 @@ async fn wait_for_enrichment(worker: &Harness, count: usize) {
 }
 
 #[tokio::test]
+async fn shutdown_requeues_a_blocked_catalog_request_and_restart_completes_it_once() {
+    for path in ["/search.json", "/b/id/"] {
+        let media = tempfile::tempdir().unwrap();
+        write_pdf(&media.path().join("9780306406157.pdf"), &[(10, "42")], &[]);
+        let pause = Arc::new(Pause {
+            path,
+            started: Notify::new(),
+            resume: Notify::new(),
+        });
+        let (mock, _) = serve_mock(Some(pause.clone())).await;
+        let harness = Harness::start(media.path(), Some(&mock)).await;
+        harness.scan().await;
+        tokio::time::timeout(Duration::from_secs(30), pause.started.notified())
+            .await
+            .expect("online job reached the provider");
+        let mut config = (*harness.worker.state.config).clone();
+        let job: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM jobs WHERE job_type='enrich_metadata' AND state='running'",
+        )
+        .fetch_one(harness.worker.state.db.pool())
+        .await
+        .unwrap();
+        let started = tokio::time::Instant::now();
+        let mut stop = std::pin::pin!(harness.worker.shutdown());
+        let stopped = tokio::time::timeout(Duration::from_secs(5), &mut stop).await;
+        pause.resume.notify_one();
+        if stopped.is_err() {
+            stop.await;
+            panic!("shutdown waited for the provider at {path}");
+        }
+        println!("Shutdown during {path} took {:?}", started.elapsed());
+        let database = prism_db::PrismDb::connect(&config.data_dir, None)
+            .await
+            .unwrap();
+        let state: (String, i32, bool) =
+            sqlx::query_as("SELECT state, attempts, started_at IS NULL FROM jobs WHERE id=$1")
+                .bind(job)
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+        database.shutdown().await;
+        assert_eq!(state, ("queued".into(), 0, true));
+
+        config.openlibrary_api_base_url = Some(start_mock().await.0);
+        let worker = prism_worker_lib::PrismWorkerHandle::start(config, None)
+            .await
+            .unwrap();
+        let result: (i32, i64, i64) = wait_until("recovered book and cover", || async {
+            sqlx::query_as(
+                "SELECT attempts, (SELECT count(*) FROM media_items WHERE item_kind='ebook'),
+                        (SELECT count(*) FROM media_items WHERE external_ids->>'openlibrary'='OL55W'
+                            AND poster_artifact_id IS NOT NULL)
+                 FROM jobs WHERE id=$1 AND state='succeeded'",
+            )
+            .bind(job)
+            .fetch_optional(worker.state.db.pool())
+            .await
+            .unwrap()
+        })
+        .await;
+        worker.shutdown().await;
+        assert_eq!(result, (1, 1, 1));
+    }
+}
+
+#[tokio::test]
 async fn complete_title_search_confirms_a_book_without_an_embedded_author() {
     let media = tempfile::tempdir().unwrap();
     let books = media.path().join("Books");
