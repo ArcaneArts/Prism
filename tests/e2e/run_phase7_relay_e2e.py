@@ -10,7 +10,9 @@ import sys
 import time
 import uuid
 from contextlib import contextmanager
+from http.client import IncompleteRead
 from urllib.parse import urljoin, urlsplit
+from urllib.request import Request, urlopen
 
 sys.dont_write_bytecode = True
 
@@ -55,6 +57,12 @@ def linked_client(ctx, receiver):
 
 
 def connect(ctx, receiver, linkage):
+    return ctx["browser"].new_context(base_url=receiver.base, extra_http_headers={
+        "X-Prism-Relay-Token": relay_token(receiver, linkage),
+    })
+
+
+def relay_token(receiver, linkage):
     wait_until(lambda: receiver("GET", "/_relay/health")["linked_devices"] >= 2, 12, "linkage sync")
     nonce = receiver("GET", "/_relay/challenge")["nonce_hex"]
     key = hashlib.sha256(linkage["linkage_key"].encode()).digest()
@@ -62,9 +70,75 @@ def connect(ctx, receiver, linkage):
     result = receiver("POST", "/_relay/auth", {
         "key_id": linkage["key_id"], "nonce_hex": nonce, "proof_hex": proof,
     })
-    return ctx["browser"].new_context(base_url=receiver.base, extra_http_headers={
-        "X-Prism-Relay-Token": result["relay_session_token"],
-    })
+    return result["relay_session_token"]
+
+
+def large_movie(media):
+    path = movie(media, duration=70, size="1280x720", gop=48)
+    assert path.stat().st_size > 33 * 1024 * 1024
+
+
+def raw_ranges(ctx, item_id):
+    api = ctx["api"]
+    movie_path, = (ctx["worker_log"].parent / "media").rglob("*.mp4")
+    size = movie_path.stat().st_size
+    file, = api("GET", f"/api/v1/items/{item_id}")["files"]
+    stream = "/api/v1/stream/" + file["id"]
+    dashboard = "/api/v1/admin/dashboard?range=24h"
+    with relay(api) as receiver:
+        login = api("POST", "/api/v1/auth/login", {
+            "username": "admin", "password": ADMIN_PASSWORD, "device_id": "range-reader",
+            "device_name": "Range reader", "platform": "web",
+        })
+        headers = {
+            "Authorization": "Bearer " + login["access_token"],
+            "X-Prism-Relay-Token": relay_token(receiver, login["relay_linkage"]),
+        }
+        url = receiver.base + stream
+        before = api("GET", dashboard)["relay_bytes"]
+        with urlopen(Request(url, headers=headers, method="HEAD"), timeout=10) as response:
+            assert response.status == 200 and int(response.headers["Content-Length"]) == size
+            assert not response.read()
+        assert api("GET", dashboard)["relay_bytes"] == before
+        total = 0
+        for spec, start, end in [(None, 0, size), ("123-34603013", 123, 34603014),
+                                 ("-1350000", size - 1350000, size), (f"{size - 4321}-", size - 4321, size)]:
+            selected = {**headers, "Range": f"bytes={spec}"} if spec else headers
+            with urlopen(Request(url, headers=selected), timeout=15) as response, movie_path.open("rb") as original:
+                assert response.status == (206 if spec else 200)
+                actual = int(response.headers["Content-Length"])
+                assert actual == end - start, (spec, response.status, actual, end - start)
+                if spec:
+                    assert response.headers["Content-Range"] == f"bytes {start}-{end - 1}/{size}"
+                original.seek(start)
+                count = 0
+                while block := response.read(256 * 1024):
+                    assert block == original.read(len(block)), (spec, count)
+                    count += len(block)
+                assert count == end - start, (spec, count, end - start)
+                total += count
+        delivered = api("GET", dashboard)["relay_bytes"]
+        assert delivered - before == total, (delivered - before, total)
+        with urlopen(Request(url, headers=headers), timeout=15) as response:
+            assert len(response.read(65536)) == 65536
+            started = api("GET", dashboard)["relay_bytes"] - delivered
+            assert 65536 <= started < size, (started, size)
+        time.sleep(0.5)
+        cancelled = api("GET", dashboard)["relay_bytes"] - delivered
+        assert started <= cancelled < size // 2, (started, cancelled, size)
+        with urlopen(Request(receiver.base + "/api/v1/auth/me", headers=headers), timeout=5) as response:
+            assert response.status == 200
+        with urlopen(Request(url, headers=headers), timeout=15) as response:
+            assert len(response.read(65536)) == 65536
+            assert api("POST", "/api/v1/auth/logout", token=login["access_token"], raw=True)[0] == 204
+            try:
+                response.read()
+            except IncompleteRead as failure:
+                assert len(failure.partial) < size // 2
+            else:
+                raise AssertionError("The relay finished a cancelled sign-in's download")
+        print(f"[ok] Relay matched {total} bytes across whole, explicit, suffix and far reads. "
+              f"First block after {started}/{size} bytes, cancellation stopped at {cancelled}, sign-out cut the transfer")
 
 
 def recover_conversion(ctx, receiver, client, headers, body):
@@ -552,6 +626,7 @@ def fixture(media):
 
 
 if __name__ == "__main__":
+    run_media_test(large_movie, prepare, raw_ranges)
     run_media_test(fixture, prepare, exercise, webkit=True)
     run_media_test(fixture, prepare, fallback, webkit=True)
     run_media_test(fixture, prepare, lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=True)

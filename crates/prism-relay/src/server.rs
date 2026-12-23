@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 use axum::body::{to_bytes, Body};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use prism_crypto::verify_relay_challenge;
 use rand::RngCore;
@@ -90,7 +91,7 @@ struct RelayState {
     worker_secret: String,
     tunnel: Arc<RwLock<Option<WorkerTunnel>>>,
     /// Pending HTTP requests awaiting worker response over the tunnel.
-    pending: Arc<Mutex<HashMap<Uuid, oneshot::Sender<RelayTunnelMessage>>>>,
+    pending: Arc<std::sync::Mutex<HashMap<Uuid, oneshot::Sender<RelayTunnelMessage>>>>,
     /// Short-lived issued challenge nonces for client linkage verification.
     nonces: Arc<Mutex<HashMap<String, Instant>>>,
 }
@@ -100,7 +101,7 @@ impl RelayState {
         Self {
             worker_secret,
             tunnel: Arc::new(RwLock::new(None)),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::default(),
             nonces: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -155,6 +156,8 @@ fn build_relay_router(state: RelayState) -> Router {
         .allow_headers(Any)
         .expose_headers([
             RELAY_AUTH,
+            header::CONTENT_RANGE,
+            header::ACCEPT_RANGES,
             axum::http::header::ETAG,
             HeaderName::from_static("upload-offset"),
         ]);
@@ -262,7 +265,12 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
                             tunnel.native_hls = native_hls;
                         }
                         RelayTunnelMessage::HttpResponse { req_id, .. } => {
-                            if let Some(waiter) = state.pending.lock().await.remove(&req_id) {
+                            if let Some(waiter) = state
+                                .pending
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .remove(&req_id)
+                            {
                                 let _ = waiter.send(msg);
                             }
                         }
@@ -412,57 +420,189 @@ async fn forward_client_request(State(state): State<RelayState>, req: Request<Bo
         }
     }
 
+    let req_path_is_stream = req.uri().path().starts_with("/api/v1/stream/");
     let body_bytes = match to_bytes(req.into_body(), MAX_RELAY_BODY_BYTES).await {
         Ok(b) => b,
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response(),
     };
 
-    let req_id = Uuid::now_v7();
-    let (resp_tx, resp_rx) = oneshot::channel();
-    state.pending.lock().await.insert(req_id, resp_tx);
-
-    if tx
-        .send(RelayTunnelMessage::HttpRequest {
-            req_id,
-            method,
-            path_and_query,
-            headers: forwarded_headers,
-            body_b64: STANDARD.encode(&body_bytes),
-        })
+    let file_read = method == "GET" && req_path_is_stream && body_bytes.is_empty();
+    let request = ForwardRequest {
+        state,
+        tx,
+        method,
+        path_and_query,
+        headers: forwarded_headers,
+    };
+    let response = match request
+        .send(STANDARD.encode(body_bytes), file_read.then_some(0))
         .await
-        .is_err()
     {
-        state.pending.lock().await.remove(&req_id);
-        return (StatusCode::BAD_GATEWAY, "worker tunnel closed").into_response();
+        Ok(response) => response,
+        Err(error) => return error.into_response(),
+    };
+    if !file_read || !response.status().is_success() {
+        return response.map(Body::from);
     }
+    stream_response(request, response)
+}
 
-    match tokio::time::timeout(Duration::from_secs(30), resp_rx).await {
-        Ok(Ok(RelayTunnelMessage::HttpResponse {
+struct ForwardRequest {
+    state: RelayState,
+    tx: mpsc::Sender<RelayTunnelMessage>,
+    method: String,
+    path_and_query: String,
+    headers: Vec<(String, String)>,
+}
+
+struct PendingRequest<'a> {
+    state: &'a RelayState,
+    id: Uuid,
+}
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.state
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.id);
+    }
+}
+
+impl ForwardRequest {
+    async fn send(
+        &self,
+        body_b64: String,
+        file_offset: Option<u64>,
+    ) -> Result<Response<Bytes>, (StatusCode, &'static str)> {
+        let pending = PendingRequest {
+            state: &self.state,
+            id: Uuid::now_v7(),
+        };
+        let (resp_tx, resp_rx) = oneshot::channel();
+        self.state
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(pending.id, resp_tx);
+        let sent = self
+            .tx
+            .send(RelayTunnelMessage::HttpRequest {
+                req_id: pending.id,
+                method: self.method.clone(),
+                path_and_query: self.path_and_query.clone(),
+                headers: self.headers.clone(),
+                body_b64,
+                file_offset,
+            })
+            .await;
+        if sent.is_err() {
+            return Err((StatusCode::BAD_GATEWAY, "worker tunnel closed"));
+        }
+        let Ok(Ok(RelayTunnelMessage::HttpResponse {
             status,
             headers,
             body_b64,
             ..
-        })) => {
-            let decoded = STANDARD.decode(body_b64).unwrap_or_default();
-            let mut builder = Response::builder()
-                .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY));
-            for (k, v) in headers {
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) {
-                    if hn != RELAY_AUTH {
-                        builder = builder.header(hn, hv);
-                    }
-                }
+        })) = tokio::time::timeout(Duration::from_secs(30), resp_rx).await
+        else {
+            return Err((StatusCode::GATEWAY_TIMEOUT, "worker response timed out"));
+        };
+        let invalid = (StatusCode::BAD_GATEWAY, "invalid worker response");
+        let decoded = STANDARD.decode(body_b64).map_err(|_| invalid)?;
+        let mut builder = Response::builder().status(status);
+        for (name, value) in headers {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid)?;
+            if name != RELAY_AUTH {
+                builder = builder.header(name, value);
             }
-            builder
-                .body(Body::from(decoded))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
-        _ => {
-            state.pending.lock().await.remove(&req_id);
-            (StatusCode::GATEWAY_TIMEOUT, "worker response timed out").into_response()
-        }
+        builder.body(Bytes::from(decoded)).map_err(|_| invalid)
+    }
+}
+
+fn file_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
+fn stream_response(request: ForwardRequest, response: Response<Bytes>) -> Response {
+    let (parts, first) = response.into_parts();
+    let Some(length) = file_length(&parts.headers) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let offset = first.len() as u64;
+    if offset == length {
+        return Response::from_parts(parts, Body::from(first));
+    }
+    if first.is_empty() || offset > length {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let range = parts.headers.get(header::CONTENT_RANGE).cloned();
+    let status = parts.status;
+    let rest = futures::stream::try_unfold(
+        (request, offset, range),
+        move |(request, offset, range)| async move {
+            if offset == length {
+                return Ok(None);
+            }
+            let response = request
+                .send(String::new(), Some(offset))
+                .await
+                .map_err(|(_, message)| std::io::Error::other(message))?;
+            let next = offset.saturating_add(response.body().len() as u64);
+            if response.status() != status
+                || response.headers().get(header::CONTENT_RANGE) != range.as_ref()
+                || file_length(response.headers()) != Some(length)
+                || next <= offset
+                || next > length
+            {
+                return Err(std::io::Error::other("worker stream interrupted"));
+            }
+            Ok(Some((response.into_body(), (request, next, range))))
+        },
+    );
+    let stream = futures::stream::once(async move { Ok(first) }).chain(rest);
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_file_read_drops_its_pending_request() {
+        let state = RelayState::new(String::new());
+        let (sender, mut receiver) = mpsc::channel(1);
+        let request = ForwardRequest {
+            state: state.clone(),
+            tx: sender,
+            method: "GET".into(),
+            path_and_query: "/api/v1/stream/file".into(),
+            headers: vec![],
+        };
+        let first = Response::builder()
+            .header(header::CONTENT_LENGTH, 8)
+            .body(Bytes::from_static(b"abcd"))
+            .unwrap();
+        let mut stream = stream_response(request, first)
+            .into_body()
+            .into_data_stream();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "abcd");
+        assert!(receiver.try_recv().is_err());
+        assert!(futures::poll!(stream.next()).is_pending());
+        let RelayTunnelMessage::HttpRequest { file_offset, .. } = receiver.try_recv().unwrap()
+        else {
+            panic!("expected a file read");
+        };
+        assert_eq!(file_offset, Some(4));
+        assert_eq!(state.pending.lock().unwrap().len(), 1);
+        drop(stream);
+        assert!(state.pending.lock().unwrap().is_empty());
     }
 }

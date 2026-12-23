@@ -731,6 +731,11 @@ forwarding a request, it sends HTTP 403 with `X-Prism-Relay-Auth: required`.
 Keep this header through any reverse proxy. The app then tries one new
 handshake. A worker permission denial passes straight through.
 
+Update the worker and relay together for large file reads. The relay pulls
+up to 1 MiB at a time, preserving the requested byte range. The worker
+checks access on each read. If access ends during a download, the transfer
+stops before the expected length. Discard an incomplete download.
+
 When a direct playlist write loses its reply, check the refreshed list before
 trying again. A disconnected client cannot tell whether the worker saved the
 change. New writes can still use an established relay connection.

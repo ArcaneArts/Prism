@@ -80,6 +80,8 @@ pub enum RelayTunnelMessage {
         path_and_query: String,
         headers: Vec<(String, String)>,
         body_b64: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_offset: Option<u64>,
     },
     HttpResponse {
         req_id: Uuid,

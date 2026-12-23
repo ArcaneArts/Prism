@@ -16,7 +16,10 @@ use tracing::{debug, info, warn};
 use crate::build_router;
 use crate::state::WorkerState;
 
-const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct RelayFileOffset(pub u64);
 
 /// Background 1:1 relay publisher task.
 /// Watches `worker_config.relay_config`; when enabled, holds a persistent outbound WebSocket
@@ -92,8 +95,8 @@ pub fn spawn_relay_publisher(
                             incoming = ws_read.next() => {
                                 match incoming {
                                     Some(Ok(Message::Text(txt))) => {
-                                        if let Ok(RelayTunnelMessage::HttpRequest { req_id, method, path_and_query, headers, body_b64 }) = serde_json::from_str::<RelayTunnelMessage>(&txt) {
-                                            let resp_msg = dispatch_local_http(&router, req_id, &method, &path_and_query, headers, &body_b64).await;
+                                        if let Ok(RelayTunnelMessage::HttpRequest { req_id, method, path_and_query, headers, body_b64, file_offset }) = serde_json::from_str::<RelayTunnelMessage>(&txt) {
+                                            let resp_msg = dispatch_local_http(&router, req_id, &method, &path_and_query, headers, &body_b64, file_offset).await;
                                             if method == "POST" && path_and_query.split('?').next() == Some("/api/v1/playback/session") {
                                                 if let Some(update) = keys_update(&state, &mut last_keys_snapshot).await {
                                                     if ws_sink.send(update).await.is_err() {
@@ -228,6 +231,7 @@ async fn dispatch_local_http(
     path_and_query: &str,
     headers: Vec<(String, String)>,
     body_b64: &str,
+    file_offset: Option<u64>,
 ) -> RelayTunnelMessage {
     let parsed_method = Method::from_bytes(method.as_bytes()).unwrap_or(Method::GET);
     let body_bytes = STANDARD.decode(body_b64).unwrap_or_default();
@@ -244,6 +248,9 @@ async fn dispatch_local_http(
         Ok(mut r) => {
             // Only the tunnel sets this, so traffic and "now playing" can tell relay from local.
             r.extensions_mut().insert(crate::dashboard::ViaRelay);
+            if let Some(offset) = file_offset {
+                r.extensions_mut().insert(RelayFileOffset(offset));
+            }
             r
         }
         Err(_) => {
@@ -265,9 +272,14 @@ async fn dispatch_local_http(
                     resp_headers.push((k.as_str().to_string(), vs.to_string()));
                 }
             }
-            let bytes = to_bytes(resp.into_body(), MAX_RESPONSE_BODY_BYTES)
-                .await
-                .unwrap_or_default();
+            let Ok(bytes) = to_bytes(resp.into_body(), MAX_RESPONSE_BODY_BYTES).await else {
+                return RelayTunnelMessage::HttpResponse {
+                    req_id,
+                    status: 502,
+                    headers: vec![],
+                    body_b64: String::new(),
+                };
+            };
             RelayTunnelMessage::HttpResponse {
                 req_id,
                 status,
