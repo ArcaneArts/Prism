@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Partial. Cycle 183 passed Phases 1–6 together and reached Phase 7 native browser HLS. | Reproduce the WebKit stall on the replacement stream, then rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
+| Integrated acceptance | Partial. Cycle 183 passed Phases 1–6 together and reached Phase 7 native browser HLS. Cycle 184 passed focused recovery and timing tests. | Check the remaining Phase 7 suites, then rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4129,3 +4129,26 @@ and verifies that a late parent report gets 404 and leaves the song in place.
   loaded the replacement at file time 7.330 s. All nine new fragments
   decoded, but the player clock stayed near zero for eight seconds after
   Play. Cleanup passed. The rest of Phase 7 still needs a full run.
+
+## Cycle 184: resume native HLS on the requested frame
+
+The browser used to seek on every first `canplay`, even when a finished
+playlist had already decoded the requested frame. Skipping that seek on
+a growing playlist also proved unsafe. WebKit showed zero while paused
+and jumped to six or eight seconds on Play. The old check mistook this
+jump for successful playback. The player now anchors a growing playlist
+and only corrects a finished one if the position differs in milliseconds.
+
+- Two unit checks and WebKit caught the redundant seek. The stronger
+  browser test caught the eight-second jump at the Play event. It checks
+  the paused position after decoding all fragments and the resume time,
+  then requires playback past the burst at 1.25×.
+- Three consecutive WebKit recovery runs passed with a rebuilt worker.
+  One growing playlist sought once. Two finished playlists needed no seek.
+  All three kept the 7.330 s file position, French captions and 880 Hz
+  track and played through the burst. Listen recovered its 440 Hz track,
+  timed out a held diagnostic and cancelled the next one on Stop.
+- Native HLS timing passed, including a delayed six-segment start and
+  ten conversions on one slot. Player and web typechecks, 317 unit tests,
+  builds and cleanup passed. The original clock freeze and one earlier
+  Listen diagnostic timeout were intermittent. The full run is still due.

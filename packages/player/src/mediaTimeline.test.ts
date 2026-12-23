@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bindNativeHlsTimeline, mediaDurationMs, mediaPositionMs, mediaStartMs, seekMediaMs } from "./mediaTimeline";
 
-function conversion() {
+function conversion(targetMs = 7330) {
   const controller = new AbortController();
   const requests: number[] = [];
   const media = Object.assign(new EventTarget(), {
@@ -15,13 +15,41 @@ function conversion() {
     },
   });
   bindNativeHlsTimeline(media, {
-    startMs: 6000, durationMs: 24000, targetMs: 7330, signal: controller.signal,
+    startMs: 6000, durationMs: 24000, targetMs, signal: controller.signal,
     reopen: (positionMs) => requests.push(positionMs),
   });
   return { media, controller, requests };
 }
 
 describe("native HLS file clock", () => {
+  it.each([0, 0.000001])("leaves the decoded first frame at %s s in place when resuming", (initial) => {
+    const { media } = conversion(6000);
+    media.duration = 18;
+    const seek = vi.fn();
+    Object.defineProperty(media, "currentTime", { get: () => initial, set: seek });
+    media.dispatchEvent(new Event("canplay"));
+    expect(seek).not.toHaveBeenCalled();
+    expect(Math.round(mediaPositionMs(media))).toBe(6000);
+    seekMediaMs(media, 6000);
+    expect(seek).toHaveBeenCalledWith(0);
+  });
+
+  it("anchors a growing playlist even when the paused frame is already at zero", () => {
+    const { media } = conversion(6000);
+    const seek = vi.fn();
+    Object.defineProperty(media, "currentTime", { get: () => 0, set: seek });
+    media.dispatchEvent(new Event("canplay"));
+    media.dispatchEvent(new Event("canplay"));
+    expect(seek).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it("still rewinds a growing playlist that opened at the live edge", () => {
+    const { media } = conversion(6000);
+    media.dispatchEvent(new Event("canplay"));
+    expect(media.currentTime).toBe(0);
+    expect(mediaPositionMs(media)).toBe(6000);
+  });
+
   it("lands after a copied keyframe once and keeps the file duration when the playlist ends", () => {
     const { media } = conversion();
     expect(mediaStartMs(media)).toBe(6000);

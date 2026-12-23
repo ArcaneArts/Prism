@@ -47,6 +47,13 @@ def watch(ctx, item_id):
     check_position(video)
     choose_captions(video, "fr")
     expect_captions(video, "fr", "Français: Red", 7, 8)
+    video.evaluate("""media => {
+        media.addEventListener("loadstart", () => { media.startup = null; });
+        media.addEventListener("canplay", () => {
+            media.startup ??= { position: media.currentTime, growing: !Number.isFinite(media.duration), seeks: [] };
+        });
+        media.addEventListener("seeking", () => media.startup?.seeks.push(media.currentTime));
+    }""")
     sessions, stopped = observe_jobs(page)
     requests = diagnostics(page)
 
@@ -84,6 +91,11 @@ def watch(ctx, item_id):
     expect_captions(video, "fr", "Français: Red", 0, 8 - job["stream_start_ms"] / 1000)
     verify_rates(viewer, job)
     tone = decode(url, 880)
+    startup, paused, seconds = video.evaluate("media => [media.startup, media.paused, media.currentTime]")
+    print(f"[ready] {startup}, paused={paused} at {seconds:.3f} s")
+    assert paused and seconds < 0.12
+    if not startup["growing"] and startup["position"] < 0.0005:
+        assert not startup["seeks"], startup
     video.evaluate("""media => {
         media.events = [];
         for (const event of ['play', 'playing', 'pause', 'waiting', 'error', 'ended', 'seeking', 'seeked']) {
@@ -98,7 +110,11 @@ def watch(ctx, item_id):
         assert not state[0] and state[1] > 3 and state[2] > 0, state
         return state
 
-    print(f"[playing] {wait_until(resumed, 8, 'native playback past the burst')}")
+    playing = wait_until(resumed, 8, "native playback past the burst")
+    print(f"[playing] {playing}")
+    assert not playing[3] and playing[4] == 1.25
+    first_play = next(at for event, at in playing[7] if event == "play")
+    assert first_play < 0.12, playing
     assert len(requests) == 1 and requests[0].url == ctx["base"] + copy["native_hls_url"]
     close_player(page, sessions, stopped, 2)
     print(f"[ok] native Watch resumed with {width} px picture at 1.25x, FFmpeg decoded {tone} Hz")
