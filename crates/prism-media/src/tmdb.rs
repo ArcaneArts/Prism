@@ -9,12 +9,51 @@ use crate::parser::ParsedVideoName;
 const DEFAULT_TMDB_API_BASE: &str = "https://api.themoviedb.org/3";
 const DEFAULT_TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p/w500";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TmdbClient {
     http: reqwest::Client,
     api_key: String,
     api_base: String,
     image_base: String,
+}
+
+impl std::fmt::Debug for TmdbClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TmdbClient").finish_non_exhaustive()
+    }
+}
+
+// The v3 key travels in the URL. These errors reach members and job logs,
+// so never include the request, provider body or raw transport error.
+async fn response(request: reqwest::RequestBuilder, operation: &str) -> Result<reqwest::Response> {
+    let result = request
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    result.map_err(|error| {
+        let reason = match error.status().map(|status| status.as_u16()) {
+            Some(code @ (401 | 403)) => {
+                format!("HTTP {code}. Check the TMDB key in Admin settings.")
+            }
+            Some(429) => "HTTP 429. TMDB is rate limiting requests. Try again later.".into(),
+            Some(code) => format!("HTTP {code}"),
+            None if error.is_timeout() => "request timed out".into(),
+            None if error.is_connect() => "could not connect to TMDB".into(),
+            None => "request failed".into(),
+        };
+        PrismError::Provider(format!("TMDB {operation} failed: {reason}"))
+    })
+}
+
+async fn request_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    operation: &str,
+) -> Result<T> {
+    response(request, operation)
+        .await?
+        .json()
+        .await
+        .map_err(|_| PrismError::Provider(format!("TMDB {operation} returned an invalid response")))
 }
 
 /// Which id [`TmdbClient::find_by_external_id`] looks up.
@@ -321,15 +360,7 @@ impl TmdbClient {
         if let Some(y) = year {
             req = req.query(&[("year", y.to_string())]);
         }
-        let resp: TmdbSearchResponse = req
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB movie search failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB movie search HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB movie search decode failed: {e}")))?;
+        let resp: TmdbSearchResponse = request_json(req, "movie search").await?;
 
         let mut candidates: Vec<IdentifyCandidateDto> = resp
             .results
@@ -375,15 +406,7 @@ impl TmdbClient {
         if let Some(y) = year {
             req = req.query(&[("first_air_date_year", y.to_string())]);
         }
-        let resp: TmdbSearchResponse = req
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB tv search failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB tv search HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB tv search decode failed: {e}")))?;
+        let resp: TmdbSearchResponse = request_json(req, "TV search").await?;
 
         let kind = if season_number.is_some() && episode_number.is_some() {
             ItemKind::Episode
@@ -425,18 +448,17 @@ impl TmdbClient {
     /// A film's or show's posters and backdrops (English or textless first, as TMDB orders them),
     /// at most 20 of each.
     pub async fn images(&self, kind: ItemKind, tmdb_id: &str) -> Result<Vec<ArtworkCandidateDto>> {
-        let path = if kind == ItemKind::Movie { "movie" } else { "tv" };
-        let d: TmdbImagesJson = self
-            .build_request(format!("{}/{path}/{tmdb_id}/images", self.api_base))
-            .query(&[("include_image_language", "en,null")])
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB images failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB images HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB images decode failed: {e}")))?;
+        let path = if kind == ItemKind::Movie {
+            "movie"
+        } else {
+            "tv"
+        };
+        let d: TmdbImagesJson = request_json(
+            self.build_request(format!("{}/{path}/{tmdb_id}/images", self.api_base))
+                .query(&[("include_image_language", "en,null")]),
+            "images",
+        )
+        .await?;
         // Backdrops are wide: ask for a larger rendition than the posters' w500.
         let wide = self.image_base.replace("/w500", "/w1280");
         let mut out = Vec::new();
@@ -463,17 +485,12 @@ impl TmdbClient {
     }
 
     pub async fn get_movie_details(&self, tmdb_id: &str) -> Result<TmdbMovieDetails> {
-        let d: TmdbMovieDetailJson = self
-            .build_request(format!("{}/movie/{tmdb_id}", self.api_base))
-            .query(&[("append_to_response", "release_dates")])
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB movie detail failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB movie detail HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB movie detail decode failed: {e}")))?;
+        let d: TmdbMovieDetailJson = request_json(
+            self.build_request(format!("{}/movie/{tmdb_id}", self.api_base))
+                .query(&[("append_to_response", "release_dates")]),
+            "movie detail",
+        )
+        .await?;
 
         let content_rating = pick_country_rating(
             d.release_dates
@@ -511,17 +528,12 @@ impl TmdbClient {
     }
 
     pub async fn get_tv_details(&self, tmdb_id: &str) -> Result<TmdbTvDetails> {
-        let d: TmdbTvDetailJson = self
-            .build_request(format!("{}/tv/{tmdb_id}", self.api_base))
-            .query(&[("append_to_response", "content_ratings")])
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB tv detail failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB tv detail HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB tv detail decode failed: {e}")))?;
+        let d: TmdbTvDetailJson = request_json(
+            self.build_request(format!("{}/tv/{tmdb_id}", self.api_base))
+                .query(&[("append_to_response", "content_ratings")]),
+            "TV detail",
+        )
+        .await?;
 
         let content_rating = pick_country_rating(
             d.content_ratings
@@ -552,16 +564,11 @@ impl TmdbClient {
         tv_tmdb_id: &str,
         season: i32,
     ) -> Result<Vec<TmdbEpisodeDetails>> {
-        let d: TmdbSeasonJson = self
-            .build_request(format!("{}/tv/{tv_tmdb_id}/season/{season}", self.api_base))
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB season failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB season HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB season decode failed: {e}")))?;
+        let d: TmdbSeasonJson = request_json(
+            self.build_request(format!("{}/tv/{tv_tmdb_id}/season/{season}", self.api_base)),
+            "season",
+        )
+        .await?;
         Ok(d.episodes
             .into_iter()
             .map(|e| TmdbEpisodeDetails {
@@ -584,21 +591,14 @@ impl TmdbClient {
         } else {
             "tv"
         };
-        let d: TmdbAltTitlesJson = self
-            .build_request(format!(
+        let d: TmdbAltTitlesJson = request_json(
+            self.build_request(format!(
                 "{}/{path}/{tmdb_id}/alternative_titles",
                 self.api_base
-            ))
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB alternative titles failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB alternative titles HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| {
-                PrismError::Provider(format!("TMDB alternative titles decode failed: {e}"))
-            })?;
+            )),
+            "alternative titles",
+        )
+        .await?;
         Ok(d.titles
             .into_iter()
             .chain(d.results)
@@ -613,17 +613,12 @@ impl TmdbClient {
         external_id: &str,
         source: ExternalIdSource,
     ) -> Result<(Vec<IdentifyCandidateDto>, Vec<IdentifyCandidateDto>)> {
-        let d: TmdbFindJson = self
-            .build_request(format!("{}/find/{external_id}", self.api_base))
-            .query(&[("external_source", source.as_str())])
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB find failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB find HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB find decode failed: {e}")))?;
+        let d: TmdbFindJson = request_json(
+            self.build_request(format!("{}/find/{external_id}", self.api_base))
+                .query(&[("external_source", source.as_str())]),
+            "find",
+        )
+        .await?;
         let to_candidate = |r: TmdbSearchEntry, kind: ItemKind| {
             let (title, date) = if kind == ItemKind::Movie {
                 (r.title.or(r.name), r.release_date)
@@ -665,19 +660,14 @@ impl TmdbClient {
         season: i32,
         episode: i32,
     ) -> Result<TmdbEpisodeDetails> {
-        let d: TmdbEpisodeDetailJson = self
-            .build_request(format!(
+        let d: TmdbEpisodeDetailJson = request_json(
+            self.build_request(format!(
                 "{}/tv/{tv_tmdb_id}/season/{season}/episode/{episode}",
                 self.api_base
-            ))
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB episode detail failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("TMDB episode detail HTTP error: {e}")))?
-            .json()
-            .await
-            .map_err(|e| PrismError::Provider(format!("TMDB episode detail decode failed: {e}")))?;
+            )),
+            "episode detail",
+        )
+        .await?;
 
         Ok(TmdbEpisodeDetails {
             tmdb_id: d.id.to_string(),
@@ -692,14 +682,7 @@ impl TmdbClient {
     }
 
     pub async fn download_image(&self, url: &str) -> Result<(Vec<u8>, String)> {
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| PrismError::Provider(format!("download artwork failed: {e}")))?
-            .error_for_status()
-            .map_err(|e| PrismError::Provider(format!("download artwork HTTP error: {e}")))?;
+        let resp = response(self.http.get(url), "artwork download").await?;
         let mime = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -709,7 +692,7 @@ impl TmdbClient {
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| PrismError::Provider(format!("read artwork bytes failed: {e}")))?;
+            .map_err(|_| PrismError::Provider("TMDB artwork download was interrupted".into()))?;
         Ok((bytes.to_vec(), mime))
     }
 }
@@ -877,6 +860,12 @@ pub fn movie_runtime_plausible(
 #[cfg(test)]
 mod rating_tests {
     use super::*;
+
+    #[test]
+    fn client_debug_omits_credentials_and_provider_url() {
+        let client = TmdbClient::new("private-key".into(), Some("https://private.example".into()));
+        assert!(!format!("{client:?}").contains("private"));
+    }
 
     #[test]
     fn movie_certification_prefers_us_and_collection_is_parsed() {

@@ -20,7 +20,7 @@ use crate::auth::AdminUser;
 use crate::error::AppResult;
 use crate::routes::info_auth::user_row_to_dto;
 use crate::scanner;
-use crate::state::{ProviderSecrets, ResolvedDriver, WorkerState};
+use crate::state::{ResolvedDriver, WorkerState};
 
 pub(super) fn parse_driver_kind(s: &str) -> DriverKind {
     match s {
@@ -560,18 +560,16 @@ pub async fn update_provider_settings(
     _admin: AdminUser,
     Json(req): Json<ProviderSettingsDto>,
 ) -> AppResult<Json<ProviderSettingsDto>> {
-    let mut secrets = state
-        .load_provider_secrets()
-        .await
-        .unwrap_or(ProviderSecrets::default());
+    let mut secrets = state.load_provider_secrets().await?;
     let before = secrets.tmdb_api_key.clone();
     if let Some(key) = req.tmdb_api_key {
-        let trimmed = key.trim().to_string();
-        secrets.tmdb_api_key = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed)
-        };
+        let trimmed = key.trim();
+        if trimmed.is_empty() && req.tmdb_configured {
+            return Err(
+                PrismError::BadRequest("Enter a TMDB key or read access token.".into()).into(),
+            );
+        }
+        secrets.tmdb_api_key = (!trimmed.is_empty()).then(|| trimmed.to_owned());
     }
     state.save_provider_secrets(&secrets).await?;
     if secrets.tmdb_api_key.is_some() && secrets.tmdb_api_key != before {

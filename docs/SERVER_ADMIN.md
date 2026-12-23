@@ -39,6 +39,24 @@ identification caches, covered in [`IDENTIFICATION.md`](./IDENTIFICATION.md).
 
 ---
 
+## TMDB credentials
+
+In **Admin → Settings → Integrations → TMDB**, save a v3 API key or
+read access token. Changes apply to new lookups immediately. A request
+already in progress can finish with the previous credential. Prism
+stores the key encrypted and leaves the edit field blank when reopened.
+
+Choose **Change key → Remove key** and confirm to stop TMDB lookups.
+Existing metadata stays in place. New movies can still be filed by
+name. Shows can use TVmaze. A nonblank `PRISM_TMDB_API_KEY` overrides
+the saved value at every worker start. Update or unset it as well when
+rotating or removing a key.
+
+Older workers could include a v3 key in failed lookup URLs returned to
+members or written to logs. If your server was affected, rotate the key
+with TMDB after updating Prism and replace it in your configuration.
+Removing a key from Prism does not revoke it at TMDB.
+
 ## 1. Import activity
 
 - `GET /api/v1/admin/activity` (`routes/activity.rs`, `?library_id=` for one library) lists the
