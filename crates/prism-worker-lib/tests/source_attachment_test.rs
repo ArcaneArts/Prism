@@ -755,17 +755,19 @@ async fn simultaneous_movie_versions_keep_their_files_subtitles_and_extras() {
     // Hold A's file while its merge into B is in progress. Before the fix C could
     // attach to the short-lived A after the file move had already taken its snapshot.
     let mut barrier = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM media_files WHERE item_id = $1 FOR UPDATE")
-        .bind(a)
-        .fetch_one(&mut *barrier)
-        .await
-        .unwrap();
+    let blocker: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM media_files WHERE item_id = $1 FOR UPDATE",
+    )
+    .bind(a)
+    .fetch_one(&mut *barrier)
+    .await
+    .unwrap();
     let following = async {
-        common::wait_for_blocked_writers(pool, 1).await;
+        common::wait_for_blocked_writers(pool, blocker, 1).await;
         let mut next = std::pin::pin!(identify(c));
         let early = tokio::select! {
             result = &mut next => Some(result),
-            () = common::wait_for_blocked_writers(pool, 2) => None,
+            () = common::wait_for_blocked_writers(pool, blocker, 2) => None,
         };
         barrier.commit().await.unwrap();
         match early {
@@ -832,18 +834,18 @@ async fn subtitle_discovered_during_a_version_merge_follows_the_video() {
         .unwrap();
 
     let mut barrier = pool.begin().await.unwrap();
-    let name: String = sqlx::query_scalar(
-        "SELECT so.filename FROM media_files mf JOIN source_objects so ON so.id = mf.source_object_id
+    let (blocker, name): (i32, String) = sqlx::query_as(
+        "SELECT pg_backend_pid(), so.filename FROM media_files mf JOIN source_objects so ON so.id = mf.source_object_id
          WHERE mf.item_id = $1 FOR UPDATE OF mf",
     )
     .bind(other).fetch_one(&mut *barrier).await.unwrap();
     std::fs::write(media.path().join(name).with_extension("fr.vtt"), SUBTITLE).unwrap();
     let rescan = async {
-        common::wait_for_blocked_writers(pool, 1).await;
+        common::wait_for_blocked_writers(pool, blocker, 1).await;
         worker.scan().await;
     };
     let release = async {
-        common::wait_for_blocked_writers(pool, 2).await;
+        common::wait_for_blocked_writers(pool, blocker, 2).await;
         barrier.commit().await.unwrap();
     };
     let (merged, (), ()) = tokio::join!(

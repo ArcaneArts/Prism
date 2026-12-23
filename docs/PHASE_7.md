@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Partial. Cycle 183 reached Phase 7 native browser HLS. Cycle 184 passed focused recovery and timing tests. Cycle 186 found two missing catalog links in Phase 6 and stopped at an upload concurrency test in Phase 7.3a. | Resolve the upload timeout and rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
+| Integrated acceptance | Partial. Cycle 183 reached Phase 7 native browser HLS. Cycle 184 passed focused recovery and timing tests. Cycle 186 found two missing catalog links in Phase 6 and stopped at an upload concurrency test in Phase 7.3a. | Cycle 187 passed the affected group with an unrelated writer waiting. Rerun `bash tests/e2e/run_phase7_acceptance.sh` without flags. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4220,3 +4220,22 @@ MinIO, including playback, profile restrictions and source changes.
 Strict worker and database Clippy and cleanup passed. The combined run
 before this change stopped waiting for account deletion and upload
 reservation to overlap. The next step is to reproduce that timeout.
+
+## Cycle 187: isolate concurrent request tests
+
+The account removal test timed out once during integrated acceptance
+and passed eight times alone. Its helper counted every blocked writer
+in the database. Holding a scan update on an unrelated source made the
+upload lose its place in the queue and return 409 instead of 201. The
+original timeout did not record enough detail to establish its cause.
+
+The helper now follows PostgreSQL lock dependencies back to the test's
+own transaction. It observes the first writer before starting the second
+and reports how many waited on timeout. The ten-second deadline and
+both request orderings remain. No upload or account policy changed.
+
+With the unrelated update still waiting, the account test passed six
+focused runs and the full group. All 66 tests across Phase 7.3a and
+the user suite passed with disposable MinIO and PostgreSQL, including
+the two movie merge races. Strict worker test Clippy and cleanup passed.
+Rerun the unskipped chain on both changes.

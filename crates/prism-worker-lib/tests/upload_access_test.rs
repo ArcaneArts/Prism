@@ -250,6 +250,32 @@ async fn account_removal_and_upload_reservation_leave_no_orphan() {
     importer.attach(true).await;
     let worker = &importer.worker;
     let pool = worker.worker.state.db.pool();
+    // An unrelated scan waiting to update its own source must not count as
+    // either request contending for the member's account.
+    let mut other = pool.begin().await.unwrap();
+    let source = worker.source.id;
+    let background: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM sources WHERE id = $1 FOR UPDATE")
+            .bind(source)
+            .fetch_one(&mut *other)
+            .await
+            .unwrap();
+    let scan = sqlx::query("UPDATE sources SET last_scanned_at = NOW() WHERE id = $1")
+        .bind(source)
+        .execute(pool);
+    let race = async {
+        common::wait_for_blocked_writers(pool, background, 1).await;
+        account_removal_races_upload(&importer).await;
+        other.commit().await.unwrap();
+    };
+    let (updated, ()) = tokio::join!(scan, race);
+    assert_eq!(updated.unwrap().rows_affected(), 1);
+    importer.worker.worker.shutdown().await;
+}
+
+async fn account_removal_races_upload(importer: &Importer) {
+    let worker = &importer.worker;
+    let pool = worker.worker.state.db.pool();
     for remove_first in [false, true] {
         let mut barrier = pool.begin().await.unwrap();
         sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
@@ -290,7 +316,6 @@ async fn account_removal_and_upload_reservation_leave_no_orphan() {
         let staging = importer.folder.path().join(".prism-tmp");
         assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
     }
-    importer.worker.worker.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

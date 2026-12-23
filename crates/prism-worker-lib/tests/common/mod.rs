@@ -268,13 +268,24 @@ impl Harness {
     }
 }
 
-pub async fn wait_for_blocked_writers(pool: &sqlx::PgPool, count: i64) {
+/// Follow the queue behind this transaction. A second writer can be blocked by
+/// the first one rather than directly by the barrier. Ignore unrelated locks.
+pub async fn wait_for_blocked_writers(pool: &sqlx::PgPool, blocker: i32, count: i64) {
+    let mut waiting = 0;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0",
+            waiting = sqlx::query_scalar(
+                "WITH RECURSIVE activity AS MATERIALIZED (
+                     SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity
+                     WHERE datname = current_database()
+                 ), queue(pid) AS (
+                     SELECT $1::int
+                     UNION
+                     SELECT a.pid FROM activity a JOIN queue q ON q.pid = ANY(a.blockers)
+                 )
+                 SELECT count(*) FROM queue WHERE pid <> $1",
             )
+            .bind(blocker)
             .fetch_one(pool)
             .await
             .unwrap();
@@ -285,24 +296,29 @@ pub async fn wait_for_blocked_writers(pool: &sqlx::PgPool, count: i64) {
         }
     })
     .await
-    .expect("writers must overlap");
+    .unwrap_or_else(|_| panic!("expected {count} writers behind backend {blocker}, saw {waiting}"));
 }
 
 pub async fn race_requests(
     pool: &sqlx::PgPool,
-    barrier: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut barrier: sqlx::Transaction<'_, sqlx::Postgres>,
     first: reqwest::RequestBuilder,
     second: reqwest::RequestBuilder,
 ) -> (reqwest::Response, reqwest::Response) {
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
     let following = async {
-        wait_for_blocked_writers(pool, 1).await;
-        second.send().await.unwrap()
+        wait_for_blocked_writers(pool, blocker, 1).await;
+        let release = async {
+            wait_for_blocked_writers(pool, blocker, 2).await;
+            barrier.commit().await.unwrap();
+        };
+        let (response, ()) = tokio::join!(second.send(), release);
+        response.unwrap()
     };
-    let release = async {
-        wait_for_blocked_writers(pool, 2).await;
-        barrier.commit().await.unwrap();
-    };
-    let (first, second, ()) = tokio::join!(first.send(), following, release);
+    let (first, second) = tokio::join!(first.send(), following);
     (first.unwrap(), second)
 }
 
