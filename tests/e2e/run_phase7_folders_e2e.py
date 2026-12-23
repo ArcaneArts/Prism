@@ -6,7 +6,8 @@ from playwright.sync_api import expect
 
 from run_phase6_web_e2e import go, sign_in, wait_until
 from run_phase7_audio_notes_e2e import after_restart, offline_audio, prepare, spoken_library
-from run_phase7_relay_e2e import encrypted_library, run_remote
+from run_phase7_import_e2e import local_library
+from run_phase7_relay_e2e import encrypted_library, fixture, prepare as movie, run_media_test, run_remote
 from run_phase7_web_e2e import capture
 
 
@@ -99,5 +100,75 @@ def import_folder(ctx, library):
     return offline_audio(ctx, prepared)
 
 
+def drop_files(page, section, paths):
+    # Chromium dispatches actual file and directory entries for these local test paths.
+    section.scroll_into_view_if_needed()
+    box = section.bounding_box()
+    session = page.context.new_cdp_session(page)
+    try:
+        data = {"items": [], "files": [str(p) for p in paths], "dragOperationsMask": 1}
+        for action in ("dragEnter", "dragOver", "drop"):
+            session.send("Input.dispatchDragEvent", {
+                "type": action, "data": data, "x": box["x"] + 20, "y": box["y"] + 32,
+            })
+    finally:
+        session.detach()
+
+
+def drag_and_drop(ctx, _movie):
+    root = ctx["worker_log"].parent
+    library = local_library(ctx["api"], root / "Inbox")
+    folder = root / "Subtitles"
+    folder.mkdir()
+    direct = root / "Intro.srt"
+    direct.write_text("1\n00:00:00,000 --> 00:00:01,000\nOutside\n")
+    # Directory readers can return a maximum of 100 entries in one batch.
+    for i in range(102):
+        (folder / f"Episode {i:03}.srt").write_text(f"1\n00:00:00,000 --> 00:00:01,000\nChapter {i}\n")
+    nested = folder / "Season 2" / direct.name
+    nested.parent.mkdir()
+    nested.write_text(direct.read_text().replace("Outside", "Inside"))
+    (folder / "._ignore.srt").write_text("ignore")
+    browser, page, _ = sign_in(ctx, "drop")
+    probes = []
+    page.on("request", lambda req: probes.append(req.post_data_json["relative_path"])
+            if req.url.endswith("/identify/probe") and req.method == "POST" else None)
+    try:
+        go(page, "settings", "import")
+        expect(page.get_by_test_id("import-library-select")).to_have_value(library)
+        section = page.get_by_test_id("import-all-tab")
+        # A missed drop must leave Prism open. A hidden-only directory must not start probes.
+        drop_files(page, page.get_by_test_id("desktop-sidebar"), [direct])
+        hidden = root / "Hidden"
+        hidden.mkdir()
+        (hidden / ".ignore").write_text("ignore")
+        drop_files(page, section, [hidden])
+        expect(section.get_by_role("alert")).to_contain_text("No visible files")
+        assert not probes
+        drop_files(page, section, [folder, direct])
+        expect(section.get_by_role("alert")).to_have_count(0)
+        rows = section.locator('[data-testid^="import-row-"]')
+        expect(rows).to_have_count(104, timeout=10000)
+        expect(section.get_by_text("Identifying…")).to_have_count(0, timeout=20000)
+        expected = [p.relative_to(root).as_posix() for p in [direct, *folder.rglob("*.srt")] if not p.name.startswith(".")]
+        assert sorted(probes) == sorted(expected)
+        assert not list((root / "Inbox").rglob("*.srt"))
+        for path in (direct, nested):
+            row = rows.filter(has_text=path.relative_to(root).as_posix())
+            if path == direct:
+                row = row.filter(has_not_text="Subtitles/")
+            row.get_by_label("Upload anyway").check()
+        send = section.get_by_test_id("start-import-upload-btn")
+        expect(send).to_have_accessible_name("Upload 2 files")
+        send.click()
+        expect(section.get_by_test_id("import-done-Intro.srt")).to_have_count(2, timeout=10000)
+        uploaded = {f.relative_to(root / "Inbox"): f.read_bytes() for f in (root / "Inbox").rglob("*.srt")}
+        assert uploaded == {f.relative_to(root): f.read_bytes() for f in [direct, nested]}
+        print("[ok] Dropped a file and a folder with 103 visible files. Only the two approved paths reached disk")
+    finally:
+        browser.close()
+
+
 if __name__ == "__main__":
+    run_media_test(fixture, movie, drag_and_drop)
     run_remote(import_folder, prepare_items=encrypted_library, link_ttl=None, after_restart=after_restart)

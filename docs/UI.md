@@ -515,7 +515,10 @@ How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
   **Add folder** keeps the selected folder and subfolders in each path, so
   two files with the same name stay separate. It skips names starting with a
   dot, including entire dot directories. **Add files** still picks individual
-  files. Review the paths before starting the upload. Unidentified items stay
+  files. You can also drop files and folders together on the Upload section.
+  If the browser cannot read a folder, the rest of that drop stays out of
+  the queue so you can retry it as a whole.
+  Review the paths before starting the upload. Unidentified items stay
   behind until you choose a match or select **Upload anyway**.
 - **Import activity** (Settings → Import, and compact on a library page): a summary line
   (running, queued, waiting, failed), then flat rows. Running rows spin with their step and a

@@ -11,6 +11,7 @@ export function UploadSection() {
   const libraryQuery = useLibraries();
   const targetQuery = useUploadTargets();
   const [resolving, setResolving] = useState<StagedFile | null>(null);
+  const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const q = useUploadQueue();
@@ -28,7 +29,8 @@ export function UploadSection() {
   const sources = library?.options ?? [];
   const target = choice ? sources.find((entry) => entry.source_id === choice.source_id) : library?.preferred;
   const count = q.ready.length;
-  const disabled = !target || q.uploading;
+  const busy = q.uploading || q.collecting;
+  const disabled = !target || busy;
 
   function addFiles(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
@@ -39,7 +41,28 @@ export function UploadSection() {
   }
 
   return (
-    <section className="space-y-4" data-testid="import-all-tab">
+    <section
+      className="space-y-4 data-[dragging=true]:rounded-lg data-[dragging=true]:ring-2 data-[dragging=true]:ring-primary"
+      data-testid="import-all-tab"
+      data-dragging={dragging}
+      onDragOver={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+        setDragging(!disabled);
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+      }}
+      onDrop={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        setDragging(false);
+        if (disabled) return;
+        setChoice(target);
+        void q.add(event.dataTransfer);
+      }}
+    >
       <SectionHeader
         title="Upload"
         action={
@@ -112,7 +135,7 @@ export function UploadSection() {
             <Field label="Library">
               <Select
                 value={library?.id ?? ""}
-                disabled={q.uploading}
+                disabled={busy}
                 onChange={(event) => setChoice(libraries.find((entry) => entry.id === event.target.value)?.preferred)}
                 data-testid="import-library-select"
               >
@@ -125,7 +148,7 @@ export function UploadSection() {
             <Field label="Source">
               <Select
                 value={target?.source_id ?? ""}
-                disabled={!library || q.uploading}
+                disabled={!library || busy}
                 onChange={(event) => setChoice(sources.find((entry) => entry.source_id === event.target.value))}
                 data-testid="import-source-select"
               >
@@ -157,8 +180,12 @@ export function UploadSection() {
         </div>
       )}
 
-      {q.queue.length === 0 && target && (
-        <EmptyState icon={FolderUp} title="No files added" className="py-8" />
+      {q.collecting && <p role="status" className="text-sm text-muted-foreground">Reading folder…</p>}
+      {q.selectionError && <p role="alert" className="text-sm">{q.selectionError}</p>}
+      {q.queue.length === 0 && target && !q.collecting && (
+        <EmptyState icon={FolderUp} title="No files added" className="py-8">
+          Drop files or folders here to review them before uploading.
+        </EmptyState>
       )}
       {q.queue.length > 0 && (
         <List>

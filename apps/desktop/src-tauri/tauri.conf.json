@@ -21,6 +21,7 @@
         "minHeight": 600,
         "visible": false,
         "resizable": true,
+        "dragDropEnabled": false,
         "titleBarStyle": "Overlay",
         "theme": "Dark"
       }

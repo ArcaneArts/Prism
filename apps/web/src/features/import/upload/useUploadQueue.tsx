@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { IdentifyCandidateDto, UploadTargetDto } from "@prism/api-client";
 import { invalidateMediaHomes } from "../../../lib/queries";
 import { prismClient, useAuthStore } from "../../../lib/store";
+import { droppedFiles, pickedFiles, preventFileNavigation, type UploadSelection } from "./uploadSelection";
 import { filePool } from "./filePool";
 import { uploadFile, type TransferState } from "./uploadFile";
 
@@ -38,6 +39,8 @@ function useQueueState() {
   const [queue, setQueue] = useState<StagedFile[]>([]);
   const [choice, setChoice] = useState<UploadTargetDto>();
   const [uploading, setUploading] = useState(false);
+  const [collecting, setCollecting] = useState(false);
+  const [selectionError, setSelectionError] = useState("");
   const [probes] = useState(() => filePool(4));
   const [transfers] = useState(() => filePool(2));
   const nextId = useRef(0);
@@ -52,27 +55,50 @@ function useQueueState() {
       controller.abort();
       lifetime.current = null;
     };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
     const unsubscribe = useAuthStore.subscribe((current, previous) => {
       if (current.user?.id !== previous.user?.id || current.serverUrl !== previous.serverUrl
         || current.workerId !== previous.workerId) stop();
     });
-    return () => { unsubscribe(); stop(); };
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+      unsubscribe();
+      stop();
+    };
   }, [probes, transfers]);
 
   const patch = (id: string, change: Partial<StagedFile>) =>
     setQueue((prev) => prev.map((q) => (q.id === id ? { ...q, ...change } : q)));
 
-  async function add(fileList: FileList | null) {
+  async function add(source: FileList | DataTransfer | null) {
     const signal = lifetime.current?.signal;
-    if (!signal || !fileList || fileList.length === 0) return;
-    // Folder selection can include hidden files and entire hidden directories.
-    // Keep their paths out of identification requests. Explicit file picks stay unchanged.
-    const files = Array.from(fileList).filter(file =>
-      !file.webkitRelativePath || !file.webkitRelativePath.split("/").some(segment => segment.startsWith(".")));
-    const staged: StagedFile[] = files.map((file) => ({
+    if (!signal || !source || collecting || uploading) return;
+    setSelectionError("");
+    let files: UploadSelection[];
+    if ("items" in source) {
+      setCollecting(true);
+      try {
+        files = await droppedFiles(source, signal);
+        if (signal.aborted) return;
+      } catch {
+        if (!signal.aborted) setSelectionError("Couldn’t read the drop. Try Add files or Add folder.");
+        return;
+      } finally {
+        if (!signal.aborted) setCollecting(false);
+      }
+    } else {
+      files = pickedFiles(source);
+    }
+    if (!files.length) {
+      setSelectionError("No visible files found in the selection.");
+      return;
+    }
+    const staged: StagedFile[] = files.map(({ file, relativePath }) => ({
       id: String(nextId.current++),
       file,
-      relativePath: (file.webkitRelativePath || file.name).replace(/^\/+/, ""),
+      relativePath,
       state: { status: "probing" },
       match: null,
       allowUnidentified: false,
@@ -147,6 +173,8 @@ function useQueueState() {
     ready,
     blocked,
     uploading,
+    collecting,
+    selectionError,
     add,
     uploadAll,
     identify: (id: string, match: IdentifyCandidateDto) => patch(id, { state: { status: "identified" }, match }),
