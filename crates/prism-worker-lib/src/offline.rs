@@ -502,8 +502,8 @@ pub fn assemble(
                 continue;
             }
             let skip = |reason: &str| OfflinePlanSkipDto {
-                item_id: item.item_id,
-                title: item.title.clone(),
+                item_id: item.allowed.then_some(item.item_id),
+                title: item.allowed.then(|| item.title.clone()),
                 rule_id: rule.rule_id,
                 reason: reason.into(),
             };
@@ -604,7 +604,9 @@ pub async fn plan(
     }
     let ids: Vec<Uuid> = rules
         .iter()
-        .flat_map(|r| r.items.iter().map(|i| i.item_id))
+        .flat_map(|r| &r.items)
+        .filter(|i| i.allowed)
+        .map(|i| i.item_id)
         .collect();
     let files = repo::plan_files(pool, &ids).await?;
     Ok(Json(assemble(
@@ -668,14 +670,27 @@ mod tests {
         // 400 + 300 = 700; item 4 (500) would overflow, item 5 (200) still fits.
         assert_eq!(got, vec![11, 31, 51]);
         assert_eq!(plan.total_bytes, 900);
-        let skipped: Vec<(u128, &str)> = plan
+        let skipped: Vec<_> = plan
             .skipped
             .iter()
-            .map(|s| (s.item_id.as_u128(), s.reason.as_str()))
+            .map(|s| (s.item_id.map(|id| id.as_u128()), s.reason.as_str()))
             .collect();
         assert_eq!(
             skipped,
-            vec![(2, "restricted"), (4, "budget"), (6, "no_file")]
+            vec![
+                (None, "restricted"),
+                (Some(4), "budget"),
+                (Some(6), "no_file")
+            ]
+        );
+        assert_eq!(plan.skipped[0].title, None);
+        assert_eq!(
+            plan.skipped[1].title.as_ref(),
+            Some(&rules[1].items[1].title)
+        );
+        assert_eq!(
+            plan.skipped[2].title.as_ref(),
+            Some(&rules[1].items[3].title)
         );
         assert_eq!(plan.files[2].rule_id, r2);
         assert_eq!(plan.keys_policy, KEYS_POLICY);

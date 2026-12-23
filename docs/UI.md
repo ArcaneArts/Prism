@@ -292,7 +292,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   episodes, a playlist, or a bookshelf. The bookshelf option appears only
   when the device is registered to the active profile.
 - The page shows synced files and bytes alongside the worker's evaluated plan
-  (`GET /api/v1/offline/plan`) and any items skipped for budget or profile limits. On desktop and
+  (`GET /api/v1/offline/plan`). Skipped titles over budget or missing a file
+  appear by name. Titles blocked by profile limits appear as a single count.
+  On desktop and
   mobile apps, `Sync now` reconciles the local decrypted vault with the plan and reports held
   files back; browsers edit rules without storing files locally.
 - On a phone, this device also gets a "Background sync" list: "Sync with the app closed", and,

@@ -195,8 +195,10 @@ pub struct OfflineDownloadDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct OfflinePlanSkipDto {
-    pub item_id: Uuid,
-    pub title: String,
+    /// Hidden when either profile cannot access this item.
+    pub item_id: Option<Uuid>,
+    /// Hidden along with the item ID on restricted skips.
+    pub title: Option<String>,
     pub rule_id: Uuid,
     /// `budget` (would not fit), `restricted` (the profile may not play it), `no_file`.
     pub reason: String,

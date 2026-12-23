@@ -193,6 +193,7 @@ export function OfflineSection() {
 
   const DevIcon = platformIcon(device.platform);
   const isThis = device.device_id === thisId;
+  const restricted = plan?.skipped.filter((s) => s.reason === "restricted").length ?? 0;
 
   return (
     <div className="space-y-8" data-testid="settings-offline">
@@ -401,11 +402,14 @@ export function OfflineSection() {
 
       {plan && plan.skipped.length > 0 && (
         <List title="Skipped" data-testid="offline-plan-skipped">
-          {plan.skipped.map((s) => (
+          {restricted > 0 && (
+            <ListRow icon={Download} title={count(restricted, "item")} detail={skipLabel("restricted")} />
+          )}
+          {plan.skipped.map((s) => s.reason !== "restricted" && (
             <ListRow
               key={`${s.rule_id}-${s.item_id}`}
               icon={Download}
-              title={s.title}
+              title={s.title ?? "Unavailable item"}
               detail={skipLabel(s.reason)}
               data-testid={`offline-plan-skip-${s.item_id}`}
             />

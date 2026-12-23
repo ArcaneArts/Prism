@@ -4700,15 +4700,17 @@
       "OfflinePlanSkipDto": {
         "type": "object",
         "required": [
-          "item_id",
-          "title",
           "rule_id",
           "reason"
         ],
         "properties": {
           "item_id": {
-            "type": "string",
-            "format": "uuid"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Hidden when either profile cannot access this item."
           },
           "reason": {
             "type": "string",
@@ -4719,7 +4721,11 @@
             "format": "uuid"
           },
           "title": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hidden along with the item ID on restricted skips."
           }
         }
       },

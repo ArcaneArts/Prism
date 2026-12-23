@@ -547,6 +547,10 @@ budget and to what both the device's profile and the asking session may play. Th
 no keys. Devices report what they hold with `POST …/report`. Settings shows the file count and
 space used.
 
+For a `restricted` skip, both `item_id` and `title` are null, even when main
+views a child's plan. A visible item skipped for storage budget or a
+missing file retains its ID and title.
+
 A bookshelf rule requires the active profile and the registered device to
 belong to the shelf owner. When managing another profile's device, main sees
 **Bookshelf unavailable** and its preview omits those books. Switch to that

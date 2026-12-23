@@ -1363,13 +1363,17 @@ export interface components {
             total_bytes: number;
         };
         OfflinePlanSkipDto: {
-            /** Format: uuid */
-            item_id: string;
+            /**
+             * Format: uuid
+             * @description Hidden when either profile cannot access this item.
+             */
+            item_id?: string | null;
             /** @description `budget` (would not fit), `restricted` (the profile may not play it), `no_file`. */
             reason: string;
             /** Format: uuid */
             rule_id: string;
-            title: string;
+            /** @description Hidden along with the item ID on restricted skips. */
+            title?: string | null;
         };
         OfflineReportRequest: {
             files: components["schemas"]["OfflineHeldFileDto"][];

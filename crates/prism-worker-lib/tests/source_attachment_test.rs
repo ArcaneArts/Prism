@@ -828,7 +828,7 @@ async fn detaching_one_library_stops_existing_links_without_losing_the_shared_mo
     assert_eq!(plan.files.len(), 1);
     assert_eq!(plan.files[0].media_file_id, sibling);
     assert_eq!(plan.skipped.len(), 1);
-    assert_eq!(plan.skipped[0].item_id, first);
+    assert_eq!(plan.skipped[0].item_id, Some(first));
     assert_eq!(plan.skipped[0].reason, "no_file");
     assert_eq!(range(&worker, &other_url).await, expected);
     assert_eq!(open(&worker, second, "mkv").await.media_file_id, sibling);

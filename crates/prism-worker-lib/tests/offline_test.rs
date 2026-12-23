@@ -170,7 +170,7 @@ fn titles(plan: &OfflinePlanResponse) -> Vec<String> {
     out
 }
 
-fn skipped(plan: &OfflinePlanResponse) -> Vec<(String, String)> {
+fn skipped(plan: &OfflinePlanResponse) -> Vec<(Option<String>, String)> {
     plan.skipped
         .iter()
         .map(|s| (s.title.clone(), s.reason.clone()))
@@ -850,7 +850,7 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
     assert_eq!((plan.total_bytes, plan.budget_bytes), (2_000, Some(2_500)));
     assert_eq!(
         skipped(&plan),
-        [("Sunny Show 4".to_string(), "budget".to_string())]
+        [(Some("Sunny Show 4".to_string()), "budget".to_string())]
     );
 
     // Kids: a G profile registers its own tablet. Dark Show is restricted there, whoever asks.
@@ -913,11 +913,14 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
     assert_eq!(titles(&kid_plan), ["Sunny Show 2", "Sunny Show 3"]);
     assert_eq!(
         skipped(&kid_plan),
-        [
-            ("Dark Show 1".to_string(), "restricted".to_string()),
-            ("Dark Show 2".to_string(), "restricted".to_string())
-        ]
+        [(None, "restricted".to_string()), (None, "restricted".to_string())]
     );
+    assert!(kid_plan.skipped.iter().all(|s| s.item_id.is_none()));
+    let body = serde_json::to_string(&kid_plan).unwrap();
+    assert!(!body.contains("Dark Show"));
+    for episode in &dark_eps {
+        assert!(!body.contains(&episode.to_string()));
+    }
     // The parent's unrestricted session asking for the tablet's plan gets the same answer.
     let parent_view: OfflinePlanResponse = ok(
         &h,
@@ -928,6 +931,8 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
     )
     .await;
     assert_eq!(titles(&parent_view), titles(&kid_plan));
+    assert_eq!(skipped(&parent_view), skipped(&kid_plan));
+    assert!(parent_view.skipped.iter().all(|s| s.item_id.is_none()));
     // The kid's session can't see or use the parent's laptop, and lists only its own device.
     assert_eq!(
         call(
