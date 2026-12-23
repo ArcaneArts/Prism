@@ -224,7 +224,7 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Genres come from the file's genre tag at ingest and from the catalog on a match (Deezer's album
   genres, iTunes's primary genre), split on `;`, `/`, `,` and `|`.
 
-- Music has no "continue listening" and no progress on its covers: its way back in is the
+- Music skips completion percentages in search and progress bars on covers. Return via the
   **Recent playlists** shelf at the top of Music (played or changed most recently; playing a
   playlist moves it to the front). Audiobooks and podcasts keep their continue-listening rail.
 - A song always starts from 0:00 when it becomes current (next, previous, picking it). Audiobooks

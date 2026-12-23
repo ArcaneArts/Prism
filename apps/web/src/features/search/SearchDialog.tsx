@@ -6,7 +6,7 @@ import { useAudioStore } from "../../lib/audioStore";
 import { openTitle } from "../../lib/detailStore";
 import { useSearch } from "../../lib/queries";
 import { artUrl } from "../detail/parts";
-import { toQueueItem } from "../listen/audio";
+import { resumeProgress, toQueueItem } from "../listen/audio";
 
 type SearchScope = "all" | "watch" | "listen" | "read";
 
@@ -51,8 +51,9 @@ function detailLine(item: MediaItemSummaryDto): string {
   if (item.subtitle && item.subtitle !== item.author_or_artist) parts.push(item.subtitle);
   if (item.year) parts.push(String(item.year));
   if (item.ebook_format) parts.push(item.ebook_format.toUpperCase());
-  if (item.progress?.percent_complete && item.progress.percent_complete > 0 && !item.progress.completed) {
-    parts.push(`${Math.round(item.progress.percent_complete * 100)}%`);
+  const progress = resumeProgress(item);
+  if (progress && progress.percent_complete > 0 && !progress.completed) {
+    parts.push(`${Math.round(progress.percent_complete * 100)}%`);
   }
   return parts.join(" · ") || item.item_kind.replace(/_/g, " ");
 }

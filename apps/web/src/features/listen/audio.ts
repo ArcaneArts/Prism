@@ -3,7 +3,11 @@ import type { AudioQueueItem } from "@prism/player";
 import { useAudioStore } from "../../lib/audioStore";
 import { prismClient } from "../../lib/store";
 
-/** A catalog item as an audio queue entry, resuming from the saved position. */
+/** Starting a title from the catalog resumes long-form media. Songs and albums start at zero. */
+export function resumeProgress(item: MediaItemSummaryDto) {
+  return item.item_kind === "track" || item.item_kind === "album" ? undefined : item.progress;
+}
+
 export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
   return {
     id: item.id,
@@ -13,8 +17,7 @@ export function toQueueItem(item: MediaItemSummaryDto): AudioQueueItem {
     itemKind: item.item_kind,
     posterArtifactId: item.poster_artifact_id,
     durationMs: item.duration_ms,
-    // Songs start from the top; books and episodes resume.
-    startPositionMs: item.item_kind === "track" ? 0 : (item.progress?.position_ms ?? 0),
+    startPositionMs: resumeProgress(item)?.position_ms ?? 0,
   };
 }
 

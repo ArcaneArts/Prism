@@ -184,9 +184,22 @@ def private_search(ctx):
 
     try:
         page.keyboard.press("Control+k")
-        field.fill("Private Tone")
+        with page.expect_response("**/api/v1/search?*") as found:
+            field.fill("Private Tone")
+        song = next(item for item in found.value.json() if item["title"] == "Private Tone")
+        assert song["progress"]["position_ms"] == 14_000
         expect(results).to_contain_text("Private Tone")
+        expect(results).to_contain_text("Orchid Hall · Private Record")
+        expect(results).not_to_contain_text("%")
         capture(page, page.get_by_test_id("global-search-dialog"), "private-search")
+        with page.expect_request("**/api/v1/playback/session") as play:
+            page.get_by_test_id(f"search-play-{song['id']}").click()
+        assert not play.value.post_data_json["start_position_ms"]
+        heard = play_until(page, "prism-audio-element", .25)
+        assert heard < 2, heard
+        page.get_by_test_id("mini-player-toggle").click()
+        print(f"[ok] Song search retained artist and album. Play started at {heard:.2f}s with 14s stored")
+        page.keyboard.press("Control+k")
         page.get_by_test_id("search-tab-listen").click()
         expect(results).to_contain_text("Private Tone")
         field.press("Escape")
