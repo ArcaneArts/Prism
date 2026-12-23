@@ -1062,14 +1062,41 @@ new conversion.
 
 During a conversion you may see a second worker or desktop process alongside
 FFmpeg. It stops FFmpeg if the worker crashes. It doesn't start another server
-or open a window. If Prism can't start FFmpeg, check that the worker's account
-can run `ffmpeg` on its `PATH`, then reopen the title.
+or open a window.
 
 After a crash, reopen the title. On startup the worker removes abandoned HLS files
 that it can identify as its own. It leaves live sessions, unmarked folders from
 older versions and folders with unexpected files alone. Use a local filesystem
 that supports file locks. If the worker can't mark or lock a session, playback
 can continue but automatic crash cleanup isn't available for that session.
+
+**FFmpeg and ffprobe.** The worker runs these as separate programs.
+FFprobe reads video streams and chapters. FFmpeg generates previews,
+analyzes media and converts playback. The HLS supervisor uses the same
+locations as the worker.
+
+- To choose a specific installation, set `PRISM_MEDIA_TOOLS_DIR` to the
+  absolute directory containing both executables. Start the worker or
+  desktop app with that environment. Prism uses only that directory for
+  the two tools. Leave the variable empty or unset for automatic discovery.
+- For a portable installation, put both tools in `prism-tools` beside the
+  executable. For a macOS app built with its own tools, the next location
+  is `Contents/Resources/prism-tools`. Otherwise the worker searches the
+  absolute directories on its own `PATH`. A login item or service may
+  inherit a different `PATH` from your terminal.
+- Use trusted executables that the worker account can run. Keep the tool
+  directory outside media, upload and scratch folders. Prism doesn't
+  download tools or change your system `PATH`.
+
+If a tool goes missing, restore it in the same directory. Retry playback
+for FFmpeg. For missing stream details, check the worker log for
+**Cannot start ffprobe**, then use **Admin → Libraries → Rescan everything**
+after repair. The worker can still file movies by name while probing is
+unavailable. Changing the environment requires restarting the worker.
+
+`GET /api/v1/admin/system/hwaccel` reports the FFmpeg build's listed
+encoders. Failure to start FFmpeg or read that list returns a conversion
+error. Playback tries the requested operation independently.
 
 **Resume on launch.** The apps keep what they showed and had open for each profile on each device:
 the mode, section and pages, the audio bar's queue and spot, and the video or book in front. It

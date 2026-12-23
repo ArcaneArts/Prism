@@ -38,7 +38,7 @@ pub fn sample_positions(count: usize) -> Vec<u16> {
 
 /// Grabs one 32×32 grayscale frame at `at_ms`.
 pub async fn grab_gray_frame(path: &Path, at_ms: i64) -> Result<Vec<u8>> {
-    let out = Command::new("ffmpeg")
+    let out = Command::from(prism_core::media_tools::ffmpeg()?)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-ss"])
         .arg(format!("{:.3}", at_ms.max(0) as f64 / 1000.0))
         .arg("-i")

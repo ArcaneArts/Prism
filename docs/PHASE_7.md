@@ -10,7 +10,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 |---|---|---|
 | HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. | Test physical receivers and native switching under changing bandwidth. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. Cycle 157 verified series soundtrack preferences across Up Next, mpv and a second browser. Cycle 158 verified subtitle language and Off across Up Next, browser and mpv. Cycle 159 verified direct mpv playback with an alternate soundtrack and embedded captions. Cycle 160 verified embedded PGS image subtitles in a macOS window. | Test Apple TV timing, codec/profile, native surround output, captions during conversion and physical HDR output. |
-| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check packaged workers, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. Cycle 181 verified tool discovery, recovery and automatic VideoToolbox on local disk and MinIO. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check signed packages, other input damage, a full test volume, capped hardware rates, HDR, native adaptive switching and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. Cycle 146 measured encrypted Listen through the relay with one renewal and zero proxied media bytes. Cycle 147 verified revoked relay renewal and fresh access in Watch and Listen. Cycle 150 verified large authenticated relay file reads and cancellation. Cycle 151 verified linked Watch, Listen, EPUB, PDF and CBZ file reads. Cycles 152–154 verified in-app artwork, card tint and browser and mpv subtitles after relay fallback. Cycle 155 verified relay playback after app reload and token rotation. Cycle 161 measured peak worker memory during competing raw and encrypted MinIO seeks. Cycles 162–163 verified recovery during silent encrypted and raw S3 opens. | Check interrupted service worker reads after opening and OS media artwork. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. Cycle 161 measured aggregate scratch during scans and checked the two-slot limit. | Prove device, bandwidth, provider, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. Cycle 146 verified interruption and restart of loudness analysis. Cycle 156 verified shutdown and recovery during blocked catalog and cover requests. Cycle 166 verified sealed backup restore, rollback, escrow and decrypted MinIO bytes on managed and external PostgreSQL. | Exercise populated upgrades, interrupt startup, reconnect a relay and close the tray window during play. |
@@ -4025,3 +4025,55 @@ do not establish a cause for every latency spike.
   and all 13 integration tests passed, including simultaneous scans,
   permissions, playlists and MinIO. Strict DB and worker library Clippy,
   the embedded build, Phase 7 Listen, Read, web and cleanup passed.
+
+## Cycle 181: find FFmpeg and ffprobe in worker installations
+
+A relocated worker ignored its packaged tools in favor of the shell's
+copies. All eight launch sites now use the same discovery rules, including
+HLS after the supervisor changes to a private scratch directory. An
+explicit `PRISM_MEDIA_TOOLS_DIR` pins both programs. The encoder list
+formerly reported software even when FFmpeg could not start.
+
+- `run_phase7_media_tools_e2e.py` ran the real worker and managed
+  PostgreSQL with a sibling tool directory, a macOS app resource layout
+  without media tools on PATH, an explicit directory with spaces and
+  ordinary PATH lookup. Each produced two soundtracks, seek previews
+  and a remux whose alternate track decoded at 440 Hz.
+- Removing the configured probe produced a redacted warning. After
+  replacement, Rescan everything recovered the stream details. Losing
+  FFmpeg returned a redacted 500 for the encoder list and playback,
+  without using a second installation. Restoring it let the remux play
+  even with encoder listing disabled. No restart, changed input or
+  leftover scratch. The bundle case moved a worker into an app layout.
+  Signed desktop distribution and other operating systems remain open.
+
+The full identification benchmark used local providers before and after
+the change. Counts matched in every kind and mode. All columns below
+are correct / total. Every kind had zero wrong, unexpected Pending or
+missing files in both modes. The only incompletes were the same four
+unconfirmed movie years in keyless mode. A collection grouping job was
+queued at scoring in each run.
+
+| Kind | With TMDB | Keyless |
+|---|---:|---:|
+| Audiobook | 23/23 | 23/23 |
+| Comic | 7/7 | 7/7 |
+| Ebook | 25/25 | 25/25 |
+| Episode | 78/78 | 78/78 |
+| Extra | 14/14 | 14/14 |
+| Ignore | 24/24 | 24/24 |
+| Movie | 84/84 | 80/84 |
+| Expected Pending | 36/36 | 36/36 |
+| Podcast | 16/16 | 16/16 |
+| Subtitle | 3/3 | 3/3 |
+| Track | 54/54 | 54/54 |
+| Total | 364/364 | 360/364 |
+
+The embedded worker build, 167 core, media and transcoder tests,
+strict Clippy and 22 MinIO integration tests passed. Automatic
+VideoToolbox opened in 388 ms locally and 383 ms on MinIO. FFmpeg
+decoded the selected 440 Hz at 6.25 s with aligned 960 and 480 wide
+renditions. NVENC, QSV, VAAPI and AMF fell back once to software.
+The 2 Mbps cap still selected software. The recovery suite verified
+interruption, redacted errors, idle expiry and cleanup on external
+PostgreSQL.

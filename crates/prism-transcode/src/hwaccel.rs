@@ -1,4 +1,4 @@
-use prism_core::EncoderPreference;
+use prism_core::{EncoderPreference, PrismError, Result};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
@@ -156,34 +156,36 @@ impl Encoder {
 }
 
 /// Probes `ffmpeg -encoders` to detect available hardware H.264 encoders.
-pub async fn detect_hwaccel_backends() -> Vec<HwAccelBackend> {
+pub async fn detect_hwaccel_backends() -> Result<Vec<HwAccelBackend>> {
     let mut found = Vec::new();
-    let out = Command::new("ffmpeg")
+    let output = crate::ffmpeg::executable()?
         .arg("-hide_banner")
         .arg("-encoders")
         .output()
-        .await;
-
-    if let Ok(output) = out {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for backend in [
-            HwAccelBackend::VideoToolbox,
-            HwAccelBackend::Nvenc,
-            HwAccelBackend::Qsv,
-            HwAccelBackend::Vaapi,
-            HwAccelBackend::Amf,
-        ] {
-            if stdout
-                .split_whitespace()
-                .any(|word| word == backend.h264_encoder_name())
-            {
-                found.push(backend);
-            }
+        .await
+        .map_err(|_| PrismError::Transcode(crate::ffmpeg::INSTALL_HINT.into()))?;
+    if !output.status.success() {
+        return Err(PrismError::Transcode(
+            "FFmpeg could not list its encoders".into(),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for backend in [
+        HwAccelBackend::VideoToolbox,
+        HwAccelBackend::Nvenc,
+        HwAccelBackend::Qsv,
+        HwAccelBackend::Vaapi,
+        HwAccelBackend::Amf,
+    ] {
+        if stdout
+            .split_whitespace()
+            .any(|word| word == backend.h264_encoder_name())
+        {
+            found.push(backend);
         }
     }
-
     found.push(HwAccelBackend::Software);
-    found
+    Ok(found)
 }
 
 #[cfg(test)]

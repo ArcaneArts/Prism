@@ -1,5 +1,6 @@
 pub mod config;
 pub mod error;
+pub mod media_tools;
 pub mod path;
 pub mod rating;
 pub mod smart;

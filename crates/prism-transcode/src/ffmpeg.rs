@@ -59,8 +59,16 @@ pub(super) async fn keyframe_start_ms(output: &Path, requested_ms: i64) -> i64 {
     }
 }
 
+pub(super) const INSTALL_HINT: &str = "check that FFmpeg is installed and executable in PRISM_MEDIA_TOOLS_DIR, the app's prism-tools directory or PATH";
+
+pub(super) fn executable() -> Result<Command> {
+    prism_core::media_tools::ffmpeg()
+        .map(Command::from)
+        .map_err(|err| PrismError::Transcode(err.to_string()))
+}
+
 fn command(req: &TranscodeRequest, encoder: Encoder) -> Result<Command> {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = executable()?;
     cmd.args([
         "-y",
         "-nostdin",
@@ -292,10 +300,7 @@ impl Diagnostic {
             return;
         }
         for (message, hint) in [
-            (
-                "Cannot start FFmpeg",
-                "check that FFmpeg is installed and executable",
-            ),
+            ("Cannot start FFmpeg", INSTALL_HINT),
             ("No space left on device", STORAGE_HINT),
             ("File too large", STORAGE_HINT),
             ("Disk quota exceeded", STORAGE_HINT),

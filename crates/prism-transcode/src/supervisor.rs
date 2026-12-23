@@ -66,7 +66,11 @@ async fn supervise() -> i32 {
         let _ = io::stdin().read_exact(&mut [0]);
         drop(worker);
     });
-    let mut encoder = match Command::new("ffmpeg")
+    let Ok(mut command) = crate::ffmpeg::executable() else {
+        eprintln!("Cannot start FFmpeg");
+        return 1;
+    };
+    let mut encoder = match command
         .args(args)
         .stdin(Stdio::null())
         .kill_on_drop(true)

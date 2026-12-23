@@ -185,7 +185,7 @@ pub struct MediaProbeResult {
 }
 
 pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
-    let output = Command::new("ffprobe")
+    let output = Command::from(prism_core::media_tools::ffprobe()?)
         .arg("-v")
         .arg("quiet")
         .arg("-print_format")
@@ -195,7 +195,16 @@ pub async fn probe_local_file(path: &Path) -> Result<MediaProbeResult> {
         .arg(path)
         .output()
         .await
-        .map_err(|e| PrismError::Media(format!("failed to invoke ffprobe: {e}")))?;
+        .map_err(|e| {
+            // Identification can still file the title by name. Surface one actionable
+            // warning per process without logging a path for every movie in the scan.
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| tracing::warn!(
+                reason = ?e.kind(),
+                "Cannot start ffprobe. Check PRISM_MEDIA_TOOLS_DIR, prism-tools or PATH and rescan"
+            ));
+            PrismError::Media(format!("failed to invoke ffprobe: {e}"))
+        })?;
 
     if !output.status.success() {
         return Err(PrismError::Media(format!(

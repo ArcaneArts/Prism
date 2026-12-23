@@ -885,9 +885,9 @@ async fn subtitle_response(
         .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into())
 }
 
-pub async fn get_hwaccel_info(_admin: AdminUser) -> Json<serde_json::Value> {
-    let backends = detect_hwaccel_backends().await;
-    Json(serde_json::json!({ "backends": backends }))
+pub async fn get_hwaccel_info(_admin: AdminUser) -> AppResult<Json<serde_json::Value>> {
+    let backends = detect_hwaccel_backends().await?;
+    Ok(Json(serde_json::json!({ "backends": backends })))
 }
 
 pub(crate) async fn load_file_key(

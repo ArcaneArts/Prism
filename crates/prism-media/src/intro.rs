@@ -426,7 +426,7 @@ pub struct ProbedChapter {
 
 /// Container chapters via `ffprobe -show_chapters` (read-only).
 pub async fn probe_chapters(path: &Path) -> Result<Vec<ProbedChapter>> {
-    let out = Command::new("ffprobe")
+    let out = Command::from(prism_core::media_tools::ffprobe()?)
         .args(["-v", "quiet", "-print_format", "json", "-show_chapters"])
         .arg(path)
         .output()
@@ -469,7 +469,7 @@ pub async fn probe_chapters(path: &Path) -> Result<Vec<ProbedChapter>> {
 
 /// Decodes `[start_ms, start_ms + duration_ms)` of the first audio stream to 8 kHz mono s16.
 pub async fn decode_mono_pcm(path: &Path, start_ms: i64, duration_ms: i64) -> Result<Vec<i16>> {
-    let out = Command::new("ffmpeg")
+    let out = Command::from(prism_core::media_tools::ffmpeg()?)
         .args(["-v", "error", "-nostdin", "-ss"])
         .arg(format!("{:.3}", start_ms.max(0) as f64 / 1000.0))
         .arg("-t")

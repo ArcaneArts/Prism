@@ -95,8 +95,8 @@ async fn stage(dir: &Path, bytes: &[u8]) -> Result<TempPath> {
     Ok(path)
 }
 
-fn ffmpeg() -> Command {
-    let mut command = Command::new("ffmpeg");
+fn ffmpeg() -> Result<Command> {
+    let mut command = Command::from(prism_core::media_tools::ffmpeg()?);
     command
         .args([
             "-nostdin",
@@ -108,7 +108,7 @@ fn ffmpeg() -> Command {
             "1",
         ])
         .kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 async fn render_sprite(
@@ -122,7 +122,7 @@ async fn render_sprite(
         "tile={COLUMNS}x{}:nb_frames={count}",
         count.div_ceil(COLUMNS)
     );
-    let mut encoder = ffmpeg();
+    let mut encoder = ffmpeg()?;
     let frames = if duration_ms <= MAX_LINEAR_MS {
         encoder.arg("-i").arg(video).args(["-map", "0:V:0", "-vf"]).arg(format!(
             "fps=1000/{interval_ms}:start_time=0:round=up:eof_action=pass,{scale},tpad=stop_mode=clone:stop={count},{tile}"
@@ -133,7 +133,7 @@ async fn render_sprite(
         let mut frames = Vec::with_capacity(frame_size * count as usize);
         for index in 0..count {
             let at_ms = index * interval_ms;
-            let mut decoder = ffmpeg();
+            let mut decoder = ffmpeg()?;
             decoder
                 .arg("-ss")
                 .arg(format!("{at_ms}ms"))
