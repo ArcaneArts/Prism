@@ -47,7 +47,7 @@ function withinPlaylist(ranges: TimeRanges, seconds: number) {
 }
 
 export function bindNativeHlsTimeline(
-  media: MediaClock & Pick<HTMLMediaElement, "seekable" | "duration" | "addEventListener">,
+  media: MediaClock & Pick<HTMLMediaElement, "seekable" | "buffered" | "duration" | "addEventListener">,
   { startMs, durationMs, targetMs, reopen, signal }: {
     startMs: number;
     durationMs: number;
@@ -71,10 +71,12 @@ export function bindNativeHlsTimeline(
     if (nativeTimeline(media) !== timeline || timeline.pendingMs === null) return;
     const offsetMs = Math.max(0, timeline.pendingMs - startMs);
     timeline.pendingMs = null;
-    // WebKit can show frame zero while paused, then jump to the live edge on Play.
-    // Anchor growing playlists explicitly. Avoid seeking again on a finished
-    // playlist that already decoded the requested frame.
-    if (!Number.isFinite(media.duration) || Math.round(media.currentTime * 1000) !== offsetMs) {
+    // Older workers can leave WebKit paused at zero with only the live edge
+    // buffered. Seeking over an already buffered opening can freeze on Play.
+    const buffered = media.buffered;
+    const atLiveEdge = offsetMs === 0 && !Number.isFinite(media.duration) &&
+      buffered.length > 0 && Math.round(buffered.start(0) * 1000) > 0;
+    if (atLiveEdge || Math.round(media.currentTime * 1000) !== offsetMs) {
       media.currentTime = offsetMs / 1000;
     }
   }, { once: true, signal });

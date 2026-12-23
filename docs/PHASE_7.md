@@ -8,9 +8,9 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 
 | Flow | Implementation and evidence | Remaining work and next test |
 |---|---|---|
-| HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. | Cycle 198 verified macOS WebKit switching on a finished playlist. Test recovery during a growing conversion and on physical receivers. |
+| HLS access | Verified for direct WebKit and linked relay conversions. Cycles 1 and 53 bound segments and stop to the opening account and profile. Cycle 144 verified relay access, refresh, reconnect and revocation with FFmpeg and WebKit. Phase 7 includes the full MinIO launch and renewal suite. Cycles 145 and 149 verified fallback in Watch, including a lost reply with one conversion slot. Cycle 155 verified one HLS retry on a linked Chromium restart. Cycle 202 verified paused recovery and adaptive quality changes during conversion in macOS WebKit. | Test short conversions and physical receivers. |
 | Playback choice and quality | Partial: `prism-transcode` selects direct, remux, audio or video. Cycles 13–15 verified segment sync and limits, 31–33 audio selection and retry, 36–38 VP9/Opus recovery, 50–52 adaptive switches and seeks beyond generated video and audio. Cycles 54 and 56 verified native WebKit and mpv file time and progress. Cycles 59–61 and 67 verified subtitle timing, selection, fallback, short and uncached mpv seeks. Cycle 78 verified per-device stereo mixing on Watch and Listen. Cycles 80, 82 and 87 recovered missing picture or sound, over-limit copied video and direct VP9 decoder failures. Cycles 88–89 verified HDR10 and HLG conversion on full encodes and by device request. Cycle 113 verified retry on a growing playlist at a nonzero offset. Cycle 143 verified missing channel counts with and without a known layout. Cycle 157 verified series soundtrack preferences across Up Next, mpv and a second browser. Cycle 158 verified subtitle language and Off across Up Next, browser and mpv. Cycle 159 verified direct mpv playback with an alternate soundtrack and embedded captions. Cycle 160 verified embedded PGS image subtitles in a macOS window. Cycle 196 verified the Apple TV client's resume, skip and progress with macOS AVPlayer. | Test physical TV timing, codec/profile, native surround output, captions during conversion and physical HDR output. |
-| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. Cycle 181 verified tool discovery, recovery and automatic VideoToolbox on local disk and MinIO. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check signed packages, other input damage, a full test volume, capped hardware rates, HDR, adaptive switching during conversion and errors on mpv, TV and physical devices. |
+| Encoder and session lifetime | Partial: Cycles 2, 20 and 68–74 covered startup, capacity, idle cleanup, damage, stalls and worker death. Cycles 75–77 verified VideoToolbox, explicit hardware choices, software recovery and dashboard reporting. Cycle 79 caught clean EOF inside declared MP4 media on disk and S3. Cycles 81–84 verified post-start failure reporting, capped segment cleanup, hls.js quality changes and Watch retry in Chromium and native WebKit HLS. Cycle 181 verified tool discovery, recovery and automatic VideoToolbox on local disk and MinIO. | Verify automatic selection and real NVENC, QSV, VAAPI and AMF output on Linux and Windows. Check signed packages, other input damage, a full test volume, capped hardware rates, HDR, short adaptive conversions and errors on mpv, TV and physical devices. |
 | Remote media | Partial: Cycle 4 verified bounded raw and encrypted S3 inputs for HLS and Cast. Cycle 19 verified Cast and sender expiry. Cycles 34 and 44 tested encrypted Watch and Listen ranges, renewal, cancellation, CORS fallback and revocation. Cycle 45 checked receiver key lifetime and large-file fallback in Chromium. Cycles 47–48 verified Next, pause, outage recovery and denial during raw S3 renewal. Cycles 62–63 verified mpv track selection and recovery, browser subtitles and early S3 refusals in Watch and Listen. Cycles 124, 127 and 135 verified encrypted and raw S3 renewal in both native car clients. Cycle 146 measured encrypted Listen through the relay with one renewal and zero proxied media bytes. Cycle 147 verified revoked relay renewal and fresh access in Watch and Listen. Cycle 150 verified large authenticated relay file reads and cancellation. Cycle 151 verified linked Watch, Listen, EPUB, PDF and CBZ file reads. Cycles 152–154 verified in-app artwork, card tint and browser and mpv subtitles after relay fallback. Cycle 155 verified relay playback after app reload and token rotation. Cycle 161 measured peak worker memory during competing raw and encrypted MinIO seeks. Cycles 162–163 verified recovery during silent encrypted and raw S3 opens. Cycle 194 verified bounded recovery of interrupted encrypted reads after opening. | Check OS media artwork and recovery on receivers. |
 | Configuration | Partial: Cycle 20 verified conversion slots and segment length. Cycles 70–73 covered scratch location, idle cleanup and replay eviction. Cycle 76 verified Admin encoder selection, upgrades, restart and reset during encoding. Cycle 85 verified a per-conversion output limit and retry. Cycle 161 measured aggregate scratch during scans and checked the two-slot limit. Cycle 193 verified TMDB key rotation during searches, removal, restart and redacted failures. | Test device, bandwidth, other providers, network, scan and offline settings under load. |
 | Server operation | Partial: worker, tray, relay, CLI and Postgres tests in Phases 1 and 4. Cycle 8 verified isolated managed Postgres shutdown and restart. Cycle 146 verified interruption and restart of loudness analysis. Cycle 156 verified shutdown and recovery during blocked catalog and cover requests. Cycle 166 verified sealed backup restore, rollback, escrow and decrypted MinIO bytes on managed and external PostgreSQL. Cycle 182 verified port conflicts and retry with both PostgreSQL modes. Cycle 185 verified interrupted first boot and retry on managed PostgreSQL. Cycle 188 verified close during playback, restart, quit and the macOS login plist in a temporary home. Cycle 189 verified a populated Phase 5 upgrade and restart in both PostgreSQL modes. Cycle 201 isolated managed database port collisions during startup. | Exercise packaged login on hardware. |
@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `ef6f0ca` Phases 1–5 passed. Phase 6 caught a redundant encrypted audio download. Cycle 199 fixed it and repeated both Phase 6 MinIO suites. Repeat the full chain. |
+| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `1aa1b0a` Phases 1–6 passed and Phase 7 stopped on native HLS recovery. Cycle 202 fixed that path. Repeat the full chain. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4604,3 +4604,42 @@ the log without copying potentially private text.
 - Interrupted initialization, all four embedded lifecycle tests, four
   consecutive runs of the 16 MinIO upload access tests, database Clippy
   with warnings denied and cleanup passed. Repeat integrated acceptance.
+
+## Cycle 202: resume native HLS at the start of the replacement
+
+The unfiltered run on `1aa1b0a` passed Phases 1–6 and Phase 7 through
+mpv. Watch then stayed at zero for eight seconds after Play, despite
+nine decodable fragments. A growing playlist with six fragments
+reproduced the mismatch. WebKit reported zero while buffering from
+six seconds. Skipping the seek alone jumped to six seconds on Play.
+
+Native media playlists now specify a precise zero start relative to
+the conversion. The master and bearer routes are unchanged. Watch
+and Listen leave a matching position alone unless the buffered range
+shows a later opening. A conversion starting on an earlier keyframe
+still seeks to the requested file time.
+
+- Two WebKit runs each tested the normal retry and a playlist held
+  at six fragments until Play. Both resumed at file time 7.330 s at
+  1.25× with French captions, 640 px video and 880 Hz audio. The normal
+  retry displayed the red test frame. The growing stream fetched segment
+  zero first. Neither sought again. Removing the hint in a separate
+  test caused one correcting seek. All ten native timing jobs closed.
+- A 100 s movie sometimes stayed at 480 px after a bandwidth drop.
+  With one fragment available the paced stream also stayed low.
+  Acceptance now provides three minutes of video and still requires
+  recovery before 100 s. At 13.5 → 0.9 → 5.1 Mbps, WebKit displayed
+  960 → 480 → 960 px at 0/22/56 s on finished playlists and 0/18/54 s
+  during conversion with six fragments ready. Both ended at 179.906 s
+  without stalls or seeks. This covers macOS WebKit. Switch timing
+  remains the receiver’s decision.
+- Linked relay renewal, reconnect and revocation, Chromium capped retry
+  on disk and MinIO, adaptive playback, real headless mpv, 17 worker
+  playback tests and worker Clippy passed. Chromium displayed 960 →
+  480 → 960 px at 0/10/40 s. Typecheck, package tests, builds and
+  fixture cleanup passed. The worker crate's existing formatting
+  differences remain unchanged.
+- The 21,200-item Watch, Listen and Read home p95s were 112.1, 119.0
+  and 34.0 ms, down from 116.9, 248.9 and 55.1 ms in the previous
+  integrated run. They remain above the earlier baseline. Investigate
+  the variation separately.

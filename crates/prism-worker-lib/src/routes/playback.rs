@@ -664,7 +664,7 @@ pub async fn serve_transcode_asset(
     Path((session_id, filename)): Path<(Uuid, String)>,
 ) -> AppResult<Response> {
     let opened = owned_transcode(&state, &auth, session_id).await?;
-    transcode_asset(&state, &auth, &opened, &filename).await
+    transcode_asset(&state, &auth, &opened, &filename, false).await
 }
 
 pub(crate) async fn serve_native_file(
@@ -721,7 +721,26 @@ pub async fn serve_native_hls_asset(
         opened.via_relay,
     )
     .await?;
-    transcode_asset(&state, &auth, &opened, &filename).await
+    transcode_asset(&state, &auth, &opened, &filename, true).await
+}
+
+// An EVENT playlist is a conversion of a file. Native players otherwise
+// start several fragments from the live edge, even on a paused replacement.
+// Put the hint on each media playlist, never on the master as well.
+fn anchor_native_playlist(bytes: &mut Vec<u8>) {
+    let mut lines = bytes.split(|&byte| byte == b'\n');
+    let Some(header) = lines.next() else { return };
+    if lines.clone().any(|line| line.starts_with(b"#EXTINF:"))
+        && !lines.any(|line| line.starts_with(b"#EXT-X-START:"))
+    {
+        let start = header.len() + 1;
+        bytes.splice(
+            start..start,
+            b"#EXT-X-START:TIME-OFFSET=0.000,PRECISE=YES\n"
+                .iter()
+                .copied(),
+        );
+    }
 }
 
 async fn transcode_asset(
@@ -729,6 +748,7 @@ async fn transcode_asset(
     auth: &AuthUser,
     opened: &OpenedPlayback,
     filename: &str,
+    native: bool,
 ) -> AppResult<Response> {
     let session_id = opened.session_id;
     let limit = ensure_session_access(state, auth, opened).await?;
@@ -761,9 +781,12 @@ async fn transcode_asset(
         )
             .into_response());
     }
-    let bytes = result?;
+    let mut bytes = result?;
 
     let content_type = if filename.ends_with(".m3u8") {
+        if native {
+            anchor_native_playlist(&mut bytes);
+        }
         "application/vnd.apple.mpegurl"
     } else if filename.ends_with(".m4s") {
         "video/iso.segment"

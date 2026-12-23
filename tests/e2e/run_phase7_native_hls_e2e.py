@@ -107,14 +107,14 @@ def observe_segments(receiver, bandwidth=None):
 
 # Leave enough playback after the drop for WebKit to refill its forward
 # buffer, switch back up and actually present frames at the higher resolution.
-ADAPTIVE_SECONDS = 100
+ADAPTIVE_SECONDS = 180
 
 
 def adaptive_movie(folder):
     return movie(folder, duration=ADAPTIVE_SECONDS)
 
 
-def adaptive(ctx, film):
+def adaptive(ctx, film, *, growing=False):
     browser, page, _, _ = setup(ctx)
     page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
     sessions, stopped = observe_jobs(page)
@@ -137,17 +137,25 @@ def adaptive(ctx, film):
             session = response.json()
             assert session["delivery"] == "worker_hls" and "adaptive" in session["decision_reason"]
             path = session["native_hls_url"]
-            # Finish both renditions first so network speed alone controls availability.
+            # With six fragments WebKit can choose the live edge instead of
+            # the opening. The completed run isolates the network from FFmpeg.
             for variant in ("main", "low"):
                 playlist = urljoin(path, f"{variant}.m3u8")
-                wait_until(lambda: b"#EXT-X-ENDLIST" in receiver("GET", playlist, raw=True)[2],
-                           30, f"complete {variant} playlist")
+
+                def ready():
+                    body = receiver("GET", playlist, raw=True)[2]
+                    if growing:
+                        return body if body.count(b"#EXTINF:") >= 6 else None
+                    return body if b"#EXT-X-ENDLIST" in body else None
+
+                manifest = wait_until(ready, 30, f"{variant} playlist")
+                assert (b"#EXT-X-ENDLIST" not in manifest) == growing
             session["native_hls_url"] = proxy + path
             route.fulfill(response=response, json=session)
 
         page.route("**/api/v1/playback/session", shape)
         page.evaluate("""() => {
-            window.samples = {frames: [], sizes: [], stalls: [], seeks: []};
+            window.samples = {frames: [], growing: [], sizes: [], stalls: [], seeks: []};
             document.addEventListener("loadstart", ({target: video}) => {
                 if (video.dataset.testid !== "prism-video-element") return;
                 video.muted = true;
@@ -155,8 +163,10 @@ def adaptive(ctx, film):
                     if (video.videoWidth) samples.sizes.push([video.videoWidth, video.clientWidth, video.clientHeight]);
                 });
                 const sample = (_, frame) => {
-                    if (samples.frames.at(-1)?.[1] !== frame.width)
+                    if (samples.frames.at(-1)?.[1] !== frame.width) {
                         samples.frames.push([frame.mediaTime, frame.width]);
+                        samples.growing.push(!Number.isFinite(video.duration));
+                    }
                     video.requestVideoFrameCallback(sample);
                 };
                 video.requestVideoFrameCallback(sample);
@@ -179,7 +189,9 @@ def adaptive(ctx, film):
         sizes = samples["sizes"]
         assert {width for width, _, _ in sizes} == {480, 960}
         assert len({(w, h) for _, w, h in sizes}) == 1 and sizes[0][1] >= 960, sizes
-        assert frames[0][0] < 0.5 and 14 <= frames[1][0] < 34 <= frames[2][0] < end
+        assert samples["growing"] == [growing] * 3
+        assert frames[0][0] < 0.5 and 14 <= frames[1][0] < 34 <= frames[2][0] < 100
+        assert number(segments[0]) == 0, segments
         assert any(name.startswith("seg_low_") and bandwidth(name) == 900 for name in segments)
         assert any(name.startswith("seg_main_") and number(name) >= 17 for name in segments)
         page.set_viewport_size({"width": 820, "height": 844})
@@ -212,8 +224,13 @@ def native(ctx, prepared):
         assert element.evaluate("(media, url) => media.src === url", url)
         if item == film:
             assert "adaptive" in session["decision_reason"]
+            assert b"#EXT-X-START:" not in receiver("GET", path, raw=True)[2]
             for variant in ["main", "low"]:
-                decode(urljoin(url, variant + ".m3u8"), frequency)
+                playlist = urljoin(path, variant + ".m3u8")
+                manifest = receiver("GET", playlist, raw=True)[2]
+                assert manifest.count(b"#EXT-X-START:") == 1
+                assert b"#EXT-X-START:TIME-OFFSET=0.000,PRECISE=YES" in manifest.splitlines()
+                decode(api.base + playlist, frequency)
         hz = decode(url, frequency)
         print(f"[ok] FFmpeg decoded {hz} Hz from {session['decision_reason']} without account headers")
         # WebKit briefly exposes the live edge before canplay anchors the
@@ -403,6 +420,8 @@ if __name__ == "__main__":
     # Measure the shaped connection before the unthrottled native playback
     # and FFmpeg probes. Keep verbose HTTP tracing for the redaction check.
     run_media_test(adaptive_movie, prepare, adaptive, webkit=True)
+    run_media_test(adaptive_movie, prepare, lambda ctx, item: adaptive(ctx, item, growing=True),
+                   webkit=True, pace_hls=True)
     os.environ["RUST_LOG"] = "prism_worker_lib=debug,tower_http=debug"
     run_media_test(media, items, native, webkit=True)
     run_media_test(media, items, timing, webkit=True, pace_hls=True)

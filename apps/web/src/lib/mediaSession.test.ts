@@ -82,6 +82,7 @@ describe("videoMediaSessionTarget", () => {
       src: "video.m3u8", currentTime: 2, duration: 8, paused: true,
       play: vi.fn(async () => {}), pause: vi.fn(),
       seekable: { length: 1, start: () => 0, end: () => 8 },
+      buffered: { length: 1, start: () => 0, end: () => 8 },
     });
   }
 

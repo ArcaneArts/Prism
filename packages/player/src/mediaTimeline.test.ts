@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { bindNativeHlsTimeline, mediaDurationMs, mediaPositionMs, mediaStartMs, seekMediaMs } from "./mediaTimeline";
 
-function conversion(targetMs = 7330) {
+function conversion(targetMs = 7330, bufferedStart: number | null = 6) {
   const controller = new AbortController();
   const requests: number[] = [];
   const media = Object.assign(new EventTarget(), {
     src: "local.m3u8",
     duration: Infinity,
     currentTime: 6,
+    buffered: { length: bufferedStart === null ? 0 : 1, start: () => bufferedStart ?? 0, end: () => 8 },
     seekable: {
       length: 2,
       start: (index: number) => index === 0 ? 0 : 5,
@@ -34,7 +35,17 @@ describe("native HLS file clock", () => {
     expect(seek).toHaveBeenCalledWith(0);
   });
 
-  it("anchors a growing playlist even when the paused frame is already at zero", () => {
+  it.each([0, 0.000001, null])("keeps the opening when the first buffered time is %s", (first) => {
+    const { media } = conversion(6000, first);
+    const seek = vi.fn();
+    Object.defineProperty(media, "currentTime", { get: () => 0.000001, set: seek });
+    media.dispatchEvent(new Event("canplay"));
+    expect(seek).not.toHaveBeenCalled();
+    seekMediaMs(media, 6000);
+    expect(seek).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it("anchors an older growing playlist when only the live edge is buffered at reported zero", () => {
     const { media } = conversion(6000);
     const seek = vi.fn();
     Object.defineProperty(media, "currentTime", { get: () => 0, set: seek });

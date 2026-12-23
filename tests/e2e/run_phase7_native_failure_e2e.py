@@ -1,6 +1,8 @@
 """Recover the worker's conversion error when the native media element hides the HTTP response."""
 
 import sys
+from threading import Event
+from urllib.parse import urljoin, urlsplit
 
 sys.dont_write_bytecode = True
 
@@ -10,7 +12,7 @@ from run_phase7_audio_e2e import (
 )
 from run_phase7_bitrate_retry_e2e import DASHBOARD, LIMIT, SESSION, finished, segments, variable_movie, verify_rates
 from run_phase7_listen_e2e import SONGS, library, tracks
-from run_phase7_native_hls_e2e import decode, setup
+from run_phase7_native_hls_e2e import decode, observe_segments, setup
 from run_phase7_seek_e2e import close_player, observe_jobs
 
 
@@ -32,7 +34,23 @@ def first_segment(ctx, viewer, job):
     return path, round(path.stat().st_size * 8 / seconds)
 
 
-def watch(ctx, item_id):
+def growing_watch(ctx, item_id):
+    # WebKit can report time zero while paused with only the live edge buffered.
+    # Keep the first twelve seconds available until the viewer presses Play.
+    receiver = Api(ctx["base"])
+    release = Event()
+
+    def partial(method, path, **kwargs):
+        status, headers, body = receiver(method, path, **kwargs)
+        if path.endswith("index.m3u8") and status == 200 and not release.is_set():
+            body = b"#EXTINF:".join(body.split(b"#EXTINF:")[:7])
+        return status, headers, body
+
+    with observe_segments(partial) as (proxy, fragments):
+        watch(ctx, item_id, proxy=proxy, release=release, fragments=fragments)
+
+
+def watch(ctx, item_id, *, proxy=None, release=None, fragments=None):
     api = ctx["api"]
     browser, page, token, kids = setup(ctx)
     api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": LIMIT})
@@ -50,7 +68,8 @@ def watch(ctx, item_id):
     video.evaluate("""media => {
         media.addEventListener("loadstart", () => { media.startup = null; });
         media.addEventListener("canplay", () => {
-            media.startup ??= { position: media.currentTime, growing: !Number.isFinite(media.duration), seeks: [] };
+            media.startup ??= { position: media.currentTime, growing: !Number.isFinite(media.duration),
+                firstBuffered: media.buffered.length ? media.buffered.start(0) : null, seeks: [] };
         });
         media.addEventListener("seeking", () => media.startup?.seeks.push(media.currentTime));
     }""")
@@ -59,12 +78,17 @@ def watch(ctx, item_id):
 
     def measure(route):
         response = route.fetch()
-        _, peak = first_segment(ctx, viewer, response.json())
+        job = response.json()
+        if route.request.post_data_json.get("retry_capped_video"):
+            finished(viewer, job)
+            job["native_hls_url"] = proxy + job["native_hls_url"]
+            return route.fulfill(response=response, json=job)
+        _, peak = first_segment(ctx, viewer, job)
         print(f"[copy] first fragment {peak} bps")
         assert peak > LIMIT and not requests
         route.fulfill(response=response)
 
-    page.route("**" + SESSION, measure, times=1)
+    page.route("**" + SESSION, measure, times=2 if proxy else 1)
     track = page.get_by_role("combobox", name="Audio track", exact=True)
     with page.expect_response("**" + SESSION) as first:
         track.select_option("2")
@@ -83,18 +107,29 @@ def watch(ctx, item_id):
     job = sessions[-1].json()
     print(f"[retry] {request['start_position_ms']} ms: {job['decision_reason']}")
     assert "500 kbps" in job["decision_reason"] and job["stream_start_ms"] == request["start_position_ms"]
-    url = ctx["base"] + job["native_hls_url"]
-    wait_until(lambda: video.evaluate("(media, url) => media.src === url && media.readyState >= 2 && !media.seeking", url),
-               10, "native converted frame")
+    url = urljoin(ctx["base"], job["native_hls_url"])
+    wait_until(lambda: video.evaluate("""(media, url) => media.src === url && media.readyState >= 2 &&
+        media.videoWidth > 0 && !media.seeking""", url), 10, "native converted frame")
     paused, rate, seconds, width = video.evaluate("media => [media.paused, media.playbackRate, media.currentTime, media.videoWidth]")
-    assert paused and rate == 1.25 and seconds < 0.12 and width > 0, (paused, rate, seconds, width)
+    assert paused and rate == 1.25 and seconds < 0.12 and width == 640, (paused, rate, seconds, width)
     expect_captions(video, "fr", "Français: Red", 0, 8 - job["stream_start_ms"] / 1000)
     verify_rates(viewer, job)
-    tone = decode(url, 880)
+    tone = decode(ctx["base"] + urlsplit(url).path, 880)
     startup, paused, seconds = video.evaluate("media => [media.startup, media.paused, media.currentTime]")
     print(f"[ready] {startup}, paused={paused} at {seconds:.3f} s")
     assert paused and seconds < 0.12
-    if not startup["growing"] and startup["position"] < 0.0005:
+    if proxy:
+        print(f"[partial] requested {fragments}")
+        assert startup["growing"] and fragments[:1] == ["seg_00000.m4s"], (startup, fragments)
+        release.set()
+    else:
+        red, green, blue = video.evaluate("""video => {
+            const draw = document.createElement("canvas").getContext("2d");
+            draw.drawImage(video, 0, 0);
+            return Array.from(draw.getImageData(65, 50, 1, 1).data.slice(0, 3));
+        }""")
+        assert red > 210 and green < 45 and blue < 45, (red, green, blue)
+    if startup["position"] < 0.0005:
         assert not startup["seeks"], startup
     video.evaluate("""media => {
         media.events = [];
@@ -115,6 +150,8 @@ def watch(ctx, item_id):
     assert not playing[3] and playing[4] == 1.25
     first_play = next(at for event, at in playing[7] if event == "play")
     assert first_play < 0.12, playing
+    if proxy:
+        wait_until(lambda: video.evaluate("media => Number.isFinite(media.duration)"), 8, "completed playlist")
     assert len(requests) == 1 and requests[0].url == ctx["base"] + copy["native_hls_url"]
     close_player(page, sessions, stopped, 2)
     print(f"[ok] native Watch resumed with {width} px picture at 1.25x, FFmpeg decoded {tone} Hz")
@@ -189,4 +226,5 @@ def listen(ctx, prepared):
 
 if __name__ == "__main__":
     run_media_test(lambda media: variable_movie(media, native=True), prepare, watch, webkit=True)
+    run_media_test(lambda media: variable_movie(media, native=True), prepare, growing_watch, webkit=True)
     run_media_test(library, tracks, listen, webkit=True)
