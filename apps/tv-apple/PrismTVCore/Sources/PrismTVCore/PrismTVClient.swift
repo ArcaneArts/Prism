@@ -80,6 +80,15 @@ public final class PrismTVClient: @unchecked Sendable {
         try await request(method: "GET", path: "/api/v1/items/\(id)/children")
     }
 
+    // A late progress write or stop must stay on the server and login that opened the movie.
+    func playbackClient() -> PrismTVClient {
+        PrismTVClient(baseURL: baseURL, accessToken: accessToken, session: session)
+    }
+
+    func stopConversion(_ sessionId: String) async throws {
+        _ = try await sendRaw(method: "DELETE", path: "/api/v1/transcode/\(sessionId)", rawBody: nil, authenticated: true)
+    }
+
     public func createPlaybackSession(
         itemId: String,
         mediaFileId: String? = nil,
@@ -100,13 +109,14 @@ public final class PrismTVClient: @unchecked Sendable {
         return try await requestRaw(method: "POST", path: "/api/v1/playback/session", rawBody: raw, authenticated: true)
     }
 
-    public func updateProgress(itemId: String, positionMs: Int64, durationMs: Int64) async throws {
+    public func updateProgress(itemId: String, positionMs: Int64, durationMs: Int64, at date: Date = Date()) async throws {
         let pct = durationMs > 0 ? min(1.0, max(0.0, Double(positionMs) / Double(durationMs))) : 0.0
         let payload: [String: Any] = [
             "position_ms": max(0, positionMs),
             "percent_complete": pct,
             "playback_rate": 1.0,
             "completed": pct >= 0.92,
+            "client_updated_at": PendingProgress.timestamp(date),
         ]
         let raw = try JSONSerialization.data(withJSONObject: payload)
         _ = try await sendRaw(method: "PUT", path: "/api/v1/progress/\(itemId)", rawBody: raw, authenticated: true)

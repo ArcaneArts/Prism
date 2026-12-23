@@ -63,6 +63,7 @@ final class PrismTVCoreTests: XCTestCase {
             delivery: "s3_direct",
             streamUrl: "http://127.0.0.1:\(originPort)/obj.enc",
             nativeHlsUrl: nil,
+            streamStartMs: nil,
             decryption: TVS3Decryption(
                 sourceObjectId: UUID().uuidString,
                 cipherSuite: "aes256_gcm_v1",

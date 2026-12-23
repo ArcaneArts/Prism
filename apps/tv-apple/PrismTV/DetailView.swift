@@ -20,7 +20,7 @@ struct ItemDetailScreen: View {
     private var isSeries: Bool { item.itemKind == "series" }
 
     private var resumePositionMs: Int64 {
-        guard let p = item.progress, !p.completed, p.positionMs > 0 else { return 0 }
+        guard let p = (detail?.summary ?? item).progress, !p.completed, p.positionMs > 0 else { return 0 }
         return p.positionMs
     }
 
@@ -137,8 +137,14 @@ struct ItemDetailScreen: View {
         }
         .fullScreenCover(item: $activePlay) { play in
             PlayerScreen(target: play, store: store) {
-                activePlay = nil
-                Task { await store.reloadHome() }
+                if let season = selectedSeasonId {
+                    if let updated = try? await store.client.itemChildren(id: season), selectedSeasonId == season {
+                        episodes = updated
+                    }
+                } else if let updated = try? await store.client.itemDetail(id: item.id) {
+                    detail = updated
+                }
+                await store.reloadHome()
             }
         }
     }
