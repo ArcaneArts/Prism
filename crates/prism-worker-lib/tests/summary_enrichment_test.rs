@@ -265,3 +265,89 @@ async fn summaries_carry_each_kinds_fields_in_every_list() {
     }
     h.worker.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn home_shelves_preserve_progress_episode_numbers_and_profile_limits() {
+    let media = tempfile::tempdir().unwrap();
+    let h = Harness::start(media.path(), None).await;
+    let pool = h.worker.state.db.pool().clone();
+    let me: Value = h.get("/api/v1/auth/me").await;
+    let user = Uuid::parse_str(me["id"].as_str().unwrap()).unwrap();
+    let s = seed(&pool, h.library.id, h.source.id, user).await;
+    let movie = item(&pool, h.library.id, None, "movie", "watch", "Family").await;
+    let video = item(
+        &pool,
+        h.library.id,
+        None,
+        "podcast_episode",
+        "watch",
+        "News",
+    )
+    .await;
+    exec(
+        &pool,
+        "UPDATE media_items SET content_rating = CASE WHEN id = $1 THEN 'PG' ELSE 'R' END",
+        &[movie],
+    )
+    .await;
+    exec(&pool,
+        "INSERT INTO playback_progress (user_id, item_id, position_ms, percent_complete, completed, last_played_at)
+         VALUES ($1, $2, 12000, 0.2, false, NOW()), ($1, $3, 30000, 0.5, false, NOW())",
+        &[user, movie, s.episode]).await;
+
+    let watch: Value = h.get("/api/v1/watch/home").await;
+    let resume = &watch["continue_watching"];
+    check(find(resume, s.episode), &s);
+    assert_eq!(find(resume, s.episode)["progress"]["position_ms"], 30000);
+    for shelf in [resume, &watch["recent_movies"]] {
+        assert_eq!(find(shelf, movie)["progress"]["position_ms"], 12000);
+    }
+    find(&watch["recent_video_podcasts"], video);
+    let library = format!("/api/v1/libraries/{}/items", h.library.id);
+    let items: Value = h.get(&library).await;
+    check(find(&items, s.episode), &s);
+    check(find(&items, s.track), &s);
+
+    let kid = h
+        .post(
+            "/api/v1/me/profiles",
+            json!({
+                "name":"Child", "is_kids":true, "max_content_rating":"PG", "allow_unrated":false
+            }),
+        )
+        .await;
+    let selected = h
+        .post(
+            "/api/v1/me/profiles/select",
+            json!({"profile_id":kid["id"]}),
+        )
+        .await;
+    assert_eq!(selected["active_profile_id"], kid["id"]);
+    let watch: Value = h.get("/api/v1/watch/home").await;
+    assert!(find(&watch["recent_movies"], movie)["progress"].is_null());
+    for key in [
+        "continue_watching",
+        "recent_series",
+        "recent_video_podcasts",
+    ] {
+        assert_eq!(watch[key], json!([]), "{key}");
+    }
+    let listen: Value = h.get("/api/v1/listen/home").await;
+    for key in [
+        "recent_albums",
+        "recent_tracks",
+        "recent_audiobooks",
+        "recent_audio_podcasts",
+    ] {
+        assert_eq!(listen[key], json!([]), "{key}");
+    }
+    let read: Value = h.get("/api/v1/read/home").await;
+    assert_eq!(read["all_books"], json!([]));
+    for path in [
+        format!("{library}?kind=ebook"),
+        "/api/v1/listen/items?kind=album".into(),
+    ] {
+        assert_eq!(h.get::<Value>(&path).await, json!([]), "{path}");
+    }
+    h.worker.shutdown().await;
+}

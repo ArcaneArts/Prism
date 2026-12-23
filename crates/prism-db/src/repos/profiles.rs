@@ -474,6 +474,15 @@ pub fn visibility_predicate(item_col: &str, rank_param: usize) -> String {
     )
 }
 
+/// For queries with an exact item_kind filter. Only songs can have a preferred
+/// copy, so other shelves can skip the joins over files and source attachments.
+pub fn visibility_for_kind(item_col: &str, rank_param: usize, kind: Option<&str>) -> String {
+    match kind {
+        None | Some("track") => visibility_predicate(item_col, rank_param),
+        Some(_) => rating_predicate(item_col, rank_param),
+    }
+}
+
 pub fn rating_predicate(item_col: &str, rank_param: usize) -> String {
     let unrated_param = rank_param + 1;
     format!(

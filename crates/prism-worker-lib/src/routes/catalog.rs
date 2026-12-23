@@ -8,7 +8,8 @@ use prism_core::{
     PrismError, ProcessingState,
 };
 use prism_db::repos::profiles::{
-    self as profiles_repo, visibility_predicate, ContentRestrictions, ProfileScope,
+    self as profiles_repo, rating_predicate, visibility_for_kind, visibility_predicate,
+    ContentRestrictions, ProfileScope,
 };
 use prism_db::repos::{
     catalog as catalog_repo, phase2 as phase2_repo, storage as storage_repo, users as users_repo,
@@ -250,14 +251,7 @@ pub async fn list_library_items(
         &restrictions,
     )
     .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let prog = catalog_repo::get_progress(state.db.pool(), scope, row.id)
-            .await?
-            .map(|p| progress_to_dto(&p));
-        out.push(item_row_to_summary(row, prog, None, None));
-    }
-    Ok(Json(out))
+    Ok(Json(enrich_summaries(&state, scope, &rows).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -308,7 +302,7 @@ pub async fn watch_home(
         ORDER BY added_at DESC
         LIMIT 30
         "#,
-        vis = visibility_predicate("media_items.id", 2)
+        vis = rating_predicate("media_items.id", 2)
     ))
     .bind(&lib_ids)
     .bind(rank)
@@ -329,7 +323,7 @@ pub async fn watch_home(
         ORDER BY added_at DESC
         LIMIT 30
         "#,
-        vis = visibility_predicate("media_items.id", 2)
+        vis = rating_predicate("media_items.id", 2)
     ))
     .bind(&lib_ids)
     .bind(rank)
@@ -338,7 +332,7 @@ pub async fn watch_home(
     .await
     .map_err(|e| PrismError::Database(format!("watch_home series failed: {e}")))?;
 
-    let continue_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
+    let mut continue_rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
         r#"
         SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
                mi.title, mi.sort_title, mi.original_title, mi.overview, mi.release_date, mi.year, mi.duration_ms,
@@ -356,7 +350,7 @@ pub async fn watch_home(
         ORDER BY pp.last_played_at DESC
         LIMIT 20
         "#,
-        vis = visibility_predicate("mi.id", 3)
+        vis = rating_predicate("mi.id", 3)
     ))
     .bind(scope.key())
     .bind(&lib_ids)
@@ -365,22 +359,6 @@ pub async fn watch_home(
     .fetch_all(state.db.pool())
     .await
     .map_err(|e| PrismError::Database(format!("watch_home continue failed: {e}")))?;
-
-    let mut continue_watching = Vec::new();
-    for r in &continue_rows {
-        let prog = catalog_repo::get_progress(state.db.pool(), scope, r.id)
-            .await?
-            .map(|p| progress_to_dto(&p));
-        continue_watching.push(item_row_to_summary(r, prog, None, None));
-    }
-
-    let mut recent_movies = Vec::new();
-    for r in &recent_movies_rows {
-        let prog = catalog_repo::get_progress(state.db.pool(), scope, r.id)
-            .await?
-            .map(|p| progress_to_dto(&p));
-        recent_movies.push(item_row_to_summary(r, prog, None, None));
-    }
 
     let recent_series: Vec<MediaItemSummaryDto> = recent_series_rows
         .iter()
@@ -399,7 +377,7 @@ pub async fn watch_home(
         ORDER BY added_at DESC
         LIMIT 30
         "#,
-        vis = visibility_predicate("media_items.id", 2)
+        vis = rating_predicate("media_items.id", 2)
     ))
     .bind(&lib_ids)
     .bind(rank)
@@ -408,7 +386,14 @@ pub async fn watch_home(
     .await
     .map_err(|e| PrismError::Database(format!("watch_home video podcasts failed: {e}")))?;
 
-    let recent_video_podcasts = enrich_summaries(&state, scope, &recent_video_podcast_rows).await?;
+    // A movie may appear on both shelves. Read the same profile progress once for both.
+    let movie_start = continue_rows.len();
+    continue_rows.extend(recent_movies_rows);
+    let podcast_start = continue_rows.len();
+    continue_rows.extend(recent_video_podcast_rows);
+    let mut continue_watching = enrich_summaries(&state, scope, &continue_rows).await?;
+    let recent_video_podcasts = continue_watching.split_off(podcast_start);
+    let recent_movies = continue_watching.split_off(movie_start);
 
     let collections =
         crate::routes::collections::visible_collections(&state, &auth, &lib_ids, false).await?;
@@ -734,7 +719,7 @@ async fn fetch_tab_items<'db>(
         ORDER BY added_at DESC
         LIMIT $4
         "#,
-        vis = visibility_predicate("media_items.id", 5)
+        vis = visibility_for_kind("media_items.id", 5, Some(kind))
     ))
     .bind(lib_ids)
     .bind(tab)

@@ -7,7 +7,7 @@ use axum::extract::{Query, State};
 use axum::Json;
 use prism_core::PrismError;
 use prism_db::repos::catalog as catalog_repo;
-use prism_db::repos::profiles::visibility_predicate;
+use prism_db::repos::profiles::rating_predicate;
 use prism_protocol::MovieBrowseResponse;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -94,7 +94,7 @@ pub async fn browse_movies(
            AND (NOT $6 OR NOT EXISTS (
                 SELECT 1 FROM playback_progress pp
                 WHERE pp.profile_key = $7 AND pp.item_id = mi.id AND pp.completed))",
-        vis = visibility_predicate("mi.id", 2)
+        vis = rating_predicate("mi.id", 2)
     );
     let rows = sqlx::query_as::<_, catalog_repo::MediaItemRow>(&format!(
         "SELECT mi.id, mi.library_id, mi.parent_id, mi.item_kind, mi.client_tab, mi.identification_state,
@@ -131,20 +131,11 @@ pub async fn browse_movies(
     // Progress for the page in one query, not one per card.
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let progress: HashMap<Uuid, catalog_repo::ProgressRow> =
-        sqlx::query_as::<_, catalog_repo::ProgressRow>(
-            "SELECT user_id, item_id, position_ms, percent_complete, playback_rate, completed, play_count,
-                    selected_audio_stream, selected_subtitle_stream, ebook_locator, last_played_at,
-                    client_updated_at
-             FROM playback_progress WHERE profile_key = $1 AND item_id = ANY($2)",
-        )
-        .bind(scope.key())
-        .bind(&ids)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| PrismError::Database(format!("movie progress: {e}")))?
-        .into_iter()
-        .map(|p| (p.item_id, p))
-        .collect();
+        catalog_repo::list_progress_for_items(pool, scope, &ids)
+            .await?
+            .into_iter()
+            .map(|p| (p.item_id, p))
+            .collect();
     let items = rows
         .iter()
         .map(|r| item_row_to_summary(r, progress.get(&r.id).map(progress_to_dto), None, None))
@@ -153,7 +144,7 @@ pub async fn browse_movies(
     // What the filter menus offer: everything visible, before filtering.
     let all = format!(
         "FROM media_items mi WHERE mi.library_id = ANY($1) AND mi.item_kind = 'movie' AND {}",
-        visibility_predicate("mi.id", 2)
+        rating_predicate("mi.id", 2)
     );
     let genres: Vec<String> = sqlx::query_scalar(&format!(
         "SELECT g.name FROM genres g WHERE EXISTS (

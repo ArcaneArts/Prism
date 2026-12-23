@@ -133,7 +133,28 @@ async fn a_detached_or_restricted_copy_cannot_hide_the_playable_track() {
         .collect();
     worker.put(&route, json!({"sources": remaining})).await;
     expect_copy(&worker, other, playlist, &original).await;
+    // Reattachment schedules a scan. Prove it finds the file again before
+    // simulating a separate loss, or that scan can clear our missing flag.
+    sqlx::query("UPDATE source_objects SET is_missing = TRUE WHERE source_id = $1")
+        .bind(first_source)
+        .execute(pool)
+        .await
+        .unwrap();
     worker.put(&route, json!({"sources":sources})).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT is_missing FROM source_objects WHERE source_id = $1",
+        )
+        .bind(first_source)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("reattaching the source should rediscover the original");
     expect_copy(&worker, first, playlist, &original).await;
     for (missing, expected) in [(true, other), (false, first)] {
         sqlx::query("UPDATE source_objects SET is_missing = $1 WHERE source_id = $2")

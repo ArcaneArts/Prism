@@ -20,7 +20,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycles 29 and 136–140 checked Watch Together stalls, access, reconnects, browser media keys, durable room changes and exit retries. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. Cycle 141 verified handoff between Listen and Watch, including delayed loads and commands. Cycle 165 verified fresh playback from search and paused music on relaunch. Cycle 168 verified two readers on a shared EPUB and separate Markdown downloads. Cycle 176 opened older ebooks and resumed audiobooks from Next. Cycles 177–178 verified revision checks, offline EPUB replay, conflicts, profile changes, revocation and Markdown export. | Trace intermittent starts. Test offline PDF and audio bookmarks on devices. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. Rerun AVPlayer on an awake host. |
-| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. | Investigate Listen home latency. Check touch, focus and reduced motion across screens and longer play under load. |
+| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
 | Integrated acceptance | Blocked at TVOS.4. After Cycle 3 the unskipped rerun passed Phases 1–3 and their audits, then stopped at P4.3. After Cycle 5, Phase 4 passed through TVOS.3 and the standalone web suite passed. Phases 5–6 passed independently after Cycle 8. Cycle 49 isolates each phase's fixtures and audits. Cycle 86 verified Phase 7 separately. | Align Xcode and CoreSimulator, then run `bash tests/e2e/run_phase7_acceptance.sh` without flags. Check every phase's cleanup, disk and working tree audit. |
 
 ## Cycle 1: private HLS sessions
@@ -3985,3 +3985,43 @@ between 143.6 and 148.6 ms despite the variation in its tail.
 | 1 | 100.0 | 381.8 | 60.0 | 53.7 |
 | 2 | 181.7 | 161.5 | 49.3 | 26.6 |
 | 3 | 186.2 | 178.2 | 53.6 | 27.7 |
+
+## Cycle 180: faster catalog shelves and complete episode cards
+
+Continue Watching returned no season or episode number for a played
+episode. Watch and library listings also fetched progress once per card.
+They now use the shared batched lookup for progress and details. Queries
+restricted to non-track kinds skip the song-copy joins. All still apply
+library grants and profile ratings. Tracks and mixed lists retain the
+preferred-copy rules. Listen still reads its shelves in one snapshot.
+
+The host was faster even on unchanged endpoints than during Cycle 179.
+To isolate the change, we alternated the previous and updated debug
+binaries on the same Mac. Each had three fresh 21,200-item databases,
+three warmups and 25 timings per endpoint per run. These are medians
+of each build's three reported percentiles, in milliseconds.
+
+| Request | Previous p50 | Updated p50 | Previous p95 | Updated p95 |
+|---|---:|---:|---:|---:|
+| Watch home | 64.2 | 31.4 | 70.9 | 35.7 |
+| Movies | 30.4 | 10.9 | 31.5 | 11.9 |
+| Unwatched movies by date added | 28.0 | 9.1 | 28.7 | 9.4 |
+| Listen home | 92.0 | 68.6 | 95.9 | 73.9 |
+| Albums | 26.2 | 18.9 | 27.2 | 20.1 |
+| Tracks | 42.1 | 42.0 | 43.3 | 47.7 |
+| Read home | 25.9 | 19.1 | 32.4 | 20.0 |
+| starlight search | 15.5 | 15.0 | 16.5 | 16.4 |
+
+The track query is unchanged. Its median stayed steady and p95 rose
+4.4 ms. One earlier Watch run reached 242.4 ms p95. These comparisons
+do not establish a cause for every latency spike.
+
+- The regression now returns season 2, episode 7 and 30 s of progress.
+  A movie on two shelves showed 12 s in both places. Switching to a PG
+  child profile hid the restricted titles and cleared the movie progress.
+- A queued rescan cleared the duplicate-song test's artificial missing
+  flag between Listen and search. The test now requires rediscovery on
+  reattachment before separately simulating loss. Three focused runs
+  and all 13 integration tests passed, including simultaneous scans,
+  permissions, playlists and MinIO. Strict DB and worker library Clippy,
+  the embedded build, Phase 7 Listen, Read, web and cleanup passed.

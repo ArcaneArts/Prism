@@ -1,5 +1,5 @@
 use crate::repos::profiles::{
-    rating_predicate, visibility_predicate, ContentRestrictions, ProfileScope,
+    rating_predicate, visibility_for_kind, visibility_predicate, ContentRestrictions, ProfileScope,
 };
 use chrono::{DateTime, Utc};
 use prism_core::{
@@ -1060,7 +1060,7 @@ pub async fn list_items_for_library(
         ORDER BY added_at DESC
         LIMIT 200
         "#,
-        visibility_predicate("media_items.id", 4)
+        visibility_for_kind("media_items.id", 4, kind)
     ))
     .bind(library_id)
     .bind(tab)

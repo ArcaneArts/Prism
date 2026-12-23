@@ -5,7 +5,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use prism_core::PrismError;
-use prism_db::repos::profiles::{rating_predicate, visibility_predicate, ContentRestrictions};
+use prism_db::repos::profiles::{
+    rating_predicate, visibility_for_kind, visibility_predicate, ContentRestrictions,
+};
 use prism_db::repos::{catalog as catalog_repo, playlists as pl_repo};
 use prism_protocol::{
     ArtistDetailResponse, ArtistSummaryDto, GenreSummaryDto, MediaItemSummaryDto, PlaylistShelfDto,
@@ -360,7 +362,7 @@ pub async fn list_items(
            AND {vis}
          ORDER BY {order}
          LIMIT $4",
-        vis = visibility_predicate("mi.id", 5)
+        vis = visibility_for_kind("mi.id", 5, Some(kind))
     ))
     .bind(&libraries)
     .bind(kind)
