@@ -37,6 +37,83 @@ def open_library(page):
     return card
 
 
+def page_sizing(ctx, item):
+    browser, page, _ = sign_in(ctx, "pdf-layout", touch=True)
+    try:
+        card = open_library(page)
+        page.set_viewport_size({"width": 390, "height": 844})
+        card.tap()
+        reading_page(page, 1)
+        modal = page.get_by_test_id("pdf-reader-modal")
+        sheet = page.get_by_test_id("pdf-canvas-container")
+        control = modal.get_by_role("button", name="Page size", exact=True)
+        spreads = modal.get_by_role("button", name="Two pages", exact=True)
+
+        def fits(mode, count=1):
+            page.wait_for_function("""({sheet, mode, count}) => {
+                const viewport = sheet.parentElement;
+                const style = getComputedStyle(viewport);
+                const width = viewport.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+                const height = viewport.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+                const dx = width - sheet.offsetWidth, dy = height - sheet.offsetHeight;
+                return sheet.children.length === count && viewport.scrollWidth <= viewport.clientWidth &&
+                    dx >= 0 && (mode === 'width' ? dx <= count : dy >= 0 && Math.min(dx,dy) <= count);
+            }""", arg={"sheet": sheet.element_handle(), "mode": mode, "count": count}, timeout=5000)
+
+        fits("width")
+        for width in (320, 390, 820, 1280, 1920):
+            page.set_viewport_size({"width": width, "height": 620})
+            fits("width")
+            assert modal.evaluate("""el => [...el.querySelectorAll('button')].every(btn => {
+                const r = btn.getBoundingClientRect();
+                return r.left >= 0 && r.right <= innerWidth;
+            })"""), width
+        control.press("Enter")
+        capture(page, modal, "pdf-size")
+        fit_page = page.get_by_role("menuitemradio", name="Fit page")
+        page.keyboard.press("ArrowDown")
+        expect(fit_page).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(control).to_be_focused()
+        fits("page")
+        spreads.click()
+        fits("page", 2)
+        page.set_viewport_size({"width": 820, "height": 844})
+        fits("page", 2)
+        page.get_by_test_id("pdf-annotations-btn").click()
+        fits("page", 2)
+        page.get_by_test_id("annotations-close").click()
+        fits("page", 2)
+        page.get_by_test_id("pdf-next-btn").click()
+        expect(page.get_by_test_id("pdf-text-layer")).to_contain_text(f"{TITLE} - Page 3")
+        fits("page", 2)
+        expect(page.get_by_test_id("pdf-next-btn")).to_be_disabled()
+
+        def finished_spread():
+            saved = ctx["api"]("GET", f"/api/v1/items/{item}")["summary"]["progress"]
+            return saved and saved["completed"] and saved["ebook_locator"]["page_number"] == 3
+
+        wait_until(finished_spread, 6, "final spread completed with its left page as the locator")
+        page.set_viewport_size({"width": 390, "height": 844})
+        fits("page")
+        reading_page(page, 3)
+        page.get_by_test_id("pdf-prev-btn").tap()
+        reading_page(page, 2)
+        page.get_by_test_id("pdf-next-btn").tap()
+        reading_page(page, 3)
+        control.tap()
+        page.get_by_role("menuitemradio", name="Fit width").tap()
+        fits("width")
+        page.get_by_role("button", name="Zoom in", exact=True).tap()
+        page.wait_for_function("el => el.scrollWidth > el.clientWidth", arg=sheet.locator("..").element_handle())
+        control.tap()
+        page.get_by_role("menuitemradio", name="Fit page").tap()
+        fits("page")
+        print("[ok] Fit width and fit page followed viewport, notes and spreads. Narrow mode moved one page at a time")
+    finally:
+        browser.close()
+
+
 def offline_pdf(ctx, item):
     api = ctx["api"]
     path = f"/api/v1/items/{item}"
@@ -276,5 +353,7 @@ def interrupted_storage(ctx, raw):
 
 
 if __name__ == "__main__":
+    run_media_test(library, pdf_item, page_sizing)
+    run_media_test(library, pdf_item, page_sizing, webkit=True)
     run_media_test(library, pdf_item, offline_pdf)
     run_remote(interrupted_storage, fixture=raw_library, prepare_items=lambda api: pdf_item(api, "Soundings"))

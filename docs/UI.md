@@ -279,6 +279,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - Deleting a profile permanently removes its annotations on the worker.
   The confirmation focuses Cancel and keeps the dialog open if the request fails.
 
+- In a PDF, open **Page size** between the zoom buttons to fit the width,
+  fit the whole page or return to 100%. Both fit modes follow the space left
+  beside Notes. Phones start at Fit width. Wider windows start at 125%.
+  Two pages switches to one when the window narrows and returns when it widens.
 - Returning to a PDF restores the page and the vertical position on it, including after
   zooming or resizing. Earlier versions saved only the page, so those positions start at
   the top. Turning a page also starts at the top. Selecting a highlight in Notes moves

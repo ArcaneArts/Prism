@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Bookmark, CircleAlert, Columns2, Moon, NotebookPen, ZoomIn, ZoomOut } from "lucide-react";
+import { Bookmark, CircleAlert, Columns2, Moon, NotebookPen } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
 import { Button, IconButton, Sheet, cn } from "@prism/ui";
+import { useMediaQuery } from "../../../../lib/navigation";
 import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotations";
 import { AnnotationsPanel } from "../AnnotationsPanel";
 import { NOTES_PANEL, ReaderBar, ReaderFooter } from "../ReaderChrome";
@@ -10,19 +11,21 @@ import { PdfPageView } from "./PdfPageView";
 import { usePdfDocument } from "./usePdfDocument";
 import { usePdfPosition } from "./usePdfPosition";
 import { usePdfSelection } from "./usePdfSelection";
-
-const zoom = (s: number, by: number) => Math.min(3.0, Math.max(0.6, Math.round((s + by) * 10) / 10));
+import { PdfZoomControls } from "./PdfZoomControls";
+import { PAGE_GAP, usePdfLayout } from "./usePdfLayout";
 
 /** PDF reader: pdf.js pages with a real text layer, highlights as normalized rects, page bookmarks. */
 export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
-  // Phones start near fit-to-width (a Letter page is 612pt wide); wider screens at 125%.
-  const [scale, setScale] = useState(() => (window.innerWidth < 640 ? 0.6 : 1.25));
-  const [spread, setSpread] = useState(false);
+  const [twoPages, setTwoPages] = useState(false);
+  const wide = useMediaQuery("(width >= 40rem)");
+  const spread = wide && twoPages;
   const [invert, setInvert] = useState(false);
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error, pageFailed, retry } = usePdfDocument(book, spread);
-  const { pane, pages, jumpTo: jumpToPosition } = usePdfPosition(book, pageNumber, numPages);
+  const count = spread && pageNumber < numPages ? 2 : 1;
+  const { pane, pages, jumpTo: jumpToPosition } = usePdfPosition(book, pageNumber, numPages, count);
+  const { zoom, setZoom, scale, visible } = usePdfLayout(pane, doc, pageNumber, count, pageFailed);
   const annotations = useAnnotations(book.id);
   const { selection, capture, clear, dismiss } = usePdfSelection();
 
@@ -79,10 +82,8 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
   return (
     <Sheet data-testid="pdf-reader-modal">
       <ReaderBar title={book.title} delivery={delivery} deliveryTestId="pdf-delivery-badge" note={rangeStats} onClose={onClose} closeTestId="close-pdf-btn">
-        <IconButton icon={ZoomOut} label="Zoom out" onClick={() => setScale((s) => zoom(s, -0.2))} />
-        <span className="hidden w-12 text-center text-xs tabular-nums sm:inline">{Math.round(scale * 100)}%</span>
-        <IconButton icon={ZoomIn} label="Zoom in" onClick={() => setScale((s) => zoom(s, 0.2))} />
-        <IconButton icon={Columns2} label="Two pages" active={spread} className="hidden sm:inline-flex" onClick={() => setSpread(!spread)} />
+        <PdfZoomControls zoom={zoom} scale={scale} onChange={setZoom} />
+        <IconButton icon={Columns2} label="Two pages" active={spread} className="hidden sm:inline-flex" onClick={() => setTwoPages(!twoPages)} />
         <IconButton
           icon={Bookmark}
           label={pageBookmark ? "Remove page bookmark" : "Bookmark this page"}
@@ -120,11 +121,12 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
           ) : !doc ? (
             <div className="mx-auto pt-16 text-sm text-muted-foreground">Loading…</div>
           ) : (
-            <div ref={pages} className={cn("mx-auto flex gap-4", invert && "invert hue-rotate-180")} data-testid="pdf-canvas-container">
-              <PdfPageView doc={doc} onError={pageFailed} pageNumber={pageNumber} scale={scale} annotations={annotations.annotations} canvasTestId="pdf-canvas-left" />
-              {spread && pageNumber + 1 <= numPages && (
-                <PdfPageView doc={doc} onError={pageFailed} pageNumber={pageNumber + 1} scale={scale} annotations={annotations.annotations} />
-              )}
+            <div ref={pages} className={cn("mx-auto flex items-start", invert && "invert hue-rotate-180")}
+              style={{ gap: PAGE_GAP }} data-testid="pdf-canvas-container">
+              {scale !== null && visible.map((page, index) => (
+                <PdfPageView key={page.pageNumber} page={page} onError={pageFailed} scale={scale}
+                  annotations={annotations.annotations} canvasTestId={index === 0 ? "pdf-canvas-left" : undefined} />
+              ))}
             </div>
           )}
         </div>
@@ -157,13 +159,13 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
         <ReaderFooter
           unit="Page"
           canPrev={pageNumber > 1}
-          canNext={pageNumber < numPages}
+          canNext={pageNumber + count <= numPages}
           onPrev={() => setPageNumber((p) => Math.max(1, p - step))}
           onNext={() => setPageNumber((p) => Math.min(numPages, p + step))}
           testIdPrefix="pdf"
           indicatorTestId="pdf-page-indicator"
         >
-          Page {pageNumber} of {numPages}
+          {count === 2 ? `Pages ${pageNumber}–${pageNumber + 1}` : `Page ${pageNumber}`} of {numPages}
         </ReaderFooter>
       )}
     </Sheet>

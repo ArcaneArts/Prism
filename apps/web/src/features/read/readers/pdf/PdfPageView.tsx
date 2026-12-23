@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { AnnotationDto } from "@prism/api-client";
 import { HIGHLIGHT_CSS } from "../../../../lib/useAnnotations";
 import { pdfjsLib } from "./pdfjs";
@@ -8,15 +8,13 @@ import { pdfjsLib } from "./pdfjs";
  * rectangles stored in normalized 0..1 page coordinates, so they survive zoom changes.
  */
 export function PdfPageView({
-  doc,
-  pageNumber,
+  page,
   scale,
   annotations,
   canvasTestId,
   onError,
 }: {
-  doc: pdfjsLib.PDFDocumentProxy;
-  pageNumber: number;
+  page: pdfjsLib.PDFPageProxy;
   scale: number;
   annotations: AnnotationDto[];
   canvasTestId?: string;
@@ -24,21 +22,20 @@ export function PdfPageView({
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  const pageNumber = page.pageNumber;
+  const { width, height } = page.getViewport({ scale });
 
   useEffect(() => {
     let cancelled = false;
     let textLayer: pdfjsLib.TextLayer | null = null;
     let renderTask: pdfjsLib.RenderTask | null = null;
     void (async () => {
-      const page = await doc.getPage(pageNumber);
       const canvas = canvasRef.current;
       const textDiv = textRef.current;
       if (cancelled || !canvas || !textDiv) return;
       const viewport = page.getViewport({ scale });
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
-      setSize({ w: canvas.width, h: canvas.height });
       const ctx = canvas.getContext("2d");
       if (!ctx) return onError();
       renderTask = page.render({ canvasContext: ctx, viewport, canvas });
@@ -55,7 +52,7 @@ export function PdfPageView({
       renderTask?.cancel();
       textLayer?.cancel();
     };
-  }, [doc, pageNumber, scale, onError]);
+  }, [page, scale, onError]);
 
   const highlights = annotations.filter((a) => a.kind !== "bookmark" && a.locator.type === "pdf_page" && a.locator.page_number === pageNumber);
 
@@ -64,8 +61,8 @@ export function PdfPageView({
       className="relative shrink-0 rounded bg-white shadow-2xl"
       data-pdf-page={pageNumber}
       style={{
-        width: size?.w,
-        height: size?.h,
+        width: Math.floor(width),
+        height: Math.floor(height),
         ["--scale-factor" as string]: scale,
         ["--total-scale-factor" as string]: scale,
       }}

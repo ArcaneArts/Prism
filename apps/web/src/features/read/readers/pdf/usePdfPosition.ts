@@ -13,7 +13,7 @@ export function pageOffset(locator: EbookLocatorDto | null | undefined): number 
   return fraction > 0 && fraction < 1 ? fraction : 0;
 }
 
-export function usePdfPosition(book: MediaItemSummaryDto, page: number, total: number) {
+export function usePdfPosition(book: MediaItemSummaryDto, page: number, total: number, count: number) {
   const pane = useRef<HTMLDivElement>(null);
   const pages = useRef<HTMLDivElement>(null);
   const saved = book.progress?.ebook_locator;
@@ -39,8 +39,8 @@ export function usePdfPosition(book: MediaItemSummaryDto, page: number, total: n
       if (scope.aborted || owner !== progressOwner()) return;
       saveProgress(book.id, {
         position_ms: 0,
-        percent_complete: page / total,
-        completed: page >= total,
+        percent_complete: (page + count - 1) / total,
+        completed: page + count - 1 >= total,
         playback_rate: 1,
         selected_audio_stream: null,
         selected_subtitle_stream: null,
@@ -103,7 +103,7 @@ export function usePdfPosition(book: MediaItemSummaryDto, page: number, total: n
       window.removeEventListener("pagehide", flush);
       flush();
     };
-  }, [book.id, page, total, qc]);
+  }, [book.id, page, total, count, qc]);
 
   return { pane, pages, jumpTo };
 }
