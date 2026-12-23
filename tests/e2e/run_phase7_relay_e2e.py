@@ -434,6 +434,65 @@ def revoke_playback(ctx, receiver, library_id, title, *, watch):
     print(f"[ok] {username}: one denial, no new handshake or storage read, restored access played from a fresh link")
 
 
+def lost_replies(ctx, _movie):
+    api = ctx["api"]
+    with relay(api) as receiver:
+        results = []
+        for action in ("playlist", "refresh"):
+            browser, page, _ = sign_in(ctx, f"relay-{action}")
+            wait_until(lambda: receiver("GET", "/_relay/health")["linked_devices"] >= (2 if action == "playlist" else 3), 8, "relay linkage")
+            path = "/api/v1/playlists" if action == "playlist" else "/api/v1/auth/refresh"
+            committed, repeated = [], []
+
+            def lose(route):
+                if route.request.method != "POST":
+                    if committed:
+                        return route.abort("connectionrefused")
+                    return route.continue_()
+                response = route.fetch()
+                assert response.ok, response.status
+                committed.append(response.json())
+                route.abort("connectionreset")
+
+            def observe(request):
+                if request.method == "POST" and request.url == receiver.base + path:
+                    repeated.append(request.method)
+
+            page.on("request", observe)
+            page.route(api.base + path, lose)
+            if action == "playlist":
+                go(page, "listen", "playlists")
+                page.get_by_test_id("new-playlist-btn").click()
+                page.get_by_test_id("new-playlist-name").fill("Distant Shore")
+                page.get_by_test_id("create-playlist-btn").click()
+                page.locator('[data-testid="create-playlist-error"], [data-testid="playlist-detail"]').first.wait_for()
+                matches = [row for row in api("GET", path) if row["name"] == "Distant Shore"]
+                results.append((action, len(committed), len(repeated), len(matches)))
+                assert "Check your playlists" in page.get_by_test_id("create-playlist-error").inner_text()
+                page.get_by_role("button", name="Cancel", exact=True).click()
+                page.get_by_test_id("playlist-card-Distant Shore").click()
+                page.get_by_test_id("playlist-detail").wait_for()
+                page.get_by_test_id("playlist-back-btn").click()
+                page.get_by_test_id("new-playlist-btn").click()
+                page.get_by_test_id("new-playlist-name").fill("Shallow Bay")
+                with page.expect_response(lambda response: response.url == receiver.base + path
+                                          and response.request.method == "POST") as created:
+                    page.get_by_test_id("create-playlist-btn").click()
+                assert created.value.ok and created.value.json()["playlist"]["name"] == "Shallow Bay"
+                assert len(committed) == 1 and repeated == ["POST"]
+            else:
+                page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+                page.route(api.base + "/api/v1/playback/session", lambda route: route.fulfill(status=401), times=1)
+                page.get_by_test_id("detail-play-btn").click()
+                page.locator('[data-testid="video-player-modal"] [role="alert"], [data-testid="auth-username"]').first.wait_for()
+                assert len(committed) == 1
+                status = api("GET", "/api/v1/auth/me", token=committed[0]["access_token"], raw=True)[0]
+                results.append((action, len(committed), len(repeated), status))
+            browser.close()
+        assert results == [("playlist", 1, 0, 1), ("refresh", 1, 0, 200)], results
+        print("[ok] Lost direct replies left one playlist and a valid rotated session without replay over the relay")
+
+
 def fixture(media):
     movie(media, duration=12, gop=48, size="320x180")
 
@@ -443,3 +502,4 @@ if __name__ == "__main__":
     run_media_test(fixture, prepare, fallback, webkit=True)
     run_media_test(fixture, prepare, fallback)
     run_remote(encrypted, fixture=fixture)
+    run_media_test(fixture, prepare, lost_replies)

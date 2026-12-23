@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { MediaItemSummaryDto, PlaylistDetailResponse, SmartRuleGroup, SmartSort } from "@prism/api-client";
 import { Button, Dialog, Input, List, ListRow, Select, errorText } from "@prism/ui";
+import { queryKeys } from "../../../lib/queries";
 import { prismClient } from "../../../lib/store";
 import { SORTS, SmartRuleBuilder } from "./SmartRuleBuilder";
 
@@ -15,6 +17,8 @@ export function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: Pl
   const [limit, setLimit] = useState("");
   const [preview, setPreview] = useState<MediaItemSummaryDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const queries = useQueryClient();
   const limitNum = limit.trim() ? Number(limit) : null;
   const smart = kind === "smart";
 
@@ -28,6 +32,8 @@ export function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: Pl
   }
 
   async function create() {
+    if (saving) return;
+    setSaving(true);
     setError(null);
     try {
       onCreated(
@@ -43,7 +49,14 @@ export function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: Pl
         }),
       );
     } catch (err) {
-      setError(errorText(err));
+      if (err instanceof TypeError || err instanceof SyntaxError) {
+        void queries.invalidateQueries({ queryKey: queryKeys.playlists() });
+        setError("Couldn't confirm creation. Check your playlists before trying again.");
+      } else {
+        setError(errorText(err));
+      }
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -64,7 +77,7 @@ export function CreatePlaylistDialog({ onCreated, onClose }: { onCreated: (p: Pl
           <Button type="button" size="sm" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" size="sm" disabled={!name.trim()} data-testid="create-playlist-btn">
+          <Button type="submit" size="sm" disabled={saving || !name.trim()} data-testid="create-playlist-btn">
             Create
           </Button>
         </>

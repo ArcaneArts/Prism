@@ -136,6 +136,25 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(new Uint8Array(await preview.sprite.arrayBuffer())).toEqual(new Uint8Array([255, 216, 255]));
   });
 
+  it.each(["POST", "PATCH"])("does not repeat an ambiguous %s, but permits later writes on a linked relay", async (method) => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+    });
+    const lost = new TypeError("lost reply");
+    const send = vi.fn<typeof fetch>().mockRejectedValueOnce(lost).mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json({ nonce_hex: "00112233445566778899aabbccddeeff" }))
+      .mockResolvedValueOnce(Response.json({ relay_session_token: "linked" }))
+      .mockResolvedValueOnce(Response.json({ worker_id: "home" }))
+      .mockResolvedValueOnce(Response.json({ saved: true }));
+    vi.stubGlobal("fetch", send);
+    await expect(client.request(method, "/first")).rejects.toBe(lost);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await client.getInfo()).toEqual({ worker_id: "home" });
+    expect(await client.request(method, "/second")).toEqual({ saved: true });
+    expect(send.mock.calls.at(-1)?.[0]).toBe("https://relay/second");
+    expect(new Headers(send.mock.calls.at(-1)?.[1]?.headers).get("X-Prism-Relay-Token")).toBe("linked");
+  });
+
   it("does not repeat a worker refusal or discard the linked session", async () => {
     const client = new PrismClient({
       baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",

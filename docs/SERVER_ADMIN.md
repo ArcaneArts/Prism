@@ -217,6 +217,9 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
   - Refresh tokens are single-use. If two requests use the same token, only one can
     succeed. The second signs that device out, including the new token and relay key.
     Clients should share one refresh request. Other sign-ins are unaffected.
+    If the direct connection drops during refresh, the shared client won't
+    automatically resend that token over the relay. If the worker rotated
+    the token and the reply was lost, you may need to sign in again.
   - A network error or temporary worker failure during refresh leaves this device
     signed in with its offline copies. A rejected refresh (401 or 403) signs it
     out and requests the same local cleanup as signing out manually. Responses
@@ -721,6 +724,10 @@ Update the relay alongside the app. When the relay rejects a device before
 forwarding a request, it sends HTTP 403 with `X-Prism-Relay-Auth: required`.
 Keep this header through any reverse proxy. The app then tries one new
 handshake. A worker permission denial passes straight through.
+
+When a direct playlist write loses its reply, check the refreshed list before
+trying again. A disconnected client cannot tell whether the worker saved the
+change. New writes can still use an established relay connection.
 
 The shared app gets its relay linkage when you sign in directly while the
 relay is enabled. If the worker becomes unreachable during that sign-in,

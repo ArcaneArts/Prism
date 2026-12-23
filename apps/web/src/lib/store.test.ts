@@ -78,10 +78,24 @@ describe("session ownership", () => {
     expect(challenges).toBe(1);
   });
 
+  it("does not resend a rotating refresh through the relay after a lost direct reply", async () => {
+    const { state, client } = await signedIn();
+    state().setAuth(linked, "home");
+    send.mockResolvedValueOnce(denied()).mockRejectedValueOnce(new TypeError("connection reset"));
+    await expect(client.me()).rejects.toMatchObject({ status: 401 });
+    expect(send.mock.calls.map(([url]) => url)).toEqual([
+      "http://worker/api/v1/auth/me", "http://worker/api/v1/auth/refresh",
+    ]);
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(state().user?.id).toBe("ana");
+  });
+
   it("recovers direct access after a relay rejection without wiping offline media", async () => {
     const { state, client } = await signedIn();
     state().setAuth(linked, "home");
-    send.mockResolvedValueOnce(denied()).mockRejectedValueOnce(new TypeError("offline"))
+    send.mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(challenge()).mockResolvedValueOnce(verified()).mockResolvedValueOnce(denied())
+      .mockResolvedValueOnce(new Response(null, { status: 403, headers: { "X-Prism-Relay-Auth": "required" } }))
       .mockResolvedValueOnce(challenge()).mockResolvedValueOnce(new Response(null, { status: 403 }))
       .mockResolvedValueOnce(Response.json(linked.user));
     await expect(client.me()).rejects.toMatchObject({ status: 401 });

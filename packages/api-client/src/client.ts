@@ -415,7 +415,7 @@ export class PrismClient {
   private async fetchWithDirectOrRelay(
     path: string,
     init: RequestInit,
-    onDirectFailure: "relay" | "throw" = "relay"
+    onDirectFailure: "relay" | "throw"
   ): Promise<Response> {
     const scope = this.profileSignal;
     const relay = this.relay;
@@ -462,7 +462,8 @@ export class PrismClient {
     path: string,
     init: Omit<RequestInit, "headers"> & { headers: Record<string, string> },
     retryOnAuth: boolean,
-    onDirectFailure: "relay" | "throw" = "relay",
+    onDirectFailure: "relay" | "throw" = ["GET", "HEAD", "PUT", "DELETE"].includes(init.method ?? "GET")
+      ? "relay" : "throw",
   ): Promise<Response> {
     const scope = this.profileSignal;
     const send = async (token: string | null | undefined) => {
@@ -488,19 +489,20 @@ export class PrismClient {
     path: string,
     body?: unknown,
     retryOnAuth = true,
-    extra: Pick<RequestInit, "keepalive" | "signal"> = {}
+    extra: Pick<RequestInit, "keepalive" | "signal"> & { onDirectFailure?: "relay" | "throw" } = {}
   ): Promise<T> {
     extra.signal?.throwIfAborted();
     const headers: Record<string, string> = {};
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
+    const { onDirectFailure, ...options } = extra;
     const res = await this.fetchAuthorized(path, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      ...extra,
-    }, retryOnAuth);
+      ...options,
+    }, retryOnAuth, onDirectFailure);
 
     if (!res.ok) {
       let code = "http_error";
@@ -676,7 +678,7 @@ export class PrismClient {
 
   // Identification
   identifyProbe(req: IdentifyProbeRequest, signal?: AbortSignal): Promise<IdentifyProbeResponse> {
-    return this.request("POST", "/api/v1/identify/probe", req, true, { signal });
+    return this.request("POST", "/api/v1/identify/probe", req, true, { signal, onDirectFailure: "relay" });
   }
   /** `artist` narrows music by artist and books by author. */
   identifySearch(kind: string, query: string, artist?: string): Promise<IdentifyCandidateDto[]> {
@@ -718,11 +720,13 @@ export class PrismClient {
   createPlaybackSession(
     req: CreatePlaybackSessionRequest
   ): Promise<PlaybackSessionResponse> {
-    return this.request("POST", "/api/v1/playback/session", req);
+    return this.request("POST", "/api/v1/playback/session", req, true, { onDirectFailure: "relay" });
   }
   /** A fresh signed link for an S3-direct session, before (or after) the old one expires. */
   renewPlaybackSession(sessionId: string): Promise<RenewedPlaybackDto> {
-    return this.request("POST", `/api/v1/playback/session/${encodeURIComponent(sessionId)}/renew`);
+    return this.request("POST", `/api/v1/playback/session/${encodeURIComponent(sessionId)}/renew`, undefined, true, {
+      onDirectFailure: "relay",
+    });
   }
   listActivePlayers(signal?: AbortSignal): Promise<ActivePlayerDto[]> {
     return this.request("GET", "/api/v1/playback/players", undefined, true, { signal });
@@ -841,11 +845,11 @@ export class PrismClient {
     const path = `/api/v1/uploads/${encodeURIComponent(uploadId)}/complete`;
     const scope = this.profileSignal;
     try {
-      return await this.request("POST", path, req, true, { signal });
+      return await this.request("POST", path, req, true, { signal, onDirectFailure: "relay" });
     } catch (error) {
       if (!(error instanceof SyntaxError || ambiguousUploadFailure(error))) throw error;
       scope.throwIfAborted();
-      return this.request("POST", path, req, true, { signal });
+      return this.request("POST", path, req, true, { signal, onDirectFailure: "relay" });
     }
   }
 
@@ -1168,7 +1172,7 @@ export class PrismClient {
     return this.request("DELETE", `/api/v1/playlists/${encodeURIComponent(id)}`);
   }
   previewSmartPlaylist(req: SmartPlaylistPreviewRequest): Promise<MediaItemSummaryDto[]> {
-    return this.request("POST", "/api/v1/playlists/smart/preview", req);
+    return this.request("POST", "/api/v1/playlists/smart/preview", req, true, { onDirectFailure: "relay" });
   }
   addPlaylistItems(id: string, itemIds: string[]): Promise<PlaylistDetailResponse> {
     return this.request("POST", `/api/v1/playlists/${encodeURIComponent(id)}/items`, { item_ids: itemIds });
