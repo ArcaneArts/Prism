@@ -1,11 +1,13 @@
-"""Remember a show's soundtrack across Up Next, file layouts and devices."""
+"""Remember a show's soundtrack and subtitles across Up Next, file layouts and devices."""
 
 import subprocess
 import tempfile
 from pathlib import Path
 
 from run_phase6_web_e2e import ADMIN_PASSWORD, episodes_of, go, sign_in, wait_until
-from run_phase7_audio_e2e import VIDEO, add_subtitles, attach_meter, hear, make_movie, run_media_test
+from run_phase7_audio_e2e import (
+    VIDEO, add_subtitles, attach_meter, choose_captions, expect_captions, hear, make_movie, run_media_test,
+)
 from run_phase7_mpv_e2e import ADAPTER, native_engine
 
 
@@ -25,7 +27,7 @@ def series(media):
         ["fra", "eng"],
     ]
     with tempfile.TemporaryDirectory(dir=media.parent) as temp:
-        source = make_movie(Path(temp))
+        source = add_subtitles(make_movie(Path(temp)))
         for number, languages in enumerate(layouts, 1):
             stem = f"{SHOW} - S01E{number:02} - Flight {number}"
             clip = season / f"{stem}.webm"
@@ -36,14 +38,29 @@ def series(media):
                             f"-metadata:s:a:{index}", "title=", f"-disposition:a:{index}", "default" if not index else "0"]
             subprocess.run([*command, str(clip)], check=True)
             add_subtitles(clip)
+            if number == 4:
+                french = clip.with_suffix(".fr.vtt")
+                clip.with_suffix(".de.vtt").write_text(french.read_text().replace("Français", "Deutsch"))
+                french.unlink()
             (season / f"{stem}.nfo").write_text(
                 f"<episodedetails><title>Flight {number}</title><season>1</season><episode>{number}</episode>"
                 "<tmdbid>77709</tmdbid></episodedetails>")
+        stem = f"{SHOW} - S01E05 - Embedded"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-i", str(source),
+            "-i", str(source.with_suffix(".en.default.srt")), "-i", str(source.with_suffix(".fr.vtt")),
+            "-map", "0:v", "-map", "0:a", "-map", "1:s", "-map", "2:s", "-c", "copy", "-c:s", "srt",
+            "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=fra",
+            "-disposition:s:0", "default", "-disposition:s:1", "0", str(season / f"{stem}.mkv"),
+        ], check=True)
+        (season / f"{stem}.nfo").write_text(
+            "<episodedetails><title>Embedded</title><season>1</season><episode>5</episode>"
+            "<tmdbid>77709</tmdbid></episodedetails>")
 
 
 def prepare(api):
-    episodes = wait_until(lambda: (lambda items: items if len(items) == 4 else None)(episodes_of(api, SHOW)),
-                          45, "four episodes")
+    episodes = wait_until(lambda: (lambda items: items if len(items) == 5 else None)(episodes_of(api, SHOW)),
+                          45, "five episodes")
     for episode in episodes:
         def ready():
             files = api("GET", f"/api/v1/items/{episode['id']}")["files"]
@@ -81,8 +98,9 @@ def check_profile(ctx, episodes, series_tracks):
     assert api("GET", prefs)["audio_language"] == "fr"
     assert api("PUT", prefs, {"skip_silence": True})["audio_language"] == "fr"
     for tag in ("und", "mul", "123", "", "not a language"):
-        body = {"expected_profile_key": main, "audio_language": tag}
-        assert api("PUT", prefs, body, raw=True)[0] == 400
+        for key in ("audio_language", "subtitle_language"):
+            body = {"expected_profile_key": main, key: tag}
+            assert api("PUT", prefs, body, raw=True)[0] == 400
     body = {"expected_profile_key": main, "audio_language": "eng"}
     assert api("PUT", f"/api/v1/items/{episodes[1]}/prefs", body, raw=True)[0] == 400
     api("POST", "/api/v1/me/profiles", {
@@ -93,6 +111,8 @@ def check_profile(ctx, episodes, series_tracks):
     page.get_by_test_id("profile-option-Reader").click()
     page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Reader"]').wait_for(timeout=8000)
     assert api("PUT", prefs, body, token=token, raw=True)[0] == 409
+    assert api("PUT", prefs, {"expected_profile_key": main, "subtitle_language": "off"},
+               token=token, raw=True)[0] == 409
     assert not api("GET", prefs, token=token).get("audio_language")
     assert play(page, 2).json()["delivery"] == "worker_stream"
     check_audio(page, 1, 440)
@@ -114,12 +134,14 @@ def check_member(ctx, series_tracks):
     browser, _, token = sign_in(ctx, "member", username="listener")
     prefs = f"/api/v1/items/{series_tracks['series_id']}/prefs"
     assert not api("GET", prefs, token=token).get("audio_language")
-    body = {"expected_profile_key": member["id"], "audio_language": "en"}
-    assert api("PUT", prefs, body, token=token)["audio_language"] == "en"
+    body = {"expected_profile_key": member["id"], "audio_language": "en", "subtitle_language": "fr_CA"}
+    saved = api("PUT", prefs, body, token=token)
+    assert saved["audio_language"] == "en" and saved["subtitle_language"] == "fr"
     api("PUT", grants, {"permissions": []})
     assert api("GET", prefs, token=token, raw=True)[0] == 403
     assert api("PUT", prefs, body, token=token, raw=True)[0] == 403
     assert api("GET", prefs)["audio_language"] == "fr"
+    assert not api("GET", prefs).get("subtitle_language")
     browser.close()
     print("[ok] A member's language was private and both read and write access ended with the grant")
 
@@ -142,6 +164,86 @@ def check_desktop(ctx, series_tracks):
     page.get_by_test_id("close-player-btn").click()
     browser.close()
     print("[ok] The desktop track selection reached a fresh browser on another episode")
+
+
+def check_subtitles(ctx, episodes):
+    browser, page, _ = sign_in(ctx, "series-captions")
+    opened = play(page, 1).json()
+    series_id = opened["series_tracks"]["series_id"]
+    prefs = f"/api/v1/items/{series_id}/prefs"
+    video = check_audio(page, 1, 440)
+    video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+    expect_captions(video, "en", "English: Red", 7, 8)
+    assert not ctx["api"]("GET", prefs).get("subtitle_language")
+    choose_captions(video, "fr")
+    expect_captions(video, "fr", "Français: Red", 7, 8)
+    video.evaluate("video => { video.currentTime = video.duration - 0.5; return video.play(); }")
+    with page.expect_response(SESSION) as following:
+        page.get_by_test_id("up-next-play-now").click(timeout=10000)
+    assert following.value.request.post_data_json["item_id"] == episodes[2]
+    video = check_audio(page, 1, 440)
+    video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+    expect_captions(video, "fr", "Français: Red", 7, 8)
+    assert ctx["api"]("GET", prefs)["subtitle_language"] == "fr"
+    page.get_by_test_id("close-player-btn").click()
+
+    # Episode 4 has no French subtitles. Playing its default must not change the series.
+    play(page, 4)
+    video = page.get_by_test_id(VIDEO)
+    video.evaluate("async video => { await video.play(); video.pause(); video.currentTime = 7.33; }")
+    expect_captions(video, "en", "English: Red", 7, 8)
+    page.get_by_test_id("close-player-btn").click()
+    assert ctx["api"]("GET", prefs)["subtitle_language"] == "fr"
+    browser.close()
+
+    with native_engine(ctx["base"]) as send:
+        desktop, page, _ = sign_in(ctx, "series-captions-mpv", init_script=ADAPTER)
+        page.expose_function("nativeCommand", send)
+        play(page, 3)
+        menu = page.get_by_test_id("mpv-subtitle-select")
+        wait_until(lambda: menu.locator("option:checked").inner_text(timeout=1000).startswith("French"),
+                   10, "mpv restored French from another episode")
+        page.get_by_test_id("close-player-btn").click()
+        assert play(page, 5).json()["delivery"] == "worker_stream"
+
+        def embedded_french():
+            chosen = menu.locator("option:checked").inner_text(timeout=1000)
+            assert chosen.split(" · ")[0] in ("FR", "FRA", "FRE"), chosen
+            return True
+
+        wait_until(embedded_french, 6, "French inside the media file")
+        with page.expect_response(ctx["base"] + prefs, timeout=6000) as saved:
+            menu.select_option("off")
+        assert saved.value.ok and saved.value.json()["subtitle_language"] == "off"
+        page.get_by_test_id("close-player-btn").click()
+        desktop.close()
+
+    second, page, _ = sign_in(ctx, "series-subs-off")
+    play(page, 1)
+    video = check_audio(page, 1, 440)
+    video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+    expect_captions(video, None, None)
+    with page.expect_response(ctx["base"] + prefs, timeout=5000) as saved:
+        choose_captions(video, "en")
+    assert saved.value.ok and saved.value.json()["subtitle_language"] == "en"
+    expect_captions(video, "en", "English: Red", 7, 8)
+    with page.expect_response(ctx["base"] + prefs, timeout=5000) as saved:
+        choose_captions(video, None)
+    assert saved.value.ok and saved.value.json()["subtitle_language"] == "off"
+    expect_captions(video, None, None)
+    page.get_by_test_id("close-player-btn").click()
+    second.close()
+    with native_engine(ctx["base"]) as send:
+        desktop, page, _ = sign_in(ctx, "series-off-mpv", init_script=ADAPTER)
+        page.expose_function("nativeCommand", send)
+        play(page, 5)
+        stage = page.get_by_test_id("mpv-stage")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms", timeout=1000)) > 300, 10, "mpv advancing")
+        menu = page.get_by_test_id("mpv-subtitle-select")
+        assert menu.locator("option").count() == 3 and menu.input_value() == "off"
+        page.get_by_test_id("close-player-btn").click()
+        desktop.close()
+    print("[ok] Up Next and mpv restored French. Off overrode the next episode's English default.")
 
 
 def playback(ctx, episodes):
@@ -171,6 +273,7 @@ def playback(ctx, episodes):
     check_profile(ctx, episodes, series_tracks)
     check_member(ctx, series_tracks)
     check_desktop(ctx, series_tracks)
+    check_subtitles(ctx, episodes)
 
 
 if __name__ == "__main__":

@@ -847,6 +847,8 @@ pub struct SeriesTracksDto {
     pub series_id: Uuid,
     pub profile_key: Uuid,
     pub audio_stream_index: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle_language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

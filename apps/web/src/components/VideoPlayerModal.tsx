@@ -33,7 +33,7 @@ import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
 import { usePlayerPresence } from "../lib/playerPresence";
 import { attachWorkerHls, nativeHlsUrl } from "../lib/workerHls";
-import { attachVideoSubtitles, selectedSidecar } from "../lib/videoSubtitles";
+import { attachVideoSubtitles, embeddedSubtitle, preferredSidecar, selectedSidecar } from "../lib/videoSubtitles";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
@@ -183,15 +183,24 @@ export function VideoPlayerModal({
   const reportPlayer = usePlayerPresence(!partyRoom && !workerRetry && !casting.castState.active && !casting.airplayActive);
   const versions = (detailQuery.data?.files ?? []).filter((f) => f.role === "primary" || f.role === "version");
   const trackProfile = prismClient.profileSignal;
-  const rememberAudio = (language: string | null | undefined) => {
-    const series = session?.series_tracks;
+  const trackWrites = useRef(Promise.resolve());
+  const rememberLanguage = (
+    series: PlaybackDetails["series_tracks"],
+    kind: "audio_language" | "subtitle_language",
+    language: string | null | undefined,
+  ) => {
     if (trackProfile.aborted || !series || !language || /^(und|mul|mis|zxx)$/i.test(language)) return;
-    void prismClient.setItemPrefs(series.series_id, {
-      expected_profile_key: series.profile_key, audio_language: language,
+    trackWrites.current = trackWrites.current.then(async () => {
+      if (trackProfile.aborted) return;
+      await prismClient.setItemPrefs(series.series_id, {
+        expected_profile_key: series.profile_key, [kind]: language,
+      });
     }).catch(() => {
-      if (!trackProfile.aborted) toast("Could not save this series’ soundtrack preference.", "error");
+      if (!trackProfile.aborted) toast("Could not save the language choice for this series.", "error");
     });
   };
+  const rememberAudio = (language: string | null | undefined) =>
+    rememberLanguage(session?.series_tracks, "audio_language", language);
   const selectTrack = (fileId: string | null, audioIndex: number | null) => {
     const video = videoRef.current;
     const point = mpvEngine ? mpvPointRef.current : selection;
@@ -341,6 +350,9 @@ export function VideoPlayerModal({
         if (resume.audioIndex === null && series_tracks?.audio_stream_index != null) {
           resume = { ...resume, audioIndex: series_tracks.audio_stream_index };
         }
+        if (resume.sidecarId === undefined && series_tracks?.subtitle_language) {
+          resume = { ...resume, sidecarId: preferredSidecar(subtitles, series_tracks.subtitle_language, useMpv) };
+        }
         directS3 = delivery === "s3_direct";
         setSession({ media_file_id, delivery, decision_reason, markers, series_tracks, encrypted: Boolean(res.decryption) });
 
@@ -398,6 +410,8 @@ export function VideoPlayerModal({
           const engine = started.engine;
           mpvPointRef.current = resume;
           let ended = false;
+          let restoreSubtitle = resume.sidecarId === null ? "off"
+            : resume.sidecarId === undefined ? series_tracks?.subtitle_language : undefined;
           const changed = reportPlayer({
             sessionId: res.session_id, signal: playback.signal, owner,
             controls: engine,
@@ -428,9 +442,18 @@ export function VideoPlayerModal({
             }
             if (event.kind === "rate") resume = { ...resume, rate: event.rate };
             if (event.kind === "tracks") {
+              if (restoreSubtitle && event.tracks.some(track => track.trackType === "sub")) {
+                const target = restoreSubtitle === "off" ? null : embeddedSubtitle(event.tracks, restoreSubtitle)?.id;
+                restoreSubtitle = undefined;
+                if (target !== undefined) {
+                  void engine.setSubtitleTrack(target).catch(() => {
+                    if (!cancelled) toast("Could not restore subtitles.", "error");
+                  });
+                }
+              }
               if (event.tracks.some((track) => track.sidecarId != null)) {
                 const subtitle = event.tracks.find((track) => track.trackType === "sub" && track.selected);
-                resume = { ...resume, sidecarId: subtitle?.sidecarId ?? null };
+                resume = { ...resume, sidecarId: subtitle ? subtitle.sidecarId : null };
               }
               const audio = event.tracks.find((track) => track.trackType === "audio" && track.selected);
               if (delivery !== "worker_hls" && audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
@@ -533,6 +556,7 @@ export function VideoPlayerModal({
           setStatusMsg("Playing (Worker HLS)");
         }
         attachVideoSubtitles(video, subtitles, {
+          onSelection: language => rememberLanguage(series_tracks, "subtitle_language", language),
           onError: message => toast(message, "error"), selectedId: resume.sidecarId, signal: playback.signal,
         });
         reportPlayer({ sessionId: res.session_id, signal: playback.signal, owner, media: video });
@@ -834,6 +858,7 @@ export function VideoPlayerModal({
             </div>
             {mpvEngine && (
               <MpvStage engine={mpvEngine} converted={session?.delivery === "worker_hls"} onAudioSelected={rememberAudio}
+                onSubtitleSelected={language => rememberLanguage(session?.series_tracks, "subtitle_language", language)}
                 trickplayCues={trickplayCues} marks={scrubMarks} />
             )}
           </div>

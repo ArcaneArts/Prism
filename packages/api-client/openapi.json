@@ -6387,6 +6387,12 @@
           "series_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "subtitle_language": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -7955,6 +7961,12 @@
               "boolean",
               "null"
             ]
+          },
+          "subtitle_language": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8455,6 +8467,12 @@
           },
           "skip_silence": {
             "type": "boolean"
+          },
+          "subtitle_language": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

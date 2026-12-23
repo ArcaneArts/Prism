@@ -153,16 +153,16 @@ async fn episode_tracks(
     if item.item_kind != "episode" {
         return Ok(None);
     }
-    let Some((series_id, language)) =
-        users_repo::series_soundtrack(state.db.pool(), scope, item.id).await?
-    else {
+    let Some(series) = users_repo::series_languages(state.db.pool(), scope, item.id).await? else {
         return Ok(None);
     };
-    if !prism_db::repos::profiles::item_allowed(state.db.pool(), series_id, restrictions).await? {
+    if !prism_db::repos::profiles::item_allowed(state.db.pool(), series.series_id, restrictions)
+        .await?
+    {
         return Ok(None);
     }
     let audio_stream_index = requested.or_else(|| {
-        let wanted = language?;
+        let wanted = series.audio_language?;
         prism_media::probe::audio_streams(&file.probe_data)
             .into_iter()
             .filter(|track| {
@@ -177,9 +177,10 @@ async fn episode_tracks(
             .map(|track| track.index)
     });
     Ok(Some(SeriesTracksDto {
-        series_id,
+        series_id: series.series_id,
         profile_key: scope.key(),
         audio_stream_index,
+        subtitle_language: series.subtitle_language,
     }))
 }
 

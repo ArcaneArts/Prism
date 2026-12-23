@@ -353,14 +353,21 @@ pub async fn merge_user_preferences(
     .ok_or_else(|| PrismError::NotFound("user not found".into()))
 }
 
-pub async fn series_soundtrack(
+#[derive(FromRow)]
+pub struct SeriesLanguages {
+    pub series_id: Uuid,
+    pub audio_language: Option<String>,
+    pub subtitle_language: Option<String>,
+}
+
+pub async fn series_languages(
     pool: &PgPool,
     scope: crate::repos::profiles::ProfileScope,
     episode: Uuid,
-) -> Result<Option<(Uuid, Option<String>)>> {
+) -> Result<Option<SeriesLanguages>> {
     sqlx::query_as(
         r#"
-        SELECT series.id, prefs.audio_language
+        SELECT series.id AS series_id, prefs.audio_language, prefs.subtitle_language
         FROM media_items episode
         JOIN media_items season ON season.id = episode.parent_id AND season.item_kind = 'season'
             AND season.library_id = episode.library_id
@@ -374,7 +381,7 @@ pub async fn series_soundtrack(
     .bind(scope.key())
     .fetch_optional(pool)
     .await
-    .map_err(super::db_err("series_soundtrack"))
+    .map_err(super::db_err("series_languages"))
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -382,6 +389,7 @@ pub struct UserItemPrefsRow {
     pub playback_rate: Option<f64>,
     pub skip_silence: bool,
     pub audio_language: Option<String>,
+    pub subtitle_language: Option<String>,
 }
 
 /// Reads a profile's per-item playback overrides, falling back to `audiobook_details.default_playback_rate`.
@@ -393,7 +401,7 @@ pub async fn get_user_item_prefs(
     let row = sqlx::query_as::<_, UserItemPrefsRow>(
         r#"
         SELECT COALESCE(p.playback_rate, a.default_playback_rate::double precision) AS playback_rate,
-               COALESCE(p.skip_silence, FALSE) AS skip_silence, p.audio_language
+               COALESCE(p.skip_silence, FALSE) AS skip_silence, p.audio_language, p.subtitle_language
         FROM media_items m
         LEFT JOIN user_item_prefs p ON p.item_id = m.id AND p.profile_key = $1
         LEFT JOIN audiobook_details a ON a.item_id = m.id
@@ -409,6 +417,7 @@ pub async fn get_user_item_prefs(
         playback_rate: None,
         skip_silence: false,
         audio_language: None,
+        subtitle_language: None,
     }))
 }
 
@@ -420,17 +429,20 @@ pub async fn upsert_user_item_prefs(
     playback_rate: Option<f64>,
     skip_silence: Option<bool>,
     audio_language: Option<&str>,
+    subtitle_language: Option<&str>,
 ) -> Result<UserItemPrefsRow> {
     sqlx::query_as::<_, UserItemPrefsRow>(
         r#"
-        INSERT INTO user_item_prefs (user_id, profile_id, item_id, playback_rate, skip_silence, audio_language, updated_at)
-        VALUES ($1, $5, $2, $3, COALESCE($4, FALSE), $6, NOW())
+        INSERT INTO user_item_prefs (user_id, profile_id, item_id, playback_rate, skip_silence,
+                                     audio_language, subtitle_language, updated_at)
+        VALUES ($1, $5, $2, $3, COALESCE($4, FALSE), $6, $7, NOW())
         ON CONFLICT (profile_key, item_id) DO UPDATE
         SET playback_rate = COALESCE(EXCLUDED.playback_rate, user_item_prefs.playback_rate),
             skip_silence  = COALESCE($4, user_item_prefs.skip_silence),
             audio_language = COALESCE(EXCLUDED.audio_language, user_item_prefs.audio_language),
+            subtitle_language = COALESCE(EXCLUDED.subtitle_language, user_item_prefs.subtitle_language),
             updated_at    = NOW()
-        RETURNING playback_rate, skip_silence, audio_language
+        RETURNING playback_rate, skip_silence, audio_language, subtitle_language
         "#,
     )
     .bind(scope.user_id)
@@ -439,6 +451,7 @@ pub async fn upsert_user_item_prefs(
     .bind(skip_silence)
     .bind(scope.profile_id)
     .bind(audio_language)
+    .bind(subtitle_language)
     .fetch_one(pool)
     .await
     .map_err(|e| PrismError::Database(format!("upsert_user_item_prefs failed: {e}")))

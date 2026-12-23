@@ -19,12 +19,14 @@ export function MpvStage({
   engine,
   converted,
   onAudioSelected,
+  onSubtitleSelected,
   trickplayCues = [],
   marks = [],
 }: {
   engine: PlayerEngine;
   converted: boolean;
   onAudioSelected: (language: string | null | undefined) => void;
+  onSubtitleSelected: (language: string | null | undefined) => void;
   trickplayCues?: readonly TrickplayCue[];
   /** Intro and credits, ticked on the bar. */
   marks?: readonly ScrubMark[];
@@ -160,7 +162,12 @@ export function MpvStage({
             aria-label="Subtitles"
             className="w-auto"
             value={String(subs.find((t) => t.selected)?.id ?? "off")}
-            onChange={(e) => void engine.setSubtitleTrack(e.target.value === "off" ? null : Number(e.target.value))}
+            onChange={(event) => {
+              const id = event.target.value === "off" ? null : Number(event.target.value);
+              const language = id === null ? "off" : subs.find(track => track.id === id)?.lang;
+              void engine.setSubtitleTrack(id).then(() => onSubtitleSelected(language))
+                .catch(() => setNotice("Could not switch subtitles."));
+            }}
             data-testid="mpv-subtitle-select"
           >
             <option value="off">Subtitles off</option>

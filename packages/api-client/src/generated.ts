@@ -1850,6 +1850,7 @@ export interface components {
             profile_key: string;
             /** Format: uuid */
             series_id: string;
+            subtitle_language?: string | null;
         };
         ServerEvent: {
             /** @enum {string} */
@@ -2289,6 +2290,7 @@ export interface components {
             /** Format: double */
             playback_rate?: number | null;
             skip_silence?: boolean | null;
+            subtitle_language?: string | null;
         };
         UpdateUserRequest: {
             /** @description Absent stays; `null` removes the limit. */
@@ -2438,6 +2440,7 @@ export interface components {
             /** Format: double */
             playback_rate?: number | null;
             skip_silence: boolean;
+            subtitle_language?: string | null;
         };
         UserLibraryPermissionDto: {
             access_level: components["schemas"]["LibraryAccessLevel"];

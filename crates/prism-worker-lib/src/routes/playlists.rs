@@ -953,6 +953,7 @@ pub async fn get_user_item_prefs(
         playback_rate: row.playback_rate,
         skip_silence: row.skip_silence,
         audio_language: row.audio_language,
+        subtitle_language: row.subtitle_language,
     }))
 }
 
@@ -963,19 +964,22 @@ pub async fn set_user_item_prefs(
     Json(req): Json<UpdateUserItemPrefsRequest>,
 ) -> AppResult<Json<UserItemPrefsDto>> {
     let (scope, kind) = ensure_item_visible_for_prefs(&state, &auth, item_id).await?;
-    let audio_language = if let Some(language) = req.audio_language {
+    if req.audio_language.is_some() || req.subtitle_language.is_some() {
         if req.expected_profile_key != Some(scope.key()) {
             return Err(PrismError::Conflict("The active profile has changed.".into()).into());
         }
         if kind != "series" {
             return Err(PrismError::BadRequest("Choose a TV series.".into()).into());
         }
-        Some(
-            crate::sidecar_subs::track_language(&language)
-                .ok_or_else(|| PrismError::BadRequest("Invalid soundtrack language.".into()))?,
-        )
-    } else {
-        None
+    }
+    let language = |tag: &str| {
+        crate::sidecar_subs::track_language(tag)
+            .ok_or_else(|| PrismError::BadRequest("Invalid track language.".into()))
+    };
+    let audio_language = req.audio_language.as_deref().map(language).transpose()?;
+    let subtitle_language = match req.subtitle_language.as_deref() {
+        Some("off") => Some("off".to_owned()),
+        tag => tag.map(language).transpose()?,
     };
     if let Some(rate) = req.playback_rate {
         if !rate.is_finite() || !(0.5..=3.0).contains(&rate) {
@@ -991,12 +995,14 @@ pub async fn set_user_item_prefs(
         req.playback_rate,
         req.skip_silence,
         audio_language.as_deref(),
+        subtitle_language.as_deref(),
     )
     .await?;
     Ok(Json(UserItemPrefsDto {
         playback_rate: row.playback_rate,
         skip_silence: row.skip_silence,
         audio_language: row.audio_language,
+        subtitle_language: row.subtitle_language,
     }))
 }
 

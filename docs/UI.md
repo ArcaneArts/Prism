@@ -335,6 +335,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   language, even if track numbers change. If several tracks match, Watch
   prefers the default, then the first match. If none match, the episode plays
   its own default and keeps your preference for later episodes.
+- Choosing a subtitle language or **Off** also applies to later episodes
+  for this profile. Watch prefers full subtitles over forced-only tracks
+  in the same language. If no track matches, that episode uses its own
+  default. Turning subtitles off overrides defaults until you select a
+  language again. Desktop mpv also matches embedded tracks on direct play.
 - Changing audio keeps the version, position, speed and pause state. Other videos
   use the new file's default audio on version changes. Choose tracks before casting or joining a room.
   For direct playback, mpv has its own track controls. During conversion, use
