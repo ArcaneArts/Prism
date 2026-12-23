@@ -585,11 +585,20 @@ export class PrismClient {
   async loadRelayArtwork(url: string, signal: AbortSignal): Promise<Blob> {
     const path = this.relayArtworkPath(url);
     if (!path) throw new Error("The relay connection changed.");
+    return this.requestBlob(path, signal);
+  }
+
+  getSubtitleVtt(fileId: string, signal: AbortSignal): Promise<Blob> {
+    return this.requestBlob(`/api/v1/subtitles/${encodeURIComponent(fileId)}?format=vtt`, signal);
+  }
+
+  private async requestBlob(path: string, signal: AbortSignal): Promise<Blob> {
     const profile = this.profileSignal;
     profile.throwIfAborted();
-    const image = await this.requestFile(path, signal);
-    const blob = await image.blob();
+    const response = await this.requestFile(path, signal);
+    const blob = await response.blob();
     profile.throwIfAborted();
+    signal.throwIfAborted();
     return blob;
   }
 

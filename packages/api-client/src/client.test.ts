@@ -234,6 +234,27 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(client.isUsingRelay).toBe(false);
   });
 
+  it.each(["profile", "player"])("discards late subtitle data when the %s changes", async (owner) => {
+    const client = new PrismClient({ baseUrl: "http://worker", getAccessToken: () => "viewer" });
+    const player = new AbortController();
+    const response = new Response("WEBVTT");
+    const read = response.blob.bind(response);
+    vi.spyOn(response, "blob").mockImplementation(async () => {
+      const data = await read();
+      if (owner === "profile") client.resetSession();
+      else player.abort();
+      return data;
+    });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      expect(url).toBe("http://worker/api/v1/subtitles/sidecar?format=vtt");
+      expect(init.cache).toBe("no-store");
+      expect(new Headers(init.headers).get("Authorization")).toBe("Bearer viewer");
+      expect(init.signal).toBe(player.signal);
+      return response;
+    });
+    await expect(client.getSubtitleVtt("sidecar", player.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("cancels both preview requests without switching to the relay", async () => {
     const controller = new AbortController();
     const requests: string[] = [];

@@ -22,7 +22,9 @@ from run_phase4_web_e2e import load_fixture_module, open_comic, wait_indicator
 from run_phase5_web_e2e import import_files, library_bytes, movie_by_title, range_movie, stored_file_keys
 from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, audio, go, listen_item, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
-from run_phase7_audio_e2e import FILM, VIDEO, hear, prepare, run_media_test, sign_in
+from run_phase7_audio_e2e import (
+    FILM, VIDEO, add_subtitles, choose_captions, expect_captions, hear, make_subtitled_movie, prepare, run_media_test, sign_in,
+)
 from run_phase7_listen_e2e import attach_listen_meter
 from run_phase7_native_hls_e2e import decode
 import run_phase7_players_e2e as players
@@ -219,6 +221,61 @@ def raw_players(ctx, _items):
             browser.close()
             result = "decoded video" if watch else f"decoded {heard} Hz"
             print(f"[ok] Linked {label} {result} after a seek to 35 s, no account token in URL, old link revoked")
+
+
+def linked_captions(ctx, _item_id):
+    api = ctx["api"]
+    with relay(api) as receiver:
+        member = api("POST", "/api/v1/admin/users", {
+            "username": "reader", "display_name": "Reader", "password": ADMIN_PASSWORD, "is_admin": False,
+        })
+        grants = f"/api/v1/admin/users/{member['id']}/permissions"
+        allowed = {"permissions": [{
+            "library_id": ctx["library_id"], "access_level": "read", "can_delete": False, "can_download": False,
+        }]}
+        api("PUT", grants, allowed)
+        browser, page, _ = sign_in(ctx, "linked-captions", username="reader")
+        reads = []
+
+        def observe(response):
+            if response.request.method == "GET" and response.url.startswith(receiver.base + "/api/v1/subtitles/"):
+                headers = response.request.headers
+                reads.append((response.status, "token=" in response.url,
+                              "x-prism-relay-token" in headers, "authorization" in headers))
+
+        page.on("response", observe)
+        page.route(api.base + "/api/v1/playback/session", lambda route: route.abort("connectionrefused"))
+        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+        with page.expect_response(receiver.base + "/api/v1/playback/session", timeout=12000) as opened:
+            page.get_by_test_id("detail-play-btn").click()
+        session = opened.value.json()
+        assert session["delivery"] == "worker_stream" and len(session["subtitles"]) == 2
+        video = page.get_by_test_id(VIDEO)
+        page.wait_for_function("video => video.videoWidth && video.currentTime > 0.25",
+                               arg=video.element_handle(), timeout=10000)
+        video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+        page.wait_for_function("video => !video.seeking && Math.abs(video.currentTime - 7.33) < 0.1",
+                               arg=video.element_handle(), timeout=8000)
+        expect_captions(video, "en", "English: Red", 7, 8)
+        assert reads == [(200, False, True, True)], reads
+        api("PUT", grants, {"permissions": []})
+        choose_captions(video, "fr")
+        page.get_by_text("Select the track again to retry.", exact=False).wait_for(timeout=5000)
+        assert reads[-1] == (403, False, True, True), reads
+        assert video.evaluate("video => !video.error && video.paused && Math.abs(video.currentTime - 7.33) < 0.01")
+        choose_captions(video, None)
+        expect_captions(video, None, None)
+        api("PUT", grants, allowed)
+        choose_captions(video, "fr")
+        expect_captions(video, "fr", "Français: Red", 7, 8)
+        assert reads == [(status, False, True, True) for status in (200, 403, 200)], reads
+        sources = video.evaluate("video => [...video.querySelectorAll('track')].map(node => node.src)")
+        assert len(set(sources)) == 2 and all(source.startswith("blob:") for source in sources)
+        page.get_by_test_id("close-player-btn").click()
+        page.wait_for_function("""async sources => (await Promise.all(sources.map(source =>
+            fetch(source).then(() => false, () => true)))).every(Boolean)""", arg=sources, timeout=5000)
+        browser.close()
+        print("[ok] Captions used headers, denied French after revocation, retried in place and released both tracks")
 
 
 def reading_files(media):
@@ -505,6 +562,10 @@ def fallback(ctx, item_id, *, lose_reply=False):
         job = jobs[-1].json()
         assert video.evaluate("(video, url) => video.src === url", receiver.base + job["native_hls_url"]) == native
         assert handshakes == [200], handshakes
+        if lose_reply:
+            video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+            choose_captions(video, "fr")
+            expect_captions(video, "fr", "Français: Red", 7, 8)
         if not native:
             assert len(assets) >= 3 and all(status == 200 for status in assets), assets
         settings = "/api/v1/admin/settings/relay"
@@ -772,16 +833,18 @@ def lost_replies(ctx, _movie):
 
 
 def fixture(media):
-    movie(media, duration=12, gop=48, size="320x180")
+    return movie(media, duration=12, gop=48, size="320x180")
 
 
 if __name__ == "__main__":
     run_media_test(large_movie, prepare, raw_ranges)
     run_media_test(players.library, players.prepare, raw_players)
+    run_media_test(make_subtitled_movie, prepare, linked_captions)
     run_media_test(reading_files, books_ready, raw_readers)
     run_media_test(fixture, prepare, exercise, webkit=True)
     run_media_test(fixture, prepare, fallback, webkit=True)
-    run_media_test(fixture, prepare, lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=True)
+    run_media_test(lambda media: add_subtitles(fixture(media)), prepare,
+                   lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=True)
     run_media_test(fixture, prepare, fallback)
     run_remote(encrypted, fixture=fixture)
     run_media_test(fixture, prepare, lost_replies)

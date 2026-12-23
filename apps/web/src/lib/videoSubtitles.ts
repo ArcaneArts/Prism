@@ -14,7 +14,7 @@ export function selectedSidecar(video: HTMLVideoElement | null, fallback?: strin
   return tracks.find(({ node }) => node.track.mode === "showing")?.id ?? null;
 }
 
-type Sidecar = { node: HTMLTrackElement; id: string };
+type Sidecar = { node: HTMLTrackElement; id: string; loading?: boolean; source?: string };
 const activeSidecars = new WeakMap<HTMLVideoElement, Sidecar[]>();
 
 function alignCues(track: TextTrack, startMs: number) {
@@ -30,11 +30,12 @@ function alignCues(track: TextTrack, startMs: number) {
 }
 
 export function attachVideoSubtitles(video: HTMLVideoElement, subtitles: readonly SubtitleTrackDto[], options: {
-  accessToken: string | null;
+  onError: (message: string) => void;
   selectedId?: string | null;
   signal: AbortSignal;
 }) {
-  const { accessToken, selectedId, signal } = options;
+  const { onError, selectedId, signal } = options;
+  if (signal.aborted) return;
   const startMs = mediaStartMs(video);
   const tracks: Sidecar[] = [];
   for (const subtitle of subtitles) {
@@ -45,19 +46,40 @@ export function attachVideoSubtitles(video: HTMLVideoElement, subtitles: readonl
     node.srclang = subtitle.language ?? "en";
     node.default = selectedId === undefined && subtitle.is_default;
     if (startMs > 0) node.addEventListener("load", () => alignCues(node.track, startMs), { signal, once: true });
-    node.src = subtitleUrl(subtitle, accessToken);
     video.append(node);
     tracks.push({ node, id: subtitle.id });
   }
   if (!tracks.length) return;
-  video.addEventListener("canplay", () => {
+  const loadSelected = () => {
+    for (const track of tracks) {
+      if (track.node.track.mode === "disabled" || track.source || track.loading) continue;
+      track.loading = true;
+      void prismClient.getSubtitleVtt(track.id, signal).then(blob => {
+        if (signal.aborted) return;
+        track.source = URL.createObjectURL(blob);
+        track.node.src = track.source;
+      }).catch(() => {
+        if (!signal.aborted && track.node.track.mode === "showing") {
+          onError(`Could not load ${track.node.label} subtitles. Select the track again to retry.`);
+        }
+      }).finally(() => { track.loading = false; });
+    }
+  };
+  video.textTracks.addEventListener("change", loadSelected, { signal });
+  const ready = () => {
     if (selectedId !== undefined) {
       for (const { node, id } of tracks) node.track.mode = id === selectedId ? "showing" : "disabled";
     }
     activeSidecars.set(video, tracks);
-  }, { signal, once: true });
+    loadSelected();
+  };
+  if (video.readyState >= video.HAVE_FUTURE_DATA) ready();
+  else video.addEventListener("canplay", ready, { signal, once: true });
   signal.addEventListener("abort", () => {
     activeSidecars.delete(video);
-    for (const { node } of tracks) node.remove();
+    for (const { node, source } of tracks) {
+      node.remove();
+      if (source) URL.revokeObjectURL(source);
+    }
   }, { once: true });
 }

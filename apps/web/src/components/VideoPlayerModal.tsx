@@ -517,7 +517,7 @@ export function VideoPlayerModal({
           setStatusMsg("Playing (Worker HLS)");
         }
         attachVideoSubtitles(video, subtitles, {
-          accessToken, selectedId: resume.sidecarId, signal: playback.signal,
+          onError: message => toast(message, "error"), selectedId: resume.sidecarId, signal: playback.signal,
         });
         reportPlayer({ sessionId: res.session_id, signal: playback.signal, owner, media: video });
       } catch (err) {

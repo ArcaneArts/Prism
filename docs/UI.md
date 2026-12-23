@@ -373,7 +373,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   changing soundtracks near the end of a short video.
 - Sidecar `.srt` / `.vtt` / `.ass` files reach mpv as subtitle tracks (`mpv_load`'s `subtitles`),
   named like the HTML5 `<track>` labels ("English", "French (Forced)"). The `<video>` element gets
-  only SRT and WebVTT. In mpv, changing the soundtrack or seeking into a new
+  only SRT and WebVTT. Watch fetches the selected text track with account
+  and, when linked, relay headers. The browser gets a temporary WebVTT URL
+  that expires when the player closes or reloads. If the download fails,
+  switch subtitles off and select the track again to retry in place.
+  In mpv, changing the soundtrack or seeking into a new
   conversion keeps the chosen sidecar or **Subtitles off**. Cues follow the movie
   clock even if the worker starts at an earlier keyframe.
   If mpv can't read a subtitle, a small dismissible notice sits above the control
