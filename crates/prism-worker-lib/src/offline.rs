@@ -242,6 +242,15 @@ fn guard_profile(active: Option<Uuid>, device: &OfflineDeviceRow) -> Result<()> 
     Ok(())
 }
 
+/// A preview for a parent can omit a child's private books. Only a device's
+/// registered profile can reconcile the vault, download files or report holdings.
+fn guard_sync(active: Option<Uuid>, device: &OfflineDeviceRow) -> Result<()> {
+    if active != device.profile_id {
+        return Err(PrismError::NotFound("no such offline device".into()));
+    }
+    Ok(())
+}
+
 /// `DELETE /api/v1/offline/devices/{device_id}`.
 pub async fn delete_device(
     State(state): State<WorkerState>,
@@ -379,9 +388,7 @@ pub async fn download(
 ) -> AppResult<impl IntoResponse> {
     let pool = state.db.pool();
     let device = device_or_404(&state, &auth, &device_id).await?;
-    if auth.active_profile_id(&state).await? != device.profile_id {
-        return Err(PrismError::NotFound("no such offline device".into()).into());
-    }
+    guard_sync(auth.active_profile_id(&state).await?, &device)?;
     let viewer = device_viewer(&state, &auth, &device).await?;
     let item = catalog::get_media_item(pool, request.item_id)
         .await?
@@ -450,7 +457,7 @@ pub async fn report(
 ) -> AppResult<Json<OfflineDeviceDto>> {
     let d = device_or_404(&state, &auth, &device_id).await?;
     let active = auth.active_profile_id(&state).await?;
-    guard_profile(active, &d)?;
+    guard_sync(active, &d)?;
     let files: Vec<(Uuid, i64)> = req
         .files
         .iter()
@@ -467,6 +474,8 @@ pub async fn report(
 #[derive(Debug, Deserialize)]
 pub struct PlanQuery {
     pub device_id: String,
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// One rule's wanted items, in order.
@@ -554,12 +563,20 @@ pub async fn plan(
 ) -> AppResult<Json<OfflinePlanResponse>> {
     let device = device_or_404(&state, &auth, &q.device_id).await?;
     let active = auth.active_profile_id(&state).await?;
-    guard_profile(active, &device)?;
+    if q.preview {
+        guard_profile(active, &device)?;
+    } else {
+        guard_sync(active, &device)?;
+    }
     let pool = state.db.pool();
     // Both the device's own profile and the asking session's limits apply, so neither a parent
     // editing a kid's tablet nor a kid on a parent's device widens what gets downloaded.
     let viewer = device_viewer(&state, &auth, &device).await?;
-    let requester = auth.restrictions(&state).await?;
+    let requester = if active == device.profile_id {
+        viewer.restrictions.clone()
+    } else {
+        profiles_repo::resolve_restrictions(pool, auth.user.id, active).await?
+    };
 
     let mut rules = Vec::new();
     for r in repo::list_rules(pool, auth.user.id, &device.device_id).await? {

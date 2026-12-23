@@ -86,6 +86,7 @@ export function localVault(deviceId: string): OfflineVaultAdapter | null {
   const platform = window.__PRISM_PLATFORM__;
   if (!platform?.downloadOfflineDecrypted || !platform.removeOfflineCopy) return null;
   return platformVault({
+    signal: prismClient.profileSignal,
     manifestKey: vaultManifestKey(deviceId),
     store: localStorage,
     openDownload: (request) => prismClient.openOfflineDownload(deviceId, request),
@@ -117,8 +118,14 @@ function nativeSync(): NativeOfflineSync | null {
 type BackgroundSettings = Pick<NativeOfflineSyncStatus, "enabled" | "wifiOnly" | "chargingOnly">;
 
 /** Makes sure the native sync works for `deviceId`, keeping its settings if it already does. */
-async function configureNative(native: NativeOfflineSync, deviceId: string, patch: Partial<BackgroundSettings> = {}) {
+async function configureNative(
+  native: NativeOfflineSync,
+  deviceId: string,
+  signal: AbortSignal,
+  patch: Partial<BackgroundSettings> = {},
+) {
   const current = await native.status();
+  signal.throwIfAborted();
   const mine = current.deviceId === deviceId;
   if (mine && Object.keys(patch).length === 0) return current;
   return native.configure({
@@ -148,11 +155,13 @@ export function useBackgroundSync(deviceId: string | null) {
   }, [refresh]);
   const update = async (patch: Partial<BackgroundSettings>) => {
     if (!native || !deviceId) return;
+    const signal = prismClient.profileSignal;
     setSaving(true);
     try {
-      setStatus(await configureNative(native, deviceId, patch));
+      const next = await configureNative(native, deviceId, signal, patch);
+      if (!signal.aborted) setStatus(next);
     } catch (err) {
-      toast(errorText(err), "error");
+      if (!signal.aborted) toast(errorText(err), "error");
     } finally {
       setSaving(false);
     }
@@ -192,6 +201,7 @@ export function useSyncNow(deviceId: string | null, onFinished?: () => void) {
   const vault = deviceId && !native ? localVault(deviceId) : null;
   const run = async () => {
     if (!deviceId || (!native && !vault)) return;
+    const signal = prismClient.profileSignal;
     setBusy(true);
     setError(null);
     setWarning(null);
@@ -199,27 +209,32 @@ export function useSyncNow(deviceId: string | null, onFinished?: () => void) {
       setProgress(`Downloading ${title} (${index + 1} of ${total})`);
     try {
       if (native) {
-        await configureNative(native, deviceId);
+        await configureNative(native, deviceId, signal);
+        signal.throwIfAborted();
         const r = await native.runNow((p) => downloading(p.title, p.index, p.total));
+        if (signal.aborted) return;
         if (r.stoppedReason) setError(stoppedText(r.stoppedReason));
         else setWarning(r.failed[0]?.error ?? null);
       } else if (vault) {
         const r = await syncDevice(prismClient, deviceId, vault, {
+          signal,
           onProgress: (p) =>
             p.phase === "downloading" && p.file
               ? downloading(p.file.title, p.index, p.total)
               : setProgress(p.phase === "removing" ? "Removing old files" : null),
         });
-        setWarning(r.failed[0]?.error ?? null);
+        if (!signal.aborted) setWarning(r.failed[0]?.error ?? null);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Sync failed");
+      if (!signal.aborted) setError(e instanceof Error ? e.message : "Sync failed");
     } finally {
       setBusy(false);
       setProgress(null);
-      onFinished?.();
-      void qc.invalidateQueries({ queryKey: queryKeys.offlineDevices() });
-      void qc.invalidateQueries({ queryKey: queryKeys.offlinePlan(deviceId) });
+      if (!signal.aborted) {
+        onFinished?.();
+        void qc.invalidateQueries({ queryKey: queryKeys.offlineDevices() });
+        void qc.invalidateQueries({ queryKey: queryKeys.offlinePlan(deviceId) });
+      }
     }
   };
   return { available: native !== null || vault !== null, busy, progress, warning, error, run };

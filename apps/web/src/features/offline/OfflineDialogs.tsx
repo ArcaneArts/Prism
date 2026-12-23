@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { OfflineDeviceDto, OfflineRuleDto, OfflineRuleKind } from "@prism/api-client";
 import { Button, Dialog, Field, Input, Select } from "@prism/ui";
-import { queryKeys, useBookshelves, useListenItems, usePlaylists, useProfiles, useWatchHome } from "../../lib/queries";
+import { queryKeys, useBookshelves, useListenItems, usePlaylists, useWatchHome } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { RULE_KINDS } from "./offline";
 
@@ -17,7 +17,12 @@ function useRefresh(deviceId: string) {
 }
 
 /** Add a rule, or change one: what kind, which playlist / shelf / show, and how many. */
-export function RuleDialog({ device, rule, onClose }: { device: OfflineDeviceDto; rule?: OfflineRuleDto; onClose: () => void }) {
+export function RuleDialog({ device, ownDevice, rule, onClose }: {
+  device: OfflineDeviceDto;
+  ownDevice: boolean;
+  rule?: OfflineRuleDto;
+  onClose: () => void;
+}) {
   const refresh = useRefresh(device.device_id);
   const [kind, setKind] = useState<OfflineRuleKind>(rule?.kind ?? "next_episodes");
   const [target, setTarget] = useState<string>(rule?.target_id ?? "");
@@ -25,8 +30,6 @@ export function RuleDialog({ device, rule, onClose }: { device: OfflineDeviceDto
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const playlists = usePlaylists(kind === "playlist").data ?? [];
-  const profile = useProfiles();
-  const ownDevice = profile.isSuccess && (profile.data.active_profile_id ?? null) === (device.profile_id ?? null);
   const shelves = useBookshelves().data ?? [];
   const shows = useWatchHome(null).data?.recent_series ?? [];
   const books = useListenItems("audiobook", { libraryId: null, enabled: kind === "audiobook_in_progress" }).data ?? [];

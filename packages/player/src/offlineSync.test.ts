@@ -100,6 +100,36 @@ describe("reconcile", () => {
 });
 
 describe("syncDevice", () => {
+  it("leaves the vault alone when a plan arrives after a profile change", async () => {
+    const ctrl = new AbortController();
+    const vault = new FakeVault([{ mediaFileId: "saved", bytes: 20 }]);
+    const client = {
+      getOfflinePlan: async () => {
+        ctrl.abort();
+        return { files: [] } as unknown as OfflinePlanResponse;
+      },
+      reportOfflineFiles: async () => { throw new Error("unexpected report"); },
+    };
+    await expect(syncDevice(client, "tablet", vault, { signal: ctrl.signal })).rejects.toMatchObject({ name: "AbortError" });
+    expect(vault.calls).toEqual([]);
+  });
+
+  it("doesn't report under a different profile when cancellation happens during the last write", async () => {
+    const ctrl = new AbortController();
+    const vault = new FakeVault([{ mediaFileId: "old", bytes: 10 }]);
+    const remove = vault.remove.bind(vault);
+    vault.remove = async (id) => {
+      await remove(id);
+      ctrl.abort();
+    };
+    const result = await syncDevice({
+      getOfflinePlan: async () => ({ files: [] } as unknown as OfflinePlanResponse),
+      reportOfflineFiles: async () => { throw new Error("unexpected report"); },
+    }, "tablet", vault, { signal: ctrl.signal });
+    expect(result.cancelled).toBe(true);
+    expect(vault.calls).toEqual(["remove:old"]);
+  });
+
   it("fetches the plan, reconciles and reports the held files", async () => {
     const reports: unknown[] = [];
     const plan = { files: [file("a", 10), file("b", 20)] } as unknown as OfflinePlanResponse;
@@ -122,6 +152,22 @@ describe("syncDevice", () => {
 
 describe("platformVault", () => {
   const decryption = (sourceObjectId: string) => ({ source_object_id: sourceObjectId }) as unknown as S3DecryptionParamsDto;
+
+  it("discards download authorization received after leaving the profile", async () => {
+    const ctrl = new AbortController();
+    const vault = platformVault({
+      signal: ctrl.signal,
+      manifestKey: "manifest",
+      store: { getItem: () => null, setItem: () => { throw new Error("unexpected manifest change"); } },
+      openDownload: async () => {
+        ctrl.abort();
+        return { delivery: "s3_direct", stream_url: "object", decryption: decryption("id") };
+      },
+      downloadDecrypted: async () => { throw new Error("unexpected download"); },
+      removeCopy: async () => { throw new Error("unexpected removal"); },
+    });
+    await expect(vault.download(file("old"))).rejects.toMatchObject({ name: "AbortError" });
+  });
 
   function setup(delivery = "s3_direct") {
     const map = new Map<string, string>();

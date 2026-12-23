@@ -451,7 +451,15 @@ async fn unavailable_show_never_turns_into_every_show_on_a_kids_device() {
         .await
         .unwrap();
     for requester in [&token, &worker.token] {
-        assert!(planned(&worker, requester, "tablet").await.is_empty());
+        let preview: OfflinePlanResponse = ok(
+            &worker,
+            Method::GET,
+            requester,
+            "/api/v1/offline/plan?device_id=tablet&preview=true",
+            None,
+        )
+        .await;
+        assert!(preview.files.is_empty() && preview.skipped.is_empty());
         let hidden: OfflineDeviceDto = ok(
             &worker,
             Method::PUT,
@@ -921,12 +929,54 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
     for episode in &dark_eps {
         assert!(!body.contains(&episode.to_string()));
     }
-    // The parent's unrestricted session asking for the tablet's plan gets the same answer.
+    // A parent can preview a child's device but cannot use that response as
+    // a sync plan or overwrite the device's report. Preview never works in reverse.
+    let report_url = format!("{tab}/report");
+    let report =
+        json!({"files":[{"media_file_id":kid_plan.files[0].media_file_id,"size_bytes":1000}]});
+    let held: OfflineDeviceDto = ok(&h, Method::POST, &kid_token, &report_url, Some(report)).await;
+    assert_eq!(held.held_files, 1);
+    assert_eq!(
+        call(
+            &h,
+            Method::POST,
+            &h.token,
+            &report_url,
+            Some(json!({"files":[]}))
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        call(
+            &h,
+            Method::GET,
+            &h.token,
+            "/api/v1/offline/plan?device_id=tablet",
+            None
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        call(
+            &h,
+            Method::GET,
+            &kid_token,
+            "/api/v1/offline/plan?device_id=laptop&preview=true",
+            None
+        )
+        .await
+        .0,
+        404
+    );
     let parent_view: OfflinePlanResponse = ok(
         &h,
         Method::GET,
         &h.token,
-        "/api/v1/offline/plan?device_id=tablet",
+        "/api/v1/offline/plan?device_id=tablet&preview=true",
         None,
     )
     .await;
@@ -968,6 +1018,7 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
             .collect::<Vec<_>>(),
         ["tablet"]
     );
+    assert_eq!(kid_list.devices[0].held_files, 1);
     // Only the shelf's profile can attach it to its own device. Managing the
     // device from main must not expose another profile's shelf or reading list.
     let rules = format!("{tab}/rules");
@@ -1034,7 +1085,7 @@ async fn offline_plans_follow_rules_budget_and_profiles() {
         &h,
         Method::GET,
         &h.token,
-        "/api/v1/offline/plan?device_id=tablet",
+        "/api/v1/offline/plan?device_id=tablet&preview=true",
         None,
     )
     .await;

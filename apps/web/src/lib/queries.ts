@@ -539,7 +539,7 @@ export function useOfflineDevices() {
 export function useOfflinePlan(deviceId: string | null) {
   return useQuery({
     queryKey: queryKeys.offlinePlan(deviceId),
-    queryFn: () => prismClient.getOfflinePlan(deviceId!),
+    queryFn: () => prismClient.getOfflinePlan(deviceId!, { preview: true }),
     enabled: Boolean(deviceId),
   });
 }

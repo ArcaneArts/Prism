@@ -1146,8 +1146,9 @@ export class PrismClient {
     const qs = q.toString();
     return this.request("GET", `/api/v1/car/browse${qs ? `?${qs}` : ""}`);
   }
-  getOfflinePlan(deviceId: string): Promise<OfflinePlanResponse> {
-    return this.request("GET", `/api/v1/offline/plan?device_id=${encodeURIComponent(deviceId)}`);
+  getOfflinePlan(deviceId: string, options?: { preview: boolean }): Promise<OfflinePlanResponse> {
+    const preview = options?.preview ? "&preview=true" : "";
+    return this.request("GET", `/api/v1/offline/plan?device_id=${encodeURIComponent(deviceId)}${preview}`);
   }
   openOfflineDownload(deviceId: string, req: OfflineDownloadRequest): Promise<OfflineDownloadDto> {
     return this.request("POST", `/api/v1/offline/devices/${encodeURIComponent(deviceId)}/download`, req);

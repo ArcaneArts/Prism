@@ -294,9 +294,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - The page shows synced files and bytes alongside the worker's evaluated plan
   (`GET /api/v1/offline/plan`). Skipped titles over budget or missing a file
   appear by name. Titles blocked by profile limits appear as a single count.
-  On desktop and
-  mobile apps, `Sync now` reconciles the local decrypted vault with the plan and reports held
-  files back; browsers edit rules without storing files locally.
+  Main can preview another profile's device and edit its rules. To use
+  **Sync now** or change background sync on this device, switch to the
+  profile that registered it. Desktop and mobile apps save decrypted copies
+  locally and report what they hold. Browsers can only manage rules.
 - On a phone, this device also gets a "Background sync" list: "Sync with the app closed", and,
   once it's on, "Only on Wi-Fi" and "Only while charging". These are flat rows with trailing
   switches, like the rules. The first row's second line shows the last run or why it waits.

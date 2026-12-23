@@ -36,7 +36,7 @@ import {
 } from "@prism/ui";
 import { ago, count } from "../account/format";
 import { formatBytes } from "../../lib/format";
-import { queryKeys, useOfflineDevices, useOfflinePlan } from "../../lib/queries";
+import { queryKeys, useOfflineDevices, useOfflinePlan, useProfiles } from "../../lib/queries";
 import { prismClient } from "../../lib/store";
 import { DeviceDialog, RemoveDeviceDialog, RuleDialog } from "./OfflineDialogs";
 import { describeRule, localDeviceDefaults, localDeviceId, ruleIcon, useBackgroundSync, useSyncNow } from "./offline";
@@ -117,8 +117,11 @@ export function OfflineSection() {
   const device = devices.find((d) => d.device_id === activeId) ?? null;
   const thisRegistered = devices.some((d) => d.device_id === thisId);
   const plan = useOfflinePlan(device?.device_id ?? null).data;
-  const background = useBackgroundSync(thisRegistered ? thisId : null);
-  const sync = useSyncNow(device?.device_id ?? null, () => void background.refresh());
+  const profile = useProfiles();
+  const ownDevice = profile.isSuccess && (profile.data.active_profile_id ?? null) === (device?.profile_id ?? null);
+  const localSyncId = ownDevice && device?.device_id === thisId ? thisId : null;
+  const background = useBackgroundSync(localSyncId);
+  const sync = useSyncNow(localSyncId, () => void background.refresh());
 
   const refresh = (deviceId: string) => {
     void qc.invalidateQueries({ queryKey: queryKeys.offlineDevices() });
@@ -252,7 +255,7 @@ export function OfflineSection() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {isThis && sync.available && (
+            {localSyncId && sync.available && (
               <Button size="sm" onClick={() => void sync.run()} disabled={sync.busy} data-testid="offline-sync-now">
                 <RefreshCw className={cn("size-4", sync.busy && "animate-spin")} />
                 {sync.busy ? "Syncing…" : "Sync now"}
@@ -278,7 +281,12 @@ export function OfflineSection() {
         {!sync.error && sync.warning && (
           <p className="text-xs text-warn" data-testid="offline-sync-warning">{sync.warning}</p>
         )}
-        {isThis && !sync.available && (
+        {isThis && profile.isSuccess && !ownDevice && (
+          <p className="text-xs text-muted-foreground" data-testid="offline-other-profile">
+            Switch to the profile that registered this device to sync its files.
+          </p>
+        )}
+        {localSyncId && !sync.available && (
           <p className="text-xs text-muted-foreground">
             Browsers edit rules here. Desktop and mobile apps store the downloaded files.
           </p>
@@ -420,6 +428,7 @@ export function OfflineSection() {
       {ruleModal && (
         <RuleDialog
           device={device}
+          ownDevice={ownDevice}
           rule={ruleModal === "add" ? undefined : ruleModal}
           onClose={() => setRuleModal(null)}
         />

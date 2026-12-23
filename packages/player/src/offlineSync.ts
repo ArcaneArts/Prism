@@ -99,6 +99,7 @@ export async function reconcile(
     }
   }
 
+  if (opts.signal?.aborted) result.cancelled = true;
   opts.onProgress?.({ phase: "done", index: 0, total: 0 });
   result.held = [...holding.values()];
   return result;
@@ -117,8 +118,11 @@ export async function syncDevice(
   vault: OfflineVaultAdapter,
   opts: { signal?: AbortSignal; onProgress?: (p: SyncProgress) => void } = {},
 ): Promise<SyncResult> {
+  opts.signal?.throwIfAborted();
   const plan = await client.getOfflinePlan(deviceId);
+  opts.signal?.throwIfAborted();
   const result = await reconcile(plan.files, vault, opts);
+  if (result.cancelled || opts.signal?.aborted) return result;
   await client.reportOfflineFiles(
     deviceId,
     result.held.map((h) => ({ media_file_id: h.mediaFileId, size_bytes: h.bytes })),
@@ -146,6 +150,7 @@ interface ManifestEntry {
  * native caches only take encrypted S3 objects today.
  */
 export function platformVault(opts: {
+  signal?: AbortSignal;
   manifestKey: string;
   store: ManifestStore;
   openDownload(request: OfflineDownloadRequest): Promise<{ delivery: string; stream_url: string; decryption?: S3DecryptionParamsDto | null }>;
@@ -166,7 +171,9 @@ export function platformVault(opts: {
       return read().map((e) => ({ mediaFileId: e.mediaFileId, bytes: e.bytes }));
     },
     async download(file) {
+      opts.signal?.throwIfAborted();
       const session = await opts.openDownload({ item_id: file.item_id, media_file_id: file.media_file_id });
+      opts.signal?.throwIfAborted();
       if (session.delivery !== "s3_direct" || !session.decryption) {
         throw new Error(`"${file.title}" isn't on encrypted S3, and this device's offline vault only stores encrypted S3 files`);
       }
@@ -176,6 +183,7 @@ export function platformVault(opts: {
       return { mediaFileId: entry.mediaFileId, bytes: entry.bytes };
     },
     async remove(mediaFileId) {
+      opts.signal?.throwIfAborted();
       const entries = read();
       const entry = entries.find((e) => e.mediaFileId === mediaFileId);
       if (entry) await opts.removeCopy(entry.sourceObjectId);

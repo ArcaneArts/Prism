@@ -547,6 +547,13 @@ budget and to what both the device's profile and the asking session may play. Th
 no keys. Devices report what they hold with `POST …/report`. Settings shows the file count and
 space used.
 
+Only the profile that registered the device can request its sync plan,
+download a file or report holdings. Other profiles get a 404. Settings
+adds `&preview=true` to the plan request so main can inspect a child's
+device. That preview can omit private rules. Applying it to the vault
+would remove files the child still wants. Older clients must switch to
+the device's profile to see its plan.
+
 For a `restricted` skip, both `item_id` and `title` are null, even when main
 views a child's plan. A visible item skipped for storage budget or a
 missing file retains its ID and title.
