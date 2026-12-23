@@ -3,7 +3,11 @@
 import os
 import subprocess
 import sys
+import threading
+import time
 from array import array
+from contextlib import contextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urljoin
 
 sys.dont_write_bytecode = True
@@ -58,6 +62,134 @@ def setup(ctx):
     return browser, page, token, kids
 
 
+@contextmanager
+def observe_segments(receiver, bandwidth=None):
+    segments = []
+
+    class Assets(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if not self.path.startswith("/api/v1/transcode/") or "/native/" not in self.path:
+                self.send_error(404)
+                return
+            status, headers, data = receiver("GET", self.path, raw=True)
+            name = self.path.rsplit("/", 1)[1]
+            if name.endswith(".m4s"):
+                segments.append(name)
+            self.send_response(status)
+            for key, value in headers.items():
+                if key.lower() in ("content-type", "cache-control", "access-control-allow-origin"):
+                    self.send_header(key, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                if not bandwidth or not name.endswith(".m4s"):
+                    self.wfile.write(data)
+                    return
+                rate = bandwidth(name) * 125  # kbps to bytes per second
+                start = time.monotonic()
+                for offset in range(0, len(data), 8192):
+                    chunk = data[offset:offset + 8192]
+                    time.sleep(max(0, start + (offset + len(chunk)) / rate - time.monotonic()))
+                    self.wfile.write(chunk)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", segments
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+# Leave enough playback after the drop for WebKit to refill its forward
+# buffer, switch back up and actually present frames at the higher resolution.
+ADAPTIVE_SECONDS = 100
+
+
+def adaptive_movie(folder):
+    return movie(folder, duration=ADAPTIVE_SECONDS)
+
+
+def adaptive(ctx, film):
+    browser, page, _, _ = setup(ctx)
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    sessions, stopped = observe_jobs(page)
+    receiver = Api(ctx["api"].base)
+
+    def number(name):
+        return int(name.removesuffix(".m4s").rsplit("_", 1)[1])
+
+    def bandwidth(name):
+        index = number(name)
+        if index < 7:
+            return 13_500
+        # Sustain recovery long enough to measure it. At LAN speed WebKit
+        # can finish fetching the low rendition before its next estimate.
+        return 900 if index < 17 else 5_100
+
+    with observe_segments(receiver, bandwidth) as (proxy, segments):
+        def shape(route):
+            response = route.fetch()
+            session = response.json()
+            assert session["delivery"] == "worker_hls" and "adaptive" in session["decision_reason"]
+            path = session["native_hls_url"]
+            # Finish both renditions first so network speed alone controls availability.
+            for variant in ("main", "low"):
+                playlist = urljoin(path, f"{variant}.m3u8")
+                wait_until(lambda: b"#EXT-X-ENDLIST" in receiver("GET", playlist, raw=True)[2],
+                           30, f"complete {variant} playlist")
+            session["native_hls_url"] = proxy + path
+            route.fulfill(response=response, json=session)
+
+        page.route("**/api/v1/playback/session", shape)
+        page.evaluate("""() => {
+            window.samples = {frames: [], sizes: [], stalls: [], seeks: []};
+            document.addEventListener("loadstart", ({target: video}) => {
+                if (video.dataset.testid !== "prism-video-element") return;
+                video.muted = true;
+                video.addEventListener("resize", () => {
+                    if (video.videoWidth) samples.sizes.push([video.videoWidth, video.clientWidth, video.clientHeight]);
+                });
+                const sample = (_, frame) => {
+                    if (samples.frames.at(-1)?.[1] !== frame.width)
+                        samples.frames.push([frame.mediaTime, frame.width]);
+                    video.requestVideoFrameCallback(sample);
+                };
+                video.requestVideoFrameCallback(sample);
+                for (const [name, events] of [["waiting", samples.stalls], ["seeking", samples.seeks]]) {
+                    video.addEventListener(name, () => {
+                        if (samples.frames.length) events.push(video.currentTime);
+                    });
+                }
+            }, true);
+        }""")
+        page.get_by_test_id("detail-play-btn").click()
+        video = page.get_by_test_id(VIDEO)
+        video.wait_for()
+        page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=(ADAPTIVE_SECONDS + 45) * 1000)
+        error, end, samples = video.evaluate("v => [v.error?.code, v.currentTime, samples]")
+        print(f"[native] 13500 → 900 → 5100 kbps, {samples}, ended at {end:.3f} s")
+        assert not error and abs(end - ADAPTIVE_SECONDS) < 0.2 and not samples["stalls"] and not samples["seeks"]
+        frames = samples["frames"]
+        assert [width for _, width in frames] == [960, 480, 960], (frames, segments)
+        sizes = samples["sizes"]
+        assert {width for width, _, _ in sizes} == {480, 960}
+        assert len({(w, h) for _, w, h in sizes}) == 1 and sizes[0][1] >= 960, sizes
+        assert frames[0][0] < 0.5 and 14 <= frames[1][0] < 34 <= frames[2][0] < end
+        assert any(name.startswith("seg_low_") and bandwidth(name) == 900 for name in segments)
+        assert any(name.startswith("seg_main_") and number(name) >= 17 for name in segments)
+        page.set_viewport_size({"width": 820, "height": 844})
+        close = page.get_by_test_id("close-player-btn").bounding_box()
+        track = page.get_by_role("combobox", name="Audio track", exact=True).bounding_box()
+        assert abs(close["y"] - track["y"]) < 3 and close["x"] + close["width"] <= 820, (close, track)
+        close_player(page, sessions, stopped, 1)
+    browser.close()
+
+
 def native(ctx, prepared):
     film, song = prepared
     api = ctx["api"]
@@ -84,10 +216,12 @@ def native(ctx, prepared):
                 decode(urljoin(url, variant + ".m3u8"), frequency)
         hz = decode(url, frequency)
         print(f"[ok] FFmpeg decoded {hz} Hz from {session['decision_reason']} without account headers")
-        page.wait_for_function("""id => {
-            const player = document.querySelector(`[data-testid='${id}']`);
-            return player.error || player.currentTime > 0.3;
-        }""", arg=test_id, timeout=20_000)
+        # WebKit briefly exposes the live edge before canplay anchors the
+        # movie. Require playback through the opening, not just a clock value.
+        page.wait_for_function("""player => player.error || (
+            !player.paused && !player.seeking && player.currentTime > 0.3 &&
+            player.played.length && player.played.start(0) < 0.2 && player.played.end(0) > 0.3
+        )""", arg=element.element_handle(), timeout=20_000)
         state = element.evaluate("media => [media.error?.code, media.readyState, media.currentTime, media.videoWidth]")
         assert not state[0] and state[1] >= 2 and state[2] > 0.3, state
         if item == film:
@@ -266,6 +400,9 @@ def timing(ctx, prepared):
 
 
 if __name__ == "__main__":
+    # Measure the shaped connection before the unthrottled native playback
+    # and FFmpeg probes. Keep verbose HTTP tracing for the redaction check.
+    run_media_test(adaptive_movie, prepare, adaptive, webkit=True)
     os.environ["RUST_LOG"] = "prism_worker_lib=debug,tower_http=debug"
     run_media_test(media, items, native, webkit=True)
     run_media_test(media, items, timing, webkit=True, pace_hls=True)

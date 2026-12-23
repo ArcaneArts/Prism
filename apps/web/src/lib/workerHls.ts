@@ -97,6 +97,8 @@ export async function attachWorkerHls({
       };
       request.send();
     }, { once: true, signal });
+    media.setAttribute("data-native-hls", "");
+    signal.addEventListener("abort", () => media.removeAttribute("data-native-hls"), { once: true });
     media.src = nativeUrl;
     bindNativeHlsTimeline(media, { startMs, durationMs, targetMs, reopen, signal });
     return;

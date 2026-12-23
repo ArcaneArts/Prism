@@ -8,7 +8,6 @@ import sys
 import threading
 import time
 from contextlib import contextmanager, suppress
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -19,7 +18,7 @@ from run_phase7_audio_e2e import (
     remote_seek, run_movie_test, sign_in, take_request, wait_until,
 )
 from run_phase7_adaptive_e2e import movie
-from run_phase7_native_hls_e2e import Api, capped_profile, decode
+from run_phase7_native_hls_e2e import Api, capped_profile, decode, observe_segments
 from run_phase7_seek_e2e import close_player, observe_jobs
 from run_phase7_web_e2e import capture
 
@@ -402,38 +401,6 @@ def recovery(ctx, item_id):
         assert stopped == [replacement.value.json()["session_id"]]
         print(f"[ok] replayed fatal event: browser kept red frame at {position:.3f} s, 1.25x and {tone} Hz; one retry")
         browser.close()
-
-
-@contextmanager
-def observe_segments(receiver):
-    segments = []
-
-    class Assets(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            if not self.path.startswith("/api/v1/transcode/") or "/native/" not in self.path:
-                self.send_error(404)
-                return
-            status, headers, data = receiver("GET", self.path, raw=True)
-            if self.path.endswith(".m4s"):
-                segments.append(self.path.rsplit("/", 1)[1])
-            self.send_response(status)
-            self.send_header("Content-Type", headers.get("content-type", "application/octet-stream"))
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            with suppress(BrokenPipeError, ConnectionResetError):
-                self.wfile.write(data)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Assets) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}", segments
-        finally:
-            server.shutdown()
-            thread.join()
 
 
 def subtitled_movie(media):

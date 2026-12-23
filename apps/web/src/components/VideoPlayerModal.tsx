@@ -14,7 +14,7 @@ import {
   type MissingDirectCodec,
   type PlayerEngine,
 } from "@prism/player";
-import { Badge, Button, Sheet, toast, type ScrubMark } from "@prism/ui";
+import { Badge, Button, Sheet, cn, toast, type ScrubMark } from "@prism/ui";
 import { useAudioStore } from "../lib/audioStore";
 import { usePlayerEnginePref } from "../lib/playerEnginePref";
 import { useItemChildren, useItemDetail } from "../lib/queries";
@@ -734,7 +734,7 @@ export function VideoPlayerModal({
             {paused && !mpvEngine && statusMsg.startsWith("Playing") ? "Paused" : statusMsg}
           </span>
         </div>
-        <div className={`flex min-w-0 items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full sm:flex-wrap ${partyRoom ? "" : "w-full"}`}>
+        <div className={`flex min-w-0 items-center justify-end gap-1.5 ml-auto sm:w-auto sm:max-w-full lg:flex-wrap ${partyRoom ? "" : "w-full"}`}>
           {!partyRoom && !workerRetry && (
             <div className="hidden md:flex mr-2">
               <AutoSkipToggles prefs={prefs} onChange={updatePrefs} />
@@ -823,7 +823,13 @@ export function VideoPlayerModal({
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             playsInline
-            className={casting.castState.active || (workerRetry && !casting.airplayActive) ? "hidden" : "max-h-full max-w-full rounded-lg bg-black shadow-2xl"}
+            className={cn(
+              "max-h-full max-w-full rounded-lg bg-black shadow-2xl",
+              // WebKit chooses HLS quality from the video box. Sizing it to the
+              // first decoded frame can keep the player on the low rendition.
+              "data-[native-hls]:size-full data-[native-hls]:object-contain",
+              (casting.castState.active || (workerRetry && !casting.airplayActive)) && "hidden",
+            )}
             data-testid="prism-video-element"
           />
         )}

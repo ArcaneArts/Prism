@@ -386,6 +386,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 - If a copied video segment exceeds the bitrate limit, Watch tries once with
   video conversion in hls.js and native browser HLS. It keeps the position, soundtrack,
   captions, speed and pause state. A second refusal offers **Retry playback**.
+- Native HLS uses the available video area and preserves the aspect ratio.
+  Switching to a lower quality leaves the player size unchanged, so WebKit
+  can return to the higher resolution when bandwidth recovers.
 - During adaptive playback, hls.js switches quality if a segment exceeds the
   bitrate limit. If neither quality fits, Watch shows the limit and offers
   **Retry playback** instead of repeatedly requesting the same segment.
