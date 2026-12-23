@@ -33,7 +33,7 @@ import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
 import { usePlayerPresence } from "../lib/playerPresence";
 import { attachWorkerHls, nativeHlsUrl } from "../lib/workerHls";
-import { attachVideoSubtitles, selectedSidecar, subtitleUrl } from "../lib/videoSubtitles";
+import { attachVideoSubtitles, selectedSidecar } from "../lib/videoSubtitles";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
 interface PlaybackSelection {
@@ -349,13 +349,14 @@ export function VideoPlayerModal({
           }
           if (cancelled) return;
           setStatusMsg("Starting mpv...");
-          const sidecars = () => res.subtitles.map((sub) => ({
-            id: sub.id,
-            selected: sub.id === resume.sidecarId,
-            url: subtitleUrl(sub, accessToken),
-            title: sub.label,
-            lang: sub.language,
-          }));
+          const sidecars = () => res.subtitles.flatMap((sub) => {
+            const source = prismClient.workerSubtitleUrl(res.session_id, sub, accessToken);
+            if (!source) {
+              toast(`Could not open ${sub.label} subtitles. Reopen the video to try again.`, "error");
+              return [];
+            }
+            return [{ id: sub.id, selected: sub.id === resume.sidecarId, url: source, title: sub.label, lang: sub.language }];
+          });
           const started = await startMpvEngine(mpvBridge, {
             url,
             mode: selection.paused ? "paused" : "play",

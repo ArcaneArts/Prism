@@ -2,12 +2,6 @@ import type { SubtitleTrackDto } from "@prism/api-client";
 import { mediaStartMs } from "@prism/player";
 import { prismClient } from "./store";
 
-export function subtitleUrl(subtitle: SubtitleTrackDto, accessToken: string | null) {
-  const url = new URL(prismClient.absoluteUrl(subtitle.url));
-  url.searchParams.set("token", accessToken ?? "");
-  return url.href;
-}
-
 export function selectedSidecar(video: HTMLVideoElement | null, fallback?: string | null) {
   const tracks = video && activeSidecars.get(video);
   if (!tracks?.length) return fallback;

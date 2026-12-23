@@ -353,6 +353,25 @@ export class PrismClient {
     return `${this.activeBaseUrl}${path}?token=${encodeURIComponent(accessToken ?? "")}`;
   }
 
+  workerSubtitleUrl(
+    sessionId: string,
+    subtitle: Pick<SubtitleTrackDto, "id" | "url">,
+    accessToken: string | null,
+  ): string | null {
+    const { url, id } = subtitle;
+    const direct = `/api/v1/subtitles/${encodeURIComponent(id)}`;
+    if (url === direct || url === direct + "?format=vtt") {
+      const source = new URL(this.activeBaseUrl + url);
+      source.searchParams.set("token", accessToken ?? "");
+      return source.href;
+    }
+    const prefix = `/api/v1/subtitles/${encodeURIComponent(sessionId)}/native/`;
+    if (!this.relay || !url.startsWith(prefix)) return null;
+    const [key, file, extra] = url.slice(prefix.length).split("/");
+    if (!key || !/^[A-Za-z0-9_-]+$/.test(key) || file !== encodeURIComponent(id) || extra !== undefined) return null;
+    return this.relay.url + url;
+  }
+
   /**
    * Authenticates with the optional 1:1 prism-relay using WebCrypto
    * `HMAC-SHA256(SHA-256(linkage_key), challenge_nonce)` without sending the raw linkage key.

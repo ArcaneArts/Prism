@@ -203,6 +203,10 @@ pub fn build_router(state: WorkerState) -> Router {
             get(routes::playback::serve_subtitle),
         )
         .route(
+            "/api/v1/subtitles/{session_id}/native/{token}/{file_id}",
+            get(routes::playback::serve_native_subtitle),
+        )
+        .route(
             "/api/v1/artifacts/{artifact_id}",
             get(routes::catalog::get_artifact),
         )

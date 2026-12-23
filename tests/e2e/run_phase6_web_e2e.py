@@ -380,13 +380,15 @@ def browser_message(message):
     return re.sub(r"(?:wss?|https?)://[^\s'\"]+", "(URL)", str(message))
 
 
-def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=False, touch=False):
+def sign_in(ctx, label, username="admin", password=ADMIN_PASSWORD, new_device=False, touch=False, *, init_script=None):
     """A fresh browser context signed in through the auth screen; returns (context, page, token).
 
     Unless it plays a `new_device`, the browser gets a device id with a launch state of its own on
     the worker (Watch home, nothing open), so it doesn't open where another section's left off.
     """
     bctx = ctx["browser"].new_context(viewport={"width": 1400, "height": 900}, has_touch=touch)
+    if init_script:
+        bctx.add_init_script(init_script)
     if not new_device and username == "admin":
         device = f"p6-{label}-{uuid.uuid4()}"
         # (about:blank has no local storage.)

@@ -211,6 +211,7 @@ async fn build_sync_keys_msg(state: &WorkerState) -> prism_core::Result<RelayTun
     let grants = state.live.relay_grants(&conversions);
     let mut native_hls = std::collections::BTreeMap::new();
     let mut native_files = std::collections::BTreeMap::new();
+    let mut native_subtitles = std::collections::BTreeMap::new();
     if !grants.is_empty() {
         let sessions: Vec<_> = grants.iter().map(|grant| grant.sign_in).collect();
         let linked: std::collections::HashSet<_> =
@@ -220,12 +221,15 @@ async fn build_sync_keys_msg(state: &WorkerState) -> prism_core::Result<RelayTun
                 .collect();
         for grant in grants {
             if linked.contains(&grant.sign_in) {
-                let links = if grant.is_file {
-                    &mut native_files
-                } else {
-                    &mut native_hls
-                };
-                links.insert(grant.session_id, grant.hash);
+                if let Some(hash) = grant.file {
+                    native_files.insert(grant.session_id, hash);
+                }
+                if let Some(hash) = grant.hls {
+                    native_hls.insert(grant.session_id, hash);
+                }
+                if let Some(hash) = grant.subtitles {
+                    native_subtitles.insert(grant.session_id, hash);
+                }
             }
         }
     }
@@ -234,6 +238,7 @@ async fn build_sync_keys_msg(state: &WorkerState) -> prism_core::Result<RelayTun
         keys,
         native_hls,
         native_files,
+        native_subtitles,
     })
 }
 

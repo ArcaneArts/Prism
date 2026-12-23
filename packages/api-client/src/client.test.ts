@@ -61,6 +61,23 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(() => client.workerStreamUrl(signed, "a+b")).toThrow();
   });
 
+  it("keeps native subtitle links on the issuing server and rejects unrelated paths", () => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+    });
+    const resolve = (url: string) => client.workerSubtitleUrl("play", { id: "english", url }, "a+b");
+    const direct = "/api/v1/subtitles/english?format=vtt";
+    const linked = "/api/v1/subtitles/play/native/private/english";
+    expect(resolve(direct)).toBe("http://worker" + direct + "&token=a%2Bb");
+    expect(resolve(linked)).toBe("https://relay" + linked);
+    for (const other of ["https://unrelated" + direct, linked + "?extra", linked + "/more",
+                         linked.replace("play", "other"), linked.replace("english", "another")]) {
+      expect(resolve(other)).toBeNull();
+    }
+    client.resetSession();
+    expect(resolve(linked)).toBeNull();
+  });
+
   it("uses direct connection when reachable and never touches relay", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ worker_id: "w1" }), { status: 200 })

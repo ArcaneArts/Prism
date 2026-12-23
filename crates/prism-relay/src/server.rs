@@ -42,6 +42,7 @@ struct WorkerTunnel {
     keys: HashMap<String, Vec<u8>>,
     native_hls: BTreeMap<Uuid, Vec<u8>>,
     native_files: BTreeMap<Uuid, Vec<u8>>,
+    native_subtitles: BTreeMap<Uuid, Vec<u8>>,
     client_tokens: HashMap<String, (String, Instant)>,
 }
 
@@ -70,6 +71,23 @@ impl WorkerTunnel {
                 && !token.contains('/')
                 && self
                     .native_files
+                    .get(&id)
+                    .is_some_and(|hash| bool::from(hash.ct_eq(&prism_crypto::hash_token(token))));
+        }
+        if let Some(path) = req.uri().path().strip_prefix("/api/v1/subtitles/") {
+            let Some((session, rest)) = path.split_once("/native/") else {
+                return false;
+            };
+            let Some((token, file)) = rest.split_once('/') else {
+                return false;
+            };
+            let Ok(id) = Uuid::parse_str(session) else {
+                return false;
+            };
+            return !token.is_empty()
+                && Uuid::parse_str(file).is_ok()
+                && self
+                    .native_subtitles
                     .get(&id)
                     .is_some_and(|hash| bool::from(hash.ct_eq(&prism_crypto::hash_token(token))));
         }
@@ -237,6 +255,7 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
         keys: HashMap::new(),
         native_hls: BTreeMap::new(),
         native_files: BTreeMap::new(),
+        native_subtitles: BTreeMap::new(),
         client_tokens: HashMap::new(),
     });
     info!(worker_id = %worker_id, "1:1 worker connected to prism-relay");
@@ -260,6 +279,7 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
                             keys,
                             native_hls,
                             native_files,
+                            native_subtitles,
                             ..
                         } => {
                             let mut map = HashMap::new();
@@ -283,6 +303,7 @@ async fn handle_worker_tunnel(socket: WebSocket, state: RelayState, worker_id: S
                             tunnel.keys = map;
                             tunnel.native_hls = native_hls;
                             tunnel.native_files = native_files;
+                            tunnel.native_subtitles = native_subtitles;
                         }
                         RelayTunnelMessage::HttpResponse { req_id, .. } => {
                             if let Some(waiter) = state

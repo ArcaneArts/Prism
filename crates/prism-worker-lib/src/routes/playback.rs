@@ -361,6 +361,16 @@ pub async fn create_playback_session(
         &decision,
     );
     opened.native_link_hash = native_link_hash;
+    if auth.via_relay && !response.subtitles.is_empty() {
+        let token = prism_crypto::generate_opaque_token();
+        opened.subtitle_link_hash = Some(prism_crypto::hash_token(&token));
+        for subtitle in &mut response.subtitles {
+            subtitle.url = format!(
+                "/api/v1/subtitles/{session_id}/native/{token}/{}",
+                subtitle.id
+            );
+        }
+    }
     let scope = ProfileScope::new(auth.user.id, opened.profile_id);
     let _grant = match lock_playback(
         state.db.pool(),
@@ -438,6 +448,7 @@ fn playback_record(
         auth_session_id: auth.session_id,
         player: Some(Default::default()),
         native_link_hash: None,
+        subtitle_link_hash: None,
         item_id: item.id,
         library_id: item.library_id,
         media_file_id: file.id,
@@ -752,31 +763,68 @@ pub async fn serve_subtitle(
         return Err(PrismError::Forbidden("no access to library".into()).into());
     }
     crate::routes::catalog::ensure_item_allowed(&state, &auth, item.id).await?;
+    subtitle_response(&state, &file, q.format.as_deref() == Some("vtt")).await
+}
+
+pub(crate) async fn serve_native_subtitle(
+    State(state): State<WorkerState>,
+    Path((session_id, token, file_id)): Path<(Uuid, String, Uuid)>,
+    request: axum::extract::Request,
+) -> AppResult<Response> {
+    let via_relay = request
+        .extensions()
+        .get::<crate::dashboard::ViaRelay>()
+        .is_some();
+    let opened = state
+        .live
+        .subtitle_session(session_id, &token)
+        .filter(|playback| via_relay && playback.via_relay)
+        .ok_or_else(|| PrismError::Unauthorized("invalid or expired subtitle link".into()))?;
+    let auth = AuthUser::from_session(&state, opened.user_id, opened.auth_session_id, true).await?;
+    ensure_session_access(&state, &auth, &opened).await?;
+    if opened.delivery == "transcode"
+        && !state
+            .transcoder
+            .active_sessions()
+            .await
+            .iter()
+            .any(|(active, _)| *active == session_id)
+    {
+        return Err(PrismError::NotFound("conversion ended".into()).into());
+    }
+    let file = catalog_repo::get_media_file_joined(state.db.pool(), file_id)
+        .await?
+        .filter(|file| file.item_id == opened.item_id && file.role == "subtitle")
+        .ok_or_else(|| PrismError::NotFound("subtitle file not found".into()))?;
+    subtitle_response(&state, &file, true).await
+}
+
+async fn subtitle_response(
+    state: &WorkerState,
+    file: &catalog_repo::MediaFileJoinedRow,
+    as_vtt: bool,
+) -> AppResult<Response> {
     let source = storage_repo::get_source(state.db.pool(), file.source_id)
         .await?
         .ok_or_else(|| PrismError::NotFound("source not found".into()))?;
     let driver = state.resolve_source_driver(&source).await?;
     // Decrypts a sidecar on an encrypted S3 source, like the cast route does.
     let raw =
-        crate::analysis::read_file_range(&state, &file, &driver, 0..file.size_bytes as u64).await?;
+        crate::analysis::read_file_range(state, file, &driver, 0..file.size_bytes as u64).await?;
 
-    if q.format.as_deref() == Some("vtt") && file.filename.to_ascii_lowercase().ends_with(".srt") {
-        let srt = String::from_utf8_lossy(&raw);
-        let vtt = srt_to_vtt(&srt);
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/vtt; charset=utf-8")
-            .body(Body::from(vtt))
-            .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into());
-    }
-
+    let (mime, body) = if as_vtt && file.filename.to_ascii_lowercase().ends_with(".srt") {
+        (
+            "text/vtt; charset=utf-8",
+            Body::from(srt_to_vtt(&String::from_utf8_lossy(&raw))),
+        )
+    } else {
+        (guess_mime_from_filename(&file.filename), Body::from(raw))
+    };
     Response::builder()
         .status(StatusCode::OK)
-        .header(
-            header::CONTENT_TYPE,
-            guess_mime_from_filename(&file.filename),
-        )
-        .body(Body::from(raw))
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .body(body)
         .map_err(|e| PrismError::Internal(format!("subtitle response failed: {e}")).into())
 }
 

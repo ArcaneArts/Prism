@@ -377,6 +377,8 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   and, when linked, relay headers. The browser gets a temporary WebVTT URL
   that expires when the player closes or reloads. If the download fails,
   switch subtitles off and select the track again to retry in place.
+  On a linked relay, mpv gets a private subtitle link for this playback.
+  The worker converts SRT to WebVTT and leaves ASS styling intact.
   In mpv, changing the soundtrack or seeking into a new
   conversion keeps the chosen sidecar or **Subtitles off**. Cues follow the movie
   clock even if the worker starts at an earlier keyframe.

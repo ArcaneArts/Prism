@@ -233,6 +233,7 @@ pub struct OpenedPlayback {
     pub auth_session_id: Uuid,
     pub(crate) player: Option<PlayerPresence>,
     pub(crate) native_link_hash: Option<Vec<u8>>,
+    pub(crate) subtitle_link_hash: Option<Vec<u8>>,
     pub item_id: Uuid,
     pub library_id: Uuid,
     /// The file the session streams, for renewing its link.
@@ -284,8 +285,9 @@ struct ConversionAttempt {
 pub(crate) struct RelayPlaybackGrant {
     pub session_id: Uuid,
     pub sign_in: Uuid,
-    pub hash: Vec<u8>,
-    pub is_file: bool,
+    pub file: Option<Vec<u8>>,
+    pub hls: Option<Vec<u8>>,
+    pub subtitles: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -349,6 +351,7 @@ impl LivePlayback {
                 PrismError::Conflict("Reopen playback to start a new conversion.".into())
             })?;
         original.native_link_hash = retry.native_link_hash;
+        original.subtitle_link_hash = retry.subtitle_link_hash;
         original.via_relay = true;
         Ok(original.decision_reason.clone())
     }
@@ -392,6 +395,7 @@ impl LivePlayback {
                     return None;
                 }
                 playback.player = None;
+                playback.subtitle_link_hash = None;
                 playback.native_link_hash.take()?;
                 (playback.delivery == "transcode").then_some(playback.session_id)
             })
@@ -413,29 +417,40 @@ impl LivePlayback {
                 if !playback.via_relay || playback.opened_at <= cutoff {
                     return None;
                 }
-                let is_file = match playback.delivery {
-                    "direct" => true,
-                    "transcode" if conversions.contains(&playback.session_id) => false,
+                let (file, hls) = match playback.delivery {
+                    "direct" => (Some(playback.native_link_hash.clone()?), None),
+                    "transcode" if conversions.contains(&playback.session_id) => {
+                        (None, Some(playback.native_link_hash.clone()?))
+                    }
+                    "s3_direct" if playback.subtitle_link_hash.is_some() => (None, None),
                     _ => return None,
                 };
                 Some(RelayPlaybackGrant {
                     session_id: playback.session_id,
                     sign_in: playback.auth_session_id,
-                    hash: playback.native_link_hash.clone()?,
-                    is_file,
+                    file,
+                    hls,
+                    subtitles: playback.subtitle_link_hash.clone(),
                 })
             })
             .collect()
     }
 
     pub(crate) fn native_session(&self, session_id: Uuid, token: &str) -> Option<OpenedPlayback> {
-        let opened = self.live_session(session_id)?;
-        if opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) <= Utc::now()
-            || opened.native_link_hash.as_ref()? != &prism_crypto::hash_token(token)
-        {
-            return None;
-        }
-        Some(opened)
+        self.unexpired_link(session_id).filter(|opened| {
+            opened.native_link_hash.as_ref() == Some(&prism_crypto::hash_token(token))
+        })
+    }
+
+    pub(crate) fn subtitle_session(&self, session_id: Uuid, token: &str) -> Option<OpenedPlayback> {
+        self.unexpired_link(session_id).filter(|opened| {
+            opened.subtitle_link_hash.as_ref() == Some(&prism_crypto::hash_token(token))
+        })
+    }
+
+    fn unexpired_link(&self, session_id: Uuid) -> Option<OpenedPlayback> {
+        self.live_session(session_id)
+            .filter(|opened| opened.opened_at + TimeDelta::hours(FORGET_AFTER_HOURS) > Utc::now())
     }
 
     /// A session still known (opened or renewed within the last 12 hours).

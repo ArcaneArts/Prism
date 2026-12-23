@@ -20,12 +20,13 @@ sys.dont_write_bytecode = True
 from run_phase3_web_e2e import make_epub, make_pdf
 from run_phase4_web_e2e import load_fixture_module, open_comic, wait_indicator
 from run_phase5_web_e2e import import_files, library_bytes, movie_by_title, range_movie, stored_file_keys
-from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, audio, go, listen_item, pick_free_port, wait_until
+from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, S3_BUCKET, Api, audio, go, listen_item, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import (
     FILM, VIDEO, add_subtitles, choose_captions, expect_captions, hear, make_subtitled_movie, prepare, run_media_test, sign_in,
 )
 from run_phase7_listen_e2e import attach_listen_meter
+from run_phase7_mpv_e2e import ADAPTER, native_engine, subtitled_movie
 from run_phase7_native_hls_e2e import decode
 import run_phase7_players_e2e as players
 from run_phase7_renewal_e2e import run as run_remote
@@ -258,7 +259,10 @@ def linked_captions(ctx, _item_id):
                                arg=video.element_handle(), timeout=8000)
         expect_captions(video, "en", "English: Red", 7, 8)
         assert reads == [(200, False, True, True)], reads
+        private_track = session["subtitles"][0]["url"]
+        assert receiver("GET", private_track, raw=True)[0] == 200
         api("PUT", grants, {"permissions": []})
+        assert receiver("GET", private_track, raw=True)[0] == 403
         choose_captions(video, "fr")
         page.get_by_text("Select the track again to retry.", exact=False).wait_for(timeout=5000)
         assert reads[-1] == (403, False, True, True), reads
@@ -266,6 +270,7 @@ def linked_captions(ctx, _item_id):
         choose_captions(video, None)
         expect_captions(video, None, None)
         api("PUT", grants, allowed)
+        assert receiver("GET", private_track, raw=True)[0] == 200
         choose_captions(video, "fr")
         expect_captions(video, "fr", "Français: Red", 7, 8)
         assert reads == [(status, False, True, True) for status in (200, 403, 200)], reads
@@ -276,6 +281,108 @@ def linked_captions(ctx, _item_id):
             fetch(source).then(() => false, () => true)))).every(Boolean)""", arg=sources, timeout=5000)
         browser.close()
         print("[ok] Captions used headers, denied French after revocation, retried in place and released both tracks")
+
+
+def mpv_movie(media, *, capped=False):
+    clip = subtitled_movie(media) if capped else make_subtitled_movie(media)
+    clip.with_suffix(".es.ass").write_text(r"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 180
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,{\i1}Rojo{\i0}
+""", encoding="utf-8")
+
+
+def linked_mpv(ctx, _item_id, *, capped=False):
+    api = ctx["api"]
+    storage = f"http://{ctx['s3_host']}/{S3_BUCKET}/media/" if ctx["s3_host"] else None
+    session = "/api/v1/playback/session"
+    tracks = []
+    loaded = []
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            loaded.append(command["subtitles"])
+        reply = send(command)
+        tracks.extend(event["tracks"] for event in reply["events"] if event["kind"] == "tracks")
+        if command["command"] == "mpv_set_subtitle_track":
+            tracks.append(reply["result"]["Ok"])
+        return reply
+
+    with relay(api) as receiver, native_engine(receiver.base, s3_prefix=storage) as send:
+        if capped:
+            api("POST", "/api/v1/me/profiles", {
+                "name": "Limited", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+                "max_bitrate_bps": 2_000_000,
+            })
+        browser, page, token = sign_in(ctx, "mpv-relay", init_script=ADAPTER)
+        page.expose_function("nativeCommand", invoke)
+        if capped:
+            page.get_by_test_id("profile-switcher-btn").click()
+            page.get_by_test_id("profile-option-Limited").click()
+            page.locator('[data-testid="profile-switcher-btn"][data-active-profile="Limited"]').wait_for(timeout=8000)
+        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+        page.route(api.base + session, lambda route: route.abort("connectionrefused"))
+        with page.expect_response(receiver.base + session, timeout=15000) as opened:
+            page.get_by_test_id("detail-play-btn").click()
+        data = opened.value.json()
+        expected = "worker_hls" if capped else "s3_direct" if storage else "worker_stream"
+        assert data["delivery"] == expected, data["delivery"]
+        stage = page.get_by_test_id("mpv-stage")
+        wait_until(lambda: int(stage.get_attribute("data-position-ms", timeout=1000)) > 250, 12, "linked mpv")
+        assert len(loaded) == 1 and len(loaded[0]) == 3
+        menu = page.get_by_test_id("mpv-subtitle-select")
+        for language, label in [("es", "Spanish"), ("fr", "French")]:
+            option = menu.locator("option").filter(has_text=label)
+            menu.select_option(option.get_attribute("value", timeout=3000))
+            selected = next(sub["id"] for sub in data["subtitles"] if sub["language"] == language)
+            wait_until(lambda: menu.locator("option:checked").inner_text(timeout=1000).startswith(label) and
+                       any(track["sidecar_id"] == selected and track["selected"] for track in tracks[-1]),
+                       5, f"libmpv to select the {label} file")
+        assert {track["sidecar_id"] for track in tracks[-1] if track["track_type"] == "sub"} == {
+            sub["id"] for sub in data["subtitles"]
+        }
+        for sub in loaded[0]:
+            assert token not in sub["url"] and not urlsplit(sub["url"]).query
+            path = urlsplit(sub["url"]).path
+            assert path.startswith(f"/api/v1/subtitles/{data['session_id']}/native/")
+            status, headers, body = receiver("GET", path, raw=True)
+            assert status == 200
+            if sub["lang"] == "es":
+                assert body.startswith(b"[Script Info]") and rb"{\i1}Rojo{\i0}" in body
+            else:
+                assert body.startswith(b"WEBVTT") and b": Red" in body
+            assert "no-store" in (headers.get("cache-control") or headers.get("Cache-Control"))
+            assert api("GET", path, raw=True)[0] in (401, 403, 404)
+            assert receiver("GET", path + "?extra=1", raw=True)[0] == 403
+            assert receiver("DELETE", path, raw=True)[0] == 403
+            assert receiver("GET", path.replace(sub["id"], data["media_file_id"]), raw=True)[0] == 404
+            assert receiver("GET", path.replace(data["session_id"], str(uuid.uuid4())), raw=True)[0] == 403
+            if not storage:
+                stream = data.get("native_hls_url") or data["stream_url"]
+                movie_key = stream.split("/native/")[1].split("/")[0]
+                caption_key = path.split("/native/")[1].split("/")[0]
+                assert receiver("GET", path.replace(caption_key, movie_key), raw=True)[0] == 403
+                assert receiver("HEAD", stream.replace(movie_key, caption_key), raw=True)[0] == 403
+        if capped:
+            with page.expect_response(lambda response: response.request.method == "DELETE" and
+                                      response.url.endswith("/" + data["session_id"])) as stop:
+                page.get_by_test_id("close-player-btn").click()
+            assert stop.value.status == 204
+        elif storage:
+            api("POST", "/api/v1/auth/logout", token=token)
+        else:
+            kids = api("POST", "/api/v1/me/profiles", {
+                "name": "Away", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
+            })
+            api("POST", "/api/v1/me/profiles/select", {"profile_id": kids["id"]}, token=token)
+            api("POST", "/api/v1/me/profiles/select", {"profile_id": None, "password": ADMIN_PASSWORD}, token=token)
+        assert receiver("GET", path, raw=True)[0] in (401, 403, 404)
+        wait_until(lambda: receiver("GET", path, raw=True)[0] == 403, 5, "withdrawn mpv subtitles")
+        browser.close()
+        print(f"[ok] {expected} loaded SRT, WebVTT and ASS in libmpv, selected Spanish and French and withdrew access")
 
 
 def reading_files(media):
@@ -550,6 +657,7 @@ def fallback(ctx, item_id, *, lose_reply=False):
             assert recovered["native_hls_url"] != direct[0]["native_hls_url"]
             assert receiver("GET", direct[0]["native_hls_url"], raw=True)[0] == 403
             assert api("GET", direct[0]["native_hls_url"], raw=True)[0] == 401
+            assert receiver("GET", recovered["subtitles"][0]["url"], raw=True)[0] == 200
             print("[ok] Recovered one conversion after losing its direct reply and replaced its private URL")
         video = page.get_by_test_id(VIDEO)
         page.wait_for_function("""video => video.error || (video.currentTime > 0.5 && video.videoWidth)""",
@@ -840,6 +948,9 @@ if __name__ == "__main__":
     run_media_test(large_movie, prepare, raw_ranges)
     run_media_test(players.library, players.prepare, raw_players)
     run_media_test(make_subtitled_movie, prepare, linked_captions)
+    run_media_test(mpv_movie, prepare, linked_mpv)
+    run_media_test(lambda media: mpv_movie(media, capped=True), prepare, lambda ctx, item: linked_mpv(ctx, item, capped=True))
+    run_remote(linked_mpv, fixture=mpv_movie)
     run_media_test(reading_files, books_ready, raw_readers)
     run_media_test(fixture, prepare, exercise, webkit=True)
     run_media_test(fixture, prepare, fallback, webkit=True)

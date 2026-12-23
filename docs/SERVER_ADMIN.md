@@ -743,6 +743,13 @@ lasts up to 12 hours. Signing out, changing profiles or restarting the
 worker ends it earlier. The worker checks current access on every read.
 Closing a player alone does not invalidate this file URL.
 
+For desktop mpv subtitles, update the worker, relay and app together.
+The relay accepts a separate private link for the playing item's subtitle
+files. Keep these paths out of logs too. The link cannot open video or
+audio. Access ends at 12 hours or earlier on sign-out, profile change,
+worker restart or termination of the associated conversion. Library
+permissions and file attachment are checked on every read.
+
 When a direct playlist write loses its reply, check the refreshed list before
 trying again. A disconnected client cannot tell whether the worker saved the
 change. New writes can still use an established relay connection.
