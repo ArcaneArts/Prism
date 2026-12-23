@@ -4,6 +4,8 @@ cd "$(dirname "$0")/../.."
 source tests/e2e/acceptance_fixtures.sh
 build_acceptance_worker
 start_postgres
+docker exec "$PG_ID" createdb -U prism port_conflict
+python3 -Bu tests/e2e/worker_port.py "$PG_PORT"
 
 PYTHONPATH=tests/e2e python3 -Bu - "$PG_PORT" <<'PY'
 import fcntl

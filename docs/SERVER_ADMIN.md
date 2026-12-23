@@ -4,6 +4,12 @@ What a server owner sees and controls beyond the libraries themselves: the live 
 collections shared across libraries, people and their devices, and the admin dashboard. UI rules
 for these screens are in [`UI.md`](./UI.md); this file covers how each one works and why.
 
+If the worker reports **failed to bind**, check the address and port.
+Leave the existing server running if it still serves other viewers.
+For a second worker, choose its own data directory and a free address
+with `--bind` or `PRISM_BIND_ADDR`. A bind failure leaves both the data
+directory and provider settings untouched.
+
 Migrations: `0007_collections_shared.sql`, `0008_movie_series.sql`, `0009_traffic.sql`,
 `0010_phase4_ecosystem.sql` (device codes, offline rules, cast links, metrics settings, comic
 fields), `0011_cast_receiver.sql` (custom Cast receiver app ID, direct cast links),

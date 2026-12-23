@@ -667,14 +667,17 @@ pub struct PrismWorkerHandle {
 impl PrismWorkerHandle {
     pub async fn start(config: WorkerRuntimeConfig, setup_token: Option<String>) -> Result<Self> {
         let bind_addr = config.bind_addr;
-        let state = WorkerState::initialize(config, setup_token).await?;
-        env_keys::apply(&state, &env_keys::EnvKeys::from_env()).await?;
+        // Keep the serving socket open through startup. A port conflict must
+        // leave the database, provider settings and local files untouched.
         let listener = TcpListener::bind(bind_addr)
             .await
             .map_err(|e| PrismError::Internal(format!("failed to bind {bind_addr}: {e}")))?;
         let local_addr = listener
             .local_addr()
             .map_err(|e| PrismError::Internal(format!("failed to read local_addr: {e}")))?;
+
+        let state = WorkerState::initialize(config, setup_token).await?;
+        env_keys::apply(&state, &env_keys::EnvKeys::from_env()).await?;
 
         let (shutdown_tx, mut server_shutdown_rx) = watch::channel(false);
         let job_shutdown_rx = shutdown_tx.subscribe();
