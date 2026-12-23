@@ -1466,7 +1466,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
 
     // ---- Annotations (EPUB CFI, PDF page rects, audiobook timestamps) with tombstone sync ----
     let owner = profiles::ProfileScope::main(f.admin);
-    let hl = reading::create_annotation(
+    let (hl, inserted) = reading::create_annotation(
         pool,
         owner,
         f.book,
@@ -1481,6 +1481,7 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     )
     .await
     .unwrap();
+    assert!(inserted);
     assert!(matches!(
         reading::create_annotation(
             pool,
@@ -1538,10 +1539,17 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
     );
     let checkpoint = chrono::Utc::now();
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let edited =
-        reading::update_annotation(pool, owner, hl.id, None, Some("Litany against fear"), None)
-            .await
-            .unwrap();
+    let edited = reading::update_annotation(
+        pool,
+        owner,
+        hl.id,
+        None,
+        Some("Litany against fear"),
+        None,
+        Some(hl.updated_at),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         (edited.note_markdown.as_deref(), edited.color.as_deref()),
         (Some("Litany against fear"), Some("yellow"))
@@ -1553,12 +1561,13 @@ async fn run_phase3_suite(pool: &sqlx::PgPool, f: Phase3Fixtures) {
             hl.id,
             None,
             Some("x"),
+            None,
             None
         )
         .await,
         Err(PrismError::NotFound(_))
     ));
-    reading::delete_annotation(pool, owner, hl.id)
+    reading::delete_annotation(pool, owner, hl.id, Some(edited.updated_at))
         .await
         .unwrap();
     assert_eq!(

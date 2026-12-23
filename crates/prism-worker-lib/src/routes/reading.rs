@@ -218,6 +218,12 @@ pub async fn create_annotation(
 ) -> AppResult<(StatusCode, Json<AnnotationDto>)> {
     let viewer = Viewer::load(&state, &auth).await?;
     let item = viewer.item(&state, item_id).await?;
+    if req
+        .expected_profile_key
+        .is_some_and(|key| key != viewer.scope.key())
+    {
+        return Err(PrismError::Conflict("annotation profile changed".into()).into());
+    }
     validate_locator(&item, &req.locator)?;
     validate_color(req.color.as_deref())?;
     validate_note(req.note_markdown.as_deref())?;
@@ -259,11 +265,12 @@ pub async fn create_annotation(
             *end_position_ms,
         ),
     };
-    let row = reading_repo::create_annotation(
+    let (row, inserted) = reading_repo::create_annotation(
         state.db.pool(),
         viewer.scope,
         item_id,
         &reading_repo::AnnotationInput {
+            client_id: req.client_id,
             kind: req.kind.as_str(),
             locator_type,
             cfi_range: cfi,
@@ -278,8 +285,15 @@ pub async fn create_annotation(
         },
     )
     .await?;
-    annotations_changed(&state, viewer.scope, item_id);
-    Ok((StatusCode::CREATED, Json(annotation_dto(&row))))
+    if inserted {
+        annotations_changed(&state, viewer.scope, item_id);
+    }
+    let status = if inserted {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(annotation_dto(&row))))
 }
 
 fn annotations_changed(state: &WorkerState, scope: ProfileScope, item_id: Uuid) {
@@ -323,19 +337,32 @@ pub async fn update_annotation(
         req.kind.map(|k| k.as_str()),
         req.note_markdown.as_deref(),
         req.color.as_deref(),
+        req.expected_updated_at,
     )
     .await?;
     annotations_changed(&state, scope, item_id);
     Ok(Json(annotation_dto(&row)))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DeleteAnnotationQuery {
+    pub expected_updated_at: Option<DateTime<Utc>>,
+}
+
 pub async fn delete_annotation(
     State(state): State<WorkerState>,
     auth: AuthUser,
     Path(annotation_id): Path<Uuid>,
+    Query(query): Query<DeleteAnnotationQuery>,
 ) -> AppResult<StatusCode> {
     let (scope, item_id) = annotation_target(&state, &auth, annotation_id).await?;
-    reading_repo::delete_annotation(state.db.pool(), scope, annotation_id).await?;
+    reading_repo::delete_annotation(
+        state.db.pool(),
+        scope,
+        annotation_id,
+        query.expected_updated_at,
+    )
+    .await?;
     annotations_changed(&state, scope, item_id);
     Ok(StatusCode::NO_CONTENT)
 }

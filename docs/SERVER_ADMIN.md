@@ -245,6 +245,14 @@ Chromecast get SRT and WebVTT; the desktop app's mpv engine also reads ASS.
     owners and removes a profile's annotations when you delete the profile.
     Older workers reassigned notes to the main profile on deletion. The upgrade
     cannot distinguish those notes from the main reader's own notes.
+    Clients can include a stable UUID in `client_id` when creating an
+    annotation and the author's profile ID in `expected_profile_key`
+    (the user ID for main). Retry the same save with both values. A
+    repeat returns the current annotation, including its deletion marker
+    if deleted. For edits, send the original `updated_at` value as
+    `expected_updated_at` in the PATCH body or DELETE query. Keep its
+    full precision. A stale revision returns HTTP 409. Clients omitting
+    these optional fields retain the original behavior.
   - Bookshelves belong to one profile. Migration `0026` keeps existing shelves,
     order and membership on main because the previous schema did not record
     the profile. Two readers can now reuse the same shelf name. Removing a

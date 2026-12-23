@@ -1393,8 +1393,9 @@ export class PrismClient {
   updateAnnotation(annotationId: string, req: UpdateAnnotationRequest): Promise<AnnotationDto> {
     return this.request("PATCH", `/api/v1/annotations/${encodeURIComponent(annotationId)}`, req);
   }
-  deleteAnnotation(annotationId: string): Promise<void> {
-    return this.request("DELETE", `/api/v1/annotations/${encodeURIComponent(annotationId)}`);
+  deleteAnnotation(annotationId: string, expectedUpdatedAt?: string): Promise<void> {
+    const query = expectedUpdatedAt ? `?expected_updated_at=${encodeURIComponent(expectedUpdatedAt)}` : "";
+    return this.request("DELETE", `/api/v1/annotations/${encodeURIComponent(annotationId)}${query}`);
   }
   exportItemAnnotations(itemId: string): Promise<string> {
     return this.requestText(`/api/v1/items/${encodeURIComponent(itemId)}/annotations/export`);

@@ -383,12 +383,46 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
 
     // ---- Create: EPUB ranges (out of reading order), a chapter bookmark, PDF rects, audio note ----
     let anns = format!("/api/v1/items/{one}/annotations");
-    let ch2: AnnotationDto = api
-        .ok(Method::POST, &a, &anns, Some(json!({
-            "kind": "highlight", "locator": {"type": "epub_cfi", "cfi_range": "epubcfi(/6/4!/4/4,/1:0,/1:10)"},
-            "chapter_title": "Chapter 2: Direct Encryption", "selected_text": "Every file", "note_markdown": null, "color": "yellow"
-        })))
-        .await;
+    // Offline saves survive lost replies. Two simultaneous deliveries must converge
+    // on one ID without crossing account, profile or item boundaries.
+    let saved_id = Uuid::now_v7();
+    let save = json!({
+        "client_id": saved_id, "expected_profile_key": alice.user.id,
+        "kind": "highlight", "locator": {"type": "epub_cfi", "cfi_range": "epubcfi(/6/4!/4/4,/1:0,/1:10)"},
+        "chapter_title": "Chapter 2: Direct Encryption", "selected_text": "Every file", "note_markdown": null, "color": "yellow"
+    });
+    let (ch2, retry): (AnnotationDto, AnnotationDto) = tokio::join!(
+        api.ok(Method::POST, &a, &anns, Some(save.clone())),
+        api.ok(Method::POST, &a, &anns, Some(save.clone())),
+    );
+    assert_eq!(ch2.id, retry.id, "a repeated save duplicated the highlight");
+    assert_eq!(ch2.id, saved_id);
+    assert_eq!(ch2.updated_at, retry.updated_at);
+    assert_eq!(
+        api.status(
+            Method::POST,
+            &a,
+            &format!("/api/v1/items/{two}/annotations"),
+            Some(save.clone())
+        )
+        .await,
+        409
+    );
+    let mut other = save.clone();
+    other
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_profile_key");
+    assert_eq!(
+        api.status(Method::POST, &b, &anns, Some(other.clone()))
+            .await,
+        409
+    );
+    assert_eq!(
+        api.status(Method::POST, &d, &anns, Some(other.clone()))
+            .await,
+        404
+    );
     let ch1: AnnotationDto = api
         .ok(Method::POST, &a, &anns, Some(json!({
             "kind": "highlight", "locator": {"type": "epub_cfi", "cfi_range": "epubcfi(/6/2!/4/4,/1:6,/1:22)"},
@@ -521,16 +555,57 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
         )
         .await;
     assert_eq!(edited.color.as_deref(), Some("pink"));
+    let edit_url = format!("/api/v1/annotations/{}", ch1.id);
+    let stale = json!({"note_markdown":"Old draft","expected_updated_at":ch1.updated_at});
+    assert_eq!(
+        api.status(Method::PATCH, &a, &edit_url, Some(stale)).await,
+        409
+    );
+    let old = ch1
+        .updated_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
     assert_eq!(
         api.status(
             Method::DELETE,
             &a,
+            &format!("{edit_url}?expected_updated_at={old}"),
+            None
+        )
+        .await,
+        409
+    );
+    let color = json!({"color":"blue","expected_updated_at":ch2.updated_at});
+    let recolored: AnnotationDto = api
+        .ok(
+            Method::PATCH,
+            &a,
             &format!("/api/v1/annotations/{}", ch2.id),
+            Some(color),
+        )
+        .await;
+    let handled: AnnotationDto = api.ok(Method::POST, &a, &anns, Some(save.clone())).await;
+    assert_eq!(handled.color.as_deref(), Some("blue"));
+    assert_eq!(handled.updated_at, recolored.updated_at);
+    let current = recolored
+        .updated_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    assert_eq!(
+        api.status(
+            Method::DELETE,
+            &a,
+            &format!(
+                "/api/v1/annotations/{}?expected_updated_at={current}",
+                ch2.id
+            ),
             None
         )
         .await,
         204
     );
+    // Even a late repeat after deletion returns the tombstone and leaves it deleted.
+    let gone: AnnotationDto = api.ok(Method::POST, &a, &anns, Some(save.clone())).await;
+    assert_eq!(gone.id, saved_id);
+    assert!(gone.deleted_at.is_some());
     let since = cursor.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let delta: AnnotationListResponse = api
         .ok(Method::GET, &a, &format!("{anns}?since={since}"), None)
@@ -843,6 +918,15 @@ async fn annotations_sync_export_bookshelves_goals_and_series() {
         409
     );
 
+    let mut late = save.clone();
+    late["client_id"] = json!(Uuid::now_v7());
+    assert_eq!(
+        api.status(Method::POST, &a, &anns, Some(late)).await,
+        409,
+        "late main save reached the child"
+    );
+    other["expected_profile_key"] = kids["id"].clone();
+    assert_eq!(api.status(Method::POST, &a, &anns, Some(other)).await, 409);
     // This book is visible to both profiles. Notes and tombstones are private.
     for path in [&anns, &format!("{anns}?since={since}")] {
         let listed: AnnotationListResponse = api.ok(Method::GET, &a, path, None).await;

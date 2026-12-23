@@ -357,6 +357,10 @@ pub struct AnnotationDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateAnnotationRequest {
+    /// Stable ID for a new annotation. Reuse only when retrying the same save.
+    pub client_id: Option<Uuid>,
+    /// Profile that authored the save, or the user ID for main.
+    pub expected_profile_key: Option<Uuid>,
     pub kind: AnnotationKind,
     pub locator: AnnotationLocatorDto,
     pub chapter_title: Option<String>,
@@ -367,6 +371,8 @@ pub struct CreateAnnotationRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateAnnotationRequest {
+    /// Edit the revision that the reader saw. A newer revision returns 409.
+    pub expected_updated_at: Option<DateTime<Utc>>,
     pub kind: Option<AnnotationKind>,
     pub note_markdown: Option<String>,
     pub color: Option<String>,

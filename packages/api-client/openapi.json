@@ -1826,11 +1826,27 @@
               "null"
             ]
           },
+          "client_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Stable ID for a new annotation. Reuse only when retrying the same save."
+          },
           "color": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "expected_profile_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Profile that authored the save, or the user ID for main."
           },
           "kind": {
             "$ref": "#/components/schemas/AnnotationKind"
@@ -7476,6 +7492,14 @@
               "string",
               "null"
             ]
+          },
+          "expected_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Edit the revision that the reader saw. A newer revision returns 409."
           },
           "kind": {
             "oneOf": [

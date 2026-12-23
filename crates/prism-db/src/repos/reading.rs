@@ -33,6 +33,7 @@ pub struct AnnotationRow {
 
 #[derive(Debug, Clone, Default)]
 pub struct AnnotationInput<'a> {
+    pub client_id: Option<Uuid>,
     pub kind: &'a str,
     pub locator_type: &'a str,
     pub cfi_range: Option<&'a str>,
@@ -84,20 +85,24 @@ pub struct SeriesProgressRow {
 const ANNOTATION_COLS: &str = "id, user_id, profile_id, item_id, kind, locator_type, cfi_range, page_number, rects, \
     position_ms, end_position_ms, chapter_title, selected_text, note_markdown, color, created_at, updated_at, deleted_at";
 
+/// Returns the current row and whether this call created it. Replays after an
+/// edit or deletion observe that change without touching the row or its timestamp.
 pub async fn create_annotation(
     pool: &PgPool,
     scope: ProfileScope,
     item_id: Uuid,
     input: &AnnotationInput<'_>,
-) -> Result<AnnotationRow> {
+) -> Result<(AnnotationRow, bool)> {
     let empty = serde_json::json!([]);
-    sqlx::query_as::<_, AnnotationRow>(&format!(
+    let id = input.client_id.unwrap_or_else(prism_core::new_id);
+    let inserted = sqlx::query_as::<_, AnnotationRow>(&format!(
         "INSERT INTO annotations (id, user_id, profile_id, item_id, kind, locator_type, cfi_range, page_number, rects,
                                   position_ms, end_position_ms, chapter_title, selected_text, note_markdown, color)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         ON CONFLICT (id) DO NOTHING
          RETURNING {ANNOTATION_COLS}"
     ))
-    .bind(prism_core::new_id())
+    .bind(id)
     .bind(scope.user_id)
     .bind(scope.profile_id)
     .bind(item_id)
@@ -112,9 +117,26 @@ pub async fn create_annotation(
     .bind(input.selected_text)
     .bind(input.note_markdown)
     .bind(input.color)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await
-    .map_err(db_err("create_annotation"))
+    .map_err(db_err("create_annotation"))?;
+    if let Some(row) = inserted {
+        return Ok((row, true));
+    }
+    // A separate statement sees a concurrently committed insert that won the conflict.
+    let current = sqlx::query_as::<_, AnnotationRow>(&format!(
+        "SELECT {ANNOTATION_COLS} FROM annotations
+         WHERE id = $1 AND user_id = $2 AND profile_id IS NOT DISTINCT FROM $3 AND item_id = $4"
+    ))
+    .bind(id)
+    .bind(scope.user_id)
+    .bind(scope.profile_id)
+    .bind(item_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err("replay_annotation"))?
+    .ok_or_else(|| PrismError::Conflict("annotation ID already in use".into()))?;
+    Ok((current, false))
 }
 
 /// Resolve the owning item so the worker can recheck library and rating access.
@@ -144,11 +166,13 @@ pub async fn update_annotation(
     kind: Option<&str>,
     note_markdown: Option<&str>,
     color: Option<&str>,
+    expected_updated_at: Option<DateTime<Utc>>,
 ) -> Result<AnnotationRow> {
     sqlx::query_as::<_, AnnotationRow>(&format!(
         "UPDATE annotations SET kind = COALESCE($3, kind), note_markdown = COALESCE($4, note_markdown),
              color = COALESCE($5, color), updated_at = NOW()
-         WHERE id = $1 AND user_id = $2 AND profile_id IS NOT DISTINCT FROM $6 AND deleted_at IS NULL RETURNING {ANNOTATION_COLS}"
+         WHERE id = $1 AND user_id = $2 AND profile_id IS NOT DISTINCT FROM $6 AND deleted_at IS NULL
+           AND ($7::timestamptz IS NULL OR updated_at = $7) RETURNING {ANNOTATION_COLS}"
     ))
     .bind(annotation_id)
     .bind(scope.user_id)
@@ -156,10 +180,19 @@ pub async fn update_annotation(
     .bind(note_markdown)
     .bind(color)
     .bind(scope.profile_id)
+    .bind(expected_updated_at)
     .fetch_optional(pool)
     .await
     .map_err(db_err("update_annotation"))?
-    .ok_or_else(|| PrismError::NotFound(format!("annotation {annotation_id}")))
+    .ok_or_else(|| annotation_write_miss(annotation_id, expected_updated_at))
+}
+
+fn annotation_write_miss(id: Uuid, expected_updated_at: Option<DateTime<Utc>>) -> PrismError {
+    if expected_updated_at.is_some() {
+        PrismError::Conflict("This annotation changed on another device.".into())
+    } else {
+        PrismError::NotFound(format!("annotation {id}"))
+    }
 }
 
 /// Soft-deletes (tombstones) so other devices syncing with `since` learn about the deletion.
@@ -167,19 +200,22 @@ pub async fn delete_annotation(
     pool: &PgPool,
     scope: ProfileScope,
     annotation_id: Uuid,
+    expected_updated_at: Option<DateTime<Utc>>,
 ) -> Result<()> {
     let res = sqlx::query(
         "UPDATE annotations SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1 AND user_id = $2
-         AND profile_id IS NOT DISTINCT FROM $3 AND deleted_at IS NULL",
+         AND profile_id IS NOT DISTINCT FROM $3 AND deleted_at IS NULL
+           AND ($4::timestamptz IS NULL OR updated_at = $4)",
     )
     .bind(annotation_id)
     .bind(scope.user_id)
     .bind(scope.profile_id)
+    .bind(expected_updated_at)
     .execute(pool)
     .await
     .map_err(db_err("delete_annotation"))?;
     if res.rows_affected() == 0 {
-        return Err(PrismError::NotFound(format!("annotation {annotation_id}")));
+        return Err(annotation_write_miss(annotation_id, expected_updated_at));
     }
     Ok(())
 }

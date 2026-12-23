@@ -555,7 +555,17 @@ export interface components {
         };
         CreateAnnotationRequest: {
             chapter_title?: string | null;
+            /**
+             * Format: uuid
+             * @description Stable ID for a new annotation. Reuse only when retrying the same save.
+             */
+            client_id?: string | null;
             color?: string | null;
+            /**
+             * Format: uuid
+             * @description Profile that authored the save, or the user ID for main.
+             */
+            expected_profile_key?: string | null;
             kind: components["schemas"]["AnnotationKind"];
             locator: components["schemas"]["AnnotationLocatorDto"];
             note_markdown?: string | null;
@@ -2157,6 +2167,11 @@ export interface components {
         };
         UpdateAnnotationRequest: {
             color?: string | null;
+            /**
+             * Format: date-time
+             * @description Edit the revision that the reader saw. A newer revision returns 409.
+             */
+            expected_updated_at?: string | null;
             kind?: null | components["schemas"]["AnnotationKind"];
             note_markdown?: string | null;
         };
