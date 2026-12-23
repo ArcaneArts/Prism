@@ -13,6 +13,8 @@ declare global {
 const STORAGE_KEY = "prism_session_v1";
 
 interface PersistedSession {
+  /** Shared by tabs of one login, stable across refreshes. Never a credential. */
+  loginId?: string;
   serverUrl: string;
   accessToken: string | null;
   refreshToken: string | null;
@@ -44,12 +46,13 @@ function saveSession(session: PersistedSession): void {
   } catch {
     // ignore
   }
-  useAuthStore.setState({ relay: undefined, ...session });
+  useAuthStore.setState({ relay: undefined, loginId: undefined, ...session });
 }
 
 function credentials(auth: AuthResponse, workerId: string | undefined, relay?: SavedRelay): PersistedSession {
   const current = useAuthStore.getState();
   return {
+    loginId: current.loginId,
     serverUrl: current.serverUrl,
     accessToken: auth.access_token,
     refreshToken: auth.refresh_token,
@@ -114,6 +117,7 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
     prismClient.resetSession();
     const link = auth.relay_linkage;
     const session = credentials(auth, workerId ?? link?.worker_id);
+    session.loginId = crypto.getRandomValues(new Uint32Array(4)).join("-");
     if (link && (!workerId || link.worker_id === workerId)) {
       session.relay = { url: link.relay_url, keyId: link.key_id };
       connectRelay(session, link.linkage_key);
@@ -122,8 +126,8 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
   },
   setUser: (user) => {
     if (get().user?.id !== user.id) return;
-    const { serverUrl, accessToken, refreshToken, workerId, relay } = get();
-    saveSession({ serverUrl, accessToken, refreshToken, workerId, user, relay });
+    const { loginId, serverUrl, accessToken, refreshToken, workerId, relay } = get();
+    saveSession({ loginId, serverUrl, accessToken, refreshToken, workerId, user, relay });
   },
   clearAuth: () => {
     prismClient.resetSession();

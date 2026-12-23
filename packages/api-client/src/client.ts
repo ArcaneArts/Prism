@@ -303,7 +303,8 @@ export class PrismClient {
     return this.profileLifetime.signal;
   }
 
-  private changeProfile(): void {
+  /** Retire requests and room connections when this login changes profile in any tab. */
+  invalidateProfile(): void {
     const previous = this.profileLifetime;
     this.profileLifetime = new AbortController();
     previous.abort();
@@ -314,7 +315,7 @@ export class PrismClient {
     this.sessionLifetime = new AbortController();
     this.pendingReauth = null;
     this.setRelayConfig(null, null, null);
-    this.changeProfile();
+    this.invalidateProfile();
     previous.abort();
   }
 
@@ -1328,7 +1329,7 @@ export class PrismClient {
     const scope = this.profileSignal;
     const profiles = await this.request<ProfileListResponse>("POST", "/api/v1/me/profiles/select", req);
     scope.throwIfAborted();
-    this.changeProfile();
+    this.invalidateProfile();
     return profiles;
   }
   getRestrictions(): Promise<EffectiveRestrictionsDto> {

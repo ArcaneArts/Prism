@@ -6,13 +6,14 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { ArtworkContext, createArtworkLoader } from "@prism/ui";
 import { App } from "./App";
 import { prismClient } from "./lib/store";
-import { useSessionView } from "./lib/sessionView";
+import { listenForProfileSwitches, useSessionView } from "./lib/sessionView";
 import { initTheme } from "./lib/theme";
 import "./index.css";
 
 initTheme();
 
 function SessionApp() {
+  React.useEffect(listenForProfileSwitches, []);
   const { queries, generation } = useSessionView();
   const artwork = React.useMemo(() => createArtworkLoader(
     url => prismClient.relayArtworkPath(url) !== null,

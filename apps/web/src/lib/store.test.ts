@@ -233,6 +233,47 @@ describe("session ownership", () => {
     expect(useDetailStore.getState()).toEqual(useDetailStore.getInitialState());
   });
 
+  it("retires the profile in sibling tabs of this login only, including after a refresh", async () => {
+    const { state, client } = await signedIn();
+    const { listenForProfileSwitches, notifyProfileSwitch, useSessionView } = await import("./sessionView");
+    const events = new EventTarget();
+    vi.stubGlobal("window", Object.assign(events, window));
+    const write = vi.fn(saved.set.bind(saved));
+    vi.stubGlobal("localStorage", { getItem: saved.get.bind(saved), setItem: write, removeItem: saved.delete.bind(saved) });
+    const stop = listenForProfileSwitches();
+    const first = useSessionView.getState();
+    const signal = client.profileSignal;
+    notifyProfileSwitch();
+    const [key, newValue] = write.mock.calls[0]!;
+    expect(newValue).toBe(persisted().loginId);
+    expect(saved.has(key)).toBe(false);
+    expect(signal.aborted).toBe(false);
+    const receive = () => events.dispatchEvent(Object.assign(new Event("storage"), { key, newValue }));
+
+    const refreshed = auth("ana", "refreshed");
+    send.mockResolvedValueOnce(denied()).mockResolvedValueOnce(Response.json(refreshed))
+      .mockResolvedValueOnce(Response.json(refreshed.user));
+    await client.me();
+    state().setUser({ ...refreshed.user, display_name: "Reader" });
+    expect(persisted().loginId).toBe(newValue);
+    receive();
+    expect(signal.aborted).toBe(true);
+    expect(first.session.aborted).toBe(false);
+    expect(useSessionView.getState().queries).not.toBe(first.queries);
+    expect(state().accessToken).toBe("refreshed");
+    stop();
+    const next = client.profileSignal;
+    receive();
+    expect(next.aborted).toBe(false);
+
+    const unlisten = listenForProfileSwitches();
+    state().setAuth(auth("ana", "another-login"));
+    const separate = client.profileSignal;
+    receive();
+    expect(separate.aborted).toBe(false);
+    unlisten();
+  });
+
   it("keeps the mounted view through a refresh and account edits", async () => {
     const { state, client } = await signedIn();
     const { useSessionView } = await import("./sessionView");

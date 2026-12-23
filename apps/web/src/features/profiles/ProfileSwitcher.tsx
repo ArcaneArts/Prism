@@ -7,6 +7,7 @@ import { useAudioStore } from "../../lib/audioStore";
 import { openMyProfile } from "../../lib/detailStore";
 import { relinkCarAccount } from "../../lib/mobileBridge";
 import { queryKeys, useProfiles } from "../../lib/queries";
+import { notifyProfileSwitch } from "../../lib/sessionView";
 import { prismClient } from "../../lib/store";
 import { artUrl } from "../detail/parts";
 import { ManageProfilesDialog } from "./ManageProfilesDialog";
@@ -65,6 +66,7 @@ export function ProfileSwitcher({ user, onSwitched, onOpenSettings, onOpenPlayer
       relinkCarAccount(res.active_profile_id ?? null);
       // Progress queued offline from here on belongs to the new profile.
       rememberProgressProfile(res.active_profile_id ?? null);
+      notifyProfileSwitch();
       qc.setQueryData(queryKeys.profiles(), res);
       setTarget(null);
       // Nothing cached under the previous profile may leak into the new one. The app clears before

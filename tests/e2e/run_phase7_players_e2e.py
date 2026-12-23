@@ -264,6 +264,60 @@ def playback_focus(ctx, _items):
     print(f"[ok] Late song stayed paused behind Watch; Audio only continued the movie at {actual:.3f}s")
 
 
+def room_profile_switch(ctx, _items):
+    api = ctx["api"]
+    kids = api("POST", "/api/v1/me/profiles", {
+        "name": "Young viewer", "is_kids": True, "max_content_rating": "PG", "allow_unrated": False,
+    })
+    browser, page, token = sign_in(ctx, "room-switch")
+    try:
+        # A second tab shares the login. A different device (the setup API) does not.
+        other = browser.new_page()
+        other.goto(ctx["base"], wait_until="networkidle")
+        expect(other.get_by_test_id("watch-tab")).to_be_visible()
+        page.evaluate("""() => {
+            window.links = [];
+            window.WebSocket = class extends WebSocket {
+                constructor(url, protocols) {
+                    super(url, protocols);
+                    if (!new URL(url).pathname.startsWith('/api/v1/watch-party/')) return;
+                    links.push(this);
+                    if (links.length === 2) this.addEventListener('message', event => {
+                        event.stopImmediatePropagation();
+                        if (JSON.parse(event.data).type === 'welcome') {
+                            const deliver = this.onmessage;
+                            window.releaseWelcome = () => deliver.call(this, event);
+                        }
+                    });
+                }
+            };
+        }""")
+        start_movie(page)
+        page.get_by_test_id("watch-party-btn").click()
+        expect(page.get_by_test_id("watch-party-invite-code")).to_be_visible()
+        page.evaluate("links[0].close()")
+        page.wait_for_function("typeof releaseWelcome === 'function'", timeout=5000)
+        expect(page.get_by_test_id("prism-video-element")).to_have_js_property("paused", True)
+        other.get_by_test_id("profile-switcher-btn").click()
+        other.get_by_test_id("profile-option-Young viewer").click()
+        expect(other.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", "Young viewer")
+        assert api("GET", "/api/v1/me/restrictions", token=token)["profile_id"] == kids["id"]
+        assert api("GET", "/api/v1/me/restrictions")["profile_id"] is None
+        page.evaluate("releaseWelcome()")
+        expect(page.get_by_test_id("video-player-modal")).to_have_count(0)
+        expect(page.get_by_test_id("profile-switcher-btn")).to_have_attribute("data-active-profile", "Young viewer")
+        expect(page.get_by_test_id("watch-party-panel")).to_have_count(0)
+        expect(page.get_by_test_id("nav-admin")).to_have_count(0)
+        expect(page.get_by_text(FILM, exact=True)).to_have_count(0)
+        assert page.evaluate("navigator.mediaSession.metadata === null && navigator.mediaSession.playbackState === 'none'")
+        page.wait_for_timeout(2200)
+        assert page.evaluate("links.length === 2 && links.every(socket => socket.readyState === 3)")
+        assert not api("GET", "/api/v1/watch-party", token=token)
+        print("[ok] Shared login switched during reconnect. Late welcome discarded, private player closed, no more attempts")
+    finally:
+        browser.close()
+
+
 def desktop_controls(ctx, _items):
     browser, page, _ = sign_in(ctx, "desktop-keys")
     page.add_init_script("""{
@@ -417,6 +471,7 @@ def discovery(ctx, _items):
     move_queue(ctx)
     playback_focus(ctx, _items)
     desktop_controls(ctx, _items)
+    room_profile_switch(ctx, _items)
 
 
 if __name__ == "__main__":

@@ -424,7 +424,9 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   While **Reconnecting**, the player hides the invite, members, chat and room controls.
   It rejoins at the room's current position, even if someone paused or skipped ahead
   while you were offline. If the room closed or your profile lost access, the player
-  stays paused and explains why it stopped trying.
+  stays paused and explains why it stopped trying. Switching profiles in another tab
+  that shares this login closes the old player and reloads that tab for the new profile.
+  A separate login keeps its own profile.
 - **Leave party** and **End for everyone** wait for the worker to confirm the change.
   If the request fails and the room is still live, retry without losing your chat
   draft or leaving playback. After confirmation, the video stays paused with solo
