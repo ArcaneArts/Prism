@@ -65,7 +65,11 @@ function useQueueState() {
   async function add(fileList: FileList | null) {
     const signal = lifetime.current?.signal;
     if (!signal || !fileList || fileList.length === 0) return;
-    const staged: StagedFile[] = Array.from(fileList).map((file) => ({
+    // Folder selection can include hidden files and entire hidden directories.
+    // Keep their paths out of identification requests. Explicit file picks stay unchanged.
+    const files = Array.from(fileList).filter(file =>
+      !file.webkitRelativePath || !file.webkitRelativePath.split("/").some(segment => segment.startsWith(".")));
+    const staged: StagedFile[] = files.map((file) => ({
       id: String(nextId.current++),
       file,
       relativePath: (file.webkitRelativePath || file.name).replace(/^\/+/, ""),
@@ -84,7 +88,12 @@ function useQueueState() {
           hint_kind: null,
         }, signal);
         const match = probe.confident_match ?? null;
-        if (!signal.aborted) patch(entry.id, { state: { status: match ? "identified" : "unidentified" }, match });
+        // The podcast probe only recognizes the path. Let the worker read the episode
+        // and show after upload instead of locking the filename as a manual title.
+        if (!signal.aborted) patch(entry.id, {
+          state: { status: match ? "identified" : "unidentified" },
+          match: match?.provider === "prism_podcast" ? null : match,
+        });
       } catch {
         if (!signal.aborted) patch(entry.id, { state: { status: "unidentified" } });
       }

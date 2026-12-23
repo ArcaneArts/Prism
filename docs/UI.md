@@ -511,6 +511,12 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
 
 How these work on the server is in [`SERVER_ADMIN.md`](./SERVER_ADMIN.md).
 
+- In **Settings → Import → Upload**, choose a writable library and source.
+  **Add folder** keeps the selected folder and subfolders in each path, so
+  two files with the same name stay separate. It skips names starting with a
+  dot, including entire dot directories. **Add files** still picks individual
+  files. Review the paths before starting the upload. Unidentified items stay
+  behind until you choose a match or select **Upload anyway**.
 - **Import activity** (Settings → Import, and compact on a library page): a summary line
   (running, queued, waiting, failed), then flat rows. Running rows spin with their step and a
   progress line; queued rows say "Queued"; waiting rows say what they wait on; finished rows get

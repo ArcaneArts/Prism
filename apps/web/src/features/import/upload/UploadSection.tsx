@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { AlertTriangle, FolderUp, RefreshCw, Upload } from "lucide-react";
+import { useRef, useState, type ChangeEvent } from "react";
+import { AlertTriangle, FilePlus2, FolderUp, RefreshCw, Upload } from "lucide-react";
 import { ActionButton, Card, CardContent, EmptyState, Field, List, SectionHeader, Select } from "@prism/ui";
 import { useLibraries, useUploadTargets } from "../../../lib/queries";
 import { IdentifyDialog } from "../identify/IdentifyDialog";
@@ -12,6 +12,7 @@ export function UploadSection() {
   const targetQuery = useUploadTargets();
   const [resolving, setResolving] = useState<StagedFile | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const q = useUploadQueue();
   const { choice, setChoice } = q;
 
@@ -27,6 +28,15 @@ export function UploadSection() {
   const sources = library?.options ?? [];
   const target = choice ? sources.find((entry) => entry.source_id === choice.source_id) : library?.preferred;
   const count = q.ready.length;
+  const disabled = !target || q.uploading;
+
+  function addFiles(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    // A destination refresh while the chooser is open must not lose the selection.
+    if (target) setChoice(target);
+    void q.add(input.files);
+    input.value = "";
+  }
 
   return (
     <section className="space-y-4" data-testid="import-all-tab">
@@ -35,16 +45,23 @@ export function UploadSection() {
         action={
           <div className="flex items-center gap-1.5">
             <ActionButton
-              icon={FolderUp}
+              icon={FilePlus2}
               label="Add files"
               variant="outline"
-              disabled={!target || q.uploading}
+              disabled={disabled}
               onClick={() => fileInput.current?.click()}
+            />
+            <ActionButton
+              icon={FolderUp}
+              label="Add folder"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => folderInput.current?.click()}
             />
             <ActionButton
               icon={Upload}
               label={q.waiting ? "Paused" : q.uploading ? "Uploading…" : `Upload ${count} file${count === 1 ? "" : "s"}`}
-              disabled={q.uploading || count === 0 || !target}
+              disabled={disabled || count === 0}
               onClick={() => target && void q.uploadAll(target)}
               data-testid="start-import-upload-btn"
             />
@@ -57,12 +74,18 @@ export function UploadSection() {
         multiple
         className="hidden"
         data-testid="import-file-input"
-        disabled={!target || q.uploading}
-        onChange={(event) => {
-          setChoice(target);
-          void q.add(event.target.files);
-          event.target.value = "";
-        }}
+        disabled={disabled}
+        onChange={addFiles}
+      />
+      <input
+        ref={folderInput}
+        type="file"
+        webkitdirectory=""
+        multiple
+        className="hidden"
+        data-testid="import-folder-input"
+        disabled={disabled}
+        onChange={addFiles}
       />
 
       {loading ? (
@@ -121,7 +144,7 @@ export function UploadSection() {
 
       {q.blocked.length > 0 && (
         <div
-          className="flex items-start gap-3 rounded-lg bg-warn-box p-4 text-sm text-warn"
+          className="flex items-start gap-3 rounded-lg bg-warn-box p-4 text-sm text-foreground"
           data-testid="unidentified-warning-banner"
         >
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
@@ -129,7 +152,7 @@ export function UploadSection() {
             <div className="font-semibold">
               {q.blocked.length} unidentified file{q.blocked.length === 1 ? "" : "s"} won't upload
             </div>
-            <p className="mt-0.5 text-xs text-warn/80">Identify them, or tick "Upload anyway".</p>
+            <p className="mt-0.5 text-xs">Identify them, or tick "Upload anyway".</p>
           </div>
         </div>
       )}

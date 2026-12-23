@@ -31,7 +31,9 @@ export function UploadRow({
       }
       detail={
         <>
-          {item.relativePath} · {formatBytes(item.file.size)}
+          <span className="whitespace-normal [overflow-wrap:anywhere]">
+            {item.relativePath} · {formatBytes(item.file.size)}
+          </span>
           {"message" in state && (
             <span role="alert" className="block whitespace-normal break-words text-warn">
               {state.message}
@@ -50,7 +52,7 @@ export function UploadRow({
           )}
           {state.status === "unidentified" && (
             <>
-              <Badge variant="warning">Unidentified</Badge>
+              <Badge variant="warning" className="text-foreground">Unidentified</Badge>
               <Button size="sm" onClick={onIdentify} data-testid={`import-resolve-${name}`}>
                 <Search className="h-3.5 w-3.5" /> Identify
               </Button>

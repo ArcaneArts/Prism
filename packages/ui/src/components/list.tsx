@@ -96,7 +96,7 @@ export function ListRow({ icon: Icon, leading, title, detail, trailing, active, 
         </div>
       </div>
       {trailing && (
-        <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+        <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
           {trailing}
         </div>
       )}
