@@ -205,17 +205,17 @@ def take_request(page, pending):
     return wait_until(held_request, 5, "held playback request", 0.05)
 
 
-def growing_playlist(route):
+def growing_playlist(route, count):
     def generated():
         response = route.fetch()
         assert response.ok, response.status
         playlist = response.text()
-        if playlist.count("#EXTINF:") >= 4:
+        if playlist.count("#EXTINF:") >= count:
             return response, playlist
 
-    response, playlist = wait_until(generated, 5, "four generated segments", 0.05)
+    response, playlist = wait_until(generated, 5, f"{count} generated segments", 0.05)
     assert "#EXT-X-PLAYLIST-TYPE:EVENT" in playlist
-    prefix = "#EXTINF:".join(playlist.split("#EXTINF:")[:5]).split("#EXT-X-ENDLIST")[0]
+    prefix = "#EXTINF:".join(playlist.split("#EXTINF:")[:count + 1]).split("#EXT-X-ENDLIST")[0]
     route.fulfill(response=response, body=prefix)
 
 
@@ -245,7 +245,7 @@ def check_recovery(api, page, video, track):
     capture(page, page.get_by_test_id("video-player-modal"), "stopped")
     page.route("**/api/v1/transcode/*/seg_00001.m4s*", lambda route: held.append(route), times=1)
     playlist = "**/api/v1/transcode/*/index.m3u8*"
-    page.route(playlist, growing_playlist, times=1)
+    page.route(playlist, lambda route: growing_playlist(route, 4), times=1)
     with page.expect_response(endpoint) as replacement, page.expect_response(playlist) as initial, page.expect_request(
             lambda request: "/transcode/" in request.url and "/seg_" in request.url) as first:
         retry.tap()
@@ -361,14 +361,41 @@ def section_audio(ctx, item_id):
     labels = track.locator("option").all_inner_texts()
     assert len(labels) == 2 and "English" in labels[0] and "French" in labels[1] and "Commentary" in labels[1], labels
     badge = page.get_by_test_id("playback-delivery-badge")
+    # Hold the real MediaSource open notification through the first playlist
+    # refresh. hls.js has no decoded timestamps to align the snapshots yet.
+    page.evaluate("""() => {
+        const add = MediaSource.prototype.addEventListener;
+        MediaSource.prototype.addEventListener = function(type, ...args) {
+            if (type === 'sourceopen') {
+                MediaSource.prototype.addEventListener = add;
+                add.call(this, type, event => {
+                    event.stopImmediatePropagation();
+                    window.releaseSource = () => this.dispatchEvent(new Event('sourceopen'));
+                }, {once: true});
+            }
+            return add.call(this, type, ...args);
+        };
+    }""")
+    playlist = "**/transcode/*/index.m3u8*"
+    snapshots = iter([1, 4])
+    page.route(playlist, lambda route: growing_playlist(route, next(snapshots)), times=2)
     track.focus()
-    with page.expect_response("**/api/v1/playback/session") as pending:
+    with page.expect_response(playlist) as first, page.expect_response("**/api/v1/playback/session") as pending:
         track.press("f")
     session = pending.value.json()
     assert session["delivery"] == "worker_hls", session["delivery"]
     assert abs(session["stream_start_ms"] - 6000) <= 20, session["stream_start_ms"]
     badge.filter(has_text="Worker HLS").wait_for()
+    with page.expect_response(playlist, timeout=8000) as refreshed:
+        assert first.value.text().count("#EXTINF:") == 1
+        page.wait_for_function("typeof window.releaseSource === 'function'")
+    assert refreshed.value.text().count("#EXTINF:") == 4
+    with page.expect_request("**/transcode/*/seg_*.m4s*") as opening:
+        page.evaluate("window.releaseSource()")
+    segment = opening.value.url.split("?")[0].rsplit("/", 1)[-1]
+    assert segment == "seg_00000.m4s", segment
     after = check_position(video)
+    expect_captions(video, "en", "English: Red", 7, 8)
     assert track.input_value() == "2"
     check_layout(page, track)
     video.evaluate("video => video.play()")

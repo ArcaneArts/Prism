@@ -81,6 +81,22 @@ def play(page, number):
     return opened.value
 
 
+def play_next(page, episode_id):
+    # A seek beyond the generated playlist can open another session for the current
+    # episode before the countdown appears. Check the first request from Play now.
+    button = page.get_by_test_id("up-next-play-now")
+    button.wait_for(state="visible", timeout=10000)
+    assert page.get_by_test_id("up-next-overlay").get_attribute("data-next-id") == episode_id
+    with page.expect_request(SESSION) as following:
+        button.click()
+    request = following.value
+    assert request.post_data_json["item_id"] == episode_id
+    assert not request.post_data_json["start_position_ms"]
+    response = request.response()
+    assert response and response.ok
+    return response.json()
+
+
 def check_audio(page, index, frequency):
     video = page.get_by_test_id(VIDEO)
     video.evaluate("video => video.play()")
@@ -180,9 +196,7 @@ def check_subtitles(ctx, episodes):
     choose_captions(video, "fr")
     expect_captions(video, "fr", "Français: Red", 7, 8)
     video.evaluate("video => { video.currentTime = video.duration - 0.5; return video.play(); }")
-    with page.expect_response(SESSION) as following:
-        page.get_by_test_id("up-next-play-now").click(timeout=10000)
-    assert following.value.request.post_data_json["item_id"] == episodes[2]
+    play_next(page, episodes[2])
     video = check_audio(page, 1, 440)
     video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
     expect_captions(video, "fr", "Français: Red", 7, 8)
@@ -324,10 +338,7 @@ def playback(ctx, episodes):
     assert changed.value.request.post_data_json["audio_stream_index"] == 2
     video = check_audio(page, 2, 880)
     video.evaluate("video => video.currentTime = video.duration - 0.5")
-    with page.expect_response(SESSION) as following:
-        page.get_by_test_id("up-next-play-now").click(timeout=10000)
-    assert following.value.request.post_data_json["item_id"] == episodes[2]
-    assert following.value.json()["delivery"] == "worker_hls"
+    assert play_next(page, episodes[2])["delivery"] == "worker_hls"
     check_audio(page, 3, 880)
     page.get_by_test_id("close-player-btn").click()
     first.close()

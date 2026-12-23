@@ -103,19 +103,32 @@ export async function attachWorkerHls({
   }
 
   const startPosition = (targetMs - startMs) / 1000;
+  const timelineOffset = startMs / 1000;
   const hls = new HlsPlayer({
     startPosition,
-    timelineOffset: startMs / 1000,
+    timelineOffset,
+    // Worker playlists have no interstitials. Their scheduler can replace the
+    // relative start with a live position when MediaSource attaches late.
+    enableInterstitialPlayback: false,
     xhrSetup: (xhr) => {
       if (accessToken && !relayed) xhr.setRequestHeader("Authorization", `Bearer ${accessToken}`);
     },
   });
   let generatedEndMs = Infinity;
+  let fragmentRequested = false;
+  hls.once(HlsPlayer.Events.FRAG_LOADING, () => { fragmentRequested = true; });
   hls.on(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
+    // Before the first media timestamps arrive, hls.js can add the previous
+    // playlist's start on top of timelineOffset on reload. Our EVENT playlists
+    // always retain segment zero. Anchor it once on the original file clock.
+    if (timelineOffset && details.type === "EVENT" && details.startSN === 0 &&
+        !details.PTSKnown && details.fragmentStart !== timelineOffset) {
+      for (const fragment of details.fragments) fragment.setStart(timelineOffset + fragment.playlistOffset);
+    }
     generatedEndMs = details.live ? Math.round(details.edge * 1000) : Infinity;
-  });
-  hls.once(HlsPlayer.Events.LEVEL_UPDATED, (_, { details }) => {
-    if (details.live && hls.startPosition !== startPosition) hls.startLoad(startPosition);
+    // A refresh before MediaSource opens can also reset the requested start.
+    // Never restart a pending fragment, a user seek or a quality switch.
+    if (!fragmentRequested && details.live && hls.startPosition !== startPosition) hls.startLoad(startPosition);
   });
   hls.on(HlsPlayer.Events.ERROR, (_, data) => {
     if (signal.aborted || handleFailure(data.response?.code, data.networkDetails, data.fatal)) return;

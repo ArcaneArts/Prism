@@ -21,7 +21,7 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
 | Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `01ac4d2` Phases 1–2 passed, then Phase 3 caught a stale Pending snapshot. Cycle 195 fixed the missing notification. Repeat the full chain. |
+| Integrated acceptance | Verified on `1f7849f`. The unskipped Phase 1–7 chain passed all 34 Phase 7 suite invocations and 12 cleanup audits. | On `f0ae5be` Phases 1–6 and 35 Phase 7 invocations passed before the series test mistook a seek for Up Next. Cycle 197 fixed the test and a separate HLS startup error. Repeat the full chain. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4487,3 +4487,29 @@ conversion or local decryption URL and saves the final file position.
 - The paced test runs in Phase 7. Swift tests, the tvOS build, simulator
   code sign-in and Home, and cleanup passed. Video decoding was on the
   Mac. Physical Apple TV playback and remote control remain unverified.
+
+## Cycle 197: resume a growing playlist when the browser attaches late
+
+Up Next could observe a response from the previous episode's final seek.
+The test now checks the visible destination and the first playback request
+after Play now. With paced FFmpeg, episode one reopened at 23,508 ms.
+Episode two then started at zero with the saved French soundtrack.
+
+A separate failure surfaced during mpv fallback. On a playlist refresh
+before Chromium attached, hls.js applied the six-second origin twice.
+The first buffered range began at 12.001 s and playback jumped to 16 s.
+The French cue was present but a paused seek back to 7.330 s stalled.
+Prism anchors the worker's EVENT segments until timestamps arrive and
+keeps the requested position until the first fragment request. It disables
+interstitial playback on these playlists to prevent a second start.
+
+- Holding MediaSource open through a one-to-four-segment refresh requested
+  segment three before the fix. The rebuilt worker served segment zero
+  first, the red frame and cue at 7.330 s, then 879 Hz on Play.
+- Both normal and paced series runs passed with real headless libmpv and
+  Chromium. The delayed fallback also held at 7.330 s with French audio
+  and subtitles. Watch and Listen seeks, replay, retry, track changes
+  and cleanup passed. Adaptive video decoded 960 → 480 → 960 px without
+  waiting. Typechecking, 166 web tests and the separate web suite passed.
+- All 12 cleanup audits passed on the interrupted full run. That run
+  did not reach the last web suite or complete Phase 7.
