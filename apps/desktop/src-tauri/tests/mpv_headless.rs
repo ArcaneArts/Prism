@@ -389,6 +389,58 @@ fn headless_mpv_hevc_av1_mkv_or_reports_real_dlopen_error() {
                     "{label}: replay did not finish"
                 );
             }
+            // Open a fresh engine as the app does between videos. Neither the
+            // previous selection nor its final position should enter this test.
+            engine.shutdown();
+            events.lock().unwrap().clear();
+            let sink = Arc::clone(&events);
+            let engine = MpvEngine::open(MpvRenderTarget::Headless, move |evt| {
+                sink.lock().unwrap().push(evt);
+            })
+            .unwrap();
+            // A subtitle separates the audio streams, so file stream 3 is audio ID 2.
+            engine
+                .load_with_subtitles(
+                    mkv.to_str().unwrap(),
+                    Some(500),
+                    None,
+                    Vec::new(),
+                    MpvLoadMode::SelectAudio {
+                        index: 3,
+                        paused: true,
+                    },
+                )
+                .unwrap();
+            assert!(wait_for_event(&events, Duration::from_secs(5), |event| {
+                matches!(event, MpvEvent::Tracks { tracks } if tracks.iter().any(|track|
+                    track.track_type == "audio" && track.selected && track.id == 2 && track.source_index == Some(3)))
+            }).is_some());
+            assert!(
+                wait_for_event(&events, Duration::from_secs(5), |event| {
+                    matches!(
+                        event,
+                        MpvEvent::Position {
+                            position_ms: 450..=550
+                        }
+                    )
+                })
+                .is_some()
+            );
+            assert!(
+                wait_for_event(&events, Duration::from_millis(350), |event| {
+                    matches!(event, MpvEvent::Position { position_ms: 600.. })
+                })
+                .is_none(),
+                "Selecting the saved track resumed a paused video: {:?}",
+                events.lock().unwrap()
+            );
+            engine.play().unwrap();
+            assert!(
+                wait_for_event(&events, Duration::from_secs(5), |event| {
+                    matches!(event, MpvEvent::Position { position_ms: 700.. })
+                })
+                .is_some()
+            );
             engine.shutdown();
             eprintln!(
                 "mpv_headless: real libmpv reported a missing file, played HEVC, AV1 and MKV from 500 ms to EOF, sought while paused and replayed from zero with audio and sidecar selections intact"

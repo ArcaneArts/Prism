@@ -1449,6 +1449,10 @@
           "requires_sdr": {
             "type": "boolean"
           },
+          "supports_audio_track_selection": {
+            "type": "boolean",
+            "description": "The player can select audio by file stream index during direct playback."
+          },
           "supports_s3_direct_decrypt": {
             "type": "boolean"
           },

@@ -340,6 +340,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   in the same language. If no track matches, that episode uses its own
   default. Turning subtitles off overrides defaults until you select a
   language again. Desktop mpv also matches embedded tracks on direct play.
+- When a saved soundtrack is an alternate track and mpv can play the
+  original file within your limits, it selects that track before starting
+  playback. This keeps embedded subtitles available. If mpv cannot select
+  the track, Watch retries in the browser with the same soundtrack.
 - Changing audio keeps the version, position, speed and pause state. Other videos
   use the new file's default audio on version changes. Choose tracks before casting or joining a room.
   For direct playback, mpv has its own track controls. During conversion, use

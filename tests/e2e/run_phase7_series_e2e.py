@@ -49,7 +49,9 @@ def series(media):
         subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-i", str(source),
             "-i", str(source.with_suffix(".en.default.srt")), "-i", str(source.with_suffix(".fr.vtt")),
-            "-map", "0:v", "-map", "0:a", "-map", "1:s", "-map", "2:s", "-c", "copy", "-c:s", "srt",
+            # The second audio track is file stream 3 but mpv audio ID 2.
+            "-map", "0:v", "-map", "0:a:0", "-map", "1:s", "-map", "0:a:1", "-map", "2:s",
+            "-c", "copy", "-c:s", "srt", "-t", "24",
             "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=fra",
             "-disposition:s:0", "default", "-disposition:s:1", "0", str(season / f"{stem}.mkv"),
         ], check=True)
@@ -246,6 +248,73 @@ def check_subtitles(ctx, episodes):
     print("[ok] Up Next and mpv restored French. Off overrode the next episode's English default.")
 
 
+def check_combined_tracks(ctx, episodes):
+    def check_mkv(page):
+        opened = play(page, 5).json()
+        assert opened["series_tracks"]["audio_stream_index"] == 3
+        assert opened["delivery"] == "worker_stream", (opened["delivery"], opened["decision_reason"])
+        stage = page.get_by_test_id("mpv-stage")
+        audio = page.get_by_test_id("mpv-audio-select")
+        subs = page.get_by_test_id("mpv-subtitle-select")
+        initial = int(stage.get_attribute("data-position-ms", timeout=8000))
+        wait_until(lambda: int(stage.get_attribute("data-position-ms", timeout=1000)) > initial + 500,
+                   10, "direct native playback")
+        assert audio.input_value() == "2" and subs.input_value() == "2"
+        assert subs.locator("option:checked").inner_text().split(" · ")[0] in ("FR", "FRA", "FRE")
+        page.get_by_test_id("close-player-btn").click()
+
+    with native_engine(ctx["base"]) as send:
+        desktop, page, _ = sign_in(ctx, "combined-tracks", init_script=ADAPTER)
+        page.expose_function("nativeCommand", send)
+        opened = play(page, 1).json()
+        prefs = f"**/api/v1/items/{opened['series_tracks']['series_id']}/prefs"
+        audio = page.get_by_test_id("mpv-audio-select")
+        subs = page.get_by_test_id("mpv-subtitle-select")
+        with page.expect_response(prefs, timeout=10000) as saved:
+            audio.select_option("2", timeout=8000)
+        assert saved.value.json()["audio_language"] == "fr"
+        french = subs.locator("option", has_text="French")
+        with page.expect_response(prefs, timeout=10000) as saved:
+            subs.select_option(french.get_attribute("value", timeout=5000))
+        assert saved.value.json()["subtitle_language"] == "fr"
+        page.get_by_test_id("close-player-btn").click()
+        check_mkv(page)
+        desktop.close()
+
+    # A fresh native instance cannot inherit aid or sid from the first episode.
+    with native_engine(ctx["base"]) as send:
+        desktop, page, _ = sign_in(ctx, "combined-fresh", init_script=ADAPTER)
+        page.expose_function("nativeCommand", send)
+        check_mkv(page)
+        desktop.close()
+    print("[ok] Direct MKV kept embedded French subtitles and mapped audio stream 3 to mpv ID 2")
+
+    with native_engine(ctx["base"]) as send:
+        desktop, page, _ = sign_in(ctx, "combined-fallback", init_script=ADAPTER)
+
+        def missing_stream(command):
+            if command["command"] == "mpv_load":
+                assert command["mode"]["select_audio"]["index"] == 3
+                command["mode"]["select_audio"]["index"] = 99
+            return send(command)
+
+        page.expose_function("nativeCommand", missing_stream)
+        sessions = []
+        page.on("response", lambda r: sessions.append(r) if r.url.endswith("/api/v1/playback/session") else None)
+        assert play(page, 2).json()["delivery"] == "worker_stream"
+        page.get_by_test_id("mpv-fallback-error").wait_for(timeout=10000)
+        page.wait_for_function("document.querySelector('video')?.currentTime > 0.25", timeout=10000)
+        assert len(sessions) == 2 and sessions[1].request.post_data_json["item_id"] == episodes[2]
+        assert sessions[1].request.post_data_json["audio_stream_index"] == 3
+        assert sessions[1].json()["delivery"] == "worker_hls"
+        video = check_audio(page, 3, 880)
+        video.evaluate("video => { video.pause(); video.currentTime = 7.33; }")
+        expect_captions(video, "fr", "Français: Red", 7, 8)
+        page.get_by_test_id("close-player-btn").click()
+        desktop.close()
+    print("[ok] Missing native stream fell back once with French audio and captions")
+
+
 def playback(ctx, episodes):
     first, page, _ = sign_in(ctx, "soundtrack")
     series_tracks = play(page, 1).json()["series_tracks"]
@@ -274,6 +343,7 @@ def playback(ctx, episodes):
     check_member(ctx, series_tracks)
     check_desktop(ctx, series_tracks)
     check_subtitles(ctx, episodes)
+    check_combined_tracks(ctx, episodes)
 
 
 if __name__ == "__main__":

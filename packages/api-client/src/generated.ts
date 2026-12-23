@@ -430,6 +430,8 @@ export interface components {
             /** Format: int64 */
             max_bitrate_bps?: number | null;
             requires_sdr?: boolean;
+            /** @description The player can select audio by file stream index during direct playback. */
+            supports_audio_track_selection?: boolean;
             supports_s3_direct_decrypt: boolean;
             video_codecs: string[];
         };

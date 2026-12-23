@@ -812,6 +812,9 @@ pub struct ClientCapabilitiesDto {
     pub audio_codecs: Vec<String>,
     pub containers: Vec<String>,
     pub supports_s3_direct_decrypt: bool,
+    /// The player can select audio by file stream index during direct playback.
+    #[serde(default)]
+    pub supports_audio_track_selection: bool,
     #[schema(minimum = 1, maximum = 255)]
     pub max_audio_channels: Option<u8>,
     pub max_bitrate_bps: Option<i64>,

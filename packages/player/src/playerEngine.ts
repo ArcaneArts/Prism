@@ -55,7 +55,7 @@ export interface PlayerSidecarSubtitle {
   readonly lang?: string | null;
 }
 
-type MpvLoadMode = "play" | "paused" | "renew";
+type MpvLoadMode = "play" | "paused" | "renew" | { select_audio: { index: number; paused: boolean } };
 
 export interface NativeMpvBridge {
   load(opts: {
@@ -225,7 +225,8 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
         streamStartMs: hls?.startMs,
         subtitles: opts.subtitles,
       });
-      if (opts.mode === "paused" && revision === transportRevision && !latest.has("paused")) {
+      const paused = opts.mode === "paused" || (typeof opts.mode === "object" && opts.mode.select_audio.paused);
+      if (paused && revision === transportRevision && !latest.has("paused")) {
         publish({ kind: "paused", paused: true });
       }
     },

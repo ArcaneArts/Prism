@@ -318,6 +318,15 @@ async fn selected_soundtrack_survives_remux_audio_conversion_and_video_encoding(
     let mut native = request(&item, &file, Some(2));
     native["capabilities"]["audio_codecs"] = json!(["aac", "truehd"]);
     native["capabilities"]["containers"] = json!(["mkv"]);
+    let mut selectable = native.clone();
+    selectable["capabilities"]["supports_audio_track_selection"] = json!(true);
+    let direct = worker
+        .post("/api/v1/playback/session", selectable.clone())
+        .await;
+    assert_eq!(direct["delivery"], "worker_stream");
+    selectable["capabilities"]["max_bitrate_bps"] = json!(160_000);
+    first_segment(&worker, selectable, &output, 0).await;
+    check_audio(&output, 880);
     let reason = first_segment(&worker, native, &output, 0).await;
     assert!(reason.contains("truehd"), "{reason}");
     check_audio(&output, 880);
@@ -395,6 +404,11 @@ async fn channel_limit_downmixes_the_selected_track_without_reencoding_compatibl
     assert_eq!(direct["delivery"], "worker_stream");
     body["audio_stream_index"] = json!(2);
     body["start_position_ms"] = json!(2750);
+    let mut selectable = body.clone();
+    selectable["capabilities"]["supports_audio_track_selection"] = json!(true);
+    first_segment(&worker, selectable, &output, 2000).await;
+    check_channels(&output, 2);
+    check_audio(&output, 880);
     let reason = first_segment(&worker, body.clone(), &output, 2000).await;
     check_channels(&output, 2);
     check_audio(&output, 880);
@@ -489,6 +503,11 @@ async fn encrypted_s3_respects_a_later_default_and_maps_an_explicit_alternate() 
     check_audio(&output, 880);
     first_segment(&worker, request(&item, &file, Some(1)), &output, 0).await;
     check_audio(&output, 440);
+    let mut selectable = request(&item, &file, Some(1));
+    selectable["capabilities"]["supports_audio_track_selection"] = json!(true);
+    let alternate = worker.post("/api/v1/playback/session", selectable).await;
+    assert_eq!(alternate["delivery"], "s3_direct");
+    assert!(alternate["decryption"].is_object());
     let cast = worker
         .post(
             "/api/v1/cast/links",

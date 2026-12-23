@@ -336,7 +336,11 @@ export function VideoPlayerModal({
           retry_capped_video: selection.videoRetry === "capped" || undefined,
           retry_video_decode: selection.videoRetry === "decode" || undefined,
           subtitle_stream_index: null,
-          capabilities: useMpv ? MPV_CAPABILITIES : hlsCaps ?? HTML5_CAPABILITIES,
+          // mpv selects saved soundtracks in the original file. An explicit
+          // request from the conversion controls keeps selection on the worker.
+          capabilities: useMpv ? {
+            ...MPV_CAPABILITIES, supports_audio_track_selection: selection.audioIndex === null,
+          } : hlsCaps ?? HTML5_CAPABILITIES,
         }, {
           signal: playback.signal,
           owner,
@@ -383,9 +387,12 @@ export function VideoPlayerModal({
             }
             return [{ id: sub.id, selected: sub.id === resume.sidecarId, url: source, title: sub.label, lang: sub.language }];
           });
+          const initialAudio = delivery === "worker_hls" ? null : resume.audioIndex;
           const started = await startMpvEngine(mpvBridge, {
             url,
-            mode: selection.paused ? "paused" : "play",
+            mode: initialAudio != null
+              ? { select_audio: { index: initialAudio, paused: selection.paused } }
+              : selection.paused ? "paused" : "play",
             startPositionMs: effectiveStartMs,
             decryption: res.decryption,
             subtitles: sidecars(),
@@ -410,6 +417,9 @@ export function VideoPlayerModal({
           const engine = started.engine;
           mpvPointRef.current = resume;
           let ended = false;
+          // mpv temporarily pauses to select the stream. Until that succeeds,
+          // fallback must keep the requested play state and soundtrack.
+          let selectingAudio = initialAudio != null;
           let restoreSubtitle = resume.sidecarId === null ? "off"
             : resume.sidecarId === undefined ? series_tracks?.subtitle_language : undefined;
           const changed = reportPlayer({
@@ -436,12 +446,16 @@ export function VideoPlayerModal({
               resume = { ...resume, positionMs: event.positionMs };
             }
             if (event.kind === "duration") knownDurationMs = event.durationMs;
-            if (event.kind === "paused") {
+            if (event.kind === "paused" && !selectingAudio) {
               resume = { ...resume, paused: event.paused };
               changed?.();
             }
             if (event.kind === "rate") resume = { ...resume, rate: event.rate };
             if (event.kind === "tracks") {
+              const audio = event.tracks.find((track) => track.trackType === "audio" && track.selected);
+              if (selectingAudio && audio?.sourceIndex !== initialAudio) return;
+              selectingAudio = false;
+              if (delivery !== "worker_hls" && audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
               if (restoreSubtitle && event.tracks.some(track => track.trackType === "sub")) {
                 const target = restoreSubtitle === "off" ? null : embeddedSubtitle(event.tracks, restoreSubtitle)?.id;
                 restoreSubtitle = undefined;
@@ -455,8 +469,6 @@ export function VideoPlayerModal({
                 const subtitle = event.tracks.find((track) => track.trackType === "sub" && track.selected);
                 resume = { ...resume, sidecarId: subtitle ? subtitle.sidecarId : null };
               }
-              const audio = event.tracks.find((track) => track.trackType === "audio" && track.selected);
-              if (delivery !== "worker_hls" && audio?.sourceIndex != null) resume = { ...resume, audioIndex: audio.sourceIndex };
             }
             mpvPointRef.current = resume;
             if (event.kind === "eof") {

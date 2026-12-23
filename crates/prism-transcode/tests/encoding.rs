@@ -157,6 +157,7 @@ async fn check_boundaries(
     };
     let caps = ClientCapabilitiesDto {
         requires_sdr: false,
+        supports_audio_track_selection: false,
         video_codecs: vec![codecs.0.into()],
         audio_codecs: vec![codecs.1.into()],
         containers: vec!["mp4".into()],

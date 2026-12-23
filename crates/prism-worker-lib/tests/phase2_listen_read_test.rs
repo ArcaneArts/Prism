@@ -313,6 +313,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
     // Each part plays in its own session (chapter by chapter); with no file named, part 1.
     let audio_caps = ClientCapabilitiesDto {
         requires_sdr: false,
+        supports_audio_track_selection: false,
         video_codecs: vec![],
         audio_codecs: vec!["mp3".into(), "aac".into()],
         containers: vec!["mp3".into()],
@@ -735,6 +736,7 @@ async fn phase2_six_type_scan_listen_read_podcasts_and_direct_encrypted_s3() {
                     retry_video_decode: false,
                     capabilities: ClientCapabilitiesDto {
                         requires_sdr: false,
+                        supports_audio_track_selection: false,
                         video_codecs: vec!["h264".into()],
                         audio_codecs: vec![
                             "flac".into(),

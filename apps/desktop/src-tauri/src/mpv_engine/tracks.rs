@@ -34,12 +34,17 @@ pub enum MpvLoadMode {
     Play,
     Paused,
     Renew,
+    SelectAudio {
+        index: i32,
+        paused: bool,
+    },
 }
 
 #[derive(Default)]
 pub(super) struct FileTracks {
     stream_start_ms: Option<u64>,
     files: Vec<MpvSidecar>,
+    mode: MpvLoadMode,
     audio: Option<String>,
     subtitle: Option<String>,
 }
@@ -54,11 +59,15 @@ impl MpvHandle {
         let mut tracks = FileTracks {
             stream_start_ms,
             files,
+            mode,
             ..FileTracks::default()
         };
         match mode {
             MpvLoadMode::Play => self.set_prop_str("pause", "no")?,
-            MpvLoadMode::Paused => self.set_prop_str("pause", "yes")?,
+            // Keep the default soundtrack silent until the file's track list is available.
+            MpvLoadMode::Paused | MpvLoadMode::SelectAudio { .. } => {
+                self.set_prop_str("pause", "yes")?
+            }
             MpvLoadMode::Renew => {
                 tracks.audio = self.get_prop_str("aid");
                 if !tracks.files.iter().any(|sub| sub.selected) {
@@ -135,6 +144,22 @@ impl MpvHandle {
 
     pub(super) fn restore_tracks(&self, callback: &dyn Fn(MpvEvent)) {
         let sidecars = self.file_tracks();
+        if let MpvLoadMode::SelectAudio { index, paused } = sidecars.mode {
+            let result = self
+                .read_tracks()
+                .into_iter()
+                .find(|track| track.track_type == "audio" && track.source_index == Some(index))
+                .ok_or_else(|| format!("Audio stream {index} is missing from this file."))
+                .and_then(|track| self.set_prop_str("aid", &track.id.to_string()));
+            if let Err(message) = result {
+                callback(MpvEvent::PlaybackError { message });
+                return;
+            }
+            if !paused && let Err(message) = self.set_prop_str("pause", "no") {
+                callback(MpvEvent::PlaybackError { message });
+                return;
+            }
+        }
         if let Some(audio) = &sidecars.audio
             && let Err(message) = self.set_prop_str("aid", audio)
         {

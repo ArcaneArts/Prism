@@ -203,7 +203,8 @@ fn choose_delivery(
     let bitrate_ok =
         retry_limit.is_none() && limit.is_none_or(|cap| cap.allows(profile.bitrate_bps));
 
-    if !alternate && container_ok && video_ok && audio_ok && bitrate_ok {
+    let select_on_worker = alternate && !caps.supports_audio_track_selection;
+    if !select_on_worker && container_ok && video_ok && audio_ok && bitrate_ok {
         if matches!(profile.driver_kind, DriverKind::S3) {
             if !profile.is_encrypted_s3 || caps.supports_s3_direct_decrypt {
                 return PlaybackDecision::DirectS3 {
@@ -253,7 +254,7 @@ fn choose_delivery(
     if copy_video && copy_audio && bitrate_ok {
         return PlaybackDecision::WorkerHls {
             plan: TranscodePlan::remux(limit),
-            reason: if alternate {
+            reason: if select_on_worker {
                 "remuxing the selected audio track and video to fMP4 HLS".into()
             } else {
                 format!("remuxing incompatible container '{container}' to fMP4 HLS")
@@ -334,6 +335,7 @@ mod tests {
     fn web_caps() -> ClientCapabilitiesDto {
         ClientCapabilitiesDto {
             requires_sdr: false,
+            supports_audio_track_selection: false,
             video_codecs: vec!["h264".into(), "vp9".into()],
             audio_codecs: vec!["aac".into(), "opus".into(), "mp3".into()],
             containers: vec!["mp4".into(), "webm".into()],
