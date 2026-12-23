@@ -18,6 +18,15 @@ const file = (id: string, bytes = 100, encrypted = true): PlannedFile => ({
   encrypted,
 });
 
+const planFor = (deviceId: string, files: PlannedFile[] = []): OfflinePlanResponse => ({
+  device_id: deviceId,
+  total_bytes: files.reduce((total, f) => total + f.size_bytes, 0),
+  files: files.map((f) => ({ ...f, item_kind: "track", rule_id: "rule" })),
+  generated_at: "2026-12-01T00:00:00Z",
+  keys_policy: "playback_session_per_file",
+  skipped: [],
+});
+
 /** An in-memory vault that records the order of calls and can fail chosen downloads. */
 class FakeVault implements OfflineVaultAdapter {
   calls: string[] = [];
@@ -100,13 +109,47 @@ describe("reconcile", () => {
 });
 
 describe("syncDevice", () => {
+  it.each([
+    ["another device", planFor("phone")],
+    ["absent rows", { ...planFor("tablet"), files: undefined }],
+    ["missing row", { ...planFor("tablet"), total_bytes: 100 }],
+    ["invalid row", { ...planFor("tablet"), files: [null] }],
+    ["same file twice", planFor("tablet", [file("a"), file("a")])],
+    ["missing title", { ...planFor("tablet"), files: [{ ...file("a", 0), title: undefined }] }],
+    ["blank file", planFor("tablet", [file(" ")])],
+    ["blank item", planFor("tablet", [{ ...file("a"), item_id: "" }])],
+    ["negative size", planFor("tablet", [file("a", -1), file("b", 5)])],
+    ["fractional size", planFor("tablet", [file("a", 0.5), file("b", 0.5)])],
+    ["unsafe total", planFor("tablet", [file("a", Number.MAX_SAFE_INTEGER), file("b", 1)])],
+    ["over budget", { ...planFor("tablet", [file("a")]), budget_bytes: 99 }],
+  ])("preserves downloads and reports on invalid plans with %s", async (_, plan) => {
+    const vault = new FakeVault([{ mediaFileId: "saved", bytes: 10 }]);
+    const reports: string[] = [];
+    await expect(syncDevice({
+      getOfflinePlan: async () => plan as OfflinePlanResponse,
+      reportOfflineFiles: async (id) => reports.push(id),
+    }, "tablet", vault)).rejects.toThrow(/invalid offline plan/i);
+    expect(vault.calls).toEqual([]);
+    expect(reports).toEqual([]);
+  });
+
+  it("allows multiple parts of one item and an exact budget", async () => {
+    const plan = planFor("tablet", [file("a"), { ...file("b"), item_id: "item-a" }]);
+    const vault = new FakeVault();
+    await syncDevice({
+      getOfflinePlan: async () => ({ ...plan, budget_bytes: 200 }),
+      reportOfflineFiles: async () => {},
+    }, "tablet", vault);
+    expect(vault.calls).toEqual(["download:a", "download:b"]);
+  });
+
   it("leaves the vault alone when a plan arrives after a profile change", async () => {
     const ctrl = new AbortController();
     const vault = new FakeVault([{ mediaFileId: "saved", bytes: 20 }]);
     const client = {
       getOfflinePlan: async () => {
         ctrl.abort();
-        return { files: [] } as unknown as OfflinePlanResponse;
+        return planFor("tablet");
       },
       reportOfflineFiles: async () => { throw new Error("unexpected report"); },
     };
@@ -123,7 +166,7 @@ describe("syncDevice", () => {
       ctrl.abort();
     };
     const result = await syncDevice({
-      getOfflinePlan: async () => ({ files: [] } as unknown as OfflinePlanResponse),
+      getOfflinePlan: async () => planFor("tablet"),
       reportOfflineFiles: async () => { throw new Error("unexpected report"); },
     }, "tablet", vault, { signal: ctrl.signal });
     expect(result.cancelled).toBe(true);
@@ -132,7 +175,7 @@ describe("syncDevice", () => {
 
   it("fetches the plan, reconciles and reports the held files", async () => {
     const reports: unknown[] = [];
-    const plan = { files: [file("a", 10), file("b", 20)] } as unknown as OfflinePlanResponse;
+    const plan = planFor("laptop", [file("a", 10), file("b", 20)]);
     const client = {
       getOfflinePlan: async (id: string) => {
         expect(id).toBe("laptop");

@@ -111,6 +111,29 @@ export interface OfflineSyncClient {
   reportOfflineFiles(deviceId: string, files: { media_file_id: string; size_bytes: number }[]): Promise<unknown>;
 }
 
+/** An empty list removes everything. Verify the response before changing even one copy. */
+function checkSyncPlan(plan: OfflinePlanResponse, deviceId: string): void {
+  const invalid = new Error("Prism returned an invalid offline plan for this device. Try Sync now again.");
+  if (plan?.device_id !== deviceId || !Array.isArray(plan.files)) throw invalid;
+  let remaining = plan.total_bytes;
+  if (!Number.isSafeInteger(remaining) || remaining < 0) throw invalid;
+  if (plan.budget_bytes != null && (!Number.isSafeInteger(plan.budget_bytes) || remaining > plan.budget_bytes)) {
+    throw invalid;
+  }
+
+  const seen = new Set<string>();
+  for (const file of plan.files) {
+    if (
+      typeof file?.media_file_id !== "string" || !file.media_file_id.trim() || seen.has(file.media_file_id) ||
+      typeof file.item_id !== "string" || !file.item_id.trim() || typeof file.title !== "string" ||
+      !Number.isSafeInteger(file.size_bytes) || file.size_bytes < 0 || file.size_bytes > remaining
+    ) throw invalid;
+    seen.add(file.media_file_id);
+    remaining -= file.size_bytes;
+  }
+  if (remaining !== 0) throw invalid;
+}
+
 /** Fetches the plan, reconciles the vault with it and reports what the vault holds. */
 export async function syncDevice(
   client: OfflineSyncClient,
@@ -121,6 +144,7 @@ export async function syncDevice(
   opts.signal?.throwIfAborted();
   const plan = await client.getOfflinePlan(deviceId);
   opts.signal?.throwIfAborted();
+  checkSyncPlan(plan, deviceId);
   const result = await reconcile(plan.files, vault, opts);
   if (result.cancelled || opts.signal?.aborted) return result;
   await client.reportOfflineFiles(

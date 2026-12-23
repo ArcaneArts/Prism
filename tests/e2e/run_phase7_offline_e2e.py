@@ -89,6 +89,20 @@ def switched_sync(ctx):
         page.get_by_test_id("profile-option-Young reader").click()
         expect(switcher).to_have_attribute("data-active-profile", "Young reader")
         go(page, "settings", "offline")
+        for bad in ({"device_id": "different"}, {"total_bytes": 256}):
+            def bad_plan(route):
+                reply = route.fetch()
+                route.fulfill(response=reply, json={**reply.json(), **bad})
+
+            page.route(endpoint, bad_plan, times=1)
+            with page.expect_response(endpoint):
+                sync.click()
+            expect(sync).to_be_enabled()
+            assert not page.evaluate("window.vaultWrites"), f"applied inconsistent plan {bad}"
+            assert not reports
+            expect(page.get_by_test_id("offline-sync-error")).to_contain_text("invalid offline plan")
+            assert page.evaluate("JSON.parse(localStorage.getItem(window.testManifest)).length") == 1
+        print("[ok] A different device ID and a missing row both left the desktop copy and report intact")
         with page.expect_response(f"**/{device}/report") as report:
             sync.click()
         assert report.value.ok and page.evaluate("window.vaultWrites") == ["reader-copy"]
