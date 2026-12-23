@@ -35,6 +35,9 @@ identification caches, covered in [`IDENTIFICATION.md`](./IDENTIFICATION.md).
   at identification from a sparse copy holding only the first and last 16 MiB (files up to 32 MiB
   are copied whole), so its running time is known without downloading the film. No scrub
   thumbnails are made from that copy.
+- Stopping the worker during a loudness measurement puts the job back in the
+  queue without counting a failed attempt. On restart the worker measures the
+  track from the beginning. Playback uses only completed measurements.
 
 ## 2. Collections
 
@@ -720,6 +723,9 @@ the app can open converted playback through the relay. Concurrent requests
 share the handshake. The app keeps the linkage in memory through token
 refresh. After a full reload or restart, sign in directly again to relink.
 Use a relay you trust. It forwards API requests, including account headers.
+For direct encrypted S3 playback the app can request and renew the link
+through that relay. Audio still travels from storage to the app in encrypted
+ranges. The worker can separately read the object for background analysis.
 
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264

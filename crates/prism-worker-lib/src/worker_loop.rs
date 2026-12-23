@@ -120,15 +120,18 @@ async fn run_lane(
                 };
                 let run =
                     crate::activity::scope(activity.clone(), job.id, execute_job(&state, &job));
-                let result = if lane == JobLane::Cloud {
-                    // A download can take minutes: shutdown interrupts it and requeues the job.
-                    let run = crate::cloud_files::on_cloud_lane(run);
-                    tokio::select! {
-                        r = run => Some(r),
-                        _ = wait_for_shutdown(&mut shutdown_rx) => None,
+                let execute = async {
+                    if lane == JobLane::Cloud {
+                        crate::cloud_files::on_cloud_lane(run).await
+                    } else {
+                        run.await
                     }
-                } else {
-                    Some(run.await)
+                };
+                let interruptible = lane == JobLane::Cloud || job.job_type == "analyze_loudness";
+                let result = tokio::select! {
+                    biased;
+                    _ = wait_for_shutdown(&mut shutdown_rx), if interruptible => None,
+                    outcome = execute => Some(outcome),
                 };
                 finish_job(&state, &job, result).await;
                 activity.end(job.id);

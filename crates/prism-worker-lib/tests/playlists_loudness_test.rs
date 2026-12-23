@@ -825,5 +825,65 @@ async fn playlists_smart_rules_history_stats_and_r128_loudness() {
         );
     }
 
+    verify_interrupted_analysis(handle, loud).await;
+}
+
+async fn verify_interrupted_analysis(handle: PrismWorkerHandle, item: Uuid) {
+    let config = (*handle.state.config).clone();
+    let pool = handle.state.db.pool();
+    let object: Uuid = sqlx::query_scalar(
+        "DELETE FROM loudness_analysis WHERE item_id = $1 RETURNING source_object_id",
+    )
+    .bind(item)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let job = prism_db::repos::jobs::enqueue_job(
+        pool,
+        prism_core::JobType::AnalyzeLoudness,
+        json!({"source_object_id": object, "item_id": item}),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !handle.state.activity.snapshot().contains_key(&job.id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("loudness job started");
     handle.shutdown().await;
+
+    let database = prism_db::PrismDb::connect(&config.data_dir, None)
+        .await
+        .unwrap();
+    let interrupted: (String, i32, bool) =
+        sqlx::query_as("SELECT state, attempts, started_at IS NULL FROM jobs WHERE id = $1")
+            .bind(job.id)
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+    let partial = prism_db::repos::markers::get_loudness(database.pool(), object)
+        .await
+        .unwrap();
+    database.shutdown().await;
+    assert_eq!(interrupted, ("queued".into(), 0, true));
+    assert!(partial.is_none());
+
+    let restarted = PrismWorkerHandle::start(config, None).await.unwrap();
+    let measured: (f32, i32) = wait_for("requeued measurement", 60, || async {
+        sqlx::query_as(
+            "SELECT integrated_lufs, attempts FROM loudness_analysis, jobs
+             WHERE source_object_id = $1 AND jobs.id = $2 AND state = 'succeeded'",
+        )
+        .bind(object)
+        .bind(job.id)
+        .fetch_optional(restarted.state.db.pool())
+        .await
+        .unwrap()
+    })
+    .await;
+    restarted.shutdown().await;
+    assert!((measured.0 + 14.0).abs() <= 0.5);
+    assert_eq!(measured.1, 1);
 }

@@ -1,4 +1,4 @@
-"""Decode private HLS through a live linked relay without player request headers."""
+"""Exercise private HLS and direct encrypted S3 with a live linked relay."""
 
 import hashlib
 import hmac
@@ -7,15 +7,19 @@ import secrets
 import signal
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 sys.dont_write_bytecode = True
 
-from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, pick_free_port, wait_until
+from run_phase5_web_e2e import import_files, library_bytes, stored_file_keys
+from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, audio, go, listen_item, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
-from run_phase7_audio_e2e import FILM, VIDEO, prepare, run_media_test, sign_in
+from run_phase7_audio_e2e import FILM, VIDEO, hear, prepare, run_media_test, sign_in
+from run_phase7_listen_e2e import attach_listen_meter
 from run_phase7_native_hls_e2e import decode
+from run_phase7_renewal_e2e import run as run_remote
 
 
 @contextmanager
@@ -242,6 +246,106 @@ def fallback(ctx, item_id):
         print(f"[ok] {ctx['browser'].browser_type.name}: recovered from direct failure, played {state[2]}px and stopped {len(jobs)} job(s) over relay")
 
 
+def encrypted_library(api):
+    connection, = api("GET", "/api/v1/admin/storage-connections")
+    source = api("POST", "/api/v1/admin/sources", {
+        "name": "Encrypted S3", "driver_kind": "s3", "storage_connection_id": connection["id"],
+        "encrypt_s3": True, "s3_filename_mode": "object_id", "root_path_or_prefix": "imports",
+        "access_mode": "read_write", "watch_enabled": False,
+    })
+    return api("POST", "/api/v1/admin/libraries", {
+        "name": "Encrypted imports", "content_type": "mixed", "default_upload_source_id": source["id"],
+        "sources": [{"source_id": source["id"], "priority": 0, "include_globs": [], "exclude_globs": [],
+                     "allow_uploads": True}],
+    })["id"]
+
+
+def encrypted(ctx, _movie):
+    api = ctx["api"]
+    library_id = encrypted_library(api)
+    title = "Wide Water"
+    track = ctx["worker_log"].parent / f"01 - {title}.mp3"
+    audio(track, 320, 480, codec=("-c:a", "libmp3lame", "-b:a", "256k"),
+          tags={"title": title, "artist": "Blue Shoal", "album": "Inlets", "track": "1"})
+    original = track.read_bytes()
+    with relay(api) as receiver:
+        browser, page, _ = sign_in(ctx, "relay-s3")
+        import_files(page, [track])
+        item = wait_until(lambda: listen_item(api, "track", title), 60, "encrypted track")
+        detail = api("GET", f"/api/v1/items/{item['id']}")
+        assert detail["files"][0]["is_encrypted_s3"]
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        play = page.get_by_test_id(f"track-row-{title}").get_by_role("button", name=f"Play {title}")
+        play.wait_for()
+        attach_listen_meter(page)
+        controls, reads, streams, links = [], [], [], []
+        session = "/api/v1/playback/session"
+
+        def record(response):
+            address = urlsplit(response.url)
+            if address.netloc == ctx["s3_host"] and response.request.method == "GET":
+                assert not {"authorization", "x-prism-relay-token"}.intersection(response.request.headers)
+                reads.append((response.status, response.headers.get("content-range"), int(response.headers["content-length"])))
+                links.append(response.url)
+            elif address.path.startswith(("/api/v1/stream/", "/api/v1/transcode/", "/api/v1/download/")):
+                streams.append(response.status)
+            elif response.request.method == "POST" and address.path.startswith(session):
+                assert response.url.startswith(receiver.base + session)
+                controls.append(response)
+
+        page.on("response", record)
+        page.route(api.base + session, lambda route: route.abort("connectionrefused"))
+        dashboard = "/api/v1/admin/dashboard?range=24h"
+        before = api("GET", dashboard)
+        previous = library_bytes(api, library_id)
+        started = time.monotonic()
+        with page.expect_response(receiver.base + session) as opened:
+            play.click()
+        result = opened.value.json()
+        assert result["delivery"] == "s3_direct" and result["decryption"]
+        assert opened.value.request.post_data_json["item_id"] == item["id"]
+        player = page.get_by_test_id("prism-audio-element")
+        first_tone = hear(player, 480)
+        source = player.evaluate("media => { media.pause(); return media.src; }")
+        assert urlsplit(source).path.startswith("/prism-media/") and not urlsplit(source).query
+        first = sum(length for _, _, length in reads)
+        assert 0 < first < len(original) // 2 and result["stream_url"] == links[0], first
+        sample = page.evaluate("""async url => {
+            const response = await fetch(url, {headers: {Range: 'bytes=65518-65681'}});
+            return [response.status, Array.from(new Uint8Array(await response.arrayBuffer()))];
+        }""", source)
+        assert sample[0] == 206 and bytes(sample[1]) == original[65518:65682]
+        print(f"[ok] Listen decoded {first_tone} Hz after {first} of {len(original)} bytes and matched a cross-chunk sample")
+        page.wait_for_timeout(max(0, (12 - (time.monotonic() - started)) * 1000))
+        previous_reads = len(reads)
+        renewed = receiver.base + session + "/" + result["session_id"] + "/renew"
+        with page.expect_response(renewed) as renewal:
+            player.evaluate("media => { media.currentTime = 280.5; }")
+        page.wait_for_function("""media => !media.seeking && media.paused && media.readyState >= 2
+                               && Math.abs(media.currentTime - 280.5) < 0.1""", arg=player.element_handle())
+        assert renewal.value.ok and renewal.value.json()["stream_url"] == links[-1] != links[0]
+        assert any(int(span.split()[1].split("-")[0]) > 0.75 * len(original) for _, span, _ in reads[previous_reads:])
+        player.evaluate("media => media.play()")
+        page.wait_for_function("media => media.currentTime > 280.8", arg=player.element_handle())
+        second_tone = hear(player, 480)
+        page.get_by_role("button", name="Stop", exact=True).click()
+        assert page.evaluate("async url => (await fetch(url)).status", source) == 410
+        assert stored_file_keys(page) == 0 and track.read_bytes() == original
+        assert controls == [opened.value, renewal.value]
+        control_bytes = sum(len(response.body()) + len(response.request.post_data_buffer or b"") for response in controls)
+        size = sum(length for _, _, length in reads)
+        assert size < len(original) and all(status == 206 and span and length <= 1024 * 1024
+                                           for status, span, length in reads), reads
+        after = api("GET", dashboard)
+        assert not streams and library_bytes(api, library_id) == previous, streams
+        for field in ("traffic_bytes", "relay_bytes"):
+            assert after[field] == before[field], (field, after[field] - before[field])
+        print(f"[ok] One renewal at 280.5 s, {second_tone} Hz, {size} bytes in {len(reads)} MinIO ranges, "
+              f"{control_bytes} control body bytes and zero worker or relay media bytes. Stop returned 410")
+        browser.close()
+
+
 def fixture(media):
     movie(media, duration=12, gop=48, size="320x180")
 
@@ -250,3 +354,4 @@ if __name__ == "__main__":
     run_media_test(fixture, prepare, exercise, webkit=True)
     run_media_test(fixture, prepare, fallback, webkit=True)
     run_media_test(fixture, prepare, fallback)
+    run_remote(encrypted, fixture=fixture)

@@ -499,6 +499,7 @@ os.execv(binary, [binary, *args])
         finally:
             stop_worker(worker, log)
         assert worker.returncode == 0, worker.returncode
+        assert not any((root / "worker" / "tmp" / "analysis").glob("*")), "analysis copy left after shutdown"
         assert originals and digests() == originals
     print("PHASE 7 PLAYWRIGHT E2E PASSED")
 

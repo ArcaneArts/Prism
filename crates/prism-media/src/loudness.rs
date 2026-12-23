@@ -34,6 +34,13 @@ fn err(what: &str, e: impl std::fmt::Display) -> PrismError {
 
 /// Decodes `path` and measures its loudness.
 pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
+    measure_r128_file_with_cancel(path, || false)
+}
+
+pub fn measure_r128_file_with_cancel(
+    path: &Path,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<LoudnessMeasurement> {
     let file = File::open(path).map_err(|e| err("open", e))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -65,6 +72,9 @@ pub fn measure_r128_file(path: &Path) -> Result<LoudnessMeasurement> {
     let mut rate: u32 = 0;
 
     loop {
+        if cancelled() {
+            return Err(PrismError::Media("loudness measurement cancelled".into()));
+        }
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
@@ -226,6 +236,21 @@ pub(crate) mod tests {
             "mono -20 dBFS -> {}",
             m.integrated_lufs
         );
+    }
+
+    #[test]
+    fn cancellation_never_returns_a_partial_measurement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cancel.wav");
+        write_sine_wav(&path, 1000.0, -20.0, 4.0, 1, 44_100);
+        let mut packets = 0;
+        let result = measure_r128_file_with_cancel(&path, || {
+            packets += 1;
+            packets == 32
+        });
+        assert!(matches!(result, Err(PrismError::Media(_))));
+        assert_eq!(packets, 32);
+        assert_eq!(measure_r128_file(&path).unwrap().duration_ms, 4000);
     }
 
     #[test]

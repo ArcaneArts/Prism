@@ -267,11 +267,14 @@ pub async fn run_loudness_job(state: &WorkerState, source_object_id: uuid::Uuid)
         return Ok(());
     }
     let materialized = materialize_media_file(state, &file).await?;
-    let path = materialized.path().to_path_buf();
-    let measured = tokio::task::spawn_blocking(move || prism_media::measure_r128_file(&path))
-        .await
-        .map_err(|e| PrismError::Internal(format!("r128 task panicked: {e}")))?;
-    drop(materialized);
+    let (job, _keep_alive) = tokio::sync::oneshot::channel::<()>();
+    let measured = tokio::task::spawn_blocking(move || {
+        prism_media::loudness::measure_r128_file_with_cancel(materialized.path(), || {
+            job.is_closed()
+        })
+    })
+    .await
+    .map_err(|e| PrismError::Internal(format!("r128 task panicked: {e}")))?;
     match measured {
         Ok(m) => {
             markers_repo::upsert_loudness(
