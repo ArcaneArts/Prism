@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { PrismApiError, PrismClient, type AuthResponse, type UserDto } from "@prism/api-client";
 import type { PlatformAdapter } from "@prism/player";
+import { relayCredential, type SavedRelay } from "./relayKeys";
 
 declare global {
   interface Window {
@@ -17,6 +18,7 @@ interface PersistedSession {
   refreshToken: string | null;
   workerId: string | null;
   user: UserDto | null;
+  relay?: SavedRelay;
 }
 
 function loadPersisted(): PersistedSession {
@@ -42,18 +44,19 @@ function saveSession(session: PersistedSession): void {
   } catch {
     // ignore
   }
-  useAuthStore.setState(session);
+  useAuthStore.setState({ relay: undefined, ...session });
 }
 
-function saveCredentials(auth: AuthResponse, workerId?: string): void {
+function credentials(auth: AuthResponse, workerId: string | undefined, relay?: SavedRelay): PersistedSession {
   const current = useAuthStore.getState();
-  saveSession({
+  return {
     serverUrl: current.serverUrl,
     accessToken: auth.access_token,
     refreshToken: auth.refresh_token,
     workerId: workerId ?? current.workerId,
     user: auth.user,
-  });
+    relay,
+  };
 }
 
 function clearPrivateData(): void {
@@ -83,6 +86,21 @@ function clearLegacyFileKeys(): void {
 clearLegacyFileKeys();
 const initial = loadPersisted();
 
+function connectRelay(owner: PersistedSession, raw?: string) {
+  const relay = owner.relay;
+  if (typeof relay?.url !== "string" || typeof relay.keyId !== "string") return;
+  const lifetime = prismClient.sessionSignal;
+  const credential = relayCredential(owner, lifetime, raw);
+  if (!credential) return;
+  prismClient.setRelayConfig(relay.url, relay.keyId, credential.signingKey);
+  const unsubscribe = useAuthStore.subscribe(({ refreshToken }, previous) => {
+    if (refreshToken && refreshToken !== previous.refreshToken && refreshToken !== owner.refreshToken) {
+      credential.rotate(refreshToken);
+    }
+  });
+  lifetime.addEventListener("abort", () => unsubscribe(), { once: true });
+}
+
 export const useAuthStore = create<AuthState>((_set, get) => ({
   ...initial,
   setServerUrl: (serverUrl) => {
@@ -95,15 +113,17 @@ export const useAuthStore = create<AuthState>((_set, get) => ({
   setAuth: (auth, workerId) => {
     prismClient.resetSession();
     const link = auth.relay_linkage;
+    const session = credentials(auth, workerId ?? link?.worker_id);
     if (link && (!workerId || link.worker_id === workerId)) {
-      prismClient.setRelayConfig(link.relay_url, link.key_id, link.linkage_key);
+      session.relay = { url: link.relay_url, keyId: link.key_id };
+      connectRelay(session, link.linkage_key);
     }
-    saveCredentials(auth, workerId);
+    saveSession(session);
   },
   setUser: (user) => {
     if (get().user?.id !== user.id) return;
-    const { serverUrl, accessToken, refreshToken, workerId } = get();
-    saveSession({ serverUrl, accessToken, refreshToken, workerId, user });
+    const { serverUrl, accessToken, refreshToken, workerId, relay } = get();
+    saveSession({ serverUrl, accessToken, refreshToken, workerId, user, relay });
   },
   clearAuth: () => {
     prismClient.resetSession();
@@ -130,7 +150,7 @@ export const prismClient: PrismClient = new PrismClient({
     try {
       const refreshed = await prismClient.refresh(refreshToken);
       if (session.aborted) return null;
-      saveCredentials(refreshed);
+      saveSession(credentials(refreshed, undefined, useAuthStore.getState().relay));
       return refreshed.access_token;
     } catch (error) {
       if (!session.aborted && error instanceof PrismApiError && error.code !== "relay_auth_failed" &&
@@ -141,3 +161,5 @@ export const prismClient: PrismClient = new PrismClient({
     }
   },
 });
+
+if (initial.accessToken) connectRelay(initial);

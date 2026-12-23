@@ -224,6 +224,102 @@ def raw_players(ctx, _items):
             print(f"[ok] Linked {label} {result} after a seek to 35 s, no account token in URL, old link revoked")
 
 
+def cold_start(ctx, _item_id, *, rotate=False):
+    api = ctx["api"]
+    with relay(api) as receiver:
+        browser, page, token = sign_in(ctx, "cold-start")
+        page.get_by_test_id(f"media-card-{FILM}").first.wait_for()
+        handshakes = []
+        direct = []
+        sessions = []
+        key_state = """count => new Promise((resolve, reject) => {
+            const open = indexedDB.open('prism-relay');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const database = open.result;
+                const read = database.transaction('keys').objectStore('keys').getAll();
+                read.onerror = () => reject(read.error);
+                read.onsuccess = () => {
+                    const records = read.result;
+                    if (records.length !== count) return resolve(false);
+                    if (!count) return resolve(true);
+                    const [record] = records;
+                    resolve(Object.keys(record).sort().join() === 'ciphertext,iv' && record.iv.byteLength === 12 &&
+                        record.ciphertext instanceof ArrayBuffer && record.ciphertext.byteLength > 16 &&
+                        [...record.iv].join());
+                };
+                database.close();
+            };
+        })"""
+
+        def observe(response):
+            if response.url == receiver.base + "/_relay/auth" and response.request.method == "POST":
+                if response.status == 403:
+                    print("[cold-start] unknown device:", "unknown or revoked" in response.text())
+                handshakes.append(response.status)
+            if response.url == receiver.base + "/api/v1/playback/session" and response.request.method == "POST":
+                sessions.append(response)
+
+        def disconnect(route):
+            direct.append(route.request.method)
+            route.abort("connectionrefused")
+
+        page.on("response", observe)
+        if rotate:
+            before = page.wait_for_function(key_state, arg=1, timeout=3000).json_value()
+            page.route(api.base + "/api/v1/watch/home*", lambda route: route.fulfill(status=401), times=1)
+            with page.expect_response(api.base + "/api/v1/auth/refresh", timeout=10000) as refresh:
+                page.reload(wait_until="domcontentloaded")
+            assert refresh.value.status == 200
+            token = refresh.value.json()["access_token"]
+            page.get_by_test_id(f"media-card-{FILM}").first.wait_for(timeout=8000)
+            assert not handshakes
+            wait_until(lambda: page.evaluate(key_state, 1) not in (False, before), 5, "link saved after token rotation")
+            print("[ok] Direct refresh updated the encrypted relay credential before restart")
+        page.route(api.base + "/api/v1/**", disconnect)
+        page.reload(wait_until="domcontentloaded")
+        wait_until(lambda: page.wait_for_timeout(60) or handshakes, 8, "linked relay after restart")
+        assert direct and handshakes == [200], (direct, handshakes)
+        page.wait_for_function(key_state, arg=1, timeout=3000)
+        assert page.evaluate("""() => Object.keys(JSON.parse(localStorage.getItem('prism_session_v1')).relay).sort()""") == [
+            "keyId", "url",
+        ]
+        page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20}, timeout=8000)
+        with page.expect_response(receiver.base + "/api/v1/playback/session", timeout=10000) as opened:
+            page.get_by_test_id("detail-play-btn").click()
+        assert opened.value.json()["delivery"] == "worker_stream"
+        player = page.get_by_test_id(VIDEO)
+
+        def playing():
+            state = player.evaluate("video => [video.videoWidth, video.currentTime, video.error?.code]", timeout=1000)
+            assert state[0] > 0 and state[1] > 0.3 and not state[2], state
+            return state
+
+        frame = wait_until(playing, 14, "video after restart")
+        deliveries = [response.json()["delivery"] for response in sessions]
+        assert deliveries in (["worker_stream"], ["worker_stream", "worker_hls"]), deliveries
+        print(f"[ok] {ctx['browser'].browser_type.name} after reload: {deliveries}, {frame[0]}px at {frame[1]:.3f} s")
+        close = page.get_by_test_id("close-player-btn")
+        if deliveries[-1] == "worker_hls":
+            with page.expect_response(lambda response: response.request.method == "DELETE" and
+                                      response.url.endswith("/" + sessions[-1].json()["session_id"])) as stop:
+                close.click()
+            assert stop.value.status == 204
+        else:
+            close.click()
+        page.get_by_test_id("profile-switcher-btn").click()
+        with page.expect_response(receiver.base + "/api/v1/auth/logout") as logged_out:
+            page.get_by_test_id("sign-out-btn").click()
+        assert logged_out.value.status == 204
+        page.get_by_test_id("auth-username").wait_for()
+        page.wait_for_function(key_state, arg=0, timeout=3000)
+        assert api("GET", "/api/v1/auth/me", token=token, raw=True)[0] == 401
+        page.reload(wait_until="networkidle")
+        assert handshakes == [200]
+        browser.close()
+        print("[ok] Fresh app with worker API offline reopened Watch, played through one handshake and signed out")
+
+
 def linked_captions(ctx, _item_id):
     api = ctx["api"]
     with relay(api) as receiver:
@@ -947,6 +1043,9 @@ def fixture(media):
 if __name__ == "__main__":
     run_media_test(large_movie, prepare, raw_ranges)
     run_media_test(players.library, players.prepare, raw_players)
+    run_media_test(fixture, prepare, cold_start)
+    run_media_test(fixture, prepare, cold_start, webkit=True)
+    run_media_test(make_subtitled_movie, prepare, lambda ctx, item: cold_start(ctx, item, rotate=True))
     run_media_test(make_subtitled_movie, prepare, linked_captions)
     run_media_test(mpv_movie, prepare, linked_mpv)
     run_media_test(lambda media: mpv_movie(media, capped=True), prepare, lambda ctx, item: linked_mpv(ctx, item, capped=True))

@@ -46,6 +46,7 @@ pub struct WorkerState {
     pub transcode_dir: PathBuf,
     pub setup_token: Option<String>,
     pub relay_connected: Arc<AtomicBool>,
+    pub(crate) relay_changed: Arc<tokio::sync::Notify>,
     pub watch_parties: Arc<crate::watch_party::WatchPartyHub>,
     /// While set, the job loops claim no new jobs (running jobs finish). Toggled by the desktop
     /// app's tray menu.
@@ -123,6 +124,7 @@ impl WorkerState {
             transcode_dir,
             setup_token,
             relay_connected: Arc::new(AtomicBool::new(false)),
+            relay_changed: Arc::default(),
             watch_parties: Arc::new(crate::watch_party::WatchPartyHub::default()),
             jobs_paused: Arc::new(AtomicBool::new(false)),
             upload_finishes: crate::job_gate::JobGate::new(),

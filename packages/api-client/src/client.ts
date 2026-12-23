@@ -256,10 +256,15 @@ function uploadOffset(response: Response, ...expected: number[]): number {
   return offset;
 }
 
+export async function relaySigningKey(raw: string): Promise<CryptoKey> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  return crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+}
+
 interface LinkedRelay {
   url: string;
   keyId: string;
-  linkageKey: string;
+  linkageKey: string | (() => Promise<CryptoKey>);
   token: string | null;
   pending: Promise<string> | null;
 }
@@ -325,7 +330,7 @@ export class PrismClient {
   setRelayConfig(
     relayUrl: string | null,
     keyId: string | null,
-    linkageKey: string | null
+    linkageKey: LinkedRelay["linkageKey"] | null
   ): void {
     this.relay = relayUrl && keyId && linkageKey
       ? { url: relayUrl.replace(/\/+$/, ""), keyId, linkageKey, token: null, pending: null }
@@ -385,6 +390,10 @@ export class PrismClient {
 
   private async openRelay(relay: LinkedRelay): Promise<string> {
     const session = this.sessionSignal;
+    const hmacKey = typeof relay.linkageKey === "string"
+      ? await relaySigningKey(relay.linkageKey)
+      : await relay.linkageKey();
+    session.throwIfAborted();
     const chalRes = await fetch(`${relay.url}/_relay/challenge`, { signal: session });
     if (!chalRes.ok) {
       throw new Error(`Relay challenge failed (${chalRes.status})`);
@@ -396,17 +405,6 @@ export class PrismClient {
     }
     const { nonce_hex } = challenge;
     const nonceBytes = hexToBytes(nonce_hex);
-    const keyHash = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(relay.linkageKey)
-    );
-    const hmacKey = await crypto.subtle.importKey(
-      "raw",
-      keyHash,
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"]
-    );
     const sigBuf = await crypto.subtle.sign(
       "HMAC",
       hmacKey,

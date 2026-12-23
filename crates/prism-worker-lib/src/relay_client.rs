@@ -38,6 +38,7 @@ pub fn spawn_relay_publisher(
             let Some((relay_url, worker_secret)) = maybe_cfg else {
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+                    _ = state.relay_changed.notified() => {}
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() { break; }
                     }
@@ -80,6 +81,7 @@ pub fn spawn_relay_publisher(
                                     return;
                                 }
                             }
+                            _ = state.relay_changed.notified() => sync_tick.reset_immediately(),
                             _ = sync_tick.tick() => {
                                 // Check if relay was disabled or config changed
                                 if load_enabled_relay_config(&state).await != Some((relay_url.clone(), worker_secret.clone())) {

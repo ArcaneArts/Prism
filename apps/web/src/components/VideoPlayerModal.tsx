@@ -505,6 +505,7 @@ export function VideoPlayerModal({
           setStatusMsg("Playing");
         } else if (res.delivery === "worker_stream") {
           const url = prismClient.workerStreamUrl(res, accessToken);
+          video.crossOrigin = "anonymous";
           video.src = url;
           video.currentTime = effectiveStartMs / 1000;
           setStatusMsg("Playing");
@@ -571,6 +572,7 @@ export function VideoPlayerModal({
       if (element) {
         element.pause();
         element.removeAttribute("src");
+        element.removeAttribute("crossorigin");
         element.load();
       }
       if (mpv) {

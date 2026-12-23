@@ -274,6 +274,7 @@ pub async fn companion(
 
 pub async fn logout(State(state): State<WorkerState>, auth: AuthUser) -> AppResult<StatusCode> {
     sessions_repo::revoke_session_by_id(state.db.pool(), auth.session_id).await?;
+    state.relay_changed.notify_one();
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -298,6 +299,7 @@ pub(crate) async fn build_relay_linkage(
     if !enabled || relay_url.is_empty() {
         return None;
     }
+    state.relay_changed.notify_one();
     Some(RelayLinkageBundle {
         key_id: key_id.to_string(),
         linkage_key: linkage_key.to_string(),

@@ -754,11 +754,22 @@ When a direct playlist write loses its reply, check the refreshed list before
 trying again. A disconnected client cannot tell whether the worker saved the
 change. New writes can still use an established relay connection.
 
-The shared app gets its relay linkage when you sign in directly while the
-relay is enabled. If the worker becomes unreachable during that sign-in,
-the app can open converted playback through the relay. Concurrent requests
-share the handshake. The app keeps the linkage in memory through token
-refresh. After a full reload or restart, sign in directly again to relink.
+Sign in directly with the relay enabled to link a device. The worker sends
+key changes to the relay on sign-in and sign-out, and also syncs periodically.
+The app tries the worker first. If the direct connection fails, concurrent
+reads share one relay handshake. This works after reopening the app if it
+can load the interface and still has the saved sign-in. A browser must be
+able to load the web app itself before it can use the link.
+
+On phones the shared app uses Keychain or Keystore. Web and desktop store
+the link key encrypted in IndexedDB using the current refresh token. The
+app encrypts it again when that token rotates. This protects a copy of the
+database alone. Scripts with access to the app's local storage and database
+can also read the saved sign-in. Use a trusted app origin and HTTPS.
+Signing out removes the saved link. If storage is unavailable the current
+connection can still work. Sign in directly again if the link is missing
+or unreadable after a restart.
+
 Use a relay you trust. It forwards API requests, including account headers.
 For direct encrypted S3 playback the app can request and renew the link
 through that relay. Audio still travels from storage to the app in encrypted

@@ -78,6 +78,87 @@ describe("session ownership", () => {
     expect(challenges).toBe(1);
   });
 
+  it("restores a mobile relay key only for the linked worker, account and sign-in", async () => {
+    const secrets = new Map<string, string>();
+    vi.stubGlobal("window", { location: window.location, __PRISM_PLATFORM__: {
+      runtime: "mobile", onLogout,
+      setSecret: async (name: string, key: string) => { secrets.set(name, key); },
+      getSecret: async (name: string) => secrets.get(name) ?? null,
+      deleteSecret: async (name: string) => { secrets.delete(name); },
+    } });
+    const { state } = await signedIn();
+    state().setAuth(linked, "home");
+    state().setUser({ ...linked.user, display_name: "Reader" });
+    const original = persisted();
+    await vi.waitFor(() => expect(secrets.size).toBe(1));
+    expect(JSON.stringify(original)).not.toMatch(/test-linkage|relay-token/);
+    send.mockImplementation(async url => {
+      if (String(url).startsWith("http://worker/")) throw new TypeError("offline");
+      if (String(url).endsWith("/_relay/challenge")) return challenge();
+      if (String(url).endsWith("/_relay/auth")) return verified();
+      return Response.json(linked.user);
+    });
+    for (const change of [{ workerId: "away" }, { user: auth("bo").user },
+                          { relay: { ...original.relay, keyId: "different" } }]) {
+      saved.set("prism_session_v1", JSON.stringify({ ...original, ...change }));
+      vi.resetModules();
+      const { prismClient } = await import("./store");
+      await expect(prismClient.me()).rejects.toThrow("Sign in directly");
+    }
+    expect(send).toHaveBeenCalledTimes(3);
+    saved.set("prism_session_v1", JSON.stringify(original));
+    vi.resetModules();
+    const { prismClient, useAuthStore } = await import("./store");
+    expect(await prismClient.me()).toEqual(linked.user);
+    expect(prismClient.isUsingRelay).toBe(true);
+    useAuthStore.getState().clearAuth();
+    await vi.waitFor(() => expect(secrets.size).toBe(0));
+    expect(persisted().relay).toBeUndefined();
+  });
+
+  it("removes a mobile key that finishes saving after the account changed", async () => {
+    const write = heldResponse();
+    const setSecret = vi.fn(async (_name: string, _key: string) => { await write.pending; });
+    const deleteSecret = vi.fn(async () => {});
+    vi.stubGlobal("window", { location: window.location, __PRISM_PLATFORM__: {
+      runtime: "mobile", onLogout, setSecret, deleteSecret,
+    } });
+    const { state } = await signedIn();
+    state().setAuth(linked, "home");
+    await vi.waitFor(() => expect(setSecret).toHaveBeenCalledOnce());
+    state().setAuth(auth("bo"), "home");
+    expect(deleteSecret).not.toHaveBeenCalled();
+    write.release(new Response());
+    await vi.waitFor(() => expect(deleteSecret).toHaveBeenCalledWith(setSecret.mock.calls[0]?.[0]));
+    expect(persisted().user.id).toBe("bo");
+    expect(persisted().relay).toBeUndefined();
+  });
+
+  it("keeps an in-memory link when storage fails and still tries direct requests on reload", async () => {
+    const unavailable = vi.fn(async () => { throw new Error("keychain unavailable"); });
+    vi.stubGlobal("window", { location: window.location, __PRISM_PLATFORM__: {
+      runtime: "mobile", onLogout, setSecret: unavailable, getSecret: unavailable,
+    } });
+    const { state, client } = await signedIn();
+    state().setAuth(linked, "home");
+    send.mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(challenge()).mockResolvedValueOnce(verified())
+      .mockResolvedValueOnce(Response.json(linked.user));
+    expect(await client.me()).toEqual(linked.user);
+    expect(unavailable).toHaveBeenCalledOnce();
+    vi.resetModules();
+    const { prismClient } = await import("./store");
+    send.mockResolvedValueOnce(Response.json(linked.user)).mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json(linked.user));
+    expect(await prismClient.me()).toEqual(linked.user);
+    expect(unavailable).toHaveBeenCalledOnce();
+    await expect(prismClient.me()).rejects.toThrow("Sign in directly");
+    expect(unavailable).toHaveBeenCalledTimes(2);
+    expect(await prismClient.me()).toEqual(linked.user);
+    expect(send.mock.calls.slice(-3).map(([url]) => url)).toEqual(Array(3).fill("http://worker/api/v1/auth/me"));
+    expect(onLogout).not.toHaveBeenCalled();
+  });
+
   it("does not resend a rotating refresh through the relay after a lost direct reply", async () => {
     const { state, client } = await signedIn();
     state().setAuth(linked, "home");

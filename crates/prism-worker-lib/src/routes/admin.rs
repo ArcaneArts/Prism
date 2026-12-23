@@ -631,6 +631,7 @@ pub async fn update_relay_settings(
         "worker_secret": secret,
     });
     worker_repo::update_relay_config(state.db.pool(), Some(&val)).await?;
+    state.relay_changed.notify_one();
     Ok(Json(RelaySettingsDto {
         enabled: req.enabled,
         relay_url: req.relay_url,
