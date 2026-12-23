@@ -134,6 +134,18 @@ export function swapMediaSource(el: HTMLMediaElement, url: string, signal: Abort
 }
 
 /** The fetch a reader reads a session's signed S3 link with, renewing the link as it goes stale. */
-export function readerFetch(sess: { session_id: string; stream_url: string; expires_at?: string | null }): typeof fetch {
-  return renewingFetch(sess.stream_url, sess.expires_at, () => prismClient.renewPlaybackSession(sess.session_id));
+export function readerFetch(
+  sess: { session_id: string; stream_url: string; expires_at?: string | null },
+  onDenied?: (message: string) => void,
+): typeof fetch {
+  return renewingFetch(sess.stream_url, sess.expires_at, async () => {
+    try {
+      return await prismClient.renewPlaybackSession(sess.session_id);
+    } catch (error) {
+      if (error instanceof PrismApiError && [401, 403, 404].includes(error.status)) {
+        onDenied?.(`Couldn't renew the stream link: ${errorText(error)}`);
+      }
+      throw error;
+    }
+  });
 }

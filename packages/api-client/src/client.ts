@@ -264,6 +264,10 @@ interface LinkedRelay {
   pending: Promise<string> | null;
 }
 
+function needsRelayAuth(response: Response): boolean {
+  return response.status === 403 && response.headers.get("X-Prism-Relay-Auth") === "required";
+}
+
 export class PrismClient {
   private activeBaseUrl: string;
   private relay: LinkedRelay | null = null;
@@ -435,11 +439,16 @@ export class PrismClient {
     try {
       const token = relay.token ?? await this.authenticateRelay();
       let response = await send(token);
-      if (response.status === 403) {
+      if (needsRelayAuth(response)) {
         scope.throwIfAborted();
         init.signal?.throwIfAborted();
         if (relay.token === token) relay.token = null;
-        response = await send(relay.token ?? await this.authenticateRelay());
+        const replacement = relay.token ?? await this.authenticateRelay();
+        response = await send(replacement);
+        if (needsRelayAuth(response)) {
+          if (relay.token === replacement) relay.token = null;
+          throw new PrismApiError(403, "relay_auth_failed", "The relay rejected this device.");
+        }
       }
       if (this.relay === relay) this.usingRelay = true;
       return response;

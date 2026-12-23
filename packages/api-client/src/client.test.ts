@@ -136,6 +136,39 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(new Uint8Array(await preview.sprite.arrayBuffer())).toEqual(new Uint8Array([255, 216, 255]));
   });
 
+  it("does not repeat a worker refusal or discard the linked session", async () => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+    });
+    const send = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(Response.json({ nonce_hex: "00112233445566778899aabbccddeeff" }))
+      .mockResolvedValueOnce(Response.json({ relay_session_token: "linked" }))
+      .mockResolvedValueOnce(Response.json({ code: "forbidden", message: "No access" }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ worker_id: "home" }));
+    vi.stubGlobal("fetch", send);
+    await expect(client.renewPlaybackSession("song")).rejects.toMatchObject({ status: 403, message: "No access" });
+    expect(await client.getInfo()).toEqual({ worker_id: "home" });
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(new Headers(send.mock.calls[4]?.[1]?.headers).get("X-Prism-Relay-Token")).toBe("linked");
+  });
+
+  it("limits relay authentication retries and keeps relay rejection separate from account auth", async () => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+    });
+    const send = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).startsWith("http://worker/")) throw new TypeError("offline");
+      if (String(url).endsWith("/_relay/challenge")) return Response.json({ nonce_hex: "00112233445566778899aabbccddeeff" });
+      if (String(url).endsWith("/_relay/auth")) return Response.json({ relay_session_token: "linked" });
+      return new Response(null, { status: 403, headers: { "X-Prism-Relay-Auth": "required" } });
+    });
+    vi.stubGlobal("fetch", send);
+    await expect(client.getInfo()).rejects.toMatchObject({ status: 403, code: "relay_auth_failed" });
+    expect(send).toHaveBeenCalledTimes(7);
+    expect(client.isUsingRelay).toBe(false);
+  });
+
   it("cancels both preview requests without switching to the relay", async () => {
     const controller = new AbortController();
     const requests: string[] = [];

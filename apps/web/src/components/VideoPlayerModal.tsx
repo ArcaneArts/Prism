@@ -321,6 +321,7 @@ export function VideoPlayerModal({
           signal: playback.signal,
           owner,
           player: useMpv ? "mpv" : "video",
+          onRenewalDenied: fail,
           onFileSelected: (fileId) => { resume = { ...selection, fileId }; },
         });
         if (cancelled) return;

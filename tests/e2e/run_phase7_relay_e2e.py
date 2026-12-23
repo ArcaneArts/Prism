@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlsplit
 
 sys.dont_write_bytecode = True
 
-from run_phase5_web_e2e import import_files, library_bytes, stored_file_keys
+from run_phase5_web_e2e import import_files, library_bytes, movie_by_title, range_movie, stored_file_keys
 from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, Api, audio, go, listen_item, pick_free_port, wait_until
 from run_phase7_adaptive_e2e import movie
 from run_phase7_audio_e2e import FILM, VIDEO, hear, prepare, run_media_test, sign_in
@@ -343,7 +343,95 @@ def encrypted(ctx, _movie):
             assert after[field] == before[field], (field, after[field] - before[field])
         print(f"[ok] One renewal at 280.5 s, {second_tone} Hz, {size} bytes in {len(reads)} MinIO ranges, "
               f"{control_bytes} control body bytes and zero worker or relay media bytes. Stop returned 410")
+        film_title, clip = range_movie(track.parent)
+        import_files(page, [clip])
+        wait_until(lambda: movie_by_title(api, film_title), 60, "encrypted film")
         browser.close()
+        revoke_playback(ctx, receiver, library_id, title, watch=False)
+        revoke_playback(ctx, receiver, library_id, film_title, watch=True)
+
+
+def revoke_playback(ctx, receiver, library_id, title, *, watch):
+    api = ctx["api"]
+    username = "viewer" if watch else "listener"
+    member = api("POST", "/api/v1/admin/users", {
+        "username": username, "display_name": username.title(), "password": ADMIN_PASSWORD, "is_admin": False,
+    })
+    grants = f"/api/v1/admin/users/{member['id']}/permissions"
+    allowed = {"permissions": [{
+        "library_id": library_id, "access_level": "read", "can_delete": False, "can_download": False,
+    }]}
+    api("PUT", grants, allowed)
+    browser, page, _ = sign_in(ctx, f"relay-{username}", username=username)
+    if watch:
+        page.get_by_test_id(f"media-card-{title}").first.click(position={"x": 20, "y": 20})
+        play = page.get_by_test_id("detail-play-btn")
+        retry = page.get_by_role("button", name="Retry playback")
+        alert = page.get_by_test_id("video-player-modal").get_by_role("alert")
+    else:
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        attach_listen_meter(page)
+        play = page.get_by_test_id(f"track-row-{title}").get_by_role("button", name=f"Play {title}")
+        retry = page.get_by_test_id("mini-player-toggle")
+        alert = page.get_by_test_id("mini-player-subtitle")
+    player = page.get_by_test_id(VIDEO if watch else "prism-audio-element")
+    renewals, handshakes, reads = [], [], []
+
+    def observe(response):
+        if response.url == receiver.base + "/_relay/auth":
+            handshakes.append(response.status)
+        if response.url.endswith("/renew"):
+            assert response.url.startswith(receiver.base + "/")
+            renewals.append(response.status)
+        if urlsplit(response.url).netloc == ctx["s3_host"]:
+            reads.append(response.status)
+
+    page.on("response", observe)
+    session = "/api/v1/playback/session"
+    page.route(api.base + session, lambda route: route.abort("connectionrefused"))
+    with page.expect_response(receiver.base + session) as opened:
+        play.click()
+    assert opened.value.json()["decryption"]
+    if watch:
+        page.wait_for_function("media => media.videoWidth === 640 && media.currentTime > 0.5", arg=player.element_handle())
+    else:
+        hear(player, 480)
+    source = player.evaluate("media => { media.pause(); return media.src; }")
+    api("PUT", grants, {"permissions": []})
+    page.wait_for_timeout(11000)
+    previous = len(reads)
+    denied = page.evaluate("""async url => {
+        try {
+            const result = await fetch(url, {headers: {Range: 'bytes=6800000-6800100'}});
+            return (await result.arrayBuffer()).byteLength === 0;
+        } catch { return true; }
+    }""", source)
+    assert denied and len(reads) == previous, (denied, previous, len(reads))
+    alert.filter(has_text="renew").wait_for(timeout=5000)
+    retired = page.evaluate("async url => (await fetch(url, {method:'HEAD'})).status", source)
+    assert (renewals, handshakes, retired) == ([403], [200], 410), (renewals, handshakes, retired)
+    if watch:
+        assert player.count() == 0
+    else:
+        assert player.evaluate("media => media.paused && !media.hasAttribute('src')")
+    api("PUT", grants, allowed)
+    with page.expect_response(receiver.base + session) as reopened:
+        retry.click()
+    assert reopened.value.json()["session_id"] != opened.value.json()["session_id"]
+    if watch:
+        page.wait_for_function("media => media.videoWidth === 640 && media.readyState >= 2", arg=player.element_handle())
+    else:
+        hear(player, 480)
+    assert player.evaluate("media => media.src") != source
+    assert handshakes == [200]
+    assert page.evaluate("async url => (await fetch(url)).status", source) == 410
+    if watch:
+        page.get_by_test_id("close-player-btn").click()
+    else:
+        page.get_by_role("button", name="Stop", exact=True).click()
+    browser.close()
+    print(f"[ok] {username}: one denial, no new handshake or storage read, restored access played from a fresh link")
 
 
 def fixture(media):

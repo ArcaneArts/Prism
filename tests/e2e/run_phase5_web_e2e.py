@@ -1791,16 +1791,21 @@ def section_s3_fallback(ctx):
     browser.close()
 
 
-def section_s3_ranges(ctx):
-    api = ctx["api"]
+def range_movie(folder):
     title = "Sunlit Range"
-    movie = ctx["tmp"] / f"{title} (2024) {{tmdb-77718}}.webm"
+    movie = folder / f"{title} (2024) {{tmdb-77718}}.webm"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
         "testsrc2=duration=80:size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=660:duration=80",
         "-c:v", "libvpx-vp9", "-g", "48", "-b:v", "1800k", "-deadline", "realtime", "-cpu-used", "8",
         "-c:a", "libopus", "-b:a", "64k", str(movie),
     ], check=True)
+    return title, movie
+
+
+def section_s3_ranges(ctx):
+    api = ctx["api"]
+    title, movie = range_movie(ctx["tmp"])
     track = ctx["tmp"] / "01 - Long Arc.mp3"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=480:duration=320",

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismApiError } from "@prism/api-client";
-import { keepLinkFresh } from "./linkRenewal";
+import { keepLinkFresh, readerFetch } from "./linkRenewal";
 import { prismClient } from "./store";
 
 vi.mock("./store", () => ({ prismClient: { renewPlaybackSession: vi.fn() } }));
@@ -19,6 +19,19 @@ describe("direct link lifetime", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it.each([401, 403, 404, 429, 503])("distinguishes denied range renewal from temporary HTTP %i errors", async (status) => {
+    const onDenied = vi.fn();
+    const session = { ...link(), stream_url: "song" };
+    const read = readerFetch(session, onDenied);
+    const refusal = new PrismApiError(status, "renew_failed", "Couldn't open this track");
+    renew.mockRejectedValue(refusal);
+    await vi.advanceTimersByTimeAsync(21_000);
+    const results = await Promise.allSettled([read("song"), read("song")]);
+    expect(results).toEqual(Array(2).fill({ status: "rejected", reason: refusal }));
+    expect(renew).toHaveBeenCalledExactlyOnceWith("song");
+    expect(onDenied).toHaveBeenCalledTimes(status === 429 || status >= 500 ? 0 : 1);
   });
 
   it("ignores a mid-request track change and removes both timer and wake listener", async () => {

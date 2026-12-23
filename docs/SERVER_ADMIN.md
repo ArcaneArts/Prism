@@ -717,6 +717,11 @@ the relay. Reconnecting the same worker restores active links. API clients
 must authenticate to the relay again after the tunnel reconnects. Use
 HTTPS and omit private playback paths from the relay's proxy logs too.
 
+Update the relay alongside the app. When the relay rejects a device before
+forwarding a request, it sends HTTP 403 with `X-Prism-Relay-Auth: required`.
+Keep this header through any reverse proxy. The app then tries one new
+handshake. A worker permission denial passes straight through.
+
 The shared app gets its relay linkage when you sign in directly while the
 relay is enabled. If the worker becomes unreachable during that sign-in,
 the app can open converted playback through the relay. Concurrent requests
@@ -726,6 +731,9 @@ Use a relay you trust. It forwards API requests, including account headers.
 For direct encrypted S3 playback the app can request and renew the link
 through that relay. Audio still travels from storage to the app in encrypted
 ranges. The worker can separately read the object for background analysis.
+If the worker denies renewal while the browser reads encrypted ranges,
+Watch and Listen stop and close the local media URL. After access returns,
+choose **Retry playback** in Watch or press **Play** in Listen.
 
 **Unsupported video formats.** Watch tries the original playback decision first.
 If the browser rejects the codecs and reports support for VP9 instead of H.264

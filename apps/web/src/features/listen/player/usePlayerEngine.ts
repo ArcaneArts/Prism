@@ -249,7 +249,10 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
           audio_stream_index: null,
           subtitle_stream_index: null,
           capabilities: retryCaps ?? LISTEN_CAPABILITIES,
-        }, { signal, owner, player: "audio" });
+        }, {
+          signal, owner, player: "audio",
+          onRenewalDenied: (message) => fail(`${message} Press Play to retry.`),
+        });
         if (signal.aborted) return;
         const sess = source.session;
         sessionFileIdRef.current = sess.media_file_id;

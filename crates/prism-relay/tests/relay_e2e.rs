@@ -195,6 +195,7 @@ async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
         .await
         .unwrap();
     assert_eq!(unlinked.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(unlinked.headers()["x-prism-relay-auth"], "required");
 
     // 5. Linked mobile client authenticates with relay using its linkage key HMAC challenge!
     let chal: serde_json::Value = http
@@ -261,6 +262,7 @@ async fn relay_one_to_one_linkage_gate_forwarding_and_revocation() {
         .await
         .unwrap();
     assert_eq!(after_revoke.status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(after_revoke.headers()["x-prism-relay-auth"], "required");
 
     worker.shutdown().await;
     relay.shutdown().await;

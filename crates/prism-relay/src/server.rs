@@ -27,6 +27,7 @@ use crate::protocol::RelayTunnelMessage;
 
 const MAX_RELAY_BODY_BYTES: usize = 32 * 1024 * 1024;
 const NONCE_TTL: Duration = Duration::from_secs(90);
+const RELAY_AUTH: HeaderName = HeaderName::from_static("x-prism-relay-auth");
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
@@ -151,7 +152,12 @@ fn build_relay_router(state: RelayState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .expose_headers([
+            RELAY_AUTH,
+            axum::http::header::ETAG,
+            HeaderName::from_static("upload-offset"),
+        ]);
 
     Router::new()
         .route("/_relay/health", get(relay_health))
@@ -381,6 +387,7 @@ async fn forward_client_request(State(state): State<RelayState>, req: Request<Bo
         if !tunnel.permits(&req) {
             return (
                 StatusCode::FORBIDDEN,
+                [(RELAY_AUTH, "required")],
                 "relay requires valid client linkage authentication (POST /_relay/auth)",
             )
                 .into_response();
@@ -444,7 +451,9 @@ async fn forward_client_request(State(state): State<RelayState>, req: Request<Bo
                     HeaderName::from_bytes(k.as_bytes()),
                     HeaderValue::from_str(&v),
                 ) {
-                    builder = builder.header(hn, hv);
+                    if hn != RELAY_AUTH {
+                        builder = builder.header(hn, hv);
+                    }
                 }
             }
             builder

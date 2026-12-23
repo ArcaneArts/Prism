@@ -16,6 +16,7 @@ interface PlaybackOptions {
   signal: AbortSignal;
   owner: string | null;
   player: "mpv" | "video" | "audio";
+  onRenewalDenied: (message: string) => void;
   onFileSelected?: (fileId: string) => void;
 }
 
@@ -81,7 +82,10 @@ async function openMediaPlayback(
   try {
     if (decryption.ciphertext_size_bytes > MAX_MEDIA_BLOB_BYTES) {
       const local = await openBrowserMedia({
-        target: "player", url, decryption, contentType: mime, fetch: readerFetch(session), signal,
+        target: "player", url, decryption, contentType: mime, signal,
+        fetch: readerFetch(session, (message) => {
+          if (!signal.aborted && owner === progressOwner()) options.onRenewalDenied(message);
+        }),
         checkOwner: () => checkOwner(options),
       });
       return { kind: "local", session, url: local };
