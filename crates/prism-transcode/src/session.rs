@@ -388,6 +388,32 @@ impl TranscodeManager {
         Ok(pending)
     }
 
+    pub fn check_recovery(
+        &self,
+        session_id: Uuid,
+        plan: TranscodePlan,
+        limit: Option<BitrateLimit>,
+    ) -> Result<()> {
+        let sessions = self.sessions();
+        let job = sessions
+            .jobs
+            .get(&session_id)
+            .filter(|job| {
+                !job.control.is_closed() && matches!(*job.control.borrow(), Activity::Accessed(_))
+            })
+            .ok_or_else(|| PrismError::NotFound("transcode session not found".into()))?;
+        job.plan.check_limit(limit)?;
+        if job.plan != plan {
+            return Err(PrismError::Conflict(
+                "Conversion settings changed. Reopen playback.".into(),
+            ));
+        }
+        if let Some((message, _)) = job.status.failure() {
+            return Err(PrismError::Transcode(message.to_owned()));
+        }
+        Ok(())
+    }
+
     pub async fn read_asset(
         &self,
         session_id: Uuid,

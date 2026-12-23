@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -269,9 +269,22 @@ pub struct Heartbeat {
 /// Sessions are forgotten this long after they were opened or last renewed.
 const FORGET_AFTER_HOURS: i64 = 12;
 
+#[derive(Clone, Copy)]
+pub(crate) struct ConversionReceipt {
+    pub session_id: Uuid,
+    pub requested_start_ms: Option<i64>,
+    pub stream_start_ms: i64,
+}
+
+struct ConversionAttempt {
+    created: Instant,
+    receipt: Arc<tokio::sync::Mutex<Option<ConversionReceipt>>>,
+}
+
 #[derive(Default)]
 pub struct LivePlayback {
     opened: Mutex<HashMap<Uuid, OpenedPlayback>>,
+    attempts: Mutex<HashMap<(Uuid, Uuid), ConversionAttempt>>,
     heartbeats: Mutex<HashMap<(Uuid, Uuid), Heartbeat>>,
 }
 
@@ -285,6 +298,52 @@ impl LivePlayback {
         let cutoff = Utc::now() - TimeDelta::hours(FORGET_AFTER_HOURS);
         opened.retain(|_, o| o.last_used() > cutoff);
         opened.insert(p.session_id, p);
+    }
+
+    pub(crate) async fn conversion_attempt(
+        &self,
+        sign_in: Uuid,
+        request: Uuid,
+    ) -> tokio::sync::OwnedMutexGuard<Option<ConversionReceipt>> {
+        let receipt = {
+            let mut attempts = self.attempts.lock().unwrap_or_else(|err| err.into_inner());
+            attempts.retain(|_, attempt| {
+                attempt.created.elapsed() < Duration::from_secs(60)
+                    || Arc::strong_count(&attempt.receipt) > 1
+            });
+            attempts
+                .entry((sign_in, request))
+                .or_insert_with(|| ConversionAttempt {
+                    created: Instant::now(),
+                    receipt: Arc::default(),
+                })
+                .receipt
+                .clone()
+        };
+        receipt.lock_owned().await
+    }
+
+    pub(crate) fn move_conversion_to_relay(&self, retry: OpenedPlayback) -> Result<String> {
+        let mut opened = self.opened.lock().unwrap_or_else(|err| err.into_inner());
+        let original = opened
+            .get_mut(&retry.session_id)
+            .filter(|original| {
+                retry.via_relay
+                    && !original.via_relay
+                    && original.auth_session_id == retry.auth_session_id
+                    && original.user_id == retry.user_id
+                    && original.profile_id == retry.profile_id
+                    && original.library_id == retry.library_id
+                    && original.item_id == retry.item_id
+                    && original.media_file_id == retry.media_file_id
+                    && original.native_hls_hash.is_some()
+            })
+            .ok_or_else(|| {
+                PrismError::Conflict("Reopen playback to start a new conversion.".into())
+            })?;
+        original.native_hls_hash = retry.native_hls_hash;
+        original.via_relay = true;
+        Ok(original.decision_reason.clone())
     }
 
     pub fn remove_profile(&self, profile_id: Uuid) -> Vec<Uuid> {
@@ -442,6 +501,45 @@ impl LivePlayback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn conversion_retries_share_only_the_same_unexpired_sign_in_and_request() {
+        let live = LivePlayback::default();
+        let sign_in = Uuid::now_v7();
+        let request = Uuid::now_v7();
+        let session_id = Uuid::now_v7();
+        let mut opening = live.conversion_attempt(sign_in, request).await;
+        live.attempts
+            .lock()
+            .unwrap()
+            .get_mut(&(sign_in, request))
+            .unwrap()
+            .created -= Duration::from_secs(61);
+        let retry = live.conversion_attempt(sign_in, request);
+        tokio::pin!(retry);
+        assert!(futures::poll!(&mut retry).is_pending());
+        assert!(live
+            .conversion_attempt(Uuid::now_v7(), request)
+            .await
+            .is_none());
+        assert!(live
+            .conversion_attempt(sign_in, Uuid::now_v7())
+            .await
+            .is_none());
+        *opening = Some(ConversionReceipt {
+            session_id,
+            requested_start_ms: Some(4100),
+            stream_start_ms: 4000,
+        });
+        drop(opening);
+        let recovered = retry.await;
+        assert_eq!(recovered.unwrap().session_id, session_id);
+        drop(recovered);
+        let expired = live.conversion_attempt(sign_in, request).await;
+        assert!(expired.is_none());
+        drop(expired);
+        assert!(live.conversion_attempt(sign_in, request).await.is_none());
+    }
 
     #[test]
     fn counts_land_in_the_current_hour_and_bodies_report_on_drop() {

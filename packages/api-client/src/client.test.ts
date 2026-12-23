@@ -155,6 +155,28 @@ describe("PrismClient direct-first and 1:1 relay fallback", () => {
     expect(new Headers(send.mock.calls.at(-1)?.[1]?.headers).get("X-Prism-Relay-Token")).toBe("linked");
   });
 
+  it("keeps the playback request ID through fallback and separates independent opens", async () => {
+    const client = new PrismClient({
+      baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",
+    });
+    const attempts: Array<string | null> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.endsWith("/_relay/challenge")) return Response.json({ nonce_hex: "00112233445566778899aabbccddeeff" });
+      if (url.endsWith("/_relay/auth")) return Response.json({ relay_session_token: "linked" });
+      attempts.push(new Headers(init.headers).get("X-Prism-Playback-Request"));
+      if (attempts.length === 2) throw new TypeError("lost response");
+      return Response.json({});
+    });
+    for (let count = 0; count < 3; count++) await client.request("POST", "/api/v1/playback/session", {}, true, {
+      onDirectFailure: "relay",
+    });
+    expect(attempts[0]).toBeTruthy();
+    expect(attempts[1]).toBeTruthy();
+    expect(attempts[0]).not.toBe(attempts[1]);
+    expect(attempts[2]).toBe(attempts[1]);
+    expect(attempts[3]).toBeNull();
+  });
+
   it("does not repeat a worker refusal or discard the linked session", async () => {
     const client = new PrismClient({
       baseUrl: "http://worker", relayUrl: "https://relay", relayLinkageKeyId: "key", relayLinkageKey: "link",

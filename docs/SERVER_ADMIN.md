@@ -720,6 +720,12 @@ the relay. Reconnecting the same worker restores active links. API clients
 must authenticate to the relay again after the tunnel reconnects. Use
 HTTPS and omit private playback paths from the relay's proxy logs too.
 
+Keep `X-Prism-Playback-Request` through reverse proxies. If a linked player
+loses the direct reply after a conversion starts, it can recover that job
+once through the relay within a minute. The worker checks the same sign-in,
+profile, file, playback position, conversion settings and current permissions.
+It issues a replacement private link and invalidates the first one.
+
 Update the relay alongside the app. When the relay rejects a device before
 forwarding a request, it sends HTTP 403 with `X-Prism-Relay-Auth: required`.
 Keep this header through any reverse proxy. The app then tries one new

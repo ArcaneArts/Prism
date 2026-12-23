@@ -1,7 +1,7 @@
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use prism_core::{DeliveryMode, DriverKind, PrismError, RelPath};
@@ -27,7 +27,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
-use crate::dashboard::OpenedPlayback;
+use crate::dashboard::{ConversionReceipt, OpenedPlayback};
 use crate::error::AppResult;
 use crate::routes::catalog::guess_mime_from_filename;
 use crate::state::{ResolvedDriver, WorkerState};
@@ -145,6 +145,7 @@ pub(crate) fn stream_profile(
 pub async fn create_playback_session(
     State(state): State<WorkerState>,
     auth: AuthUser,
+    headers: HeaderMap,
     Json(req): Json<CreatePlaybackSessionRequest>,
 ) -> AppResult<Json<PlaybackSessionResponse>> {
     let item = catalog_repo::get_media_item(state.db.pool(), req.item_id)
@@ -188,7 +189,24 @@ pub async fn create_playback_session(
         req.retry_capped_video.then_some(VideoRetry::CappedCopy)
     };
     let decision = decide_playback_with_retry(&profile, &effective_caps, retry)?;
-    let session_id = prism_core::new_id();
+    let mut attempt = match (&decision, headers.get("X-Prism-Playback-Request")) {
+        (PlaybackDecision::WorkerHls { .. }, Some(value)) => {
+            let request = value
+                .to_str()
+                .ok()
+                .and_then(|text| Uuid::parse_str(text).ok())
+                .ok_or_else(|| PrismError::BadRequest("Invalid playback request ID.".into()))?;
+            Some(
+                state
+                    .live
+                    .conversion_attempt(auth.session_id, request)
+                    .await,
+            )
+        }
+        _ => None,
+    };
+    let previous = attempt.as_deref().copied().flatten();
+    let session_id = previous.map_or_else(prism_core::new_id, |receipt| receipt.session_id);
 
     // Collect external sidecar subtitle tracks attached to this item
     let markers = crate::markers::marker_dtos(&state, item.id).await?;
@@ -230,7 +248,7 @@ pub async fn create_playback_session(
 
     let mut pending = None;
     let mut native_hls_hash = None;
-    let response = match &decision {
+    let mut response = match &decision {
         PlaybackDecision::DirectS3 { reason } => {
             let ResolvedDriver::S3(s3) = driver else {
                 return Err(
@@ -280,21 +298,32 @@ pub async fn create_playback_session(
                 (Some(start), Some(duration)) => Some(start.min((duration - 1000).max(0))),
                 (start, _) => start,
             };
-            let job = crate::transcode_input::start(
-                &state,
-                primary_file,
-                driver,
-                session_id,
-                *plan,
-                start_position_ms,
-            )
-            .await?;
-            let stream_start_ms = Some(job.stream_start_ms);
-            let decision_reason = match &job.video_encoder {
-                Some(encoder) => format!("{reason} · {encoder}"),
-                None => reason.clone(),
+            let (stream_start_ms, decision_reason) = if let Some(receipt) = previous {
+                if receipt.requested_start_ms != req.start_position_ms {
+                    return Err(PrismError::Conflict(
+                        "Playback position changed. Reopen playback.".into(),
+                    )
+                    .into());
+                }
+                (Some(receipt.stream_start_ms), reason.clone())
+            } else {
+                let job = crate::transcode_input::start(
+                    &state,
+                    primary_file,
+                    driver,
+                    session_id,
+                    *plan,
+                    start_position_ms,
+                )
+                .await?;
+                let start = job.stream_start_ms;
+                let description = match &job.video_encoder {
+                    Some(encoder) => format!("{reason} · {encoder}"),
+                    None => reason.clone(),
+                };
+                pending = Some(job);
+                (Some(start), description)
             };
-            pending = Some(job);
             let token = prism_crypto::generate_opaque_token();
             native_hls_hash = Some(prism_crypto::hash_token(&token));
 
@@ -336,8 +365,15 @@ pub async fn create_playback_session(
         PlaybackPurpose::Stream,
     )
     .await
-    .and_then(|grant| check_delivery(grant, primary_file, pending.as_ref()))
-    {
+    .and_then(|grant| {
+        if let (Some(_), PlaybackDecision::WorkerHls { plan, .. }) = (previous, &decision) {
+            let limit = grant.max_bitrate_bps.map(BitrateLimit::new).transpose()?;
+            state.transcoder.check_recovery(session_id, *plan, limit)?;
+            Ok(grant)
+        } else {
+            check_delivery(grant, primary_file, pending.as_ref())
+        }
+    }) {
         Ok(grant) => grant,
         Err(error) => {
             if let Some(job) = pending {
@@ -346,9 +382,21 @@ pub async fn create_playback_session(
             return Err(error.into());
         }
     };
+    if previous.is_some() {
+        response.decision_reason = state.live.move_conversion_to_relay(opened)?;
+        return Ok(Json(response));
+    }
     if let Some(job) = pending {
         opened.transcode_status = Some(job.status.clone());
+        let stream_start_ms = job.stream_start_ms;
         job.publish()?;
+        if let Some(receipt) = attempt.as_deref_mut() {
+            *receipt = Some(ConversionReceipt {
+                session_id,
+                requested_start_ms: req.start_position_ms,
+                stream_start_ms,
+            });
+        }
     }
     state.live.opened(opened);
     Ok(Json(response))

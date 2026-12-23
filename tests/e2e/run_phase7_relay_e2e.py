@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import contextmanager
 from urllib.parse import urljoin, urlsplit
 
@@ -66,6 +67,43 @@ def connect(ctx, receiver, linkage):
     })
 
 
+def recover_conversion(ctx, receiver, client, headers, body):
+    session = "/api/v1/playback/session"
+    request = {**headers, "X-Prism-Playback-Request": str(uuid.uuid4())}
+    direct = ctx["browser"].new_context(base_url=ctx["base"])
+    payload = {**body, "start_position_ms": 4000,
+               "capabilities": {**body["capabilities"], "max_bitrate_bps": 320000}}
+    opened = direct.request.post(session, headers=request, data=payload)
+    assert opened.ok and opened.json()["delivery"] == "worker_hls"
+    original = opened.json()
+    assert original["stream_start_ms"] > 0
+    assert direct.request.post(session, headers=request, data=payload).status == 409
+    different_start = {**payload, "start_position_ms": 5000}
+    assert client.request.post(session, headers=request, data=different_start).status == 409
+    other_audio = {**payload, "audio_stream_index": 2}
+    assert client.request.post(session, headers=request, data=other_audio).status == 409
+    lower_cap = {**payload, "capabilities": {**payload["capabilities"], "max_bitrate_bps": 160000}}
+    assert client.request.post(session, headers=request, data=lower_cap).status == 409
+    assert receiver("GET", original["native_hls_url"], raw=True)[0] == 403
+    assert direct.request.get(original["native_hls_url"]).ok
+    separate = {**request, "Authorization": "Bearer " + ctx["api"].token}
+    independent = client.request.post(session, headers=separate, data=payload)
+    assert independent.ok and independent.json()["session_id"] != original["session_id"]
+    assert client.request.delete("/api/v1/transcode/" + independent.json()["session_id"], headers=separate).ok
+    restored = client.request.post(session, headers=request, data=payload)
+    assert restored.ok, restored.status
+    job = restored.json()
+    for field in ("session_id", "decision_reason", "stream_start_ms"):
+        assert job[field] == original[field], field
+    assert client.request.post(session, headers=request, data=payload).status == 409
+    assert direct.request.get(original["native_hls_url"]).status == 401
+    assert decode(receiver.base + job["native_hls_url"], 440)
+    assert client.request.delete("/api/v1/transcode/" + job["session_id"], headers=headers).ok
+    assert client.request.post(session, headers=request, data=payload).status == 404
+    direct.close()
+    print(f"[ok] Recovered 440 Hz at {job['stream_start_ms']} ms. Different device isolated. Changed start, audio, bitrate, reuse and stopped job denied")
+
+
 def exercise(ctx, item_id):
     api = ctx["api"]
     with relay(api) as receiver:
@@ -75,6 +113,7 @@ def exercise(ctx, item_id):
                 "capabilities": {"containers": ["mp4"], "video_codecs": ["h264"], "audio_codecs": ["aac"],
                                  "supports_s3_direct_decrypt": True}}
         session = "/api/v1/playback/session"
+        recover_conversion(ctx, receiver, client, headers, body)
         direct = api("POST", session, body)
         assert receiver("GET", direct["native_hls_url"], raw=True)[0] == 403
         api("DELETE", "/api/v1/transcode/" + direct["session_id"])
@@ -163,8 +202,9 @@ def exercise(ctx, item_id):
         client.close()
 
 
-def fallback(ctx, item_id):
+def fallback(ctx, item_id, *, lose_reply=False):
     api = ctx["api"]
+    api("PUT", "/api/v1/admin/settings/transcode", {"max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2})
     with relay(api) as receiver:
         api("POST", "/api/v1/me/profiles", {
             "name": "Away", "is_kids": True, "max_content_rating": "PG", "allow_unrated": True,
@@ -183,6 +223,7 @@ def fallback(ctx, item_id):
                 Object.defineProperty(window, name, { value: undefined });
             }""")
         attempts = []
+        direct = []
         jobs = []
         stopped = []
         assets = []
@@ -207,6 +248,10 @@ def fallback(ctx, item_id):
         def disconnect(route):
             if route.request.url.endswith("/playback/session"):
                 attempts.append(route.request.method)
+            if lose_reply:
+                response = route.fetch()
+                assert response.ok and response.json()["delivery"] == "worker_hls"
+                direct.append(response.json())
             route.abort("connectionrefused")
 
         page.route(api.base + "/api/v1/playback/session", disconnect)
@@ -216,6 +261,15 @@ def fallback(ctx, item_id):
         ) as opened:
             play.click()
         assert opened.value.status == 200 and attempts == ["POST"], (opened.value.status, attempts)
+        if lose_reply:
+            assert len(direct) == 1
+            recovered = opened.value.json()
+            assert recovered["session_id"] == direct[0]["session_id"], "Lost reply started a second conversion"
+            assert recovered["stream_start_ms"] == direct[0]["stream_start_ms"]
+            assert recovered["native_hls_url"] != direct[0]["native_hls_url"]
+            assert receiver("GET", direct[0]["native_hls_url"], raw=True)[0] == 403
+            assert api("GET", direct[0]["native_hls_url"], raw=True)[0] == 401
+            print("[ok] Recovered one conversion after losing its direct reply and replaced its private URL")
         video = page.get_by_test_id(VIDEO)
         page.wait_for_function("""video => video.error || (video.currentTime > 0.5 && video.videoWidth)""",
                                arg=video.element_handle(), timeout=15000)
@@ -500,6 +554,7 @@ def fixture(media):
 if __name__ == "__main__":
     run_media_test(fixture, prepare, exercise, webkit=True)
     run_media_test(fixture, prepare, fallback, webkit=True)
+    run_media_test(fixture, prepare, lambda ctx, item: fallback(ctx, item, lose_reply=True), webkit=True)
     run_media_test(fixture, prepare, fallback)
     run_remote(encrypted, fixture=fixture)
     run_media_test(fixture, prepare, lost_replies)

@@ -493,6 +493,10 @@ export class PrismClient {
   ): Promise<T> {
     extra.signal?.throwIfAborted();
     const headers: Record<string, string> = {};
+    if (this.relay && !this.usingRelay && method === "POST" && path === "/api/v1/playback/session") {
+      const requestId = globalThis.crypto?.randomUUID?.();
+      if (requestId) headers["X-Prism-Playback-Request"] = requestId;
+    }
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
