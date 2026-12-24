@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AuthResponse } from "@prism/api-client";
+import { tokenExpired, type AuthResponse } from "@prism/api-client";
 
 function auth(id: string, token = id): AuthResponse {
   return {
@@ -36,6 +36,45 @@ async function signedIn() {
   const state = useAuthStore.getState;
   state().setAuth(auth("ana"), "home");
   return { state, client };
+}
+
+/** Another tab of this browser: its own memory, the same storage and worker. */
+async function openTab() {
+  vi.resetModules();
+  const { prismClient: client, useAuthStore } = await import("./store");
+  return { client, state: useAuthStore.getState };
+}
+
+/** Like the worker: access tokens expire, and using a refresh token twice signs the device out. */
+function singleUseWorker() {
+  const refreshes: string[] = [];
+  let revoked = false;
+  const issue = (seconds: number) => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + seconds, n: refreshes.length };
+    return { ...auth("ana"), access_token: `jwt.${btoa(JSON.stringify(claims))}.x`, refresh_token: `refresh-${refreshes.length}` };
+  };
+  let live = issue(-60);
+  send.mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/auth/refresh")) {
+      const token: string = JSON.parse(String(init?.body)).refresh_token;
+      if (token !== live.refresh_token) revoked = true;
+      refreshes.push(token);
+      if (revoked) return denied();
+      live = issue(900);
+      return Response.json(live);
+    }
+    const token = new Headers(init?.headers).get("Authorization")?.slice("Bearer ".length);
+    return !revoked && token === live.access_token && !tokenExpired(token) ? Response.json(live.user) : denied();
+  });
+  return {
+    refreshes,
+    login: () => live,
+    /** Time passes: the access token every tab shares runs out. */
+    expire() {
+      live = { ...issue(-60), refresh_token: live.refresh_token };
+      saved.set("prism_session_v1", JSON.stringify({ ...persisted(), accessToken: live.access_token }));
+    },
+  };
 }
 
 describe("session ownership", () => {
@@ -235,12 +274,12 @@ describe("session ownership", () => {
 
   it("retires the profile in sibling tabs of this login only, including after a refresh", async () => {
     const { state, client } = await signedIn();
-    const { listenForProfileSwitches, notifyProfileSwitch, useSessionView } = await import("./sessionView");
+    const { listenToOtherTabs, notifyProfileSwitch, useSessionView } = await import("./sessionView");
     const events = new EventTarget();
     vi.stubGlobal("window", Object.assign(events, window));
     const write = vi.fn(saved.set.bind(saved));
     vi.stubGlobal("localStorage", { getItem: saved.get.bind(saved), setItem: write, removeItem: saved.delete.bind(saved) });
-    const stop = listenForProfileSwitches();
+    const stop = listenToOtherTabs();
     const first = useSessionView.getState();
     const signal = client.profileSignal;
     notifyProfileSwitch();
@@ -266,7 +305,7 @@ describe("session ownership", () => {
     receive();
     expect(next.aborted).toBe(false);
 
-    const unlisten = listenForProfileSwitches();
+    const unlisten = listenToOtherTabs();
     state().setAuth(auth("ana", "another-login"));
     const separate = client.profileSignal;
     receive();
@@ -404,6 +443,85 @@ describe("session ownership", () => {
     await write;
     expect(state().accessToken).toBe("fresh");
     expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  describe.each(["a secure page", "a plain LAN page"])("two tabs on %s", (page) => {
+    beforeEach(() => {
+      if (page === "a plain LAN page") vi.stubGlobal("navigator", {});
+      vi.stubGlobal("localStorage", {
+        getItem: (key: string) => saved.get(key) ?? null, setItem: saved.set.bind(saved), removeItem: saved.delete.bind(saved),
+      });
+    });
+
+    it("refresh once when their shared token runs out for both", async () => {
+      const worker = singleUseWorker();
+      (await openTab()).state().setAuth(worker.login(), "home");
+      const [first, second] = [await openTab(), await openTab()];
+      expect(await Promise.all([first.client.me(), second.client.me()])).toEqual([worker.login().user, worker.login().user]);
+      expect(worker.refreshes).toEqual(["refresh-0"]);
+      expect([first.state().accessToken, second.state().accessToken]).toEqual(Array(2).fill(worker.login().access_token));
+      expect([...saved.keys()]).toEqual(["prism_session_v1"]);
+    });
+
+    it("stay signed in when one slept through the other's refreshes", async () => {
+      const worker = singleUseWorker();
+      (await openTab()).state().setAuth(worker.login(), "home");
+      const [first, second] = [await openTab(), await openTab()];
+      await first.client.me();
+      worker.expire();
+      await first.client.me();
+      worker.expire();
+      expect(await second.client.me()).toEqual(worker.login().user);
+      expect(await first.client.me()).toEqual(worker.login().user);
+      expect(worker.refreshes).toEqual(["refresh-0", "refresh-1", "refresh-2"]);
+      expect(onLogout).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps another tab's newer login when an old tab saves an account edit", async () => {
+    const worker = singleUseWorker();
+    (await openTab()).state().setAuth(worker.login(), "home");
+    const [first, second] = [await openTab(), await openTab()];
+    await first.client.me();
+    second.state().setUser({ ...worker.login().user, display_name: "Reader" });
+    expect(persisted()).toMatchObject({ refreshToken: worker.login().refresh_token, user: { display_name: "Reader" } });
+    second.state().setUser(auth("bo").user);
+    expect(persisted().user.id).toBe("ana");
+  });
+
+  it.each(["sign-out", "new sign-in", "change of server"])("follows a %s in another tab", async (change) => {
+    const { state } = await signedIn();
+    const second = await openTab();
+    const { listenToOtherTabs, useSessionView } = await import("./sessionView");
+    const events = new EventTarget();
+    vi.stubGlobal("window", Object.assign(events, window));
+    const stop = listenToOtherTabs();
+    const view = useSessionView.getState();
+    if (change === "sign-out") state().clearAuth();
+    else if (change === "new sign-in") state().setAuth(auth("bo"), "home");
+    else state().setServerUrl("http://other");
+    const left = persisted();
+    onLogout.mockClear();
+    events.dispatchEvent(Object.assign(new Event("storage"), { key: "prism_session_v1", newValue: JSON.stringify(left) }));
+    expect(second.state().user?.id).toBe(change === "new sign-in" ? "bo" : undefined);
+    expect(second.client.baseUrl).toBe(change === "change of server" ? "http://other" : "http://worker");
+    expect(view.session.aborted).toBe(true);
+    expect(useSessionView.getState().generation).toBe(view.generation + 1);
+    expect(persisted()).toEqual(left);
+    expect(onLogout).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("never goes back to an older saved login after a write failed", async () => {
+    const worker = singleUseWorker();
+    const { client, state } = await openTab();
+    state().setAuth(worker.login(), "home");
+    vi.stubGlobal("localStorage", { getItem: saved.get.bind(saved), setItem: () => { throw new DOMException("full", "QuotaExceededError"); } });
+    await client.me();
+    state().setUser({ ...worker.login().user, display_name: "Reader" });
+    expect(state().refreshToken).toBe("refresh-1");
+    expect(await client.me()).toEqual(worker.login().user);
+    expect(worker.refreshes).toEqual(["refresh-0"]);
   });
 
   it("uses an already rotated token for a delayed 401 on the same login", async () => {

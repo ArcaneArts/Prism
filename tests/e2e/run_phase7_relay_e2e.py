@@ -267,6 +267,9 @@ def cold_start(ctx, _item_id, *, rotate=False):
         page.on("response", observe)
         if rotate:
             before = page.wait_for_function(key_state, arg=1, timeout=3000).json_value()
+            other = browser.new_page()
+            other.goto(api.base)
+            other.get_by_test_id(f"media-card-{FILM}").first.wait_for()
             page.route(api.base + "/api/v1/watch/home*", lambda route: route.fulfill(status=401), times=1)
             with page.expect_response(api.base + "/api/v1/auth/refresh", timeout=10000) as refresh:
                 page.reload(wait_until="domcontentloaded")
@@ -276,6 +279,13 @@ def cold_start(ctx, _item_id, *, rotate=False):
             assert not handshakes
             wait_until(lambda: page.evaluate(key_state, 1) not in (False, before), 5, "link saved after token rotation")
             print("[ok] Direct refresh updated the encrypted relay credential before restart")
+            # A tab opened before the refresh has never needed the relay, and its own token is spent.
+            other.route(api.base + "/api/v1/**", lambda route: route.abort("connectionrefused"))
+            with other.expect_response(lambda r: r.url.startswith(receiver.base + "/api/v1/items/"), timeout=10_000) as opened:
+                other.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+            assert opened.value.status == 200, opened.value.status
+            other.close()
+            print("[ok] A tab from before the refresh opened the new credential and reached the worker over the relay")
         page.route(api.base + "/api/v1/**", disconnect)
         page.reload(wait_until="domcontentloaded")
         wait_until(lambda: page.wait_for_timeout(60) or handshakes, 8, "linked relay after restart")

@@ -68,10 +68,19 @@ export function relayCredential(owner: Owner, lifetime: AbortSignal, secret?: st
   const name = "relay:" + JSON.stringify([serverUrl, workerId, user.id, relay.url, relay.keyId]);
   const platform = window.__PRISM_PLATFORM__;
   const mobile = platform?.runtime === "mobile" ? platform : null;
+  // Newest first. Another tab may already have sealed the key for a later refresh.
+  const tokens = [refreshToken];
+  const unseal = async () => {
+    for (const token of [...tokens]) {
+      const saved = await load(name, token).catch(() => null);
+      if (saved) return saved;
+    }
+    return null;
+  };
   const read = async () => {
     lifetime.throwIfAborted();
     if (secret) return secret;
-    const saved = await (mobile ? mobile.getSecret(name) : load(name, refreshToken)).catch(() => null);
+    const saved = await (mobile ? mobile.getSecret(name).catch(() => null) : unseal());
     lifetime.throwIfAborted();
     if (!saved) throw new Error("Sign in directly to reconnect this device to the relay.");
     secret = saved;
@@ -97,7 +106,9 @@ export function relayCredential(owner: Owner, lifetime: AbortSignal, secret?: st
   return {
     signingKey: async () => relaySigningKey(await read()),
     rotate: (token: string) => {
-      if (!mobile) persist(token);
+      if (mobile) return;
+      if (!secret) tokens.unshift(token);
+      persist(token);
     },
   };
 }

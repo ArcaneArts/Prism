@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { useAudioStore } from "./audioStore";
 import { useDetailStore } from "./detailStore";
 import { publishMediaSession } from "./mediaSession";
-import { prismClient, useAuthStore } from "./store";
+import { SESSION_KEY, followSavedSession, loginKey, prismClient, useAuthStore } from "./store";
 
 const newView = (generation: number) => ({
   generation,
@@ -30,14 +30,8 @@ useAuthStore.subscribe(() => {
 // offline player or a delayed room welcome even after authorization changes.
 const PROFILE_SWITCH = "prism_profile_switch_v1";
 
-function loginKey() {
-  const { loginId, user } = useAuthStore.getState();
-  // Existing saved logins predate the per-login identifier.
-  return user ? loginId ?? user.id : null;
-}
-
 export function notifyProfileSwitch() {
-  const key = loginKey();
+  const key = loginKey(useAuthStore.getState());
   if (!key) return;
   try {
     localStorage.setItem(PROFILE_SWITCH, key);
@@ -47,9 +41,11 @@ export function notifyProfileSwitch() {
   }
 }
 
-export function listenForProfileSwitches() {
+/** Keeps this tab on the login and profile that another tab of this browser changed. */
+export function listenToOtherTabs() {
   const receive = (event: StorageEvent) => {
-    if (event.key !== PROFILE_SWITCH || !event.newValue || event.newValue !== loginKey()) return;
+    if (event.key === SESSION_KEY) return followSavedSession();
+    if (event.key !== PROFILE_SWITCH || !event.newValue || event.newValue !== loginKey(useAuthStore.getState())) return;
     // Read the new restrictions from the worker. The event carries no permissions.
     prismClient.invalidateProfile();
     resetView();

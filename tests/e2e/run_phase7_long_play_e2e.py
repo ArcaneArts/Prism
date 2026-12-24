@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect
 
 from run_phase6_web_e2e import (
-    audio, go, listen_item, session_token, sign_in, start_worker, stop_worker, wait_until,
+    ADMIN_PASSWORD, audio, go, listen_item, session_token, sign_in, start_worker, stop_worker, wait_until,
 )
 from run_phase7_audio_e2e import FILM, VIDEO, hear, run_media_test
 from run_phase7_listen_e2e import attach_listen_meter
@@ -23,6 +23,9 @@ RECORDING = ("Harbor Radio Log", 330, 900)  # Longer than a browser buffers ahea
 AUDIO = "prism-audio-element"
 # Without Media Source the app hands HLS to the browser's own player, which reports less than hls.js.
 NATIVE_HLS = "Object.defineProperty(window, 'MediaSource', {value: undefined}); delete window.ManagedMediaSource;"
+
+# Browsers offer locks only on secure pages. Loopback counts as one, a worker's LAN address doesn't.
+LAN_PAGE = "delete Navigator.prototype.locks;"
 
 # Sample the clock often enough to notice a rewind, a reload or a pause for a new session.
 PROBE = """media => {
@@ -182,6 +185,54 @@ def watch(ctx, *, convert):
         print(f"[ok] {'Converted' if convert else 'Direct'} film ran from {started:.1f}s to {at:.1f}s across "
               f"{len(session.tokens) - 1} token refreshes with one session (longest pause between clock samples "
               f"{stall:.0f} ms), then sought to {target}s")
+    finally:
+        browser.close()
+
+
+def tabs(ctx, *, lan):
+    """Two tabs share one login. The worker signs a device out if it uses a refresh token twice."""
+    browser, first, _ = sign_in(ctx, "tabs", init_script=LAN_PAGE if lan else None)
+    refreshes = []
+
+    def record(response):
+        if response.url.endswith("/api/v1/auth/refresh"):
+            refreshes.append((response.request.post_data_json["refresh_token"], response.status))
+
+    browser.on("response", record)
+    try:
+        assert first.evaluate("() => !navigator.locks") == lan
+        second = browser.new_page()
+        second.goto(ctx["base"])
+        second.get_by_test_id("watch-tab").wait_for(state="attached", timeout=15_000)
+        # Each player reports to the worker every five seconds, so both tabs need every new token.
+        session = Session(first)
+        film = open_film(first)
+        go(second, "listen", "music")
+        second.get_by_test_id("browse-tile-songs").click()
+        second.get_by_test_id(f"track-row-{SONGS[0][0]}").get_by_role("button", name="Add to queue").click()
+        song = second.get_by_test_id(AUDIO)
+        second.wait_for_function("a => a.currentTime > 0.5 && !a.paused", arg=song.element_handle(), timeout=12_000)
+        session.outlive(2)
+        second.wait_for_timeout(6000)
+        for page, media in ((first, film), (second, song)):
+            assert not page.get_by_test_id("auth-username").count(), f"a tab was signed out: {[status for _, status in refreshes]}"
+            assert media.evaluate("m => !m.paused && !m.error")
+        assert len(refreshes) >= 2 and {status for _, status in refreshes} == {200}, [status for _, status in refreshes]
+        assert len({token for token, _ in refreshes}) == len(refreshes), "a refresh token was used twice"
+        kept = len(refreshes)
+        first.get_by_test_id("close-player-btn").click()
+        go(second, "watch")
+        second.get_by_test_id("profile-switcher-btn").click()
+        second.get_by_test_id("sign-out-btn").click()
+        for page in (second, first):
+            page.get_by_test_id("auth-username").wait_for(timeout=10_000)
+        first.get_by_test_id("auth-username").fill("admin")
+        first.get_by_test_id("auth-password").fill(ADMIN_PASSWORD)
+        first.get_by_test_id("auth-submit").click()
+        for page in (first, second):
+            page.get_by_test_id("desktop-sidebar").wait_for(state="attached", timeout=15_000)
+        print(f"[ok] Two tabs {'on a plain LAN page ' if lan else ''}shared {kept} token refreshes while both played, "
+              "then signed out and in together")
     finally:
         browser.close()
 
@@ -422,6 +473,8 @@ def exercise(ctx, _item):
     watch(ctx, convert=False)
     watch(ctx, convert=True)
     listen(ctx)
+    for lan in (False, True):
+        tabs(ctx, lan=lan)
     if ctx["browser"].browser_type.name == "chromium":
         libmpv(ctx)
     restart(ctx)
