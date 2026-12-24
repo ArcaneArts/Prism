@@ -2004,7 +2004,9 @@ def section_s3_ranges(ctx):
                                               service_workers="block" if mode == "blocked" else "allow")
         browser.add_init_script(auth_script)
         page = browser.new_page()
-        page.set_default_timeout(15_000)
+        # The page waits five seconds for a service worker before it falls back. On a busy host
+        # the rest has taken 19 more. These cases check the outcome, not the speed.
+        page.set_default_timeout(60_000)
         for history in (reads, streams, renewals, sessions, links):
             history.clear()
         page.on("response", observe)
