@@ -479,7 +479,7 @@ def section_audio(ctx, item_id):
 
 
 def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, webkit=False, s3_host=None, link_ttl=10,
-                   after_restart=None):
+                   after_restart=None, transcode_dir=None):
     with tempfile.TemporaryDirectory(prefix="prism-p7-web-", dir=os.environ.get("PRISM_TEST_DATA_DIR")) as tmp:
         root = Path(tmp)
         media = root / "media"
@@ -491,6 +491,8 @@ def run_media_test(make_fixture, prepare_items, exercise, *, pace_hls=False, web
         originals = digests()
         env = {key: value for key, value in os.environ.items()
                if key != "DATABASE_URL" and not key.startswith("PRISM_")}
+        if transcode_dir is not None:
+            env["PRISM_TRANSCODE_TEMP_DIR"] = str(transcode_dir)
         if s3_host and link_ttl is not None:
             env["PRISM_PLAYBACK_LINK_TTL_SECS"] = str(link_ttl)
         if pace_hls:

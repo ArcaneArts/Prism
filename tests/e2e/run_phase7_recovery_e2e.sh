@@ -3,6 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tests/e2e/acceptance_fixtures.sh
 build_acceptance_worker
+if [[ "$OSTYPE" == darwin* ]]; then
+  python3 -Bu tests/e2e/worker_volume.py
+else
+  echo '[platform] The disposable HFS+ volume test uses macOS disk images.'
+fi
 python3 -Bu tests/e2e/worker_initdb.py
 start_postgres
 docker exec "$PG_ID" createdb -U prism port_conflict
@@ -267,6 +272,7 @@ try:
         status, _, payload = api("POST", endpoint, remux_request(item), raw=True)
         assert status == 500, f"blocked scratch returned {status}"
         assert json.loads(payload)["code"] == "transcode_error" and bytes(root) not in payload
+        assert b"check the path" in payload and b"os error" not in payload
     assert blocked.read_bytes() == b"unrelated file" and set(scratch.iterdir()) == {other, link}
     blocked.unlink()
     repaired = play(api, item)

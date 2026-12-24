@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
@@ -353,8 +354,18 @@ impl TranscodeManager {
                 }
                 Err(error) => {
                     drop(req);
+                    let hint = match error.kind() {
+                        ErrorKind::StorageFull
+                        | ErrorKind::QuotaExceeded
+                        | ErrorKind::FileTooLarge => crate::fmp4::STORAGE_HINT,
+                        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                            "check write access to the worker's transcode directory"
+                        }
+                        _ => "check the path to the worker's transcode directory",
+                    };
+                    warn!(%session_id, kind = ?error.kind(), "cannot create HLS output");
                     Err(PrismError::Transcode(format!(
-                        "cannot create HLS output; check the worker's transcode directory: {error}"
+                        "cannot create HLS output; {hint}"
                     )))
                 }
             };

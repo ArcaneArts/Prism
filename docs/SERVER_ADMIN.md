@@ -1125,10 +1125,11 @@ libraries. In Docker, mount the volume and use its path inside the container.
 Restart the worker to change locations. Remove the option and variable to go back
 to the default. Changing the path doesn't move files or clean the previous folder.
 
-If the worker can't create a session there, direct play still works. Conversions
-report an error instead of writing to another disk. Fix the path or permissions
-and retry playback. The worker attempts to create the directory again on each
-new conversion.
+If the worker can't create a session there, direct play still works. The
+conversion error tells you whether to check the path, grant the worker write
+access or free space on the transcode disk. Check quotas and file size limits
+if space appears available. Retry playback after the fix. Each new conversion
+tries the same location again, even without a restart.
 
 During a conversion you may see a second worker or desktop process alongside
 FFmpeg. It stops FFmpeg if the worker crashes. It doesn't start another server
