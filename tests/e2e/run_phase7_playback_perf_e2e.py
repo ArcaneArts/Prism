@@ -102,7 +102,7 @@ def monitor(ctx, stopped, root):
 
 # Start the clock on the click, including negotiation, worker startup and client buffering.
 OBSERVER = """() => {
-  window.probe = {stalls: [], frames: 0, seek: 0};
+  window.probe = {stalls: [], frames: 0, seek: 0, bufferWait: 0};
   const p = window.probe;
   document.querySelector('[data-testid="detail-play-btn"]').addEventListener('click',
     () => p.start = performance.now(), {capture: true, once: true});
@@ -188,12 +188,30 @@ def compare(ctx, item, mode, caps, reason):
                     report = api("POST", f"/api/v1/admin/libraries/{ctx['library_id']}/scan")
                     assert report["newly_discovered"] == 0 and report["total_objects"] == 1, report
                     assert not video.evaluate("v => v.paused")
+                # Measure the same buffered seek on fast and slow encoders. A seek past
+                # the last generated fragment deliberately replaces the session and is
+                # covered separately in run_phase7_seek_e2e.py. Include a full playlist
+                # refresh interval after the target so we don't start at the live edge.
                 video.evaluate("""(v, target) => {
                     v.pause();
                     probe.target = target;
-                    probe.seeking = performance.now();
-                    v.currentTime = target;
+                    probe.pausedAt = performance.now();
+                    probe.initialEnd = v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
                 }""", SEEK)
+                # Direct storage is seekable by range even when the browser stops
+                # reading ahead. Only HLS has a moving end to the generated media.
+                if mode != "direct":
+                    page.wait_for_function("""v => {
+                        for (let i = 0; i < v.buffered.length; i++) {
+                            if (v.buffered.start(i) <= probe.target && probe.target + 2 <= v.buffered.end(i)) return true;
+                        }
+                        return false;
+                    }""", arg=video.element_handle(), timeout=30_000)
+                video.evaluate("""(v, direct) => {
+                    probe.seeking = performance.now();
+                    if (!direct) probe.bufferWait = probe.seeking - probe.pausedAt;
+                    v.currentTime = probe.target;
+                }""", mode == "direct")
                 page.wait_for_function("probe.seek > 0", timeout=15_000)
                 pixel(video, True)
                 assert abs(video.evaluate("v => v.currentTime") - SEEK) < 0.15
@@ -219,26 +237,35 @@ def compare(ctx, item, mode, caps, reason):
         else:
             assert converted > 0 and direct == 0 and disk > 0 and end, (direct, converted, disk, end)
         speed = f"{DURATION / (end - requests[0]):.2f}x" if end else "n/a"
-        print(f"[{mode}] seek {probe['seek']:.0f} ms to {probe['landed']:.3f}s, {probe['frames']} frames, "
+        print(f"[{mode}] buffered through {probe['initialEnd']:.3f}s at pause, "
+              f"HLS buffer wait {probe['bufferWait']:.0f} ms, "
+              f"seek {probe['seek']:.0f} ms to {probe['landed']:.3f}s, {probe['frames']} frames, "
               f"{dropped} dropped, waiting {probe['stalls']}, sessions {len(sessions)}, {speed} to ENDLIST, "
               f"sampled CPU {cpu:.2f}s, peak RSS {peak:.1f} MiB, scratch {disk:.2f} MiB, {direct + converted} bytes")
         # Seven seconds before seeking and 9.5 seconds afterwards at 24 fps.
         assert not probe["stalls"] and probe["frames"] > 24 * 14, probe
         assert len(sessions) == len(requests) == 1
         assert 0 < probe["first"] and 0 < probe["seek"]
+        return probe
     finally:
         browser.close()
 
 
-def exercise(ctx, item):
+def exercise(ctx, item, *, paced=False):
     api = ctx["api"]
     ctx["metrics"] = api("PUT", "/api/v1/admin/settings/metrics", {"enabled": True})["token"]
     api("PUT", "/api/v1/admin/settings/transcode", {
         "max_concurrent_transcodes": 1, "hls_segment_duration_secs": 2,
     })
-    for mode, (caps, reason) in MODES.items():
-        compare(ctx, item, mode, caps, reason)
+    if paced:
+        probe = compare(ctx, item, "full", *MODES["full"])
+        assert probe["initialEnd"] < SEEK and probe["bufferWait"] > 0, probe
+        print("[ok] The paced encoder filled the target after pause without a second session")
+    else:
+        for mode, (caps, reason) in MODES.items():
+            compare(ctx, item, mode, caps, reason)
 
 
 if __name__ == "__main__":
     run_movie_test(fixture, exercise)
+    run_movie_test(fixture, lambda ctx, item: exercise(ctx, item, paced=True), pace_hls=True)

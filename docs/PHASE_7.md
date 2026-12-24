@@ -20,8 +20,8 @@ flow, **partial** means work or proof remains, **unbuilt** means the feature is 
 | Watch, Listen and Read | Partial: web suites in Phases 1–6. Cycles 27–28 verified available song copies and profile-scoped playlist previews and edits. Cycles 29 and 136–140 checked Watch Together stalls, access, reconnects, browser media keys, durable room changes and exit retries. Cycle 30 checked history and stats after profile and access changes. Cycle 42 verified full-length local seek previews. Cycle 64 tested skip markers in mpv and HTML5, including live edits. Cycle 92 verified local and encrypted comic reading and cross-client page sync. Cycle 101 verified Listen shelf membership during scans. Cycle 141 verified handoff between Listen and Watch, including delayed loads and commands. Cycle 165 verified fresh playback from search and paused music on relaunch. Cycle 168 verified two readers on a shared EPUB and separate Markdown downloads. Cycle 176 opened older ebooks and resumed audiobooks from Next. Cycles 177–178 verified revision checks, offline EPUB replay, conflicts, profile changes, revocation and Markdown export. Cycle 204 verified separate resume lists for audiobooks and podcasts. Cycle 205 verified PDF scroll, offline notes and bookmarks between browsers. Cycle 206 verified PDF retry and cancellation on raw and encrypted MinIO. Cycle 207 verified offline audio bookmarks in a second browser after worker restart. Cycle 210 verified PDF width, page and spread fitting on resize. Cycle 211 verified PDF outline and thumbnail jumps on local, raw and encrypted storage. Cycle 217 verified mixed fixed and reflowable EPUB pages in both layouts. Cycle 218 verified cross-client EPUB text positions and offline scroll replay in both browser engines. | Verify offline replay on devices. Take each type through both import flows, playback or reading, restart and a second client. Check versions, extras, Up Next, books, podcasts, comics and offline replay. |
 | Device picker and transfer | Verified: Cycle 112 lists live players for the current account and profile. Cycle 115 verified remote transport, redelivery and expiry. Cycle 116 verified fresh destination authorization, paused queue and track continuity, readiness gating, exact position preservation, denied-destination recovery and source withdrawal with two live clients. Cycle 216 verified retry during a stalled refresh and timeout before readiness. | Test native clients and physical-device handoff separately; keep the web flow in integrated acceptance. |
 | Native and Part B | Partial: see Phases 3–5 §4. Cycles 40–41 and 43 covered simulated receivers. Cycles 55–59 verified real libmpv decode, tracks, seeks, recovery, replay, sidecars and macOS pixels with timed ASS subtitles. Cycles 122–125 and 127 verified CarPlay's AVPlayer engine on macOS and Android Auto's Media3 engine under Robolectric with HLS, local MP3, encrypted MinIO, renewal and synced files. Cycles 126, 128 and 130 verified first sync, repairs, removal and session loss against MinIO. Cycle 132 tested delayed companion linking with a bridge double. Cycle 135 checked raw MinIO ranges and revoked renewal on both clients. Cycle 142 verified desktop command routing using bridge doubles and real headless mpv. Cycle 183 verified the car engines again with local and MinIO audio. Cycle 214 verified macOS video windows and controls without shell library paths. | Test physical media keys, native room drift under 300 ms, PIN fallback, background transfers, packaged mpv controls and sound, TVs, Cast, AirPlay and closed-app car playback on hardware. |
-| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
-| Integrated acceptance | Verified on `85f4e6a`. The unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `4ec63ad` Phases 1–6, macOS video and 29 Phase 7 browser invocations passed before queue handoff stopped the run. The last 11 passed separately with Cycle 216. Repeat the full chain. |
+| Usability and performance | Partial: Phase 6 captured setup and player screens. Cycles 65–66 verified mpv menu contrast and separate HTML5 skip and seek targets at 390/820/1280/1920 px. Cycles 86, 161 and 179 measured catalog latency on 21,200 items. Cycle 179 compared four playback paths through 36 rescans with no stalls. Cycle 219 measured HLS buffering separately from seeks. Cycle 180 reduced Watch, Listen and Read home latency and restored episode numbers. | Check touch, focus and reduced motion across screens and longer play under load. |
+| Integrated acceptance | Verified on `85f4e6a`. The unskipped Phase 1–7 chain passed all 37 Phase 7 suite invocations and 12 cleanup audits. | On `b21add2` Phases 1–6 and 29 Phase 7 browser invocations passed before the VP9 seek comparison stopped the run. The remaining 12 passed separately with Cycle 219. Repeat the full chain. |
 
 ## Cycle 1: private HLS sessions
 
@@ -4997,3 +4997,26 @@ writing a new timestamp. Explicit page turns still save immediately.
 - Workspace typechecks, 175 web tests, 171 player tests, the embedded build,
   13 browser runs for EPUB, PDF, private reading and offline notes, and
   the cleanup audit passed. PDF and EPUB share the older-position fallback.
+
+## Cycle 219: distinguish a buffered seek from a new conversion
+
+On `b21add2` the 26.5 s seek started a second VP9 session. With paced
+input, after seven seconds of playback the browser had ten seconds and
+both renditions had twelve. The second request started at 26,500 ms.
+Seeking after only the requested fragment arrived stalled at 28.012 s.
+
+The comparison now measures the time until the browser has the target
+and one two-second refresh interval buffered. Direct playback seeks
+immediately by range. Each path still requires one session, a red target
+frame, the selected tone, no stalls, playback to the end and cleanup.
+
+- Direct, remux, stereo and VP9 first frames took 696/545/446/563 ms.
+  HLS buffer waits took 9/9/13 ms. Seeks took 35/7/12/8 ms. No frames
+  dropped. VP9 reached 10.71×, 459.4 MiB peak RSS and 7.61 MiB scratch.
+  A new paced run waited 12.924 s and sought in 12 ms at 1.51×.
+- All 12 suites from playback performance through web passed across two
+  batches. The far-seek suite timed out once waiting for the third key's
+  response. Seven focused traces and the unchanged full seek suite then
+  reached 22.332 s. The timeout remains unexplained. Linked Listen read
+  5,440,816 MinIO bytes with zero worker and relay media bytes. All
+  cleanup audits passed.
