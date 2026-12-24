@@ -1,12 +1,13 @@
 """Check the Apple TV player's timeline and decoded pixels with muted macOS AVPlayer."""
 
+import json
 import os
 import subprocess
 import sys
 
 sys.dont_write_bytecode = True
 
-from run_phase6_web_e2e import ROOT, sign_in, wait_until
+from run_phase6_web_e2e import ADMIN_PASSWORD, ROOT, sign_in, wait_until
 from run_phase7_audio_e2e import FILM, make_movie, run_media_test
 
 
@@ -54,5 +55,21 @@ def playback(ctx, items):
     browser.close()
 
 
+def long_play(ctx, items):
+    """Films and Home on a TV whose access token expires every ten seconds."""
+    api = ctx["api"]
+    auth = api("POST", "/api/v1/auth/login", {
+        "username": "admin", "password": ADMIN_PASSWORD, "device_id": "apple-tv-long-play",
+        "device_name": "Apple TV", "platform": "tv",
+    })
+    assert auth["expires_in_secs"] == 10, auth["expires_in_secs"]
+    subprocess.run([
+        "swift", "test", "--package-path", str(ROOT / "apps/tv-apple/PrismTVCore"),
+        "--filter", "TVLongPlayLiveTests",
+    ], env={**os.environ, "PRISM_LIVE_WORKER_URL": api.base, "PRISM_LIVE_TV_AUTH": json.dumps(auth),
+            "PRISM_LIVE_TV_MOVIES": ",".join(items)}, check=True, timeout=240)
+
+
 if __name__ == "__main__":
     run_media_test(movies, prepared, playback, pace_hls=True)
+    run_media_test(movies, prepared, lambda _, items: items, after_restart=long_play, token_ttl=10, pace_hls=True)

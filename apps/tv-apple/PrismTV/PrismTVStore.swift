@@ -20,7 +20,7 @@ final class PrismTVStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
 
     private static let serverKey = "prism.tv.serverURL"
-    private static let authKey = "prism.tv.authJSON"
+    private nonisolated static let authKey = "prism.tv.authJSON"
     private static let deviceIdKey = "prism.tv.deviceId"
 
     init() {
@@ -44,8 +44,7 @@ final class PrismTVStore: ObservableObject {
         } else if let raw = defaults.data(forKey: Self.authKey),
                   let saved = try? JSONDecoder().decode(TVAuthResponse.self, from: raw)
         {
-            self.auth = saved
-            self.client.accessToken = saved.accessToken
+            use(saved)
         }
     }
 
@@ -116,11 +115,37 @@ final class PrismTVStore: ObservableObject {
     }
 
     func applyAuth(_ bundle: TVAuthResponse) {
+        Self.save(bundle)
+        use(bundle)
+    }
+
+    private func use(_ bundle: TVAuthResponse) {
         auth = bundle
-        client.accessToken = bundle.accessToken
+        client.use(bundle, onRefresh: Self.save, onEnded: { [weak self] in
+            Task { @MainActor in self?.signInEnded(bundle.user.id) }
+        })
+    }
+
+    // Called on the refreshing task, before the new token is used.
+    private nonisolated static func save(_ bundle: TVAuthResponse) {
         if let raw = try? JSONEncoder().encode(bundle) {
-            defaults.set(raw, forKey: Self.authKey)
+            UserDefaults.standard.set(raw, forKey: authKey)
         }
+    }
+
+    /// The worker revoked this device or its refresh token ran out: ask for a new code.
+    private func signInEnded(_ userId: String) {
+        guard auth?.user.id == userId, client.accessToken == nil else { return }
+        forgetSignIn()
+        startDeviceSignIn()
+    }
+
+    private func forgetSignIn() {
+        client.accessToken = nil
+        auth = nil
+        home = nil
+        collections = []
+        defaults.removeObject(forKey: Self.authKey)
     }
 
     func reloadHome() async {
@@ -140,11 +165,7 @@ final class PrismTVStore: ObservableObject {
         pollTask?.cancel()
         try? await client.logout()
         loopback.stop()
-        client.accessToken = nil
-        auth = nil
-        home = nil
-        collections = []
-        defaults.removeObject(forKey: Self.authKey)
+        forgetSignIn()
         startDeviceSignIn()
     }
 }

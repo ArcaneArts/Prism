@@ -22,15 +22,31 @@ public enum PrismTVError: Error, LocalizedError, Sendable {
 /// and progress heartbeats.
 public final class PrismTVClient: @unchecked Sendable {
     public private(set) var baseURL: URL
-    public var accessToken: String?
+    private var signIn: TVSignIn
     private let session: URLSession
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
 
     public init(baseURL: URL, accessToken: String? = nil, session: URLSession = .shared) {
         self.baseURL = Self.trimTrailingSlash(baseURL)
-        self.accessToken = accessToken
+        self.signIn = TVSignIn(access: accessToken)
         self.session = session
+    }
+
+    /// The current token. Setting one starts a login that can't refresh, such as a seeded test token.
+    public var accessToken: String? {
+        get { signIn.accessToken }
+        set { signIn = TVSignIn(access: newValue) }
+    }
+
+    /// Uses a saved or new login and keeps it alive. `onRefresh` must save the pair it receives:
+    /// the previous refresh token no longer works. `onEnded` means the worker ended the login.
+    public func use(
+        _ auth: TVAuthResponse,
+        onRefresh: @escaping @Sendable (TVAuthResponse) -> Void,
+        onEnded: @escaping @Sendable () -> Void
+    ) {
+        signIn = TVSignIn(access: auth.accessToken, refreshToken: auth.refreshToken, onRefresh: onRefresh, onEnded: onEnded)
     }
 
     public func setBaseURL(_ url: URL) {
@@ -82,7 +98,9 @@ public final class PrismTVClient: @unchecked Sendable {
 
     // A late progress write or stop must stay on the server and login that opened the movie.
     func playbackClient() -> PrismTVClient {
-        PrismTVClient(baseURL: baseURL, accessToken: accessToken, session: session)
+        let copy = PrismTVClient(baseURL: baseURL, session: session)
+        copy.signIn = signIn
+        return copy
     }
 
     func stopConversion(_ sessionId: String) async throws {
@@ -169,6 +187,27 @@ public final class PrismTVClient: @unchecked Sendable {
         rawBody: Data?,
         authenticated: Bool
     ) async throws -> Data {
+        let signIn = signIn
+        guard authenticated, let token = signIn.accessToken else {
+            return try await send(method: method, path: path, rawBody: rawBody, token: nil)
+        }
+        do {
+            return try await send(method: method, path: path, rawBody: rawBody, token: token)
+        } catch let refused as PrismTVError {
+            guard case .httpError(status: 401, _) = refused,
+                  let fresh = try await signIn.renewed(after: token, using: { try await self.refresh($0) })
+            else { throw refused }
+            return try await send(method: method, path: path, rawBody: rawBody, token: fresh)
+        }
+    }
+
+    private func refresh(_ refreshToken: String) async throws -> TVAuthResponse {
+        let body = try encoder.encode(["refresh_token": refreshToken])
+        let data = try await send(method: "POST", path: "/api/v1/auth/refresh", rawBody: body, token: nil)
+        return try decoder.decode(TVAuthResponse.self, from: data)
+    }
+
+    private func send(method: String, path: String, rawBody: Data?, token: String?) async throws -> Data {
         guard let url = URL(string: "\(baseURL.absoluteString)\(path)") else {
             throw PrismTVError.invalidURL("\(baseURL.absoluteString)\(path)")
         }
@@ -178,7 +217,7 @@ public final class PrismTVClient: @unchecked Sendable {
             req.httpBody = rawBody
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        if authenticated, let token = accessToken {
+        if let token {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         let (data, resp) = try await session.data(for: req)
