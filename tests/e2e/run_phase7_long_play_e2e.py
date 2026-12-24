@@ -3,7 +3,6 @@
 import json
 import os
 import signal
-import socket
 import subprocess
 from urllib.parse import urlsplit
 
@@ -359,8 +358,9 @@ def restart(ctx):
             # Up Next and the queue listen on the element for the end of the file.
             video.evaluate("v => { window.ends = 0; v.addEventListener('ended', () => window.ends++); }")
         os.kill(ctx["worker_pid"], signal.SIGTERM)
-        wait_until(lambda: not listening(ctx["base"]), 10, "worker to stop")
         root = ctx["worker_log"].parent
+        # The port closes first. PostgreSQL removes this file once it has shut down.
+        wait_until(lambda: not (root / "worker" / "pgdata" / "postmaster.pid").exists(), 15, "worker to stop")
         worker, log, base = start_worker(ctx["worker_env"], root / "worker", root / "again.log",
                                          port=urlsplit(ctx["base"]).port)
         assert base == ctx["base"]
@@ -395,12 +395,6 @@ def restart(ctx):
         if worker is not None:
             stop_worker(worker, log)
             assert worker.returncode == 0, worker.returncode
-
-
-def listening(base):
-    with socket.socket() as probe:
-        probe.settimeout(1)
-        return probe.connect_ex(("127.0.0.1", urlsplit(base).port)) == 0
 
 
 def exercise(ctx, _item):
