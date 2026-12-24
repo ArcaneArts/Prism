@@ -156,18 +156,48 @@ def move_queue(ctx):
     expect(row).to_contain_text("Paused ·")
     move = dialog.get_by_role("button", name="Move here", exact=True)
     expect(move).to_be_visible(timeout=7500)
+    # A destination that never manages to report readiness must release
+    # its staged queue without sending a command to the source.
+    failed_reports = []
+
+    def unavailable(route):
+        failed_reports.append(route.request.post_data_json["playback"])
+        route.fulfill(status=503, body="unavailable")
+
+    viewer.route(REPORT, unavailable)
+    move.tap()
+    expect(dialog.get_by_role("alert")).to_contain_text("timed out", timeout=18_000)
+    expect(viewer.get_by_test_id("mini-player")).not_to_be_visible()
+    assert any(report and report["state"] == "paused" for report in failed_reports)
+    assert clock.evaluate("audio => audio.paused && audio.currentTime") == position
+    viewer.unroute(REPORT, unavailable)
+    print("[ok] Missing destination readiness timed out and left the source paused")
+
+    # Leave the background list refresh from the denied attempt hanging.
+    # Confirmation of the next move must read fresh state independently.
+    held = []
+    viewer.route("**" + PLAYERS, lambda route: held.append(route), times=1)
     viewer.route(SESSION, lambda route: route.fulfill(status=403, body="denied"), times=1)
     move.tap()
     expect(dialog.get_by_role("alert")).to_contain_text("Couldn't move")
     assert clock.evaluate("audio => audio.paused && audio.currentTime") == position
     expect(viewer.get_by_test_id("mini-player")).not_to_be_visible()
+    pending_list = take_request(viewer, held)
+    stale = pending_list.fetch()
+    assert stale.ok
+    remote, = stale.json()
+    assert not remote["current"] and remote["title"] == SONG
     with viewer.expect_response(SESSION) as accepted:
         move.tap()
     fresh = accepted.value.json()
     assert fresh["session_id"] != original["session_id"] and fresh["media_file_id"] == original["media_file_id"]
-    viewer.wait_for_timeout(10_500)
     expect(dialog).to_be_hidden(timeout=10000)
     expect(clock).to_have_count(0, timeout=9500)
+    pending_list.fulfill(response=stale)
+    # Keep the destination paused across two heartbeats and the late reply.
+    viewer.wait_for_timeout(10_500)
+    expect(dialog).to_be_hidden()
+    expect(clock).to_have_count(0)
     local = viewer.get_by_test_id("prism-audio-element")
     actual = local.evaluate("audio => audio.paused && audio.readyState >= 2 && audio.currentTime")
     assert abs(actual - position) < .05, (actual, position)

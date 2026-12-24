@@ -113,23 +113,15 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
   const [movingPlayerId, setMovingPlayerId] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const moveController = useRef<AbortController | null>(null);
-  const moving = useRef(false);
-  const settled = useRef(false);
 
-  useEffect(() => () => {
-    moveController.current?.abort();
-    if (moving.current && !settled.current) useAudioStore.getState().stop();
-  }, []);
+  useEffect(() => () => moveController.current?.abort(), []);
 
   const waitForSourceGone = async (playerId: string, signal: AbortSignal) => {
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
-      if (signal.aborted) throw new Error("Move canceled");
-      const rows = await queryClient.fetchQuery({
-        queryKey: queryKeys.activePlayers(owner),
-        queryFn: () => prismClient.listActivePlayers(signal),
-        staleTime: 0,
-      });
+      // A background refresh can predate the release or still be waiting
+      // on the network. Confirmation needs its own fresh, abortable read.
+      const rows = await prismClient.listActivePlayers(signal);
       if (!rows.some((row) => row.player_id === playerId)) return;
       await new Promise((resolve) => window.setTimeout(resolve, 200));
     }
@@ -137,7 +129,7 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
   };
 
   const movePlayer = async (player: ActivePlayerDto) => {
-    if (moving.current || owner !== progressOwner()) return;
+    if (moveController.current || owner !== progressOwner()) return;
     if (useAudioStore.getState().queue.length > 0) {
       setMoveError("Stop the destination player before moving playback here.");
       return;
@@ -147,8 +139,6 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     const stagedItem = { current: null as ReturnType<typeof stageQueueMove> | null };
     let finishAttempted = false;
-    moving.current = true;
-    settled.current = false;
     moveController.current = controller;
     setMovingPlayerId(player.player_id);
     setMoveError(null);
@@ -157,6 +147,8 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
       if (owner !== progressOwner()) throw new Error("Move canceled");
       if (useAudioStore.getState().queue.length > 0) throw new Error("The destination player changed");
       const destinationReady = new Promise<string>((resolve, reject) => {
+        controller.signal.throwIfAborted();
+        controller.signal.addEventListener("abort", () => reject(new Error("The destination timed out.")), { once: true });
         stagedItem.current = stageQueueMove(move, {
           mediaFileId: move.media_file_id,
           positionMs: move.position_ms,
@@ -175,27 +167,24 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
         destination_session_id: destinationSessionId,
       }, controller.signal);
       await waitForSourceGone(player.player_id, controller.signal);
-      settled.current = true;
-      await queryClient.invalidateQueries({ queryKey: queryKeys.activePlayers(owner) });
       onClose();
     } catch (error) {
       if (finishAttempted) {
-        settled.current = true;
-        setMoveError("Couldn't confirm the move. Both devices are paused; check playback before retrying.");
+        setMoveError("Couldn't confirm the move. Check both devices before retrying.");
       } else {
-        if (stagedItem.current) clearQueueMove(stagedItem.current);
-        useAudioStore.getState().stop();
+        const state = useAudioStore.getState();
+        if (stagedItem.current && state.queue[state.currentIndex] === stagedItem.current) state.stop();
         const detail = error instanceof PrismApiError && error.status === 403
           ? "The destination couldn't open this track."
           : error instanceof Error && error.message !== "Move canceled" ? error.message : "The destination was unavailable.";
         setMoveError(`Couldn't move playback here. ${detail}`);
       }
+      if (owner === progressOwner()) void queryClient.invalidateQueries({ queryKey: queryKeys.activePlayers(owner) });
     } finally {
       window.clearTimeout(timeout);
+      if (stagedItem.current) clearQueueMove(stagedItem.current);
       moveController.current = null;
-      moving.current = false;
       setMovingPlayerId(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.activePlayers(owner) });
     }
   };
 
@@ -205,7 +194,7 @@ export function PlayersDialog({ owner, onClose }: { owner: string; onClose: () =
     names.set(name, (names.get(name) ?? 0) + 1);
   }
   return (
-    <Dialog open onClose={moving.current ? () => {} : onClose} title="Playing on devices" data-testid="players-dialog">
+    <Dialog open onClose={movingPlayerId ? () => {} : onClose} title="Playing on devices" data-testid="players-dialog">
       {moveError && <p role="alert" className="mb-3 text-sm">{moveError}</p>}
       {players.isError ? (
         <div className="space-y-3">
