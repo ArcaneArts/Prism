@@ -37,6 +37,76 @@ def open_library(page):
     return card
 
 
+def with_outline(media):
+    make_pdf(media / "Books" / f"{TITLE}.pdf", TITLE, 12, outline=True, padding=128 * 1024)
+
+
+def expect_previews(page, dialog):
+    # Count transferred bytes only after every preview has actually painted its text.
+    expect(dialog.locator("canvas")).to_have_count(6)
+    page.wait_for_function("""dialog => [...dialog.querySelectorAll('canvas')].every(canvas => {
+        const ctx = canvas.getContext('2d');
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        return data.some((value, i) => i % 4 === 0 && value < 200 && data[i+3] === 255);
+    })""", arg=dialog.element_handle(), timeout=5000)
+
+
+def navigation(ctx, _item):
+    browser, page, _ = sign_in(ctx, "pdf-navigation", touch=True)
+    try:
+        requests = []
+        page.on("request", lambda req: requests.append(req.url) if "example.invalid" in req.url else None)
+        open_library(page).click()
+        layer = page.get_by_test_id("pdf-text-layer")
+        expect(layer).to_contain_text(f"{TITLE} - Page 1")
+        trigger = page.get_by_role("button", name="Go to page or section")
+        dialog = page.get_by_test_id("pdf-contents")
+        trigger.press("Enter", timeout=5000)
+        expect(dialog).to_be_visible()
+        section = lambda title: dialog.get_by_role("button", name=title, exact=True)
+        expect(section("Harbor")).to_be_visible()
+        assert not dialog.locator("canvas, a").count()
+        assert not section("External").count()
+        section("Missing").click()
+        expect(dialog.get_by_role("alert")).to_be_visible()
+        section("Inlets").press("Enter")
+        expect(trigger).to_be_focused()
+        expect(layer).to_contain_text(f"{TITLE} - Page 2")
+        pane = page.get_by_test_id("pdf-canvas-container").locator("..")
+        page.wait_for_function("el => el.scrollTop > 300", arg=pane.element_handle(), timeout=4000)
+        trigger.click()
+        section("Harbor").click()
+        expect(layer).to_contain_text(f"{TITLE} - Page 7")
+        assert pane.evaluate("el => el.scrollTop") == 0
+        trigger.click()
+        dialog.get_by_role("radio", name="Pages", exact=True).click()
+        expect_previews(page, dialog)
+        capture(page, dialog, "pdf-contents")
+        page.set_viewport_size({"width": 390, "height": 844})
+        section("Previous pages").tap()
+        expect(dialog.locator("canvas")).to_have_count(6)
+        section("Page 4").tap()
+        expect(layer).to_contain_text(f"{TITLE} - Page 4")
+        expect(dialog).to_have_count(0)
+        trigger.tap()
+        field = dialog.get_by_role("spinbutton", name="Page number")
+        field.fill("13")
+        field.press("Enter")
+        expect(dialog).to_be_visible()
+        field.fill("10")
+        field.press("Enter")
+        expect(layer).to_contain_text(f"{TITLE} - Page 10")
+        trigger.click()
+        dialog.get_by_role("radio", name="Pages", exact=True).click()
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(trigger).to_be_focused()
+        assert not requests
+        print("[ok] Nested and named PDF destinations, offset, invalid targets, page jumps and six thumbnails at a time")
+    finally:
+        browser.close()
+
+
 def page_sizing(ctx, item):
     browser, page, _ = sign_in(ctx, "pdf-layout", touch=True)
     try:
@@ -239,7 +309,7 @@ def interrupted_storage(ctx, raw):
     api = ctx["api"]
     encrypted_library(api)
     upload = ctx["worker_log"].parent / "Bathymetry.pdf"
-    make_pdf(upload, "Bathymetry", REMOTE_PAGES, padding=4 * 65536)
+    make_pdf(upload, "Bathymetry", REMOTE_PAGES, padding=4 * 65536, outline=True)
     browser, page, _ = sign_in(ctx, "pdf-storage")
     try:
         import_files(page, [upload])
@@ -314,6 +384,30 @@ def interrupted_storage(ctx, raw):
             print(f"[ok] {title} recovered from a 503 at page 2 and a short read at page 3 "
                   f"in {len(reads)} direct MinIO ranges, {sum(sizes)} of {total} bytes")
 
+            # A fresh read measures just the pages needed by the navigation dialog.
+            sizes.clear()
+            page.route(route_pattern, storage)
+            page.get_by_test_id(f"book-card-{title}").last.click()
+            expect(page.get_by_test_id("pdf-text-layer")).to_contain_text(f"{title} - Page 3")
+            page.get_by_role("button", name="Go to page or section").click()
+            contents = page.get_by_test_id("pdf-contents")
+            if title == "Bathymetry":
+                contents.get_by_role("button", name="Harbor", exact=True).click()
+                expect(page.get_by_test_id("pdf-text-layer")).to_contain_text(f"{title} - Page 7")
+                page.get_by_role("button", name="Go to page or section").click()
+                contents.get_by_role("radio", name="Pages", exact=True).click()
+                jump = 9
+            else:
+                # A document with no outline opens at thumbnails directly.
+                jump = 5
+            expect_previews(page, contents)
+            contents.get_by_role("button", name=f"Page {jump}", exact=True).click()
+            expect(page.get_by_test_id("pdf-text-layer")).to_contain_text(f"{title} - Page {jump}")
+            assert 0 < sum(sizes) < total, (sizes, total)
+            print(f"[ok] {title} navigation reached page {jump} in {sum(sizes)} of {total} bytes")
+            page.get_by_test_id("close-pdf-btn").click()
+            page.unroute(route_pattern, storage)
+
             # Leave the first document range unanswered, then close the reader.
             pending = []
 
@@ -353,6 +447,8 @@ def interrupted_storage(ctx, raw):
 
 
 if __name__ == "__main__":
+    run_media_test(with_outline, pdf_item, navigation)
+    run_media_test(with_outline, pdf_item, navigation, webkit=True)
     run_media_test(library, pdf_item, page_sizing)
     run_media_test(library, pdf_item, page_sizing, webkit=True)
     run_media_test(library, pdf_item, offline_pdf)

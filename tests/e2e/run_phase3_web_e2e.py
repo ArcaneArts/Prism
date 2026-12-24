@@ -351,7 +351,7 @@ def make_epub(path: Path, title: str, series: tuple[str, float] | None, chapters
             zf.writestr(f"OEBPS/ch{i}.xhtml", f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>{heading}</title></head><body><h1>{heading}</h1><p>{body}</p></body></html>')
 
 
-def make_pdf(path: Path, title: str, pages: int, *, padding=0):
+def make_pdf(path: Path, title: str, pages: int, *, padding=0, outline=False):
     """Minimal text PDF (Helvetica) with one line per page."""
     path.parent.mkdir(parents=True, exist_ok=True)
     objs = ["1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
@@ -366,6 +366,23 @@ def make_pdf(path: Path, title: str, pages: int, *, padding=0):
         objs.append(f"{4 + i * 2} 0 obj << /Length {len(content)} >> stream\n{content}\nendstream endobj\n")
     objs.append(f"{font} 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
     objs.append(f"{font + 1} 0 obj << /Title ({title}) /Author (Prism Authors) >> endobj\n")
+    if outline:
+        # Explicit and named destinations, a nested entry, a broken reference
+        # and an external link that must never be followed by the reader.
+        assert pages >= 7
+        index = font + 2
+        objs[0] = (f"1 0 obj << /Type /Catalog /Pages 2 0 R /Outlines {index} 0 R "
+                   "/Names << /Dests << /Names [(harbor) [15 0 R /Fit]] >> >> >> endobj\n")
+        objs.extend([
+            f"{index} 0 obj << /Type /Outlines /First {index+1} 0 R /Last {index+4} 0 R /Count 4 >> endobj\n",
+            f"{index+1} 0 obj << /Title (Inlets) /Parent {index} 0 R /Dest [5 0 R /XYZ 0 396 null] "
+            f"/First {index+2} 0 R /Last {index+2} 0 R /Count 1 /Next {index+3} 0 R >> endobj\n",
+            f"{index+2} 0 obj << /Title (Harbor) /Parent {index+1} 0 R /Dest (harbor) >> endobj\n",
+            f"{index+3} 0 obj << /Title (Missing) /Parent {index} 0 R /Dest (unknown) "
+            f"/Prev {index+1} 0 R /Next {index+4} 0 R >> endobj\n",
+            f"{index+4} 0 obj << /Title (External) /Parent {index} 0 R /Prev {index+3} 0 R "
+            "/A << /S /URI /URI (https://example.invalid/external) >> >> endobj\n",
+        ])
     pdf = bytearray(b"%PDF-1.4\n")
     offsets = []
     for o in objs:

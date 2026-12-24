@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Bookmark, CircleAlert, Columns2, Moon, NotebookPen } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Bookmark, ChevronUp, CircleAlert, Columns2, Moon, NotebookPen } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
 import { Button, IconButton, Sheet, cn } from "@prism/ui";
 import { useMediaQuery } from "../../../../lib/navigation";
@@ -7,6 +7,7 @@ import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotati
 import { AnnotationsPanel } from "../AnnotationsPanel";
 import { NOTES_PANEL, ReaderBar, ReaderFooter } from "../ReaderChrome";
 import { SelectionToolbar } from "../SelectionToolbar";
+import { PdfContents } from "./PdfContents";
 import { PdfPageView } from "./PdfPageView";
 import { usePdfDocument } from "./usePdfDocument";
 import { usePdfPosition } from "./usePdfPosition";
@@ -16,6 +17,12 @@ import { PAGE_GAP, usePdfLayout } from "./usePdfLayout";
 
 /** PDF reader: pdf.js pages with a real text layer, highlights as normalized rects, page bookmarks. */
 export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
+  const [contents, setContents] = useState(false);
+  const pageButton = useRef<HTMLButtonElement>(null);
+  const closeContents = () => {
+    setContents(false);
+    pageButton.current?.focus();
+  };
   const [twoPages, setTwoPages] = useState(false);
   const wide = useMediaQuery("(width >= 40rem)");
   const spread = wide && twoPages;
@@ -23,6 +30,8 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
   const [showAnnotations, setShowAnnotations] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const { doc, pageNumber, setPageNumber, numPages, delivery, rangeStats, error, pageFailed, retry } = usePdfDocument(book, spread);
+  // A storage retry should open the page, not reissue a failed preview batch.
+  useEffect(() => { if (!doc) setContents(false); }, [doc]);
   const count = spread && pageNumber < numPages ? 2 : 1;
   const { pane, pages, jumpTo: jumpToPosition } = usePdfPosition(book, pageNumber, numPages, count);
   const { zoom, setZoom, scale, visible } = usePdfLayout(pane, doc, pageNumber, count, pageFailed);
@@ -145,6 +154,14 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
         )}
       </div>
 
+      {contents && doc && (
+        <PdfContents doc={doc} page={pageNumber} onClose={closeContents} onGo={(target, offset) => {
+          jumpToPosition(target, offset);
+          setPageNumber(target);
+          closeContents();
+        }} />
+      )}
+
       {selection && (
         <SelectionToolbar
           x={selection.x}
@@ -165,7 +182,12 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
           testIdPrefix="pdf"
           indicatorTestId="pdf-page-indicator"
         >
-          {count === 2 ? `Pages ${pageNumber}–${pageNumber + 1}` : `Page ${pageNumber}`} of {numPages}
+          <Button ref={pageButton} variant="ghost" size="sm" className="max-w-full gap-1 px-2"
+            aria-label="Go to page or section" aria-haspopup="dialog" aria-expanded={contents}
+            onClick={() => { clear(); setContents(true); }}>
+            {count === 2 ? `Pages ${pageNumber}–${pageNumber + 1}` : `Page ${pageNumber}`} of {numPages}
+            <ChevronUp className="size-3" />
+          </Button>
         </ReaderFooter>
       )}
     </Sheet>

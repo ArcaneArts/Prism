@@ -283,6 +283,10 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   fit the whole page or return to 100%. Both fit modes follow the space left
   beside Notes. Phones start at Fit width. Wider windows start at 125%.
   Two pages switches to one when the window narrows and returns when it widens.
+- Select the page count at the bottom to enter a page number, follow a section
+  in **Outline** or browse six thumbnails at a time in **Pages**. PDFs without
+  an outline open directly to the thumbnails. A broken section leaves the
+  dialog open so you can choose another. External links are omitted.
 - Returning to a PDF restores the page and the vertical position on it, including after
   zooming or resizing. Earlier versions saved only the page, so those positions start at
   the top. Turning a page also starts at the top. Selecting a highlight in Notes moves
