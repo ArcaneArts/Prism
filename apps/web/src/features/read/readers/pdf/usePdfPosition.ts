@@ -1,17 +1,9 @@
 import { useLayoutEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { EbookLocatorDto, MediaItemSummaryDto } from "@prism/api-client";
+import type { MediaItemSummaryDto } from "@prism/api-client";
+import { pageOffset } from "../pageOffset";
 import { progressOwner, saveProgress } from "../../../../lib/progressSync";
 import { prismClient } from "../../../../lib/store";
-
-/** scroll_pct counts whole pages before this one plus the visible offset into it.
- * Earlier readers always stored the page's end. Treat that as the top, even after f32 rounding. */
-export function pageOffset(locator: EbookLocatorDto | null | undefined): number {
-  const { page_number: page, total_pages: total, scroll_pct: pct } = locator ?? {};
-  if (!page || !total || pct == null || Math.fround(pct) === Math.fround(page / total)) return 0;
-  const fraction = pct * total - (page - 1);
-  return fraction > 0 && fraction < 1 ? fraction : 0;
-}
 
 export function usePdfPosition(book: MediaItemSummaryDto, page: number, total: number, count: number) {
   const pane = useRef<HTMLDivElement>(null);

@@ -1,10 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
-import { pageOffset } from "./usePdfPosition";
+import { describe, expect, it } from "vitest";
+import { pageOffset } from "./pageOffset";
 
-vi.mock("../../../../lib/progressSync", () => ({}));
-vi.mock("../../../../lib/store", () => ({}));
-
-describe("PDF reading position", () => {
+describe("Reading position", () => {
   it("restores the same fraction of a page at a different zoom", () => {
     const offset = pageOffset({ page_number: 7, total_pages: 21, scroll_pct: Math.fround(6.25 / 21) });
     expect(offset * 1200).toBeCloseTo(300);

@@ -308,6 +308,11 @@ Listen's audio bookmarks reuse Read's `AnnotationsPanel`, the one cross-feature 
   those in a mixed book. Each fixed page uses a separate document with
   scripts and network loads blocked. Highlights scale with the page.
   A page without usable dimensions falls back to the regular reader.
+- EPUB progress follows the first visible line below the toolbar. Another
+  device uses the text location to reopen at that passage even when line
+  wrapping changes. If there is no text there, Prism saves the relative
+  offset within the chapter. Older chapter-only positions open at the top.
+  Resizing and reopening a saved book leave its sync timestamp alone.
 - Read's library has a Comics filter (shown once there's a comic). Comic covers are the first
   page, with the format badge (CBZ, CBR, CB7) like other books.
 - The reader uses the shared `ReaderBar` and `ReaderFooter`: zoom, fit, two pages (wide screens

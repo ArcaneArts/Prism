@@ -4,7 +4,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import expect
 
-from run_phase3_web_e2e import SELECT_TEXT_JS
+from run_phase3_web_e2e import SELECT_TEXT_JS, make_epub
 from run_phase5_web_e2e import import_files
 from run_phase6_web_e2e import go, sign_in, wait_until
 from run_phase7_audio_e2e import run_media_test
@@ -212,7 +212,89 @@ def resume(ctx, title):
         browser.close()
 
 
+def long_book(media):
+    text = " ".join(f'<span id="p{i}">Channel {i} winds past the outer islands at sunrise.</span>' for i in range(200))
+    make_epub(media / "Books" / f"{TITLE}.epub", TITLE, None,
+              [("Map", "Introduction"), ("Notes", text), ("Beacon", "End")])
+
+
+def long_read(ctx, item):
+    first, page, _ = sign_in(ctx, "position")
+    second, other, _ = sign_in(ctx, "position-second")
+
+    def progress():
+        return ctx["api"]("GET", f"/api/v1/items/{item}")["summary"]["progress"]
+
+    def scroll(paragraph):
+        page.locator(f"#p{paragraph}").evaluate("""el => {
+            const pane = el.closest('[data-testid="epub-content-viewport"]');
+            pane.scrollTop += el.getClientRects()[0].top - 105;
+        }""")
+
+    def near_passage():
+        other.wait_for_function("""() => {
+            const y = document.querySelector('#p95')?.getClientRects()[0]?.top;
+            return y >= 60 && y <= 190;
+        }""", timeout=4000)
+
+    try:
+        go(other, "read", "library")
+        card = other.get_by_test_id(f"book-card-{TITLE}").last
+        expect(card).to_be_visible()
+        open_book(page)
+        with page.expect_response(lambda r: r.url.endswith(f"/progress/{item}") and
+                                  r.request.post_data_json["ebook_locator"]["page_number"] == 2):
+            page.get_by_test_id("epub-next-btn").click()
+        with page.expect_response(f"**/api/v1/progress/{item}", timeout=5000) as saved:
+            scroll(95)
+        loc = saved.value.request.post_data_json["ebook_locator"]
+        assert loc["cfi"].startswith("epubcfi(/6/4!/4/4/") and 0.45 < loc["scroll_pct"] < 0.55, loc
+        before = page.locator("#p95").evaluate("el => el.getClientRects()[0].top")
+        assert abs(before - 105) <= 1
+        stamp = progress()["client_updated_at"]
+        other.set_viewport_size({"width": 390, "height": 844})
+        card.click()
+        near_passage()
+        after = other.locator("#p95").evaluate("el => el.getClientRects()[0].top")
+        other.get_by_test_id("epub-typography-btn").click()
+        other.get_by_role("button", name="Larger text").click()
+        other.get_by_test_id("epub-appearance").get_by_text("Scroll", exact=True).click()
+        other.get_by_test_id("epub-typography-btn").click()
+        near_passage()
+        other.set_viewport_size({"width": 1280, "height": 844})
+        near_passage()
+        other.get_by_test_id("epub-annotations-btn").click()
+        near_passage()
+        other.get_by_test_id("annotations-close").click()
+        other.wait_for_timeout(450)
+        near_passage()
+        assert progress()["client_updated_at"] == stamp, "Opening or resizing overwrote progress"
+        print(f"[ok] Passage at {before:.1f}px reopened at {after:.1f}px on phone and followed typography and layout")
+
+        first.set_offline(True)
+        scroll(60)
+        page.wait_for_function("""() => JSON.parse(localStorage.getItem("prism_progress_queue_v1") || "[]")
+            .some(q => q.req.ebook_locator?.page_number === 2 && q.req.ebook_locator.scroll_pct < 0.45)""",
+            timeout=5000)
+        with other.expect_response(lambda r: r.url.endswith(f"/progress/{item}") and
+                                   r.request.post_data_json["ebook_locator"]["page_number"] == 3):
+            other.get_by_test_id("epub-next-btn").click()
+        with page.expect_response(f"**/api/v1/progress/{item}", timeout=5000) as replay:
+            first.set_offline(False)
+        kept = replay.value.json()
+        assert kept["stale"] and kept["ebook_locator"]["page_number"] == 3
+        page.get_by_test_id("close-epub-btn").click()
+        page.get_by_test_id(f"book-card-{TITLE}").last.click()
+        expect(page.get_by_test_id("epub-chapter-indicator")).to_contain_text("3 of 3")
+        print("[ok] Late offline EPUB scroll kept the newer page turn and reopened there")
+    finally:
+        first.close()
+        second.close()
+
+
 if __name__ == "__main__":
+    run_media_test(long_book, indexed, long_read)
+    run_media_test(long_book, indexed, long_read, webkit=True)
     run_media_test(library, indexed, read)
     run_media_test(library, indexed, read, webkit=True)
     run_remote(upload, fixture=library, prepare_items=indexed, after_restart=resume)

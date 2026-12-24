@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Bookmark, List as ListIcon, NotebookPen, Search, Type } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
 import { cfiSpineStep, type EpubChapter, type EpubTocEntry } from "@prism/player";
@@ -19,19 +19,10 @@ import {
   type Appearance,
 } from "./EpubPanels";
 import { useEpubBook } from "./useEpubBook";
+import { findFragmentElement, useEpubPosition } from "./useEpubPosition";
 import { useEpubSelection } from "./useEpubSelection";
 
 type Panel = "toc" | "search" | null;
-
-function findFragmentElement(root: HTMLElement, fragment: string): HTMLElement | null {
-  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-    ? CSS.escape(fragment)
-    : fragment.replace(/["\\]/g, "\\$&");
-  return (
-    root.querySelector<HTMLElement>(`[id="${escaped}"]`) ??
-    root.querySelector<HTMLElement>(`[name="${escaped}"]`)
-  );
-}
 
 /** EPUB reader: continuous surface, progressive edge blur on both bars, fragment-aware TOC, and CFI highlights. */
 export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
@@ -48,9 +39,9 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
   // inside one spine document) and any pending fragment scroll target.
   const [activeTocIdx, setActiveTocIdx] = useState<number>(0);
   const [scrollTarget, setScrollTarget] = useState<{ chapterIdx: number; fragment: string | null } | null>(null);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
   const [area, setArea] = useState({ width: 0, height: 0 });
   const scrolling = look.layout === "scroll";
+  const viewportRef = useEpubPosition(book, parsed, scrolling, scrollTarget, chapterIdx, setChapterIdx);
   const [edgeState, setEdgeState] = useState({ top: false, bottom: false });
 
   const updateEdgeState = useCallback(() => {
@@ -81,26 +72,6 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     return () => observer.disconnect();
   }, []);
 
-  // A navigation command moves the viewport. Passing a chapter while scrolling only
-  // updates the current location, without pulling the reader back to the heading.
-  const scrollToChapter = useEffectEvent(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const spine = el.querySelector<HTMLElement>(`[data-spine-step="${(chapterIdx + 1) * 2}"]`);
-    const fragment = scrollTarget?.chapterIdx === chapterIdx ? scrollTarget.fragment : null;
-    const anchor = spine && fragment ? findFragmentElement(spine, fragment) : null;
-    const target = anchor ?? (scrolling ? spine : null);
-    const top = target ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - 104 : 0;
-    el.scrollTo({ top: Math.max(0, top), behavior: "auto" });
-    updateEdgeState();
-  });
-
-  useEffect(() => {
-    if (!parsed) return;
-    const frame = window.requestAnimationFrame(scrollToChapter);
-    return () => window.cancelAnimationFrame(frame);
-  }, [scrollTarget, scrolling, parsed]);
-
   // Measure overflow for the progressive edge blur whenever layout, chapter, or viewport size changes.
   useEffect(() => {
     const el = viewportRef.current;
@@ -118,18 +89,8 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     // heading has most recently crossed the top of the viewport.
     const el = viewportRef.current;
     if (!el || !parsed) return;
-    if (scrolling) {
-      const line = el.getBoundingClientRect().top + 120;
-      const items = el.querySelectorAll<HTMLElement>("[data-spine-step]");
-      const atEnd = el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
-      const visible = atEnd ? items[items.length - 1] :
-        Array.from(items).find(item => item.getBoundingClientRect().bottom > line);
-      const index = Number(visible?.dataset.spineStep) / 2 - 1;
-      if (parsed.chapters[index] && index !== chapterIdx) {
-        setChapterIdx(index);
-        return;
-      }
-    }
+    const current = el.querySelector<HTMLElement>(`[data-spine-step="${(chapterIdx + 1) * 2}"]`);
+    if (!current) return;
     const entriesInChapter = parsed.toc
       .map((entry, idx) => ({ entry, idx }))
       .filter(({ entry }) => entry.chapterIndex === chapterIdx && entry.fragment);
@@ -137,7 +98,7 @@ export function EpubReader({ book, onClose }: { book: MediaItemSummaryDto; onClo
     const elTop = el.getBoundingClientRect().top + 120;
     let bestIdx = entriesInChapter[0]!.idx;
     for (const { entry, idx } of entriesInChapter) {
-      const node = findFragmentElement(el, entry.fragment!);
+      const node = findFragmentElement(current, entry.fragment!);
       if (node && node.getBoundingClientRect().top <= elTop) {
         bestIdx = idx;
       }
