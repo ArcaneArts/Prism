@@ -686,7 +686,8 @@ async fn finished_output_decodes_until_stop_and_duplicate_open_cannot_replace_it
     );
     manager.stop_session(session_id).await;
     manager.stop_session(session_id).await;
-    assert!(status.failure().is_none());
+    // Someone stopped it, so a player must not take it for a stream that merely expired.
+    assert!(status.failure().is_none() && !status.expired());
     assert!(source.is_file() && !output.exists());
     assert!(manager.active_sessions().await.is_empty());
 }
@@ -699,7 +700,9 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     let mut job = request(TranscodeInput::Local(source.clone()));
     job.settings.idle_timeout_minutes = 1;
     let session_id = job.session_id;
-    let output = manager.start_session(job).await.unwrap().publish().unwrap();
+    let pending = manager.start_session(job).await.unwrap();
+    let status = pending.status.clone();
+    let output = pending.publish().unwrap();
     for asset in ["index.m3u8", "init.mp4", "seg_00000.m4s"] {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(40)).await;
@@ -714,7 +717,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
         .read_asset(session_id, ".prism-hls", None)
         .await
         .is_err());
-    assert!(output.is_dir());
+    assert!(output.is_dir() && !status.expired());
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(21)).await;
     tokio::time::resume();
@@ -725,6 +728,7 @@ async fn reads_extend_idle_deadline_then_release_scratch() {
     })
     .await
     .expect("untouched transcode should expire");
+    assert!(status.expired() && status.failure().is_none());
     assert!(source.is_file() && !output.exists());
     assert!(manager
         .read_asset(session_id, "index.m3u8", None)

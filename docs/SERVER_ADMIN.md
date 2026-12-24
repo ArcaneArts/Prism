@@ -1019,8 +1019,12 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   video keyframes, so their segments can be longer.
 - Idle timeout: 1 to 120 whole minutes, default 15. Each successful read of an HLS
   playlist, initialization file or segment restarts that session's timer. A player
-  with enough buffered data can stop requesting files even while playing. Increase
-  the timeout for long pauses or large buffers. Shorten it to free disk space sooner.
+  with enough buffered data can stop requesting files even while playing. The
+  worker answers later requests with `410` and `transcode_expired`. The web and
+  desktop players then open a new conversion at the same position when playback
+  resumes. Increase the timeout to avoid that wait after long pauses. Shorten it
+  to free disk space sooner. A stream stopped from the dashboard answers `404`
+  and stays stopped.
 - Replay cache: 1 to 1,048,576 MiB, default 4096 (4 GiB). The worker counts completed
   HLS playlists, initialization files and segments across all qualities. Over budget,
   it removes the least recently read replays first, but only after a minute without

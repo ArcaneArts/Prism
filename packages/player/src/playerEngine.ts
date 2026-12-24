@@ -1,4 +1,5 @@
 import type { ClientCapabilitiesDto, MediaFileDto, S3DecryptionParamsDto } from "@prism/api-client";
+import { EARLY_END_MS } from "./mediaTimeline";
 
 export type PlayerEngineKind = "html5" | "mpv";
 
@@ -153,6 +154,8 @@ interface MpvHlsTimeline {
   readonly startMs: number;
   readonly durationMs: number | null;
   readonly reopen: (positionMs: number, state?: { paused: boolean }) => void;
+  /** mpv skips segments it can't fetch and then reports the end. True if that wasn't the end. */
+  readonly endedEarly?: () => Promise<boolean>;
 }
 
 export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimeline): PlayerEngine {
@@ -166,11 +169,28 @@ export function createMpvPlayerEngine(bridge: NativeMpvBridge, hls?: MpvHlsTimel
     latest.set(event.kind, event);
     for (const listener of listeners) listener(event);
   };
+  const publishEnd = () => {
+    transportRevision++;
+    publish({ kind: "paused", paused: true });
+    publish({ kind: "eof" });
+  };
+  // While asking whether an end was real, mpv's own pause at that end is not the viewer's.
+  let askedAt = -1;
   const unsubscribeBridge = bridge.subscribe((raw) => {
     if (raw.kind === "position" && latest.has("eof")) return;
+    if (raw.kind === "paused" && askedAt === transportRevision) return;
     if (raw.kind === "eof") {
-      transportRevision++;
-      publish({ kind: "paused", paused: true });
+      const position = latest.get("position");
+      const early = hls?.durationMs && position?.kind === "position" && position.positionMs < hls.durationMs - EARLY_END_MS;
+      if (early && hls.endedEarly) {
+        const revision = askedAt = ++transportRevision;
+        void hls.endedEarly().then((lost) => {
+          if (!lost && revision === transportRevision) publishEnd();
+        });
+      } else {
+        publishEnd();
+      }
+      return;
     }
     if (hls && raw.kind === "position") {
       lastSeekableMs = Math.max(lastSeekableMs, raw.position_ms);

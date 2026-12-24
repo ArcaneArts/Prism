@@ -3,6 +3,7 @@ use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
@@ -56,12 +57,18 @@ struct Failure {
     kind: FailureKind,
 }
 
+#[derive(Debug, Default)]
+struct Outcome {
+    failure: OnceLock<Failure>,
+    expired: AtomicBool,
+}
+
 #[derive(Debug, Clone, Default)]
-pub struct TranscodeStatus(Arc<OnceLock<Failure>>);
+pub struct TranscodeStatus(Arc<Outcome>);
 
 impl TranscodeStatus {
     fn fail(&self, hint: &str) {
-        self.0.get_or_init(|| Failure {
+        self.0.failure.get_or_init(|| Failure {
             at: Instant::now(),
             message: format!("Conversion stopped: {hint}."),
             kind: FailureKind::Conversion,
@@ -69,13 +76,23 @@ impl TranscodeStatus {
     }
 
     pub fn failure_kind(&self) -> Option<FailureKind> {
-        self.0.get().map(|failure| failure.kind)
+        self.0.failure.get().map(|failure| failure.kind)
     }
 
     pub fn failure(&self) -> Option<(&str, Duration)> {
         self.0
+            .failure
             .get()
             .map(|failure| (failure.message.as_str(), failure.at.elapsed()))
+    }
+
+    fn expire(&self) {
+        self.0.expired.store(true, Ordering::Release);
+    }
+
+    /// The output was cleared because nobody was reading it, not because someone stopped it.
+    pub fn expired(&self) -> bool {
+        self.0.expired.load(Ordering::Acquire)
     }
 }
 
@@ -172,7 +189,7 @@ impl Job {
         } else {
             format!("HLS output exceeds the {limit} bps limit; restart playback at a lower quality")
         };
-        self.status.0.get_or_init(|| Failure {
+        self.status.0.failure.get_or_init(|| Failure {
             at: Instant::now(),
             message: message.clone(),
             kind: if self.plan.copies_video() {
@@ -206,18 +223,19 @@ impl Sessions {
             };
             total = total.saturating_add(bytes);
             if last.elapsed() >= REPLAY_GRACE {
-                idle.push((last, id, bytes, &job.control));
+                idle.push((last, id, bytes, job));
             }
         }
         if total <= self.replay_budget {
             return;
         }
         idle.sort_unstable_by_key(|entry| entry.0);
-        for (last, id, bytes, control) in idle {
-            if control.send_if_modified(|activity| {
+        for (last, id, bytes, job) in idle {
+            if job.control.send_if_modified(|activity| {
                 if !matches!(*activity, Activity::Accessed(at) if at == last) {
                     return false;
                 }
+                job.status.expire();
                 *activity = Activity::Stopped;
                 true
             }) {
@@ -328,7 +346,7 @@ impl TranscodeManager {
                         req,
                         &directory,
                         &mut ready,
-                        until_stopped(&mut activity, idle_timeout, &sessions),
+                        until_stopped(&mut activity, idle_timeout, &sessions, &status),
                         |bytes| {
                             if let Some(sessions) = sessions.upgrade() {
                                 let mut sessions =
@@ -554,6 +572,7 @@ async fn until_stopped(
     activity: &mut watch::Receiver<Activity>,
     idle_timeout: Duration,
     sessions: &Weak<Mutex<Sessions>>,
+    status: &TranscodeStatus,
 ) {
     loop {
         let Activity::Accessed(last) = *activity.borrow_and_update() else {
@@ -575,6 +594,7 @@ async fn until_stopped(
             result = activity.changed() => if result.is_err() { return; },
             _ = idle => {
                 if !activity.has_changed().unwrap_or(false) {
+                    status.expire();
                     return;
                 }
             }

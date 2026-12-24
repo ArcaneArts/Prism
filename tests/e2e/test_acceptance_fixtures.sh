@@ -28,7 +28,7 @@ exec 3>&-
 result=0
 wait "$helper" || result=$?
 [[ "$result" == 1 && "$(fixture_processes | sort -n)" == "$expected" ]]
-(cd "$TEST_DATA_DIR" && exec ffmpeg -v error -nostdin -re -f lavfi -i sine -t 30 -f null -) &
+(cd "$TEST_DATA_DIR" && exec ffmpeg -v error -nostdin -re -f lavfi -i sine -t 600 -f null -) &
 encoder=$!
 for _ in {1..50}; do
   if fixture_processes | grep -qx "$encoder"; then break; fi

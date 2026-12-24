@@ -311,7 +311,8 @@ try:
     wait_until(lambda: not stale_dir.exists(), 40, "one-minute idle cleanup")
     elapsed = time.monotonic() - last_read
     assert 59 <= elapsed < 70, elapsed
-    assert api("GET", stale["stream_url"], raw=True)[0] == 404
+    status, _, body = api("GET", stale["stream_url"], raw=True)
+    assert status == 410 and json.loads(body)["code"] == "transcode_expired", status
     for retained in (selected, active, restored):
         decode(api.base + retained["native_hls_url"], 440)
     print(f"[ok] idle replay expired in {elapsed:.2f}s; refreshed, original and reset replays decoded 440 Hz")
@@ -323,7 +324,7 @@ try:
     api("PUT", settings, {**defaults, "temp_cache_max_mb": budget})
     fresh = play(api, item)
     wait_until(lambda: not oldest_dir.exists(), 3, "oldest idle replay eviction")
-    assert api("GET", oldest["stream_url"], raw=True)[0] == 404
+    assert api("GET", oldest["stream_url"], raw=True)[0] == 410
     for retained in (selected, active, restored, fresh):
         decode(api.base + retained["native_hls_url"], 440)
     assert api("DELETE", settings) == defaults

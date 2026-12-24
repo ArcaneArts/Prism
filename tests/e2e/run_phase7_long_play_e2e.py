@@ -19,7 +19,10 @@ from run_phase7_mpv_e2e import desktop, native_engine
 TOKEN_TTL = 10  # The shortest the worker accepts.
 DURATION = 70
 SONGS = [("First Watch", 440, 34), ("Second Watch", 880, 12)]
+RECORDING = ("Harbor Radio Log", 330, 900)  # Longer than a browser buffers ahead.
 AUDIO = "prism-audio-element"
+# Without Media Source the app hands HLS to the browser's own player, which reports less than hls.js.
+NATIVE_HLS = "Object.defineProperty(window, 'MediaSource', {value: undefined}); delete window.ManagedMediaSource;"
 
 # Sample the clock often enough to notice a rewind, a reload or a pause for a new session.
 PROBE = """media => {
@@ -27,7 +30,11 @@ PROBE = """media => {
     const p = window.probe = {events: [], rewind: 0, stall: 0, src: media.currentSrc,
                               last: media.currentTime, moved: performance.now()};
     if (!media.probed) for (const name of ['emptied', 'loadstart', 'waiting', 'error', 'pause'])
-        media.addEventListener(name, () => window.probe.events.push(name));
+        media.addEventListener(name, () => {
+            const ranges = media.buffered;
+            const ahead = ranges.length ? ranges.end(ranges.length - 1) - media.currentTime : 0;
+            window.probe.events.push(`${name} at ${media.currentTime.toFixed(2)}s, ${ahead.toFixed(2)}s buffered`);
+        });
     media.probed = true;
     p.timer = setInterval(() => {
         const now = performance.now(), at = media.currentTime;
@@ -39,7 +46,7 @@ PROBE = """media => {
 }"""
 
 
-def library(*, webkit):
+def library(*, webkit, songs=SONGS):
     def make(media):
         folder = media / "Movies" / f"{FILM} (2024)"
         folder.mkdir(parents=True)
@@ -52,22 +59,22 @@ def library(*, webkit):
             "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={DURATION}",
             *codec, "-b:v", "14M", "-g", "48", str(folder / f"{folder.name}.{'mp4' if webkit else 'webm'}"),
         ], check=True)
-        for number, (title, frequency, seconds) in enumerate(SONGS, 1):
+        for number, (title, frequency, seconds) in enumerate(songs, 1):
             audio(media / "Music" / "Blue Shoal" / "Watches" / f"{number:02} {title}.mp3", seconds, frequency,
-                  codec=("-c:a", "libmp3lame", "-b:a", "256k"),
+                  codec=("-c:a", "libmp3lame", "-b:a", "256k" if songs is SONGS else "96k"),
                   tags={"artist": "Blue Shoal", "album": "Watches", "title": title, "track": str(number)})
 
     return make
 
 
-def prepare(api):
+def prepare(api, songs=SONGS):
     def film():
         for movie in api("GET", "/api/v1/watch/home")["recent_movies"]:
             if movie["title"] == FILM and api("GET", f"/api/v1/items/{movie['id']}")["files"][0].get("audio_streams"):
                 return movie["id"]
 
     item = wait_until(film, 60, "probed film")
-    for title, _, _ in SONGS:
+    for title, _, _ in songs:
         wait_until(lambda: listen_item(api, "track", title), 40, title)
     return item
 
@@ -83,7 +90,8 @@ class Session:
 
     def record(self, response):
         path = urlsplit(response.url).path
-        if path.endswith("/playback/session"):
+        # An expired token is refused once, refreshed and sent again.
+        if path.endswith("/playback/session") and response.status != 401:
             self.opened.append(response)
         if response.request.method == "GET" and ("/api/v1/stream/" in path or "/api/v1/transcode/" in path):
             self.media.append(response.url)
@@ -144,11 +152,17 @@ def watch(ctx, *, convert):
         job = session.opened[-1].json()
         assert job["delivery"] == ("worker_hls" if convert else "worker_stream"), job["decision_reason"]
         opened = len(session.opened)
+        if convert:
+            # The paced encoder is only 1.5 times real time, so the first seconds can outrun it.
+            # Look for interruptions once playback has a lead, still before the first refresh.
+            page.wait_for_function("v => v.buffered.length && v.buffered.end(v.buffered.length - 1) - v.currentTime > 4",
+                                   arg=video.element_handle(), timeout=20_000)
         video.evaluate(PROBE)
         started = video.evaluate("v => v.currentTime")
         session.outlive(2)
         at, stall = uninterrupted(video, page)
-        assert at - started > TOKEN_TTL * 2 - 2, (started, at)
+        # Two more refreshes are at least one whole token lifetime apart.
+        assert at - started > TOKEN_TTL, (started, at)
         # Conversions keep fetching segments. A direct file needs a seek to make a new request.
         if convert:
             assert len(session.media) > session.fresh, "no segment was requested after the first token expired"
@@ -205,6 +219,80 @@ def listen(ctx):
         browser.close()
 
 
+def long_pause(ctx):
+    """Pause conversions until the worker clears them, then press Play."""
+    api, webkit = ctx["api"], ctx["browser"].browser_type.name == "webkit"
+    settings = "/api/v1/admin/settings/transcode"
+    original = api("GET", settings)
+    api("PUT", settings, {**original, "max_concurrent_transcodes": 4, "idle_timeout_minutes": 1})
+    scratch = ctx["worker_log"].parent / "worker" / "transcode"
+
+    def convert(route):
+        body = route.request.post_data_json
+        body["capabilities"].update(video_codecs=["vp9", "h264"], audio_codecs=["aac" if webkit else "opus"],
+                                    containers=["mkv"])
+        route.continue_(post_data=json.dumps(body))
+
+    def film(page):
+        return open_film(page)
+
+    def recording(page):
+        go(page, "listen", "music")
+        page.get_by_test_id("browse-tile-songs").click()
+        page.get_by_test_id(f"track-row-{RECORDING[0]}").get_by_role("button", name="Add to queue").click()
+        element = page.get_by_test_id(AUDIO)
+        page.wait_for_function("a => a.currentTime > 1 && !a.paused", arg=element.element_handle(), timeout=20_000)
+        return element
+
+    def pressed(page, name, media):
+        if "recording" in name:
+            page.get_by_test_id("mini-player-toggle").click()
+        else:
+            media.evaluate("m => m.paused ? void m.play() : m.pause()")
+
+    cases = [("film", film, None), ("recording", recording, None)] + ([
+        ("native film", film, NATIVE_HLS), ("native recording", recording, NATIVE_HLS)] if webkit else [])
+    opened, browsers = [], []
+    try:
+        for name, start, script in cases:
+            browser, page, _ = sign_in(ctx, name, init_script=script)
+            page.route("**/api/v1/playback/session", convert)
+            session = Session(page)
+            media = start(page)
+            assert session.opened[-1].json()["delivery"] == "worker_hls", session.opened[-1].json()["decision_reason"]
+            page.wait_for_function("m => m.currentTime > 3", arg=media.element_handle(), timeout=20_000)
+            pressed(page, name, media)
+            page.wait_for_function("m => m.paused", arg=media.element_handle())
+            browsers.append(browser)
+            opened.append((name, script, page, session, media, len(session.opened)))
+        jobs = [session.opened[-1].json()["session_id"] for _, _, _, session, _, _ in opened]
+        wait_until(lambda: not any((scratch / job).exists() for job in jobs), 130, "paused conversions to expire", 1)
+        # Nobody is watching. A paused player must not start another conversion by itself.
+        opened[0][2].wait_for_timeout(12_000)
+        assert not [entry for entry in scratch.iterdir() if len(entry.name) == 36], "a paused player reopened"
+        for name, script, page, session, media, before in opened:
+            assert not page.get_by_role("alert").count() and len(session.opened) == before, name
+            with page.expect_response(lambda r: r.url.endswith("/playback/session") and r.status != 401,
+                                      timeout=45_000) as again:
+                pressed(page, name, media)
+            at = again.value.request.post_data_json["start_position_ms"]
+            job = again.value.json()
+            assert job["delivery"] == "worker_hls" and 2500 < at < 12_000, (name, at)
+            media = page.get_by_test_id(AUDIO if "recording" in name else VIDEO)
+            start = job["stream_start_ms"] / 1000 if script else 0
+            page.wait_for_function("([m, at]) => m.error || (!m.paused && !m.seeking && m.currentTime > at + 1.5)",
+                                   arg=[media.element_handle(), at / 1000 - start], timeout=20_000)
+            assert media.evaluate("m => m.error?.code ?? null") is None
+            expect(page.get_by_role("alert")).to_have_count(0)
+            assert len(session.opened) == before + 1, name
+            assert {status for status, _ in session.refused} <= {410}, session.refused
+            print(f"[ok] Play after a long pause reopened the {name} at {at} ms without an error")
+    finally:
+        for browser in browsers:
+            browser.close()
+        api("PUT", settings, original)
+
+
 def libmpv(ctx):
     loads = []
 
@@ -242,29 +330,68 @@ def libmpv(ctx):
 
 
 def restart(ctx):
-    """A film already open carries on through a quick worker restart, seeks included."""
-    browser, page, _ = sign_in(ctx, "restart")
-    worker = None
+    """Films already open carry on through a quick worker restart: the file itself and conversions."""
+    webkit = ctx["browser"].browser_type.name == "webkit"
+
+    def convert(route):
+        body = route.request.post_data_json
+        body["capabilities"].update(video_codecs=["vp9", "h264"], audio_codecs=["opus", "aac"], containers=["mkv"])
+        route.continue_(post_data=json.dumps(body))
+
+    cases = [("direct film", False, None), ("conversion", True, None)]
+    if webkit:
+        cases.append(("native conversion", True, NATIVE_HLS))
+    ctx["api"]("PUT", "/api/v1/admin/settings/transcode", {
+        **ctx["api"]("GET", "/api/v1/admin/settings/transcode"), "max_concurrent_transcodes": 4,
+    })
+    browsers, opened, worker = [], [], None
     try:
-        session = Session(page)
-        video = open_film(page)
-        page.wait_for_function("v => v.currentTime > 4", arg=video.element_handle(), timeout=15_000)
-        video.evaluate(PROBE)
+        for name, converted, script in cases:
+            browser, page, _ = sign_in(ctx, name, init_script=script)
+            browsers.append(browser)
+            if converted:
+                page.route("**/api/v1/playback/session", convert)
+            session = Session(page)
+            video = open_film(page)
+            opened.append((name, page, session, video, len(session.opened)))
+        for _, page, _, video, _ in opened:
+            page.wait_for_function("v => v.currentTime > 4", arg=video.element_handle(), timeout=15_000)
+            # Up Next and the queue listen on the element for the end of the file.
+            video.evaluate("v => { window.ends = 0; v.addEventListener('ended', () => window.ends++); }")
         os.kill(ctx["worker_pid"], signal.SIGTERM)
         wait_until(lambda: not listening(ctx["base"]), 10, "worker to stop")
         root = ctx["worker_log"].parent
         worker, log, base = start_worker(ctx["worker_env"], root / "worker", root / "again.log",
                                          port=urlsplit(ctx["base"]).port)
         assert base == ctx["base"]
-        video.evaluate("(v, target) => { v.currentTime = target; }", DURATION - 8)
-        page.wait_for_function("([v, target]) => v.error || (!v.seeking && !v.paused && v.currentTime > target + 2)",
-                               arg=[video.element_handle(), DURATION - 8], timeout=20_000)
-        assert video.evaluate("v => v.error?.code ?? null") is None
-        expect(page.get_by_role("button", name="Retry playback")).to_have_count(0)
-        session.clean(1)
-        print("[ok] An open film kept its session through a worker restart and sought to new data")
+        for name, page, session, video, before in opened:
+            if name == "direct film":
+                target = DURATION - 8
+                video.evaluate("(v, target) => { v.currentTime = target; }", target)
+                page.wait_for_function("([v, target]) => v.error || (!v.seeking && !v.paused && v.currentTime > target + 2)",
+                                       arg=[video.element_handle(), target], timeout=20_000)
+                assert video.evaluate("v => v.error?.code ?? null") is None
+                session.clean(before)
+                print("[ok] An open film kept its session through a worker restart and sought to new data")
+                continue
+            # The conversion is gone. The native player only notices when its buffer runs out.
+            failure = page.get_by_test_id("video-player-modal").get_by_role("alert")
+            wait_until(lambda: page.wait_for_timeout(100) or len(session.opened) > before or failure.count(),
+                       75, f"{name} to reopen", interval_s=0)
+            assert not failure.count(), failure.first.inner_text()
+            reopened = session.opened[-1]
+            assert reopened.ok, reopened.status
+            at = reopened.request.post_data_json["start_position_ms"] / 1000
+            start = reopened.json()["stream_start_ms"] / 1000 if name == "native conversion" else 0
+            page.wait_for_function("([v, at]) => v.error || (!v.paused && !v.seeking && v.currentTime > at + 1.5)",
+                                   arg=[page.get_by_test_id(VIDEO).element_handle(), at - start], timeout=20_000)
+            assert at > 4 and len(session.opened) == before + 1 and page.evaluate("window.ends") == 0, (name, at)
+            expect(page.get_by_test_id("video-player-modal").get_by_role("alert")).to_have_count(0)
+            assert {status for status, _ in session.refused} <= {401}, session.refused
+            print(f"[ok] The {name} reopened itself at {at:.1f}s after a worker restart, without a false ending")
     finally:
-        browser.close()
+        for browser in browsers:
+            browser.close()
         if worker is not None:
             stop_worker(worker, log)
             assert worker.returncode == 0, worker.returncode
@@ -289,3 +416,6 @@ if __name__ == "__main__":
     for webkit in (False, True):
         run_media_test(library(webkit=webkit), prepare, lambda _, item: item, after_restart=exercise,
                        token_ttl=TOKEN_TTL, webkit=webkit, pace_hls=True)
+        run_media_test(library(webkit=webkit, songs=[RECORDING]), lambda api: prepare(api, [RECORDING]),
+                       lambda _, item: item, after_restart=lambda ctx, _: long_pause(ctx),
+                       token_ttl=TOKEN_TTL, webkit=webkit)

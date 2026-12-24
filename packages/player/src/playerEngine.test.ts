@@ -249,6 +249,62 @@ describe("startMpvEngine", () => {
     await engine.destroy();
   });
 
+  it("asks before calling a conversion finished well short of its length", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    let answer: (lost: boolean) => void = () => {};
+    const endedEarly = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), seek: async () => {}, subscribe: (listener) => { emit = listener; return vi.fn(); },
+    }, { startMs: 0, durationMs: 60_000, reopen: vi.fn(), endedEarly });
+    await engine.load({ url: "film", startPositionMs: 0 });
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
+    const ended = () => events.filter((event) => event.kind === "eof" || event.kind === "paused");
+    const settle = async (lost: boolean) => { answer(lost); await Promise.resolve(); await Promise.resolve(); };
+
+    emit({ kind: "position", position_ms: 16_000 });
+    emit({ kind: "eof" });
+    // mpv holds the last frame by pausing itself. A replacement must not open paused for that.
+    emit({ kind: "paused", paused: true });
+    expect(ended()).toEqual([]);
+    await settle(true);
+    expect(ended()).toEqual([]);
+
+    // The viewer moved on while the worker was answering.
+    emit({ kind: "eof" });
+    await engine.play();
+    emit({ kind: "paused", paused: false });
+    events.length = 0;
+    await settle(false);
+    expect(ended()).toEqual([]);
+    emit({ kind: "paused", paused: true });
+    expect(ended()).toEqual([{ kind: "paused", paused: true }]);
+    events.length = 0;
+
+    emit({ kind: "eof" });
+    await settle(false);
+    expect(ended()).toEqual([{ kind: "paused", paused: true }, { kind: "eof" }]);
+
+    expect(endedEarly).toHaveBeenCalledTimes(3);
+    await engine.destroy();
+  });
+
+  it("takes an end near the stated length at its word", async () => {
+    let emit: (event: NativeMpvEventPayload) => void = () => {};
+    const endedEarly = vi.fn(async () => true);
+    const engine = createMpvPlayerEngine({
+      ...bridgeWith(async () => {}, []), subscribe: (listener) => { emit = listener; return vi.fn(); },
+    }, { startMs: 40_000, durationMs: 60_000, reopen: vi.fn(), endedEarly });
+    await engine.load({ url: "film", startPositionMs: 40_000 });
+    const events: PlayerEngineEvent[] = [];
+    engine.subscribe((event) => events.push(event));
+    emit({ kind: "position", position_ms: 18_500 });
+    emit({ kind: "eof" });
+    expect(events.slice(-2)).toEqual([{ kind: "paused", paused: true }, { kind: "eof" }]);
+    expect(endedEarly).not.toHaveBeenCalled();
+    await engine.destroy();
+  });
+
   it("replays an offset conversion on the replacement engine, never the finished one", async () => {
     let emit: (event: NativeMpvEventPayload) => void = () => {};
     const play = vi.fn<NativeMpvBridge["play"]>();

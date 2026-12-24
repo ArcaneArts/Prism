@@ -273,6 +273,11 @@ export function usePlayerEngine({ videoActive }: { videoActive: boolean }) {
               reopen(offsetMs);
               return true;
             },
+            resume: () => {
+              if (signal.aborted || owner !== progressOwner()) return false;
+              void loadAudio();
+              return true;
+            },
             fail: (message) => fail(`${message} Press Play to retry.`),
             onNativeError: () => fail("Couldn't play this audio stream. Press Play to retry."),
           });

@@ -817,6 +817,23 @@ async fn transcode_asset(
         )
             .into_response());
     }
+    // Tell a player that came back after a long pause apart from one whose stream was stopped.
+    let expired = opened
+        .transcode_status
+        .as_ref()
+        .is_some_and(|status| status.expired());
+    if expired && matches!(&result, Err(PrismError::NotFound(_))) {
+        return Ok((
+            StatusCode::GONE,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(ApiErrorResponse {
+                code: "transcode_expired".into(),
+                message: "This conversion was cleared while nothing was playing it.".into(),
+                blocking_upload: None,
+            }),
+        )
+            .into_response());
+    }
     let mut bytes = result?;
 
     let content_type = if filename.ends_with(".m3u8") {

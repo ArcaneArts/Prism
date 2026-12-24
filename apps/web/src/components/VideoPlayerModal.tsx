@@ -32,7 +32,7 @@ import { useServerEvent } from "../lib/serverEvents";
 import { progressOwner, saveProgress } from "../lib/progressSync";
 import { createMediaPlayback } from "../lib/mediaPlayback";
 import { usePlayerPresence } from "../lib/playerPresence";
-import { attachWorkerHls, nativeHlsUrl } from "../lib/workerHls";
+import { attachWorkerHls, earlyEnd, nativeHlsUrl } from "../lib/workerHls";
 import { attachVideoSubtitles, embeddedSubtitle, preferredSidecar, selectedSidecar } from "../lib/videoSubtitles";
 import { keepLinkFresh, swapMediaSource } from "../lib/linkRenewal";
 
@@ -283,6 +283,17 @@ export function VideoPlayerModal({
       setStatusMsg("Converting to fit the bitrate limit…");
       return true;
     };
+    const resumeStream = () => {
+      if (!element || cancelled || failed || owner !== progressOwner()) return false;
+      rememberFrame();
+      failed = true;
+      setSession(null);
+      // A player that ran out of stream reports itself as paused at the end.
+      const paused = element.paused && !element.ended;
+      setSelection({ ...resume, sidecarId: selectedSidecar(element, resume.sidecarId), paused });
+      setStatusMsg("Resuming…");
+      return true;
+    };
     const retryFormat = (problem?: MissingDirectCodec | "decode") => {
       if (cancelled || failed || hlsCaps || owner !== progressOwner()) return false;
       const retryCaps = problem === "decode" ? browserCaps() ?? HTML5_CAPABILITIES : browserCaps(problem);
@@ -403,6 +414,14 @@ export function VideoPlayerModal({
               if (cancelled || failed || owner !== progressOwner()) return;
               setUpNextActive(false);
               setSelection({ ...resume, positionMs, ...state });
+            },
+            endedEarly: async () => {
+              const reason = await earlyEnd(res, playback.signal);
+              // Nothing is listening any more, so there is no end to report either.
+              if (cancelled || failed || owner !== progressOwner()) return true;
+              if (reason === "cleared") setSelection({ ...resume });
+              if (reason === "stopped") fail("This stream ended.");
+              return reason !== null;
             },
           } : undefined);
           if (cancelled) {
@@ -562,7 +581,7 @@ export function VideoPlayerModal({
           knownDurationMs = res.duration_ms ?? null;
           await attachWorkerHls({
             media: video, session: res, positionMs: effectiveStartMs,
-            signal: playback.signal, reopen, retryFormat, retryCappedVideo, fail, onNativeError: onMediaError,
+            signal: playback.signal, reopen, retryFormat, retryCappedVideo, resume: resumeStream, fail, onNativeError: onMediaError,
           });
           if (cancelled) return;
           setStatusMsg("Playing (Worker HLS)");

@@ -714,6 +714,69 @@ def uncached_seek(ctx, item_id):
         browser.close()
 
 
+def cleared_conversion(ctx, item_id):
+    """mpv skips segments the worker no longer has and calls that the end of the film."""
+    api = ctx["api"]
+    receiver = Api(api.base)
+    settings = "/api/v1/admin/settings/transcode"
+    original = api("GET", settings)
+    api("PUT", settings, {**original, "max_concurrent_transcodes": 1, "idle_timeout_minutes": 1})
+    scratch = ctx["worker_log"].parent / "worker" / "transcode"
+    limited = [True]
+    loads = []
+
+    def held(method, path, raw):
+        # Hold back everything after the first 16 seconds, like a film longer than mpv's cache.
+        if limited[0] and path.endswith(".m4s") and int(path[-9:-4]) >= 8:
+            return 410, {}, b""
+        return receiver(method, path, raw=raw)
+
+    def invoke(command):
+        if command["command"] == "mpv_load":
+            loads.append(command["streamStartMs"])
+            command = {**command, "url": proxy + command["url"][len(api.base):]}
+        return send(command)
+
+    with observe_segments(held) as (proxy, _), native_engine(proxy) as send:
+        browser, page, _, kids = desktop(ctx, invoke, capped=True)
+        api("PUT", f"/api/v1/me/profiles/{kids['id']}", {**kids, "max_bitrate_bps": 200_000})
+        sessions, _ = observe_jobs(page)
+        stage = page.get_by_test_id("mpv-stage")
+        toggle = page.get_by_test_id("mpv-play-toggle")
+
+        def position():
+            return int(stage.get_attribute("data-position-ms", timeout=2000) or 0)
+
+        page.get_by_test_id("detail-play-btn").click()
+        wait_until(lambda: position() > 3000, 15, "conversion playing")
+        toggle.click()
+        first = scratch / sessions[0].json()["session_id"]
+        wait_until(lambda: page.wait_for_timeout(200) or not first.exists(), 100, "paused conversion to expire", 1)
+        assert len(loads) == 1, "a paused player reopened"
+        limited[0] = False
+        toggle.click()
+        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 2, 25, "mpv to reopen the film")
+        assert 13_000 < loads[1] < 17_000, loads
+        wait_until(lambda: position() > loads[1] + 2000, 15, "film to continue")
+        assert toggle.get_attribute("aria-label") == "Pause" and not page.get_by_role("alert").count()
+
+        # A stream someone stopped stays stopped.
+        limited[0] = True
+        second = sessions[-1].json()["session_id"]
+        track = page.get_by_role("combobox", name="Audio track", exact=True)
+        track.select_option("1" if track.input_value() != "1" else "2")
+        wait_until(lambda: page.wait_for_timeout(50) or len(loads) == 3, 15, "a new conversion to stop")
+        third = sessions[-1].json()["session_id"]
+        assert third != second
+        assert api("POST", f"/api/v1/admin/dashboard/streams/{third}/stop", raw=True)[0] in (200, 204)
+        page.get_by_test_id("video-player-modal").get_by_role("alert").wait_for(timeout=30_000)
+        assert "stream ended" in page.get_by_test_id("video-player-modal").get_by_role("alert").inner_text()
+        assert len(loads) == 3, loads
+        browser.close()
+        api("PUT", settings, original)
+        print(f"[ok] mpv continued at {loads[1]} ms after its conversion was cleared, and stayed stopped when stopped")
+
+
 def replay_conversion(ctx, item_id):
     with native_engine(ctx["base"]) as send:
         browser, page, token, _ = desktop(ctx, send, capped=True)
@@ -747,6 +810,7 @@ if __name__ == "__main__":
     run_movie_test(movie, skip_conversion, pace_hls=True)
     run_movie_test(lambda media: movie(media, duration=8, gop=24), short_conversion)
     run_movie_test(long_movie, uncached_seek)
+    run_movie_test(long_movie, cleared_conversion)
     run_movie_test(make_subtitled_movie, recovery)
     run_movie_test(subtitled_movie, conversion, pace_hls=True)
     run_movie_test(movie, replay_conversion, pace_hls=True)

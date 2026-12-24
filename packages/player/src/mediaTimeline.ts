@@ -19,6 +19,9 @@ export function mediaStartMs(media: MediaClock): number {
   return nativeTimeline(media)?.startMs ?? 0;
 }
 
+/** A file's stated length can run slightly past its last frame. An end before this is suspect. */
+export const EARLY_END_MS = 2_000;
+
 export function mediaPositionMs(media: MediaClock): number {
   const timeline = nativeTimeline(media);
   return timeline?.pendingMs ?? (timeline?.startMs ?? 0) + media.currentTime * 1000;
