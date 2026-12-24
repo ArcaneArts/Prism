@@ -29,6 +29,19 @@ async fn rejected_second_start_leaves_the_running_database_alone() {
     assert_eq!(restored, saved);
 }
 
+#[tokio::test]
+async fn a_slow_host_can_still_connect() {
+    let root = tempfile::tempdir().unwrap();
+    drop(EmbeddedPostgres::start(root.path()).await.unwrap());
+    // PostgreSQL waits this many seconds before it answers each new connection.
+    let config = root.path().join("pgdata/postgresql.auto.conf");
+    std::fs::write(config, "pre_auth_delay = 1\n").unwrap();
+    let (_slow, url) = EmbeddedPostgres::start(root.path()).await.unwrap();
+    let began = std::time::Instant::now();
+    PgConnection::connect(&url).await.unwrap();
+    assert!(began.elapsed() >= std::time::Duration::from_secs(1));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn drop_stops_the_child_even_if_the_cluster_moves() {

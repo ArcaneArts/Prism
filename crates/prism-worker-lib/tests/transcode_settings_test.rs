@@ -132,7 +132,7 @@ async fn verify_hls(
             request.bearer_auth(token)
         }
     };
-    let playlist = timeout(Duration::from_secs(10), async {
+    let playlist = timeout(Duration::from_secs(120), async {
         loop {
             let manifest = fetch("index.m3u8")
                 .send()

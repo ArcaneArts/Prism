@@ -6,11 +6,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use prism_core::{PrismError, Result};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{Connection, PgConnection};
 use tracing::{info, warn};
 
 const PG_SUPERUSER: &str = "prism";
 const PG_DB_NAME: &str = "prism";
+/// After a power cut PostgreSQL replays its log before it accepts connections, which takes minutes
+/// on a slow disk. If it can't start it exits, and that ends the wait at once.
+const STARTUP_LIMIT: Duration = Duration::from_secs(600);
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 
 /// Manages a private embedded real PostgreSQL subprocess inside `<data_dir>/pgdata`.
 pub struct EmbeddedPostgres {
@@ -99,7 +103,8 @@ impl EmbeddedPostgres {
         };
 
         let admin_url = format!("postgres://{PG_SUPERUSER}@127.0.0.1:{port}/postgres");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + STARTUP_LIMIT;
+        let mut recovering = false;
         loop {
             if let Some(child) = instance.child.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
@@ -123,24 +128,18 @@ impl EmbeddedPostgres {
                     )));
                 }
             }
-            match PgPoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(Duration::from_millis(500))
-                .connect(&admin_url)
-                .await
-            {
-                Ok(pool) => {
+            let attempt =
+                tokio::time::timeout(CONNECT_LIMIT, PgConnection::connect(&admin_url)).await;
+            let error = match attempt {
+                Ok(Ok(mut connection)) => {
                     // A different PostgreSQL server can already be accepting
                     // connections while our child is still trying to bind.
-                    let mut connection = pool.acquire().await.map_err(|e| {
-                        PrismError::Database(format!("connect to managed PostgreSQL failed: {e}"))
-                    })?;
                     let (owner, exists): (Option<String>, bool) = sqlx::query_as(
                         "SELECT current_setting('prism.launch_id', true),
                                 EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)",
                     )
                     .bind(PG_DB_NAME)
-                    .fetch_one(&mut *connection)
+                    .fetch_one(&mut connection)
                     .await
                     .map_err(|e| PrismError::Database(format!("check db failed: {e}")))?;
                     if owner.as_deref() != Some(launch_id.as_str()) {
@@ -148,26 +147,36 @@ impl EmbeddedPostgres {
                     }
                     if !exists {
                         sqlx::query(&format!("CREATE DATABASE {PG_DB_NAME}"))
-                            .execute(&mut *connection)
+                            .execute(&mut connection)
                             .await
                             .map_err(|e| {
                                 PrismError::Database(format!("create database failed: {e}"))
                             })?;
                     }
-                    drop(connection);
-                    pool.close().await;
+                    let _ = connection.close().await;
                     break;
                 }
-                Err(_) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(Err(error)) => {
+                    let starting = error
+                        .as_database_error()
+                        .is_some_and(|e| e.code().as_deref() == Some("57P03"));
+                    if starting && !recovering {
+                        recovering = true;
+                        info!(
+                            "PostgreSQL is still starting, probably recovering from an unclean stop"
+                        );
+                    }
+                    error.to_string()
                 }
-                Err(e) => {
-                    instance.stop_sync();
-                    return Err(PrismError::Database(format!(
-                        "embedded postgres did not become ready in time: {e}"
-                    )));
-                }
+                Err(_) => "it accepted a connection but did not answer".into(),
+            };
+            if Instant::now() >= deadline {
+                instance.stop_sync();
+                return Err(PrismError::Database(format!(
+                    "embedded postgres did not become ready in time: {error}"
+                )));
             }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
         Ok(Some(instance))
