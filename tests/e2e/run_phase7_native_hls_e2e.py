@@ -397,10 +397,18 @@ def timing(ctx, prepared):
         start = session["stream_start_ms"] / 1000
         url = api.base + session["native_hls_url"]
 
+        blank_since = None
+
         def ready():
+            nonlocal blank_since
             current = state(element)
             assert not current[5], current
             if element.evaluate("(media, url) => media.src === url", url) and current[3] >= 2 and not current[4]:
+                # WebKit reports the picture size separately and can be ready just before it. A
+                # picture that never comes leaves the screen black, so it has to arrive in time.
+                if element == video and not current[6]:
+                    blank_since = blank_since or time.monotonic()
+                    return None
                 if paused:
                     assert abs(start + current[0] - target) < 0.15, (start, current)
                     return current
@@ -408,6 +416,8 @@ def timing(ctx, prepared):
                     return current
 
         current = wait_until(ready, 12, f"native {key} seek", 0.05)
+        if blank_since:
+            print(f"[native] {key}: the picture came {(time.monotonic() - blank_since) * 1000:.0f} ms after ready")
         absolute = start + current[0]
         assert current[1] == paused and abs(absolute - target) < (0.15 if paused else 1.5), (start, current)
         if element == video:
