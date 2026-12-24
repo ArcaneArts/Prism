@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use prism_core::{PrismError, Result};
@@ -130,7 +130,7 @@ impl Playlist {
             })
     }
 
-    fn segments(self, text: &str, finished: bool) -> Option<Vec<&str>> {
+    fn segments(self, text: &str, finished: bool) -> Option<Vec<(&str, f64)>> {
         if !text.starts_with("#EXTM3U")
             || !text.contains(&format!("#EXT-X-MAP:URI=\"{}\"", self.init))
             || text.trim_end().ends_with("#EXT-X-ENDLIST") != finished
@@ -146,9 +146,9 @@ impl Playlist {
                 }
                 continue;
             };
-            segment_duration(value)?;
+            let seconds = segment_duration(value)?;
             let name = lines.next().filter(|name| self.is_segment(name))?;
-            segments.push(name);
+            segments.push((name, seconds));
             if !finished {
                 break;
             }
@@ -162,6 +162,19 @@ pub(super) fn segment_duration(value: &str) -> Option<f64> {
         .split_once(',')
         .and_then(|(duration, _)| duration.parse::<f64>().ok())
         .filter(|duration| duration.is_finite() && *duration > 0.0)
+}
+
+fn replace_playlist(output: &Path, name: &str, text: &str) -> Result<()> {
+    let temp = output.join(format!("{name}.tmp"));
+    fs::File::create_new(&temp)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|()| fs::rename(temp, output.join(name)))
+        .map_err(|_| {
+            PrismError::Transcode(format!(
+                "cannot finish HLS playlist; {}",
+                crate::fmp4::STORAGE_HINT
+            ))
+        })
 }
 
 impl TranscodePlan {
@@ -210,6 +223,11 @@ impl TranscodePlan {
 
     fn check_playlists(self, output: &Path, finished: bool) -> Result<Option<u64>> {
         let mut bytes = 0u64;
+        // FFmpeg can round the target duration to zero and omit both
+        // STREAM-INF entries when the entire clip lasts at most 500 ms.
+        // Wait for both complete, validated renditions before changing files.
+        let mut replacements = Vec::new();
+        let mut short_master = None;
         if self.adaptive() {
             let Ok(master) = fs::read_to_string(output.join(INDEX)) else {
                 return Ok(None);
@@ -218,12 +236,15 @@ impl TranscodePlan {
                 .lines()
                 .zip(master.lines().skip(1))
                 .filter_map(|(tag, name)| tag.starts_with("#EXT-X-STREAM-INF:").then_some(name));
-            if !master.starts_with("#EXTM3U")
+            if finished && master.lines().eq(["#EXTM3U", "#EXT-X-VERSION:7"]) {
+                short_master = Some(String::from("#EXTM3U\n#EXT-X-VERSION:7\n"));
+            } else if !master.starts_with("#EXTM3U")
                 || !variants.eq(self.playlists().iter().map(|playlist| playlist.name))
             {
                 return Ok(None);
+            } else {
+                bytes = master.len() as u64;
             }
-            bytes = master.len() as u64;
         }
         for playlist in self.playlists() {
             let Ok(text) = fs::read_to_string(output.join(playlist.name)) else {
@@ -234,9 +255,34 @@ impl TranscodePlan {
             };
             bytes = bytes.saturating_add(text.len() as u64);
             bytes = bytes.saturating_add(Fragment::Init.file_bytes(&output.join(playlist.init))?);
-            for name in segments {
-                bytes = bytes.saturating_add(Fragment::Media.file_bytes(&output.join(name))?);
+            let zero_target = text.lines().any(|line| line == "#EXT-X-TARGETDURATION:0");
+            if zero_target {
+                if !finished || segments.len() != 1 || segments[0].1 > 0.5 {
+                    return Ok(None);
+                }
+                let fixed = text.replacen("#EXT-X-TARGETDURATION:0", "#EXT-X-TARGETDURATION:1", 1);
+                replacements.push((playlist.name, fixed));
+            } else if short_master.is_some() {
+                return Ok(None);
             }
+            for (name, seconds) in segments {
+                let media_bytes = Fragment::Media.file_bytes(&output.join(name))?;
+                bytes = bytes.saturating_add(media_bytes);
+                if let Some(master) = &mut short_master {
+                    let bandwidth = (media_bytes as f64 * 8.0 / seconds).ceil() as u64;
+                    master.push_str(&format!(
+                        "#EXT-X-STREAM-INF:BANDWIDTH={bandwidth}\n{}\n",
+                        playlist.name
+                    ));
+                }
+            }
+        }
+        if let Some(master) = short_master {
+            bytes = bytes.saturating_add(master.len() as u64);
+            replacements.push((INDEX, master));
+        }
+        for (name, text) in replacements {
+            replace_playlist(output, name, &text)?;
         }
         Ok(Some(bytes))
     }
@@ -246,6 +292,58 @@ impl TranscodePlan {
 mod tests {
     use super::*;
     use crate::{AudioCodec, VideoCodec};
+
+    #[test]
+    fn short_master_requires_both_complete_fragments_and_counts_final_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let plan = TranscodePlan::video(None, VideoCodec::H264, AudioCodec::Aac, true, None);
+        let header = "#EXTM3U\n#EXT-X-VERSION:7\n";
+        fs::write(path.join(INDEX), header).unwrap();
+        let media = |kind: &str, duration: &str| {
+            format!(
+                "{header}#EXT-X-TARGETDURATION:0\n#EXT-X-MAP:URI=\"init_{kind}.mp4\"\n#EXTINF:{duration},\nseg_{kind}_00000.m4s\n#EXT-X-ENDLIST\n"
+            )
+        };
+        let fragment = b"\0\0\0\x0cmoofdata\0\0\0\x0cmdataaaa";
+        for name in ["main", "low"] {
+            fs::write(
+                path.join(format!("init_{name}.mp4")),
+                b"\0\0\0\x0cftypiso5\0\0\0\x0cmoovdata",
+            )
+            .unwrap();
+            fs::write(path.join(format!("{name}.m3u8")), media(name, "0.5")).unwrap();
+        }
+        fs::write(path.join("seg_main_00000.m4s"), fragment).unwrap();
+        let low = path.join("seg_low_00000.m4s");
+        fs::write(&low, &fragment[..20]).unwrap();
+        assert!(plan.check_playlists(path, true).is_err());
+        fs::write(&low, fragment).unwrap();
+        fs::write(path.join(LOW.name), media("low", "2.0")).unwrap();
+        assert_eq!(plan.check_playlists(path, true).unwrap(), None);
+        fs::write(path.join(LOW.name), media("low", "0.5")).unwrap();
+        assert_eq!(plan.check_playlists(path, false).unwrap(), None);
+        assert_eq!(
+            fs::read_to_string(path.join(MAIN.name)).unwrap(),
+            media("main", "0.5")
+        );
+        assert_eq!(fs::read_to_string(path.join(INDEX)).unwrap(), header);
+
+        let bytes = plan.check_playlists(path, true).unwrap().unwrap();
+        let master = fs::read_to_string(path.join(INDEX)).unwrap();
+        assert_eq!(
+            master.matches("#EXT-X-STREAM-INF:BANDWIDTH=384\n").count(),
+            2
+        );
+        assert_eq!(
+            bytes,
+            fs::read_dir(path)
+                .unwrap()
+                .map(|f| f.unwrap().metadata().unwrap().len())
+                .sum::<u64>()
+        );
+        assert_eq!(plan.check_playlists(path, true).unwrap(), Some(bytes));
+    }
 
     #[tokio::test]
     async fn output_meter_counts_both_variants_and_only_counts_renames_once() {

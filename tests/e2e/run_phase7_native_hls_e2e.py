@@ -202,6 +202,87 @@ def adaptive(ctx, film, *, growing=False):
     browser.close()
 
 
+def short_clip(folder):
+    return movie(folder, duration=0.375, video="mpeg4")
+
+
+def expect_short_end(page, video):
+    page.wait_for_function("v => v.ended || v.error", arg=video.element_handle(), timeout=8000)
+    state = video.evaluate("""v => [v.ended, v.videoWidth, v.currentTime,
+        v.getVideoPlaybackQuality().totalVideoFrames]""")
+    assert state[0] and state[1] > 0 and abs(state[2] - 0.375) < 0.08 and state[3] > 0, state
+    print(f"[ok] Short HLS reached the end: {state}")
+
+
+def short_watch(ctx, _film):
+    browser, page, _ = sign_in(ctx, "short-watch")
+    page.get_by_test_id(f"media-card-{FILM}").first.click(position={"x": 20, "y": 20})
+    sessions, stopped = observe_jobs(page)
+    page.get_by_test_id("detail-play-btn").click()
+    expect_short_end(page, page.get_by_test_id(VIDEO))
+    # Chromium builds without H.264 get one format retry.
+    assert 1 <= len(sessions) <= 2
+    assert all("adaptive" in session.json()["decision_reason"] for session in sessions)
+    close_player(page, sessions, stopped, len(sessions))
+    browser.close()
+
+
+def short_conversion(ctx, film):
+    """Nine frames are shorter than the HLS muxer's target duration rounding threshold."""
+    api = ctx["api"]
+    receiver = Api(api.base)
+    for video, audio, limit in [("h264", "aac", None), ("h264", "aac", 2_000_000),
+                                ("vp9", "opus", 2_000_000), ("h264", "aac", 900_000)]:
+        job = api("POST", "/api/v1/playback/session", {
+            "item_id": film, "audio_stream_index": 1, "start_position_ms": 0,
+            "capabilities": {"containers": ["mp4"], "video_codecs": [video], "audio_codecs": [audio],
+                             "supports_s3_direct_decrypt": False, "max_bitrate_bps": limit},
+        })
+        assert job["delivery"] == "worker_hls"
+        native = job["native_hls_url"]
+        master = api("GET", job["stream_url"], raw=True)[2].decode()
+        variants = ["index"] if limit == 900_000 else ["main", "low"]
+        if len(variants) > 1:
+            assert [line for line in master.splitlines() if line.endswith(".m3u8")] == ["main.m3u8", "low.m3u8"]
+            assert receiver("GET", native, raw=True)[2].decode() == master
+        for variant in variants:
+            name = variant + ".m3u8"
+            playlist = api("GET", urljoin(job["stream_url"], name), raw=True)[2].decode()
+            assert "#EXT-X-TARGETDURATION:1" in playlist.splitlines() and "#EXT-X-ENDLIST" in playlist
+            assert [float(s[8:].split(",")[0]) for s in playlist.splitlines() if s.startswith("#EXTINF:")] == [0.375]
+            segment, = [line for line in playlist.splitlines() if line.endswith(".m4s")]
+            code, _, payload = receiver("GET", urljoin(native, segment), raw=True)
+            assert code == 200
+            rate = len(payload) * 8 / 0.375
+            assert limit is None or rate <= limit, rate
+            # Decode both streams through the native variant URL. Measure the selected
+            # track in the middle, away from AAC/Opus padding at either end.
+            result = subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", api.base + urljoin(native, name),
+                "-map", "0:v:0", "-f", "null", "-", "-map", "0:a:0", "-ss", "0.08", "-t", "0.2",
+                "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
+            ], capture_output=True, timeout=10)
+            assert result.returncode == 0, variant
+            samples = array("h", result.stdout)
+            cycles = sum(left <= 0 < right for left, right in zip(samples, samples[1:]))
+            assert len(samples) == 9600 and abs(cycles - 88) <= 1, (len(samples), cycles)
+            print(f"[ok] {variant} {video}/{audio}: {rate:.0f} bps, {cycles * 5} Hz")
+        if video == "h264":
+            page = ctx["browser"].new_page()
+            page.evaluate("""url => {
+                const video = document.createElement("video");
+                video.muted = true;
+                video.playsInline = true;
+                document.body.append(video);
+                video.src = url;
+                return video.play();
+            }""", api.base + native)
+            expect_short_end(page, page.locator("video"))
+            page.close()
+        api("DELETE", "/api/v1/transcode/" + job["session_id"])
+        assert receiver("GET", native, raw=True)[0] == 404
+
+
 def native(ctx, prepared):
     film, song = prepared
     api = ctx["api"]
@@ -423,5 +504,7 @@ if __name__ == "__main__":
     run_media_test(adaptive_movie, prepare, lambda ctx, item: adaptive(ctx, item, growing=True),
                    webkit=True, pace_hls=True)
     os.environ["RUST_LOG"] = "prism_worker_lib=debug,tower_http=debug"
+    run_media_test(short_clip, prepare, short_watch)
+    run_media_test(short_clip, prepare, short_conversion, webkit=True)
     run_media_test(media, items, native, webkit=True)
     run_media_test(media, items, timing, webkit=True, pace_hls=True)
