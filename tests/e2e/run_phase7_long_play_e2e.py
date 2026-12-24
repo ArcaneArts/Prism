@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
@@ -264,8 +265,28 @@ def long_pause(ctx):
             page.wait_for_function("m => m.paused", arg=media.element_handle())
             browsers.append(browser)
             opened.append((name, script, page, session, media, len(session.opened)))
-        jobs = [session.opened[-1].json()["session_id"] for _, _, _, session, _, _ in opened]
-        wait_until(lambda: not any((scratch / job).exists() for job in jobs), 130, "paused conversions to expire", 1)
+        jobs = {name: scratch / session.opened[-1].json()["session_id"] for name, _, _, session, _, _ in opened}
+
+
+        def converting():
+            # Read the files, not the worker: a request would keep the conversion alive.
+            playlists = [(name, path.read_bytes()) for name, job in jobs.items() for path in job.glob("*.m3u8")]
+            return [name for name, text in playlists if b"#EXTINF" in text and b"#EXT-X-ENDLIST" not in text]
+
+        # A player follows a playlist that is still growing, even while paused, and a busy host can
+        # take minutes to convert the recording. Once it is finished nothing may keep it alive.
+        began = time.monotonic()
+        wait_until(lambda: not converting(), 600, "conversions to finish", 1)
+        finished = time.monotonic()
+
+        def alive():
+            return [name for name, job in jobs.items() if job.exists()]
+
+        try:
+            wait_until(lambda: not alive(), 130, "paused conversions to expire", 1)
+        except AssertionError:
+            raise AssertionError(f"still open 130 s after converting: {alive()}") from None
+        print(f"[pause] converted in {finished - began:.0f} s, expired {time.monotonic() - finished:.0f} s later")
         # Nobody is watching. A paused player must not start another conversion by itself.
         opened[0][2].wait_for_timeout(12_000)
         assert not [entry for entry in scratch.iterdir() if len(entry.name) == 36], "a paused player reopened"
