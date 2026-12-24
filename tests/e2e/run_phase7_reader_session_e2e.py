@@ -1,4 +1,4 @@
-"""Open books keep their place when the session's token rotates. Closing a book ends its download."""
+"""Open books keep their place when the session's token rotates, recover from lost reads and stop when closed."""
 
 import random
 import sys
@@ -14,6 +14,7 @@ from run_phase6_web_e2e import go, session_token, sign_in, wait_until
 from run_phase7_audio_e2e import run_media_test
 from run_phase7_relay_e2e import encrypted_library
 from run_phase7_renewal_e2e import run as run_remote
+from run_phase7_web_e2e import capture
 
 ATLAS, LOGBOOK, SURVEY = "Harbor Atlas", "Keeper Logbook", "Coastal Survey"
 CBZ, CBR = "Starfall Rangers #1: First Light", "Moon Garden #1: Seeds"
@@ -186,7 +187,7 @@ def refresh_comic(ctx, page, title, count):
 
     shows(0)
     # The reader fetches two pages ahead. Let those finish on the first token.
-    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(600)
     expired = Expired(page, ctx["base"])
     for index in range(1, count):
         page.get_by_test_id("comic-next-btn").click()
@@ -271,6 +272,125 @@ def cancel_midway(page, title):
     print(f"[ok] Closing {title} midway stopped the transfer after {received[request]:,} of {PLATES:,} bytes")
 
 
+BUSY = {"status": 503, "body": "busy", "headers": {"Access-Control-Allow-Origin": "*"}}
+
+
+def shown(page, index):
+    page.wait_for_function("""index => {
+        const img = document.querySelector(`[data-testid="comic-page"][data-page="${index}"]`);
+        return img && img.complete && img.naturalWidth > 0;
+    }""", arg=index, timeout=6000)
+
+
+def settle(page, requests):
+    """Wait for read-ahead to finish. Chromium reports `networkidle` only once per page load."""
+    count = -1
+    while count != len(requests):
+        count = len(requests)
+        page.wait_for_timeout(400)
+
+
+def comic_faults(ctx, page, title, pattern, opening=None):
+    """One unreadable page leaves the rest of the comic alone. A failed open can be retried."""
+    modal = page.get_by_test_id("comic-reader-modal")
+    alert, following = modal.get_by_role("alert"), page.get_by_test_id("comic-next-btn")
+    retry = modal.get_by_role("button", name="Retry")
+    where = page.get_by_test_id("comic-page-indicator")
+    # Start on page one. A comic left near its end would already hold the pages this loses.
+    item = prepare(ctx["api"])[title]
+    pages = len(ctx["api"]("GET", f"/api/v1/items/{item}/comic")["pages"])
+    ctx["api"]("PUT", f"/api/v1/progress/{item}", {
+        "position_ms": 0, "percent_complete": 1 / pages,
+        "ebook_locator": {"page_number": 1, "total_pages": pages, "scroll_pct": 1 / pages},
+    })
+    page.route(opening or pattern, lambda route: route.fulfill(**BUSY), times=1)
+    card(page, title).click()
+    expect(alert).to_contain_text("Couldn’t open the comic")
+    assert "http" not in alert.inner_text() and "503" not in alert.inner_text()
+    if title == CBZ:
+        capture(page, modal, "comic-open-retry")
+    requests = []
+    page.on("request", lambda r: requests.append(r.url))
+    retry.press("Enter")
+    shown(page, 0)
+    settle(page, requests)
+
+    # The next turn only fetches a page further on. Losing it must not disturb the one in view.
+    page.route(pattern, lambda route: route.fulfill(**BUSY), times=1)
+    with page.expect_response(lambda r: r.status == 503):
+        following.click()
+    shown(page, 1)
+    page.wait_for_timeout(300)
+    expect(alert).to_have_count(0)
+    following.click()
+    shown(page, 2)
+    settle(page, requests)
+
+    # Keep failing until the reader reaches the page, then recover it in place.
+    failing = page.get_by_test_id("comic-spread")
+    refused = []
+    page.route(pattern, lambda route: (refused.append(True), route.fulfill(**BUSY)))
+    turns = 0
+    while not alert.count():
+        following.click()
+        turns += 1
+        page.wait_for_timeout(250)
+    page.wait_for_timeout(700)
+    # Each view wants four pages at most. A lost page must not be requested over and over.
+    assert len(refused) <= 4 * turns, (len(refused), turns)
+    missing = where.inner_text()
+    number = int(missing.split()[1])
+    expect(alert).to_contain_text(f"Couldn’t load page {number}.")
+    if title == CBZ:
+        capture(page, modal, "comic-page-retry")
+    page.get_by_test_id("comic-prev-btn").click()
+    shown(page, number - 2)
+    expect(alert).to_have_count(0)
+    following.click()
+    expect(alert).to_be_visible()
+    page.unroute(pattern)
+    retry.click()
+    shown(page, number - 1)
+    expect(where).to_have_text(missing)
+    expect(failing.get_by_role("alert")).to_have_count(0)
+    page.get_by_test_id("close-comic-btn").click()
+    print(f"[ok] {title} reopened after a 503, kept reading past a lost read-ahead and recovered page {number} in place")
+
+
+def epub_faults(page, title, pattern):
+    """A refused download and a silent one both end with Retry."""
+    modal = page.get_by_test_id("epub-reader-modal")
+    alert, retry = modal.get_by_role("alert"), modal.get_by_role("button", name="Retry")
+    page.route(pattern, lambda route: route.fulfill(**BUSY), times=1)
+    card(page, title).click()
+    expect(alert).to_contain_text("Couldn’t open the book")
+    assert "http" not in alert.inner_text() and "503" not in alert.inner_text()
+    if title == LOGBOOK:
+        capture(page, modal, "epub-retry")
+    held = []
+    page.route(pattern, lambda route: held.append(route), times=1)
+    with page.expect_event("requestfailed", predicate=lambda r: held and r == held[0].request, timeout=15_000):
+        retry.click()
+        expect(page.get_by_test_id("epub-content-viewport")).to_contain_text("Loading")
+    expect(alert).to_be_visible(timeout=2000)
+    retry.press("Enter")
+    expect(page.get_by_test_id("epub-chapter-indicator")).to_contain_text("of 3")
+    expect(alert).to_have_count(0)
+    page.get_by_test_id("close-epub-btn").click()
+    print(f"[ok] {title} opened on the third try after a 503 and a download that went silent")
+
+
+def damaged_epub(page, title, pattern):
+    """Another download can't mend a broken file, so the reader says what is wrong and stops there."""
+    page.route(pattern, lambda route: route.fulfill(status=200, body=b"not a zip"), times=1)
+    card(page, title).click()
+    alert = page.get_by_test_id("epub-reader-modal").get_by_role("alert")
+    expect(alert).to_contain_text("not a valid ZIP/EPUB archive")
+    expect(alert.get_by_role("button")).to_have_count(0)
+    page.get_by_test_id("close-epub-btn").click()
+    print("[ok] A damaged EPUB said so and offered no Retry")
+
+
 def leave_session(ctx, page, other, title, pattern):
     """A profile switch in another tab and a revoked session both end an open book's download."""
     def switch():
@@ -312,6 +432,10 @@ def local(ctx, items):
         cancel(ctx, page, LOGBOOK, ATLAS, stream)
         if ctx["browser"].browser_type.name == "chromium":
             cancel_midway(page, ATLAS)
+        comic_faults(ctx, page, CBZ, stream)
+        comic_faults(ctx, page, CBR, ctx["base"] + "/api/v1/comics/**", opening="**/api/v1/items/*/comic")
+        epub_faults(page, LOGBOOK, stream)
+        damaged_epub(page, LOGBOOK, stream)
         leave_session(ctx, page, other, LOGBOOK, stream)
     finally:
         browser.close()
@@ -341,6 +465,9 @@ def remote(ctx, items):
         for title in (SURVEY, chart):
             refresh_pdf(ctx, page, title)
         refresh_comic(ctx, page, CBZ, 11)
+        comic_faults(ctx, page, CBZ, storage)
+        for title in (ATLAS, sealed):
+            epub_faults(page, title, storage)
         assert not streams, streams
         print("[ok] Raw and encrypted MinIO books read directly throughout, without worker media requests")
     finally:

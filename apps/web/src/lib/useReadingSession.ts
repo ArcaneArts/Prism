@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { prismClient } from "./store";
 
 const FLUSH_MS = 30_000;
@@ -49,5 +49,6 @@ export function useReadingSession(itemId: string | null) {
   const markCompleted = useCallback(() => {
     pending.current.completed = true;
   }, []);
-  return { addPages, markCompleted, flush };
+  // Readers depend on this in effects that load pages. A new object each render would rerun them.
+  return useMemo(() => ({ addPages, markCompleted, flush }), [addPages, markCompleted, flush]);
 }

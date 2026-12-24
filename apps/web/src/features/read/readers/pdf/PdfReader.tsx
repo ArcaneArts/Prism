@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Bookmark, ChevronUp, CircleAlert, Columns2, Moon, NotebookPen } from "lucide-react";
+import { Bookmark, ChevronUp, Columns2, Moon, NotebookPen } from "lucide-react";
 import type { AnnotationDto, MediaItemSummaryDto } from "@prism/api-client";
 import { Button, IconButton, Sheet, cn } from "@prism/ui";
 import { useMediaQuery } from "../../../../lib/navigation";
 import { useAnnotations, type HighlightColor } from "../../../../lib/useAnnotations";
 import { AnnotationsPanel } from "../AnnotationsPanel";
-import { NOTES_PANEL, ReaderBar, ReaderFooter } from "../ReaderChrome";
+import { NOTES_PANEL, ReaderBar, ReaderError, ReaderFooter } from "../ReaderChrome";
 import { SelectionToolbar } from "../SelectionToolbar";
 import { PdfContents } from "./PdfContents";
 import { PdfPageView } from "./PdfPageView";
@@ -122,11 +122,7 @@ export function PdfReader({ book, onClose }: { book: MediaItemSummaryDto; onClos
           onScroll={() => selection && dismiss()}
         >
           {error ? (
-            <div className="mx-auto mt-8 flex max-w-sm flex-col items-center gap-3 text-center text-sm text-foreground" role="alert">
-              <CircleAlert className="h-6 w-6 text-destructive" aria-hidden />
-              <p>{error}</p>
-              <Button onClick={retry}>Retry</Button>
-            </div>
+            <ReaderError message={error} onRetry={retry} className="mt-8 text-foreground" />
           ) : !doc ? (
             <div className="mx-auto pt-16 text-sm text-muted-foreground">Loading…</div>
           ) : (

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeftRight, Columns2, StretchHorizontal, StretchVertical, ZoomIn, ZoomOut } from "lucide-react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
 import { IconButton, Sheet, cn } from "@prism/ui";
-import { ReaderBar, ReaderFooter } from "../ReaderChrome";
+import { ReaderBar, ReaderError, ReaderFooter } from "../ReaderChrome";
 import { comicViews, useComic } from "./useComic";
 
 type Fit = "width" | "height";
@@ -22,7 +22,7 @@ const zoomBy = (z: number, by: number) => Math.min(4, Math.max(1, Math.round((z 
 /** Comic reader: single pages or spreads, fit width or height, zoom, right-to-left for manga. */
 export function ComicReader({ book, onClose }: { book: MediaItemSummaryDto; onClose: () => void }) {
   const comic = useComic(book);
-  const { manifest, page, setPage, urls, load, evict, markWide, isWide, count, notePagesShown } = comic;
+  const { manifest, page, setPage, urls, failed, load, evict, markWide, isWide, count, notePagesShown } = comic;
   const portrait = usePortrait();
   // Fit follows the window's shape until the reader picks one.
   const [fitChoice, setFit] = useState<Fit | null>(null);
@@ -146,9 +146,7 @@ export function ComicReader({ book, onClose }: { book: MediaItemSummaryDto; onCl
         data-testid="comic-stage"
       >
         {comic.error ? (
-          <div className="m-auto rounded-lg bg-destructive/15 p-4 text-sm text-destructive" role="alert">
-            {comic.error}
-          </div>
+          <ReaderError message={comic.error} onRetry={comic.retry} className="my-auto text-foreground" />
         ) : !manifest ? (
           <div className="m-auto text-sm text-muted-foreground">Loading…</div>
         ) : count === 0 ? (
@@ -176,6 +174,15 @@ export function ComicReader({ book, onClose }: { book: MediaItemSummaryDto; onCl
                   data-testid="comic-page"
                   data-page={i}
                 />
+              ) : failed[i] ? (
+                // Clicks here retry. They don't also turn the page.
+                <div
+                  key={i}
+                  className={cn("flex aspect-[2/3] items-center bg-foreground/5 px-4", fit === "width" ? "min-w-0 flex-1" : "h-full")}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <ReaderError message={`Couldn’t load page ${i + 1}.`} onRetry={() => load(i)} className="text-foreground" />
+                </div>
               ) : (
                 <div
                   key={i}

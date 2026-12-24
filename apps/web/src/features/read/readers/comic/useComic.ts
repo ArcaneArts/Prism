@@ -27,6 +27,8 @@ export function useComic(book: MediaItemSummaryDto) {
   const [delivery, setDelivery] = useState("");
   const [rangeStats, setRangeStats] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState<Record<number, boolean>>({});
   const [page, setPage] = useState(0);
   const [urls, setUrls] = useState<Record<number, string>>({});
   const [wide, setWide] = useState<Record<number, boolean>>({});
@@ -42,6 +44,8 @@ export function useComic(book: MediaItemSummaryDto) {
     const controller = new AbortController();
     const { signal } = controller;
     const owned = objectUrls.current;
+    setError(null);
+    setFailed({});
     void (async () => {
       try {
         const m = await prismClient.getComicManifest(book.id);
@@ -86,10 +90,9 @@ export function useComic(book: MediaItemSummaryDto) {
         setPage(Math.min(Math.max(0, saved), Math.max(0, m.pages.length - 1)));
         setWide(Object.fromEntries(m.pages.filter((p) => p.double_page).map((p) => [p.index, true])));
         setManifest(m);
-      } catch (err) {
+      } catch {
         if (signal.aborted) return;
-        console.error("Comic reader load error:", err);
-        setError(err instanceof Error ? err.message : "Couldn't open this comic");
+        setError("Couldn’t open the comic. Check file access and your connection, then try again.");
       }
     })();
     return () => {
@@ -98,7 +101,7 @@ export function useComic(book: MediaItemSummaryDto) {
       owned.clear();
       readPage.current = null;
     };
-  }, [book.id, workerId]);
+  }, [book.id, workerId, attempt]);
 
   /** Starts loading a page's image if it isn't loaded or loading. */
   const load = useCallback(
@@ -107,6 +110,7 @@ export function useComic(book: MediaItemSummaryDto) {
       if (!manifest || !read || index < 0 || index >= manifest.pages.length) return;
       if (objectUrls.current.has(index) || inflight.current.has(index)) return;
       inflight.current.add(index);
+      setFailed((f) => (f[index] ? { ...f, [index]: false } : f));
       read(index)
         .then((blob) => {
           if (readPage.current !== read) return;
@@ -115,8 +119,9 @@ export function useComic(book: MediaItemSummaryDto) {
           setUrls((u) => ({ ...u, [index]: url }));
           if (counter.current) setRangeStats(`${counter.current.fetchCount} S3 range req(s)`);
         })
-        .catch((err: unknown) => {
-          if (readPage.current === read) setError(err instanceof Error ? err.message : `Couldn't read page ${index + 1}`);
+        .catch(() => {
+          // Only this page is missing. A failed read-ahead is tried again when its page comes up.
+          if (readPage.current === read) setFailed((f) => ({ ...f, [index]: true }));
         })
         .finally(() => inflight.current.delete(index));
     },
@@ -180,5 +185,6 @@ export function useComic(book: MediaItemSummaryDto) {
 
   const isWide = useMemo(() => (i: number) => Boolean(wide[i]), [wide]);
 
-  return { manifest, delivery, rangeStats, error, page, setPage, urls, load, evict, markWide, isWide, count, notePagesShown };
+  const retry = () => setAttempt((n) => n + 1);
+  return { manifest, delivery, rangeStats, error, retry, failed, page, setPage, urls, load, evict, markWide, isWide, count, notePagesShown };
 }

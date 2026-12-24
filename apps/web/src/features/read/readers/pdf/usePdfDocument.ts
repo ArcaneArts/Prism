@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MediaItemSummaryDto } from "@prism/api-client";
-import { EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource, STORAGE_IDLE_MS } from "@prism/player";
+import { EncryptedS3RangeReader, encryptedRangeSource, httpRangeSource } from "@prism/player";
 import { prismClient, useAuthStore } from "../../../../lib/store";
 import { useReadingSession } from "../../../../lib/useReadingSession";
 import { openRangedPdf, pdfjsLib, type PdfLoad } from "./pdfjs";
@@ -69,9 +69,7 @@ export function usePdfDocument(book: MediaItemSummaryDto, twoPageSpread: boolean
           }
         } else {
           setDelivery(sess.delivery === "s3_direct" ? "Direct S3" : "Worker Stream");
-          const timer = window.setTimeout(rangeFailed, STORAGE_IDLE_MS);
-          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal)
-            .finally(() => window.clearTimeout(timer));
+          const source = await httpRangeSource(sess.stream_url, {}, readerFetch(sess), signal);
           if (signal.aborted) return;
           task = openRangedPdf(source, signal, rangeFailed);
         }

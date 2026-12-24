@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, ShieldCheck } from "lucide-react";
 import { Badge, BarBlur, Button, IconButton, cn } from "@prism/ui";
 
 /** The notes panel: beside the page on wide screens, over it on phones (the page would be ~70px wide). */
@@ -60,6 +60,17 @@ export function ReaderBar({
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {children}
       </div>
+    </div>
+  );
+}
+
+/** Why a book or page couldn't be read, with Retry when another attempt could work. */
+export function ReaderError({ message, onRetry, className }: { message: string; onRetry?: () => void; className?: string }) {
+  return (
+    <div className={cn("mx-auto flex max-w-sm flex-col items-center gap-3 text-center font-sans text-sm", className)} role="alert">
+      <CircleAlert className="h-6 w-6 text-destructive" aria-hidden />
+      <p>{message}</p>
+      {onRetry && <Button onClick={onRetry}>Retry</Button>}
     </div>
   );
 }

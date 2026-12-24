@@ -1,4 +1,5 @@
 import { inflateSync } from "fflate";
+import { fetchBytes } from "./prismcrypt";
 import type { EncryptedS3RangeReader } from "./readerTransport";
 
 /** Anything that can read a byte range of a file: a worker stream or a direct encrypted S3 object. */
@@ -19,15 +20,15 @@ export class HttpRangeSource implements RangeSource {
 
   async readRange(begin: number, end: number, signal?: AbortSignal): Promise<Uint8Array> {
     if (end <= begin) return new Uint8Array(0);
-    const res = await this.fetchImpl(this.url, {
-      signal,
+    const { response, data } = await fetchBytes({
+      fetch: this.fetchImpl, url: this.url, signal,
       headers: { ...this.headers, Range: `bytes=${begin}-${end - 1}` },
     });
-    if (!res.ok) throw new Error(`Range read failed (${res.status})`);
-    const buf = new Uint8Array(await res.arrayBuffer());
-    this.fetchedBytesTotal += buf.length;
+    this.fetchedBytesTotal += data.length;
     // A server that ignores Range sends the whole file.
-    return res.status === 200 && buf.length > end - begin ? buf.slice(begin, end) : buf;
+    const range = response.status === 200 && data.length > end - begin ? data.slice(begin, end) : data;
+    if (range.length !== end - begin) throw new Error("The file ended early.");
+    return range;
   }
 }
 
@@ -43,11 +44,9 @@ export async function httpRangeSource(
   fetchImpl: typeof fetch = (i, init) => globalThis.fetch(i, init),
   signal?: AbortSignal
 ): Promise<HttpRangeSource> {
-  const res = await fetchImpl(url, { signal, headers: { ...headers, Range: "bytes=0-0" } });
-  if (!res.ok) throw new Error(`Couldn't open the comic (${res.status})`);
-  const total = Number(res.headers.get("Content-Range")?.split("/")[1] ?? res.headers.get("Content-Length"));
-  await res.arrayBuffer().catch(() => undefined);
-  if (!Number.isFinite(total) || total <= 0) throw new Error("The server didn't report the comic's size");
+  const { response } = await fetchBytes({ fetch: fetchImpl, url, signal, headers: { ...headers, Range: "bytes=0-0" } });
+  const total = Number(response.headers.get("Content-Range")?.split("/")[1] ?? response.headers.get("Content-Length"));
+  if (!Number.isFinite(total) || total <= 0) throw new Error("The server didn't report the file's size");
   return new HttpRangeSource(url, total, headers, fetchImpl);
 }
 

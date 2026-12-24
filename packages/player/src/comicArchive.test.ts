@@ -117,6 +117,20 @@ describe("comic archives", () => {
     expect(PRISM_CRYPT_DEFAULT_CHUNK_SIZE).toBeGreaterThan(chunk);
   });
 
+  it("reports a range that ends early instead of parsing it", async () => {
+    const file = Uint8Array.of(1, 2, 3, 4);
+    let short = false;
+    const src = await httpRangeSource("comic", {}, async (_, init) => {
+      const [from, to] = new Headers(init?.headers).get("Range")!.slice(6).split("-").map(Number) as [number, number];
+      return new Response(file.slice(from, short ? to : to + 1), {
+        status: 206, headers: { "Content-Range": `bytes ${from}-${to}/4` },
+      });
+    });
+    expect([...(await src.readRange(1, 4))]).toEqual([2, 3, 4]);
+    short = true;
+    await expect(src.readRange(1, 4)).rejects.toThrow("ended early");
+  });
+
   it("learns the size from Content-Range for worker streams", async () => {
     const fetchImpl: typeof fetch = async (_u, init) => {
       const h = new Headers(init?.headers);

@@ -6,6 +6,7 @@ import {
   decryptAllWebCrypto,
   encryptAllWebCrypto,
   encryptFilePartsWebCrypto,
+  fetchBytes,
   fetchCiphertext,
   isInterruptedS3Read,
   DirectS3TransportError,
@@ -149,6 +150,54 @@ describe("storage read lifetime", () => {
       stream!.close();
     }
     await result;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("reads of unknown length", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(["headers", "body"])("gives up when a file goes silent before its %s", async (point) => {
+    const reader = new AbortController();
+    let connection: AbortSignal | null | undefined;
+    const read = fetchBytes({
+      url: "book", signal: reader.signal,
+      fetch: (_, init) => {
+        connection = init?.signal;
+        if (point === "headers") {
+          return new Promise((_, reject) => connection?.addEventListener("abort", () => reject(new TypeError("closed"))));
+        }
+        return Promise.resolve(new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(Uint8Array.of(1));
+            connection?.addEventListener("abort", () => controller.error(new TypeError("closed")));
+          },
+        })));
+      },
+    });
+    const result = expect(read).rejects.toThrow("stopped responding");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await result;
+    expect(connection?.aborted).toBe(true);
+    expect(reader.signal.aborted).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("joins chunks, ignores an error page and leaves with the reader", async () => {
+    const body = () => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(1, 2)); controller.enqueue(Uint8Array.of(3)); controller.close(); },
+    });
+    const { data } = await fetchBytes({ url: "book", fetch: async () => new Response(body()) });
+    expect([...data]).toEqual([1, 2, 3]);
+    await expect(fetchBytes({ url: "book", fetch: async () => new Response("busy", { status: 503 }) })).rejects.toThrow("503");
+    const reader = new AbortController();
+    const read = fetchBytes({
+      url: "book", signal: reader.signal,
+      fetch: (_, init) => new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new TypeError("closed")))),
+    });
+    reader.abort();
+    await expect(read).rejects.toMatchObject({ name: "AbortError" });
     expect(vi.getTimerCount()).toBe(0);
   });
 });

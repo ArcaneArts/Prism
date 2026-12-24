@@ -330,18 +330,15 @@ export function isInterruptedS3Read(error: unknown): boolean {
 
 export const STORAGE_IDLE_MS = 10_000;
 
-export async function fetchCiphertext(options: {
-  fetch: typeof fetch;
-  url: string;
-  start?: number;
-  length: number;
-  signal?: AbortSignal;
-}): Promise<Uint8Array<ArrayBuffer>> {
-  const { fetch, url, start, length, signal } = options;
-  const headers = start === undefined ? undefined : { Range: `bytes=${start}-${start + length - 1}` };
+/**
+ * Runs one storage read. Bounds silence before headers and between chunks, including the final
+ * EOF. Only cancels this read, so the player can still request an authorized fallback.
+ */
+async function withIdleLimit<T>(
+  signal: AbortSignal | undefined,
+  read: (signal: AbortSignal, progress: () => void) => Promise<T>,
+): Promise<T> {
   signal?.throwIfAborted();
-  // Bound silence before headers and between chunks, including the final EOF.
-  // Only cancel this read so the player can still request an authorized fallback.
   const request = new AbortController();
   const cancel = () => request.abort(signal?.reason);
   signal?.addEventListener("abort", cancel, { once: true });
@@ -352,8 +349,32 @@ export async function fetchCiphertext(options: {
     timer = setTimeout(stalled, STORAGE_IDLE_MS);
   };
   try {
-    const response = await fetch(url, { headers, signal: request.signal, cache: "no-store" });
+    return await read(request.signal, progress);
+  } catch (error) {
+    signal?.throwIfAborted();
     request.signal.throwIfAborted();
+    if (error instanceof TypeError) {
+      throw new InterruptedConnection("The browser couldn't reach the storage server.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+export async function fetchCiphertext(options: {
+  fetch: typeof fetch;
+  url: string;
+  start?: number;
+  length: number;
+  signal?: AbortSignal;
+}): Promise<Uint8Array<ArrayBuffer>> {
+  const { fetch, url, start, length } = options;
+  const headers = start === undefined ? undefined : { Range: `bytes=${start}-${start + length - 1}` };
+  return withIdleLimit(options.signal, async (signal, progress) => {
+    const response = await fetch(url, { headers, signal, cache: "no-store" });
+    signal.throwIfAborted();
     if (response.status !== (headers ? 206 : 200) || !response.body) {
       await response.body?.cancel();
       if (headers && response.status === 200) throw new DirectS3TransportError("Storage ignored the requested range.");
@@ -370,7 +391,7 @@ export async function fetchCiphertext(options: {
     try {
       while (true) {
         const { done, value } = await reader.read();
-        request.signal.throwIfAborted();
+        signal.throwIfAborted();
         if (done) break;
         if (value.length > length - offset) {
           await reader.cancel();
@@ -385,17 +406,44 @@ export async function fetchCiphertext(options: {
     }
     if (offset !== length) throw new InterruptedResponse("Storage returned an incomplete response.");
     return data;
-  } catch (error) {
-    signal?.throwIfAborted();
-    request.signal.throwIfAborted();
-    if (error instanceof TypeError) {
-      throw new InterruptedConnection("The browser couldn't reach the storage server.");
+  });
+}
+
+/** Reads a whole response of any length under the same limit on silence. */
+export async function fetchBytes(options: {
+  fetch: typeof fetch;
+  url: string;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+}): Promise<{ response: Response; data: Uint8Array<ArrayBuffer> }> {
+  const { fetch, url, headers } = options;
+  return withIdleLimit(options.signal, async (signal, progress) => {
+    const response = await fetch(url, { headers, signal });
+    signal.throwIfAborted();
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`File read failed (${response.status})`);
     }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", cancel);
-  }
+    progress();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = response.body?.getReader();
+    while (reader) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      chunks.push(value);
+      size += value.length;
+      if (value.length) progress();
+    }
+    const data = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      data.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { response, data };
+  });
 }
 
 export function reportDecryptionError(error: unknown): never {
