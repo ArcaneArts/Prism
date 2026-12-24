@@ -62,10 +62,6 @@ desktop=apps/desktop/src-tauri/Cargo.toml
 (
   if [[ -n "${PRISM_TEST_LIBMPV_PATH:-}" ]]; then
     export PRISM_LIBMPV_PATH="$PRISM_TEST_LIBMPV_PATH"
-    if [[ "$OSTYPE" == darwin* ]]; then
-      DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$PRISM_LIBMPV_PATH")${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
-      export DYLD_FALLBACK_LIBRARY_PATH
-    fi
   fi
   cargo test --locked --manifest-path "$desktop" --test mpv_headless -- --nocapture
   if [[ "$OSTYPE" == darwin* ]]; then
