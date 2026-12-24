@@ -169,7 +169,7 @@ function TranscodeDialog({ initial, onClose }: { initial: TranscodeSettingsDto; 
           onChange={(event) => setOutputMiB(event.target.value)}
         />
       </Field>}
-      {encoder && <Field label="H.264 encoder" hint="Automatic tries hardware on a Mac. Prism uses software for bitrate limits or if the chosen encoder can’t start.">
+      {encoder && <Field label="H.264 encoder" hint="Automatic tries hardware on a Mac. With a bitrate limit, only adaptive VideoToolbox streams use hardware.">
         <Select value={encoder.value} disabled={busy} onChange={(event) => setEncoder(encoderChoice(event.target.value))}>
           {encoders.filter(({ value }) => preferences.includes(value)).map(({ value, label }) => (
             <option key={value} value={value}>{label}{value === "auto" ? " (default)" : ""}</option>

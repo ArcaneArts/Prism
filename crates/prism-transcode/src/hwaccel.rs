@@ -52,10 +52,16 @@ impl HwAccelBackend {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FallbackReason {
+    Startup,
+    Bitrate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Encoder {
     NoVideoEncode,
     H264(HwAccelBackend),
-    X264Fallback(HwAccelBackend),
+    X264Fallback(HwAccelBackend, FallbackReason),
     Vp9,
 }
 
@@ -64,17 +70,24 @@ impl Encoder {
         let TranscodeMode::FullVideo { video, .. } = plan.mode() else {
             return Self::NoVideoEncode;
         };
-        match video {
-            VideoCodec::Vp9 => Self::Vp9,
-            VideoCodec::H264 if plan.limit_bps().is_some() => Self::H264(HwAccelBackend::Software),
-            VideoCodec::H264 => Self::H264(HwAccelBackend::preferred(preference)),
+        if video == VideoCodec::Vp9 {
+            return Self::Vp9;
         }
+        let backend = HwAccelBackend::preferred(preference);
+        // Only the adaptive VideoToolbox path has a tested lower rendition
+        // to switch to if a later hardware fragment overshoots the cap.
+        if plan.limit_bps().is_some()
+            && !(plan.adaptive() && backend == HwAccelBackend::VideoToolbox)
+        {
+            return Self::H264(HwAccelBackend::Software);
+        }
+        Self::H264(backend)
     }
 
-    pub fn fallback(self) -> Option<Self> {
+    pub fn fallback(self, reason: FallbackReason) -> Option<Self> {
         match self {
             Self::H264(backend) if backend != HwAccelBackend::Software => {
-                Some(Self::X264Fallback(backend))
+                Some(Self::X264Fallback(backend, reason))
             }
             _ => None,
         }
@@ -88,9 +101,13 @@ impl Encoder {
                 backend.label(),
                 backend.h264_encoder_name()
             )),
-            Self::X264Fallback(backend) => Some(format!(
-                "software fallback (libx264) after {} failed to start",
-                backend.label()
+            Self::X264Fallback(backend, reason) => Some(format!(
+                "software fallback (libx264) after {} {}",
+                backend.label(),
+                match reason {
+                    FallbackReason::Startup => "failed to start",
+                    FallbackReason::Bitrate => "exceeded the bitrate limit",
+                }
             )),
             Self::Vp9 => Some("software (libvpx-vp9)".into()),
         }
@@ -136,7 +153,7 @@ impl Encoder {
                 return;
             }
             Self::H264(backend) => backend,
-            Self::X264Fallback(_) => HwAccelBackend::Software,
+            Self::X264Fallback(..) => HwAccelBackend::Software,
         };
         cmd.args(["-c:v", backend.h264_encoder_name()]);
         if backend != HwAccelBackend::Software {
@@ -194,7 +211,7 @@ mod tests {
     use crate::{AudioCodec, BitrateLimit};
 
     #[test]
-    fn explicit_hardware_only_changes_uncapped_h264_conversions() {
+    fn capped_hardware_requires_adaptive_h264_and_videotoolbox() {
         let capped = Some(BitrateLimit::new(2_000_000).unwrap());
         for preference in [
             EncoderPreference::PreferVideoToolbox,
@@ -222,11 +239,23 @@ mod tests {
                     ))
                 };
                 assert_eq!(video(None, VideoCodec::Vp9), Encoder::Vp9);
-                let cpu = video(capped, VideoCodec::H264);
-                assert_eq!(cpu, Encoder::H264(HwAccelBackend::Software));
-                assert_eq!(cpu.fallback(), None);
-                let fallback = video(None, VideoCodec::H264).fallback().unwrap();
-                assert_eq!(fallback.fallback(), None);
+                let limited = video(capped, VideoCodec::H264);
+                if adaptive && preference == EncoderPreference::PreferVideoToolbox {
+                    assert_eq!(limited, Encoder::H264(HwAccelBackend::VideoToolbox));
+                    let retry = limited.fallback(FallbackReason::Bitrate).unwrap();
+                    assert!(retry
+                        .describe()
+                        .unwrap()
+                        .contains("exceeded the bitrate limit"));
+                    assert_eq!(retry.fallback(FallbackReason::Bitrate), None);
+                } else {
+                    assert_eq!(limited, Encoder::H264(HwAccelBackend::Software));
+                    assert_eq!(limited.fallback(FallbackReason::Startup), None);
+                }
+                let fallback = video(None, VideoCodec::H264)
+                    .fallback(FallbackReason::Startup)
+                    .unwrap();
+                assert_eq!(fallback.fallback(FallbackReason::Startup), None);
                 assert!(!fallback.needs_upload());
             }
         }

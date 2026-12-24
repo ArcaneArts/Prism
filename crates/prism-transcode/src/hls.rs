@@ -177,6 +177,12 @@ fn replace_playlist(output: &Path, name: &str, text: &str) -> Result<()> {
         })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PlayableOutput {
+    pub bytes: u64,
+    pub opening_over_limit: bool,
+}
+
 impl TranscodePlan {
     pub(super) fn adaptive(self) -> bool {
         matches!(
@@ -214,14 +220,19 @@ impl TranscodePlan {
         Err(PrismError::InvalidPath("invalid HLS asset name".into()))
     }
 
-    pub(super) async fn playable_bytes(self, output: &Path, finished: bool) -> Result<Option<u64>> {
+    pub(super) async fn playable_output(
+        self,
+        output: &Path,
+        finished: bool,
+    ) -> Result<Option<PlayableOutput>> {
         let output = output.to_owned();
         tokio::task::spawn_blocking(move || self.check_playlists(&output, finished))
             .await
             .map_err(|_| PrismError::Transcode("HLS output check interrupted".into()))?
     }
 
-    fn check_playlists(self, output: &Path, finished: bool) -> Result<Option<u64>> {
+    fn check_playlists(self, output: &Path, finished: bool) -> Result<Option<PlayableOutput>> {
+        let mut opening_over_limit = false;
         let mut bytes = 0u64;
         // FFmpeg can round the target duration to zero and omit both
         // STREAM-INF entries when the entire clip lasts at most 500 ms.
@@ -265,8 +276,11 @@ impl TranscodePlan {
             } else if short_master.is_some() {
                 return Ok(None);
             }
-            for (name, seconds) in segments {
+            for (index, (name, seconds)) in segments.into_iter().enumerate() {
                 let media_bytes = Fragment::Media.file_bytes(&output.join(name))?;
+                if index == 0 && self.exceeded_rate(media_bytes, seconds).is_some() {
+                    opening_over_limit = true;
+                }
                 bytes = bytes.saturating_add(media_bytes);
                 if let Some(master) = &mut short_master {
                     let bandwidth = (media_bytes as f64 * 8.0 / seconds).ceil() as u64;
@@ -284,7 +298,10 @@ impl TranscodePlan {
         for (name, text) in replacements {
             replace_playlist(output, name, &text)?;
         }
-        Ok(Some(bytes))
+        Ok(Some(PlayableOutput {
+            bytes,
+            opening_over_limit,
+        }))
     }
 }
 
@@ -329,20 +346,21 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(path.join(INDEX)).unwrap(), header);
 
-        let bytes = plan.check_playlists(path, true).unwrap().unwrap();
+        let checked = plan.check_playlists(path, true).unwrap().unwrap();
+        assert!(!checked.opening_over_limit);
         let master = fs::read_to_string(path.join(INDEX)).unwrap();
         assert_eq!(
             master.matches("#EXT-X-STREAM-INF:BANDWIDTH=384\n").count(),
             2
         );
         assert_eq!(
-            bytes,
+            checked.bytes,
             fs::read_dir(path)
                 .unwrap()
                 .map(|f| f.unwrap().metadata().unwrap().len())
                 .sum::<u64>()
         );
-        assert_eq!(plan.check_playlists(path, true).unwrap(), Some(bytes));
+        assert_eq!(plan.check_playlists(path, true).unwrap(), Some(checked));
     }
 
     #[tokio::test]

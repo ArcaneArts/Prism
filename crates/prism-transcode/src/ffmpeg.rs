@@ -13,7 +13,7 @@ use tracing::info;
 
 use crate::fmp4::STORAGE_HINT;
 use crate::hls::{OutputMeter, INDEX};
-use crate::hwaccel::Encoder;
+use crate::hwaccel::{Encoder, FallbackReason};
 use crate::{
     AudioCodec, TranscodeInput, TranscodeMode, TranscodePlan, TranscodeRequest, VideoCodec,
 };
@@ -363,6 +363,7 @@ enum End {
     Stopped,
     OutputLimit,
     StartupTimeout,
+    OpeningOverLimit,
     Stalled,
     InputFailed(PrismError),
     Exited(ExitStatus),
@@ -402,9 +403,13 @@ async fn monitor(
             meter = Some(updated);
         }
         if ready.is_some() {
-            if let Some(bytes) = plan.playable_bytes(output, false).await? {
-                if exceeds_output_limit(bytes, max_output_mib) {
+            if let Some(checked) = plan.playable_output(output, false).await? {
+                if exceeds_output_limit(checked.bytes, max_output_mib) {
                     return Ok(End::OutputLimit);
+                }
+                if checked.opening_over_limit && encoder.fallback(FallbackReason::Bitrate).is_some()
+                {
+                    return Ok(End::OpeningOverLimit);
                 }
                 publish(ready, encoder)?;
             } else if started.elapsed() >= START_TIMEOUT {
@@ -497,6 +502,40 @@ impl From<PrismError> for RunFailure {
     }
 }
 
+async fn check_local_input(path: std::path::PathBuf) -> std::result::Result<(), RunFailure> {
+    tokio::task::spawn_blocking(move || crate::Mp4Input::check_local(&path))
+        .await
+        .map_err(|_| PrismError::Transcode("media input check interrupted".into()))?
+        .map_err(|error| RunFailure {
+            error,
+            hint: "finish copying or restore the damaged MP4 file".into(),
+        })
+}
+
+async fn completed_output(
+    plan: TranscodePlan,
+    max_output_mib: u64,
+    output: &Path,
+) -> std::result::Result<crate::hls::PlayableOutput, RunFailure> {
+    let checked = match plan.playable_output(output, true).await {
+        Ok(Some(checked)) => checked,
+        result => {
+            return Err(RunFailure {
+                error: result.err().unwrap_or_else(|| {
+                    PrismError::Transcode(format!(
+                        "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
+                    ))
+                }),
+                hint: STORAGE_HINT.into(),
+            });
+        }
+    };
+    if exceeds_output_limit(checked.bytes, max_output_mib) {
+        return Err(output_limit_failure(max_output_mib));
+    }
+    Ok(checked)
+}
+
 pub(super) async fn run(
     mut req: TranscodeRequest,
     output: &Path,
@@ -515,9 +554,31 @@ pub(super) async fn run(
         })?;
     }
     let mut encoder = Encoder::select(req.plan, req.settings.hw_accel_preference);
-    loop {
+    let bytes = loop {
         let (end, diagnosis) = attempt(&mut req, encoder, output, ready, &mut stop).await?;
-        let failure = match end {
+        // A short conversion can exit before the first monitor tick. Check
+        // the same opening fragments before publishing either kind of job.
+        let end = match end {
+            End::Exited(status) if status.success() => {
+                if let TranscodeInput::Local(path) = &req.input {
+                    tokio::select! {
+                        _ = &mut stop => return Ok(()),
+                        result = check_local_input(path.clone()) => result?,
+                    }
+                }
+                let checked =
+                    completed_output(req.plan, req.settings.max_output_mib, output).await?;
+                if ready.is_none()
+                    || !checked.opening_over_limit
+                    || encoder.fallback(FallbackReason::Bitrate).is_none()
+                {
+                    break checked.bytes;
+                }
+                End::OpeningOverLimit
+            }
+            other => other,
+        };
+        let (failure, reason) = match end {
             End::Stopped => return Ok(()),
             End::OutputLimit => return Err(output_limit_failure(req.settings.max_output_mib)),
             End::Stalled => {
@@ -532,11 +593,20 @@ pub(super) async fn run(
                     hint: "the worker could not read the remote media".into(),
                 });
             }
-            End::Exited(status) if status.success() => break,
-            End::Exited(status) => format!("FFmpeg exited with {status}: {}", diagnosis.hint()),
-            End::StartupTimeout => "timed out waiting for the first HLS segment".into(),
+            End::Exited(status) => (
+                format!("FFmpeg exited with {status}: {}", diagnosis.hint()),
+                FallbackReason::Startup,
+            ),
+            End::StartupTimeout => (
+                "timed out waiting for the first HLS segment".into(),
+                FallbackReason::Startup,
+            ),
+            End::OpeningOverLimit => (
+                "opening HLS segment exceeded the bitrate limit".into(),
+                FallbackReason::Bitrate,
+            ),
         };
-        let Some(fallback) = encoder.fallback().filter(|_| {
+        let Some(fallback) = encoder.fallback(reason).filter(|_| {
             ready.is_some() && matches!(diagnosis, Diagnostic::Encoder | Diagnostic::Unknown)
         }) else {
             return Err(RunFailure {
@@ -553,39 +623,13 @@ pub(super) async fn run(
             })?,
         }
         encoder = fallback;
-    }
+    };
     if hdr.is_some() {
         if let Err(error) = fs::remove_file(output.join(crate::hdr::TABLE)).await {
             tracing::warn!(%error, "could not remove HDR color table before session cleanup");
         }
     }
-    if let TranscodeInput::Local(path) = &req.input {
-        let path = path.clone();
-        tokio::select! {
-            _ = &mut stop => return Ok(()),
-            result = tokio::task::spawn_blocking(move || crate::Mp4Input::check_local(&path)) => {
-                result.map_err(|_| PrismError::Transcode("media input check interrupted".into()))?
-                    .map_err(|error| RunFailure { error, hint: "finish copying or restore the damaged MP4 file".into() })?;
-            }
-        }
-    }
     drop(req.input);
-    let bytes = match req.plan.playable_bytes(output, true).await {
-        Ok(Some(bytes)) => bytes,
-        result => {
-            return Err(RunFailure {
-                error: result.err().unwrap_or_else(|| {
-                    PrismError::Transcode(format!(
-                        "FFmpeg produced no complete playable HLS stream; {STORAGE_HINT}"
-                    ))
-                }),
-                hint: STORAGE_HINT.into(),
-            });
-        }
-    };
-    if exceeds_output_limit(bytes, req.settings.max_output_mib) {
-        return Err(output_limit_failure(req.settings.max_output_mib));
-    }
     finished(bytes);
     publish(ready, encoder)?;
     stop.await;

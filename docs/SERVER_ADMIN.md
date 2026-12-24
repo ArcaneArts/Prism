@@ -1032,7 +1032,9 @@ a restart. Lowering a limit doesn't interrupt conversions already running.
   **NVIDIA NVENC**, **Intel Quick Sync**, **VAAPI** or **AMD AMF**. Choose based
   on the worker's hardware, even if you watch on another device. The menu lists
   choices the worker understands, not installed GPUs. **Software only** starts
-  with `libx264`. Bitrate limits always use software for H.264 conversions.
+  with `libx264`. With a bitrate limit, Automatic on macOS and Apple VideoToolbox
+  can still use hardware for adaptive H.264. Single-quality conversions and
+  other H.264 encoders use software when capped.
   This setting doesn't change video copies, VP9 or audio conversions.
 
 `GET /api/v1/admin/settings/transcode` returns the effective values and the
@@ -1063,7 +1065,9 @@ preserve the original HDR picture. A 10-bit file without an HDR transfer tag doe
 not trigger tone mapping.
 
 If the hardware encoder fails to start or produces no playable segment in 15 seconds,
-the worker clears partial output and tries `libx264` once in the same slot.
+the worker clears partial output and tries `libx264` once in the same slot. It also
+does this when either opening VideoToolbox fragment exceeds the bitrate limit.
+The worker checks both before giving the player a link.
 The retry keeps the seek position and soundtrack. It does not replace an
 already playing stream or retry a known storage or input failure. VP9 uses `libvpx-vp9`.
 

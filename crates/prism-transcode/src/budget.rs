@@ -184,6 +184,11 @@ impl TranscodePlan {
         Ok(())
     }
 
+    pub(super) fn exceeded_rate(self, bytes: u64, seconds: f64) -> Option<i64> {
+        self.limit_bps()
+            .filter(|&limit| bytes as f64 * 8.0 > seconds * limit as f64)
+    }
+
     pub(super) async fn exceeded_segment_limit(
         self,
         playlist: Playlist,
@@ -191,9 +196,9 @@ impl TranscodePlan {
         name: &str,
         bytes: u64,
     ) -> Result<Option<i64>> {
-        let Some(limit) = self.limit_bps() else {
+        if self.limit.is_none() {
             return Ok(None);
-        };
+        }
         let index = fs::read_to_string(path.with_file_name(playlist.name))
             .await
             .map_err(|_| PrismError::NotFound("HLS playlist unavailable".into()))?;
@@ -213,7 +218,7 @@ impl TranscodePlan {
                 previous = Some((segment, seconds));
                 continue;
             }
-            let mut bits = bytes as f64 * 8.0;
+            let mut total = bytes;
             if let Some((prior, duration)) =
                 previous.filter(|_| seconds < 2.0 && lines.peek() == Some(&"#EXT-X-ENDLIST"))
             {
@@ -223,9 +228,9 @@ impl TranscodePlan {
                         PrismError::NotFound("preceding HLS segment unavailable".into())
                     })?;
                 seconds += duration;
-                bits += prior_file.len() as f64 * 8.0;
+                total = total.saturating_add(prior_file.len());
             }
-            return Ok((bits > seconds * limit as f64).then_some(limit));
+            return Ok(self.exceeded_rate(total, seconds));
         }
         Err(PrismError::NotFound("HLS segment not published".into()))
     }

@@ -64,6 +64,23 @@ if ('-f', 'hls') in zip(args, args[1:]):
         print(encoder, file=log)
     mode = (root / 'mode').read_text()
     if encoder.startswith('h264_'):
+        if mode.startswith('over-limit-'):
+            # Pad one quality of real output before the worker has published this attempt.
+            import shutil, signal, struct
+            for path in (root / 'baseline').iterdir():
+                if path.name != 'index.m3u8':
+                    shutil.copyfile(path, path.name)
+            variant = 'main' if mode == 'over-limit-growing' else 'low'
+            with Path(f'seg_{{variant}}_00000.m4s').open('ab') as segment:
+                segment.write(struct.pack('>I4s', 1_000_008, b'free') + bytes(1_000_000))
+            if mode == 'over-limit-growing':
+                for name in ['main.m3u8', 'low.m3u8']:
+                    path = Path(name)
+                    path.write_text(path.read_text().replace('#EXT-X-ENDLIST', ''))
+            shutil.copyfile(root / 'baseline/index.m3u8', 'index.m3u8')
+            if mode == 'over-limit-growing':
+                signal.pause()
+            sys.exit(0)
         if mode == 'denied-device':
             print('Device creation failed: -13.', file=sys.stderr)
             print("Failed to set value 'vaapi=prism' for option 'init_hw_device': Permission denied", file=sys.stderr)
@@ -85,7 +102,7 @@ if ('-f', 'hls') in zip(args, args[1:]):
             (root / 'pid').write_text(str(os.getpid()))
             start = args.index('-i')
             args[start:start] = ['-readrate', '2']
-    elif mode == 'missing':
+    elif mode == 'missing' or mode.startswith('over-limit-'):
         assert [file.name for file in Path.cwd().iterdir()] == ['.prism-hls']
     elif mode == 'software':
         start = args.index('-i')
@@ -95,7 +112,7 @@ os.execv(binary, [binary, *args])
     wrapper.chmod(0o700)
 
 
-def verify_output(api, job):
+def verify_output(api, job, limit):
     assert job["stream_start_ms"] == 6250 and "adaptive" in job["decision_reason"]
     master = job["stream_url"]
     assert Api(api.base)("GET", master, raw=True)[0] == 401
@@ -115,8 +132,11 @@ def verify_output(api, job):
         assert decode(api.base + urljoin(job["native_hls_url"], name), 440)
         init = fetch(f"init_{variant}.mp4")
         starts = []
+        sizes = []
         for segment in [line for line in playlist if line.endswith(".m4s")]:
-            fragment = init + fetch(segment)
+            media = fetch(segment)
+            sizes.append(len(media))
+            fragment = init + media
             probe = subprocess.run([
                 "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,start_time:packet=stream_index,flags",
                 "-of", "json", "pipe:0",
@@ -130,6 +150,13 @@ def verify_output(api, job):
             subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", "pipe:0", "-f", "null", "-"],
                            input=fragment, check=True, timeout=10)
         assert len(starts) == len(lengths)
+        if limit is not None:
+            # The policy counts a tail under two seconds with the preceding fragment.
+            rates = [8 * size / seconds for size, seconds in zip(sizes, lengths)]
+            if lengths[-1] < 2:
+                rates[-1] = 8 * sum(sizes[-2:]) / sum(lengths[-2:])
+            assert max(rates) <= limit, (variant, rates, limit)
+            print(f"[rate] {variant}: peak {max(rates):.0f} bps including audio and fMP4, cap {limit}")
         timings.append(starts)
     assert timings[0] == timings[1], timings
     print(f"[ok] 440 Hz at 6.25s, independent 960/480 H.264 fragments at {timings[0]}")
@@ -169,7 +196,7 @@ def exercise(ctx, item, root, required):
         streams = api("GET", "/api/v1/admin/dashboard/now-playing")
         assert len(streams) == 1 and streams[0]["transcode_session_id"] == job["session_id"]
         assert streams[0]["decision_reason"] == reason
-        verify_output(api, job)
+        verify_output(api, job, request["capabilities"].get("max_bitrate_bps"))
 
     automatic = start("auto")
     if "videotoolbox" in required:
@@ -263,7 +290,29 @@ def exercise(ctx, item, root, required):
     request["capabilities"]["max_bitrate_bps"] = 2_000_000
     capped = start("capped")
     verify(capped, [CPU])
+    baseline = root / "baseline"
+    baseline.mkdir()
+    for path in (scratch / capped["session_id"]).iterdir():
+        if path.suffix in (".m4s", ".mp4", ".m3u8"):
+            shutil.copyfile(path, baseline / path.name)
     finish(capped)
+    for preference in ["prefer_videotoolbox", "auto"]:
+        api("PUT", SETTINGS, {**limits, "hw_accel_preference": preference})
+        capped = start(f"capped-{preference}")
+        if preference == "auto" and sys.platform != "darwin":
+            verify(capped, [CPU])
+        else:
+            assert attempts() in [[VT], [VT, CPU]], attempts()
+            if "videotoolbox" in required:
+                assert attempts() == [VT], attempts()
+            verify(capped, attempts())
+        finish(capped)
+    api("PUT", SETTINGS, {**limits, "hw_accel_preference": "prefer_videotoolbox"})
+    for mode in ["over-limit-growing", "over-limit-complete"]:
+        recovered = start(mode)
+        verify(recovered, [VT, CPU])
+        assert "exceeded the bitrate limit" in recovered["decision_reason"]
+        finish(recovered)
 
 
 if __name__ == "__main__":
